@@ -62,6 +62,20 @@ class DevKitTest {
         var plain = new org.yanoproject.x.appchain.formats.SealedApp.ChainGenesis("log", "audit-log", Map.of(),
                 Map.of(), List.of());
         assertThat(GatewayNode.chainSettings(node, "preview", "paydemo", plain)).isEmpty();
+        assertThat(GatewayNode.chainSettings(node, "preview", "paydemo", planned))
+                .doesNotContainKey(GatewayNode.EXECUTOR + "validity-window-slots");
+    }
+
+    @Test
+    void settlementTransactionsStayInsideTheSealedHorizonBound() throws Exception {
+        // A DevKit seal bounds anchor.validity-slots by the forecast horizon; the settlement windows take that bound.
+        NodeDir node = new NodeDir(temporary);
+        Files.createDirectories(DevKit.directory(node));
+        Files.write(DevKit.directory(node).resolve("shelley-genesis.json"), SHELLEY);
+        var planned = new org.yanoproject.x.appchain.formats.SealedApp.ChainGenesis("pay", "custom-plugin",
+                Map.of(GatewayNode.SEED_TX, "a1".repeat(32), "anchor.validity-slots", "299"), Map.of(), List.of());
+        assertThat(GatewayNode.chainSettings(node, "devkit", "paydemo", planned))
+                .containsEntry(GatewayNode.EXECUTOR + "validity-window-slots", "299");
     }
 
     @Test

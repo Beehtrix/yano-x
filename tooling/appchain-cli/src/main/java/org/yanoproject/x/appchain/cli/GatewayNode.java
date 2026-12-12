@@ -45,6 +45,10 @@ final class GatewayNode {
         // guard and reconciliation, and settles once gateway verify or gateway role has written its outpoints.
         settings.put(EXECUTOR_ENABLED, "true");
         slotClock(node, network).forEach((key, value) -> settings.put(EXECUTOR + key, value));
+        // A devnet or DevKit seal bounds the anchor's validity by the network's forecast horizon; Settle, Accept and
+        // relayed Exit transactions take the same bound (their 600-slot default reaches past a fast network's).
+        String horizonBound = chain.settings().get("anchor.validity-slots");
+        if (horizonBound != null) settings.put(EXECUTOR + "validity-window-slots", horizonBound);
         stored(node, app, chain.id()).forEach((key, value) -> settings.put(EXECUTOR + key, value));
         return settings;
     }
