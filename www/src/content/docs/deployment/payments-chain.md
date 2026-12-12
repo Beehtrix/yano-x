@@ -163,10 +163,18 @@ seed the gateway's one-shot scripts, so its id is part of the plan:
 > ```text
 > ✓ Created the gateway deployer wallet key in …/yano-node-alice/secrets/gateway.key
 > ✓ Created the anchor wallet key in …/yano-node-alice/secrets/anchor.key
-> The seed transaction makes 3 seed outputs (… ADA plus the fee); gateway deploy later pays about … ADA for the reference scripts and floor top-ups.
-> ✓ Funded the deployer with … test ADA from DevKit's faucet
-> ✓ Seed transaction 1b7db11b… is stable; wrote seed-tx into paydemo.draft.yaml
+> Gateway deployer wallet: addr_test1vz0d595d…
+> Anchor wallet:           addr_test1vp6csqx0…  (receives seed output 0, the anchor thread's seed)
+> The seed transaction makes 3 seed outputs (65.0 ADA plus the fee); gateway deploy later pays about 95.0 ADA for the reference scripts and floor top-ups.
+> ✓ Funded the deployer with 181 test ADA from DevKit's faucet
+>   seed-transaction: persisted e3846c4d3ac80ba9d927a15eb9e56284c8e51e2628d2af6c69d1063fa3ea7f89
+>   seed-transaction: broadcast e3846c4d3ac80ba9d927a15eb9e56284c8e51e2628d2af6c69d1063fa3ea7f89
+>   seed-transaction: confirmed e3846c4d3ac80ba9d927a15eb9e56284c8e51e2628d2af6c69d1063fa3ea7f89
+> ✓ Seed transaction e3846c4d3ac80ba9d927a15eb9e56284c8e51e2628d2af6c69d1063fa3ea7f89 is stable; wrote seed-tx into paydemo.draft.yaml
 > ```
+>
+> Your addresses and ids differ. The deploy estimate is an upper bound:
+> `gateway deploy` prints what is still to pay when it starts.
 
 The deployer and anchor wallet keys never leave alice's node directory.
 
@@ -178,20 +186,31 @@ With every card beside the draft:
 ./yano.sh appchain seal paydemo.draft.yaml
 ```
 
-> **✓ You should see** `✓ Sealed …/paydemo.chain`, the members, and the
-> derived gateway:
+> **✓ You should see** the application, its members, the chain fingerprint and
+> the derived gateway (hashes shortened here; `seal` prints them in full):
 >
 > ```text
->   chain fingerprint f151-1387-677f-c9a8-db3c-1619-b5bb-6d6e
+> ✓ Sealed …/paydemo.chain
+> Application paydemo on devkit (Yano …, Yano X …)
+>   3 members, 2 signatures per block, governed membership
+>   alice        key 01f447901e3439b5  127.0.0.1:13960  (lead)
+>   bob          key c390b8e6de4fe013  127.0.0.1:13961
+>   carol        key 28e5cef37815316a  127.0.0.1:13962
+>   chain pay            custom-plugin          genesis dd93679b2a99a705…
+>   chain fingerprint d579-6d2c-ece9-3913-5f05-5659-73a0-d720
 >   pay gateway:
->     gateway domain 1d463ea2… on network magic 42, genesis 213f1ef5…
->     seed transaction 1b7db11b… with 3 seed outputs (0 anchor, 1 exit-mode thread, then the shards)
->     anchor thread policy 45f175cc…, validator bce63ded…
->     exit-mode thread policy 470aae96…, validator 0094b272…, forced inbox e2799a58…
->     vault ADA (lovelace) addr_test1wqmjs4u0…, shard 89f8f6e3… from 1b7db11b…#2
+>     gateway domain 4d2dffeb… on network magic 42, genesis 5b2dc73b…
+>     seed transaction e3846c4d…7f89 with 3 seed outputs (0 anchor, 1 exit-mode thread, then the shards)
+>     anchor thread policy e91a607f…, validator 7040dcec…
+>     exit-mode thread policy c3768051…, validator 4f968624…, forced inbox dc16f6f1…
+>     vault ADA (lovelace) addr_test1wp0uzjpj…, shard 5a89f3d1… from e3846c4d…7f89#2
 >     timeouts: heartbeat 259200000 ms, forced deadline 259200000 ms, max pause 604800000 ms, exit delay 21600000 ms
 >     derivation digest ec94e827…
 > ```
+>
+> The derivation digest identifies the derivation itself (its version and
+> script templates), not this deployment: every operator on the same release
+> prints the same one.
 
 `seal` checks the name of every setting against the configuration reference
 and places it:
@@ -218,7 +237,7 @@ must read the same. Then each operator joins, with the compared fingerprint:
 ```bash
 for op in alice bob carol; do
   ./yano.sh appchain join paydemo.chain \
-    --expect-fingerprint f151-1387-677f-c9a8-db3c-1619-b5bb-6d6e \
+    --expect-fingerprint d579-6d2c-ece9-3913-5f05-5659-73a0-d720 \
     --node-dir yano-node-$op --yes
 done
 ```
@@ -227,7 +246,7 @@ On separate machines each operator runs only their own `join`.
 
 > **✓ You should see** `pay gateway (derived here, compare with the others):`
 > with the same lines as `seal` printed, then
-> `✓ Joined paydemo (f151-1387-…) in …/yano-node-alice`, and the same for bob
+> `✓ Joined paydemo (d579-6d2c-…) in …/yano-node-alice`, and the same for bob
 > and carol.
 
 `join` writes the node's configuration:
@@ -285,12 +304,21 @@ it.
 ./yano.sh appchain anchor paydemo --chain pay --node-dir yano-node-alice --yes
 ```
 
+Run it once every member's `start` has printed `✓ Node … is up`: the members
+co-sign the anchor, and `anchor` refuses while a member cannot be reached.
+
 `anchor` funds alice's anchor wallet from DevKit's faucet, restarts her node
 with anchoring on, and bootstraps the anchor thread on L1. While alice's node
 is still catching up with DevKit, the bootstrap waits and pays nothing; run
 `anchor` again if its timeout runs out first.
 
-> **✓ You should see** `✓ This node anchors pay (anchor thread confirmed)`.
+> **✓ You should see** the anchoring cost and the restart, then
+>
+> ```text
+> Anchor wallet: addr_test1vp6csqx0…
+> ✓ Funded it with 100 test ADA from DevKit's faucet
+> ✓ This node anchors pay (anchor thread confirmed)
+> ```
 
 ### 10. The lead deploys the gateway
 
@@ -303,14 +331,19 @@ nullifier shards, the vault and shard reference scripts, and each vault's floor
 top-up, and waits for each to be stable. It keeps a journal, so running it
 again after an interruption resumes and pays for nothing twice.
 
-> **✓ You should see** one line per step, then
+> **✓ You should see** what is still to pay, three lines per step (persisted,
+> broadcast, confirmed), for example
+> `  shards-0: confirmed a51e9158…`, then
 > `✓ Deployed; wrote the deploy record ./paydemo.pay.gateway.json`.
 
 Send `paydemo.pay.gateway.json` to every operator.
 
 ### 11. Every operator verifies
 
-Each operator checks the deployment on L1 through their own node:
+Each operator checks the deployment on L1 through their own node, once the
+node has caught up with DevKit (`status` shows `Cardano: devkit block …, up to
+date`). A node still syncing has not seen the bootstrap transactions yet, and
+`verify` reports them as not on L1:
 
 ```bash
 for op in alice bob carol; do
@@ -318,7 +351,9 @@ for op in alice bob carol; do
 done
 ```
 
-> **✓ You should see**, for each operator,
+> **✓ You should see**, for each operator, one `ok` line per check, for
+> example `ok vault 0 floor top-up e00e5c7f… pays the continuation floor with the
+> top-up datum`, then
 >
 > ```text
 > ✓ The bootstrap transactions match the sealed gateway
@@ -347,7 +382,10 @@ DevKit's faucet:
 > `✓ This node is an exit relayer: it relays eligible exits, …` on bob's.
 
 The settlement executor reads the reference scripts and its role when the node
-starts, so restart every node:
+starts, so restart every node. After a restart the owner and the relayer wait
+about 12 minutes before they build anything, so that no transaction they
+submitted before the restart can still land; a deposit is accepted, and a
+withdrawal paid, once that wait is over.
 
 ```bash
 for op in alice bob carol; do
@@ -365,10 +403,14 @@ done
 > **✓ You should see**
 >
 > ```text
->   chain pay            height 8      members agree  members 3, 2 signatures  anchoring: led by alice, last anchored height 7
->        gateway: ready  manifest {alice=401c7dce…1277, bob=401c7dce…1277, carol=401c7dce…1277}
->                        roles {alice=co-signs, bob=relayer, carol=owner}
+>   Draft ─ Members ─ Sealed ─ Starting ─ [Live]
+>   members online 3/3
+>   chain pay            height 13     members agree  members 3, 2 signatures  anchoring: led by alice, last anchored height 12
+>         gateway: ready  manifest {alice=4abdfec1…8031, bob=4abdfec1…8031, carol=4abdfec1…8031}  roles {alice=co-signs, bob=relayer, carol=owner}
+>   Cardano: devkit block 316425, up to date
 > ```
+>
+> `status` prints the digests in full.
 
 Every member must show the same manifest digest. Check that every member has
 the same height and state root, through each member's own node:
@@ -386,7 +428,8 @@ The payments domain API shows the gateway as this node sees it:
 curl -fsS http://127.0.0.1:7660/api/v1/plugins/org.yanoproject.x.asset-payments/chains/pay/payments/info | jq .gateway
 ```
 
-> **✓ You should see** `"ready": true`, `"depositsOffered": true`, and
+> **✓ You should see** `"ready": true`, `"unmet": {}`, `"depositsOffered": true`,
+> `"roles"` (this node's own roles: alice has none) and
 > `"manifest": {"digest": "<the same digest>", "path": "payments/deployment"}`.
 
 **Which calls need the API key.** A node set up with `join` has an API key
@@ -408,7 +451,8 @@ anchor and the timeouts. It holds no key. Every node serves it at
 ./yano.sh appchain gateway manifest paydemo --chain pay --node-dir yano-node-alice --output manifest
 ```
 
-> **✓ You should see** `✓ Wrote manifest/paydemo.pay.exit-manifest.json  digest <the digest status showed>`.
+> **✓ You should see** `✓ Wrote manifest/paydemo.pay.exit-manifest.json  digest 4abdfec1…8031`,
+> the digest `status` showed.
 
 Publish the file where users can find it, for example next to a hosted exit
 app. Anyone can check it: its sha256 is the digest every member's `status`
@@ -433,8 +477,7 @@ The dev server exits if port 5174 is already in use; choose another with
 Open `http://localhost:5174/?devkit=http://localhost:10000/wallet-sdk.js` to
 use DevKit's browser wallet. The wallet must be on the chain's Cardano
 network: the client refuses a wallet whose network id differs from the
-chain's. The chain panel's **Gateway** block shows whether the gateway is
-ready, whether this node offers deposits, and the manifest digest.
+chain's.
 
 <!-- illustration: payments-deposit -->
 1. **Register.** Connect the wallet and register. The wallet signs a register
@@ -458,6 +501,10 @@ Connect the wallet and choose **Register**. The wallet shows a `signData`
 payload; the client's review sheet shows what it means. The account id, such
 as `acct_test1…`, is fixed at registration and is not an L1 address. Anyone
 can pay it by the account id or by any address of the same key.
+
+Once registered, the **Ledger** tab's **Gateway** block shows whether the
+gateway is ready, whether this node offers deposits, and the manifest digest,
+which must be the one `status` showed.
 
 ### Deposit from Cardano
 
@@ -495,7 +542,8 @@ without a wallet prompt; it can never withdraw.
 
 Choose **Withdraw**, the amount and the destination address. The tracker shows
 `RESERVED`, `SETTLING` and `PAID`, with a link to the L1 payout. On DevKit a
-withdrawal is paid within a few minutes of being signed. A token withdrawal
+withdrawal is paid within a minute of being signed, once the owner's wait
+after a restart (section 12) is over. A token withdrawal
 too small to pay its own minimum ADA is refused before signing, and an
 existing one is shown as **Payable by exit**.
 
@@ -542,12 +590,15 @@ a refusal.
 | `… derived from a gateway plan and cannot be set by hand` from `seal`, or `Not started: … without a gateway plan` from `start` | A setting in the gateway's derived namespaces was typed by hand. Remove it, give the plan with `--gateway`, and run the ceremony. |
 | `Not joined: …` naming a derived setting or the seed transaction | This operator's distribution derives a different gateway from the sealed file. Install the release the coordinator sealed with and join again; never edit the sealed file. |
 | `anchor` waits, naming a stale L1 view | The node is still catching up with DevKit. It submits nothing until its view is fresh; run `anchor` again if its timeout runs out. |
+| `… cannot be reached and may be leading anchoring for pay` from `anchor` | A member is stopped. Start every member, then run `anchor` again. Use `--take-over` only for a member that is gone for good. |
+| `gateway verify` prints `FAILED  seed transaction … is not on L1` | This node is still syncing DevKit's history and has not seen the bootstrap transactions. Wait until `status` shows `up to date`, then run `verify` again. |
 | `gateway verify` reports a vault not ready | The ledger has not yet seen the vault's shards and floor, or no anchor has advanced since the bootstrap. Wait and run `verify` again. |
 | `status` shows different manifest digests, or `manifest none` | A node has not restarted since `gateway verify`. Restart it. |
 | `config/local.yaml changes sealed consensus settings: …` from `start` | Your local file sets a sealed setting. Remove it. |
 | Members show different heights or roots | Compare `status` on every member. A member with different plugins or settings cannot agree; install the sealed release and `join` again. |
 | A deposit stays uncredited | The L1 block is not stable yet, the account was not registered, or the deposit did not pay a configured vault with the exact datum. The deposit's record (`vaults/{vaultId}/deposits/{txId}/{index}`) says which. |
 | A withdrawal stays `RESERVED` | Its reserving block is not anchored yet, or the owner (carol) is stopped. After the exit delay it can be paid by proof. |
+| A deposit stays `CREDITED`, or a withdrawal `SETTLING`, just after a restart | The owner waits about 12 minutes after a restart before it builds `Accept` or `Settle`. Wait. |
 
 **Next:** [sizing and performance](/deployment/sizing/), the
 [production guide](/deployment/production/), and
