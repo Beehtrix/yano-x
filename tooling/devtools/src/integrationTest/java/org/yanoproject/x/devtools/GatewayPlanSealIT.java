@@ -24,6 +24,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.TreeMap;
@@ -244,6 +245,13 @@ class GatewayPlanSealIT {
         sealed.put("anchor-profile.version", "2");
         assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, sealed, nodeLocal))
                 .contains("anchor-profile.version");
+        // The node's effective machine: a node-local state machine wins over the consensus one.
+        Map<String, String> otherMachine = new HashMap<>(sealed);
+        otherMachine.put("state-machine", "audit-log");
+        Map<String, String> nodeMachine = new HashMap<>(nodeLocal);
+        nodeMachine.put("state-machine", "asset-payments");
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, otherMachine, nodeMachine))
+                .contains("machines.asset-payments.vaults.0.script-hash");
         // A chain another machine runs, a chain without a state machine, and a planned chain are not this check's.
         assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins,
                 Map.of("state-machine", "audit-log", "observers.deposits.type", "address-deposit"), Map.of())).isEmpty();

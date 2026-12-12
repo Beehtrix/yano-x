@@ -71,10 +71,10 @@ public final class AppChainGenesisDerivations {
      */
     public static List<String> unplannedDerivedKeys(Path plugins, Map<String, String> settings,
                                                     Map<String, String> nodeSettings) throws IOException {
-        String machine = settings.get(GenesisDerivations.STATE_MACHINE);
-        if (planned(settings) || machine == null || machine.isBlank() || !hasBundles(plugins)) return List.of();
-        Map<String, String> sealed = new TreeMap<>(settings);
+        Map<String, String> sealed = new TreeMap<>(settings); // the node's effective settings: node-local ones win
         sealed.putAll(nodeSettings);
+        String machine = sealed.get(GenesisDerivations.STATE_MACHINE);
+        if (planned(sealed) || machine == null || machine.isBlank() || !hasBundles(plugins)) return List.of();
         AppChainPropertyRegistry reference = AppChainPropertyRegistry.framework();
         List<String> entered = sealed.entrySet().stream().filter(entry -> !reference
                         .find(AppChainPropertyRegistry.APP_CHAIN_PREFIX + entry.getKey())

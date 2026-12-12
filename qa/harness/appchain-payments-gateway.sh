@@ -79,7 +79,8 @@ same_view() { # the members' genesis id, capability digest, and state root at on
     jq -nc --argjson s "$s" --argjson b "$b" '[$s.stateCommitment.genesisId, $s.capabilityManifest.manifestDigest, $b.stateRoot]'
   done | sort -u)
   echo "    at height $h: $views"
-  [ "$(echo "$views" | wc -l)" -eq 1 ] && ! echo "$views" | grep -q null
+  [ -n "$h" ] && [ "$h" != null ] && [ -n "$views" ] && [ "$(echo "$views" | wc -l)" -eq 1 ] \
+    && ! echo "$views" | grep -q null
 }
 check "members agree: genesis id, capability digest, state root at a common height" same_view
 
