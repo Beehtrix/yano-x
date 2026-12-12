@@ -117,13 +117,43 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
 
     /**
      * The anchored heights whose trie versions pruning keeps (I14): every anchored height at or above the latest
-     * L1-stable anchor, ascending and distinct. Without a stable anchor every recorded anchored height counts, since
-     * an L1 rollback may restore any of them.
+     * L1-stable anchor, ascending and distinct. Without a known stable anchor every recorded anchored height counts,
+     * since an L1 rollback may restore any of them, and no pin already {@code held} is retired: the journal keeps only
+     * its newest entries, so the stable anchor may have left it.
      */
-    static long[] pinnedAnchorHeights(long[] anchoredHeights, long stableAnchorHeight) {
-        return Arrays.stream(anchoredHeights)
-                .filter(height -> height > 0 && height >= stableAnchorHeight)
-                .sorted().distinct().toArray();
+    static long[] pinnedAnchorHeights(long[] anchoredHeights, long stableAnchorHeight, long[] held) {
+        java.util.stream.LongStream pins = Arrays.stream(anchoredHeights)
+                .filter(height -> height > 0 && height >= stableAnchorHeight);
+        if (stableAnchorHeight <= 0) {
+            pins = java.util.stream.LongStream.concat(pins, Arrays.stream(held).filter(height -> height > 0));
+        }
+        return pins.sorted().distinct().toArray();
+    }
+
+    /**
+     * Refuses a tier that promises more history than the store holds (ADR-071 D9): {@code archive} needs a store
+     * that never pruned bodies, history or trie versions, and {@code full} one that never pruned message ids or
+     * outcome records. A tier is never raised in place: the missing history comes back only from an archive.
+     *
+     * @param bodiesPrunedThrough  the body prune cursor ({@code 0} when no body was stripped)
+     * @param historyPrunedThrough the history prune cursor ({@code 0} when no id or outcome was dropped)
+     * @param oldestProvableHeight the backend's oldest provable height ({@code 0} or {@code 1} when none was pruned)
+     */
+    void requireStoreHolds(String chainId, long bodiesPrunedThrough, long historyPrunedThrough,
+                           long oldestProvableHeight) {
+        String missing = null;
+        if (tier == Tier.ARCHIVE && (bodiesPrunedThrough > 0 || historyPrunedThrough > 0
+                || oldestProvableHeight > 1)) {
+            missing = "block bodies through " + bodiesPrunedThrough + ", message ids and outcome records through "
+                    + historyPrunedThrough + ", trie versions below " + Math.max(1, oldestProvableHeight);
+        } else if (tier == Tier.FULL && historyPrunedThrough > 0) {
+            missing = "message ids and outcome records through " + historyPrunedThrough;
+        }
+        if (missing != null) {
+            throw new IllegalStateException("App-chain '" + chainId + "': storage tier " + tier.wire()
+                    + " promises history this store has pruned (" + missing
+                    + "); restore from an archive or keep the lower tier");
+        }
     }
 
     private static long parsePositive(Map<String, String> settings, String key, long defaultValue) {

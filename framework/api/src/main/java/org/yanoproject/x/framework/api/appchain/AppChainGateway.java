@@ -267,6 +267,15 @@ public interface AppChainGateway {
         return 1;
     }
 
+    /**
+     * The first height whose block still carries its message bodies on this node (ADR-071 D9): above both the body
+     * and the history prune cursors; {@code 1} in the archive tier. Below it a finalized message's content is gone
+     * (the {@code full} tier keeps its id and position, the {@code pruned} tier neither).
+     */
+    default long bodiesRetainedFrom() {
+        return 1;
+    }
+
     /** Operationally prune authenticated-state proof history below a retained height. */
     default int pruneStateProofsBefore(long retainFromHeight) {
         throw new UnsupportedOperationException("Authenticated-state pruning is unavailable");

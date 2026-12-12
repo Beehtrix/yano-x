@@ -1570,22 +1570,36 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
 
     /**
      * The anchored heights of this node's confirmation journal (ADR-071 D9, I14): every anchor confirmed on L1, stable
-     * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Proof pruning keeps the
-     * versions of those from the latest L1-stable anchor on. An unreadable journal names none.
+     * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
+     * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
+     * version survives until it confirms. Proof pruning keeps the versions of those from the latest L1-stable anchor
+     * on. An unreadable journal names none of its entries.
      */
     @Override
     protected long[] anchoredHeights() {
+        java.util.stream.LongStream heights = java.util.stream.LongStream.empty();
+        AnchorService metadataAnchor = anchorService;
+        if (metadataAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(metadataAnchor.inFlightTargetHeights()));
+        }
+        ScriptAnchorService scriptAnchor = scriptAnchorService;
+        if (scriptAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights()));
+        }
         AppLedgerStore currentLedger = ledger;
         byte[] encoded = currentLedger == null ? null : currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded == null || encoded.length == 0) {
-            return new long[0];
+        if (encoded != null && encoded.length > 0) {
+            try {
+                heights = java.util.stream.LongStream.concat(heights,
+                        AnchorService.ConfirmationHistory.decode(encoded).stream()
+                                .mapToLong(AnchorService.Confirmation::toHeight));
+            } catch (IllegalArgumentException unreadable) {
+                // An unreadable journal names no confirmed anchor.
+            }
         }
-        try {
-            return AnchorService.ConfirmationHistory.decode(encoded).stream()
-                    .mapToLong(AnchorService.Confirmation::toHeight).toArray();
-        } catch (IllegalArgumentException unreadable) {
-            return new long[0];
-        }
+        return heights.toArray();
     }
 
     @Override

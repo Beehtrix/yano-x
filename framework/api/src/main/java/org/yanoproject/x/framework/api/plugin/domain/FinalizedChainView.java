@@ -14,6 +14,15 @@ public interface FinalizedChainView {
 
     Optional<AppBlock> block(long height);
 
+    /**
+     * The first height whose block still lists its messages on this node (ADR-071 D9); {@code 1} unless its
+     * storage tier ({@code pruned}) dropped message ids. A block below it has an empty message list. Bodies may be
+     * stripped above it ({@code full} tier); the message ids remain.
+     */
+    default long historyRetainedFrom() {
+        return 1;
+    }
+
     AppQueryResult query(String path, byte[] request);
 
     Optional<StateCommitmentIdentity> stateCommitmentIdentity();

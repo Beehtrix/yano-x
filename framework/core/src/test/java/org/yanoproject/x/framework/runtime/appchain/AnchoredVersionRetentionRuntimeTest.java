@@ -9,6 +9,8 @@ import org.slf4j.LoggerFactory;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.AppLedgerOperatingProfile;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 
 import java.nio.charset.StandardCharsets;
@@ -146,6 +148,85 @@ class AnchoredVersionRetentionRuntimeTest {
         }
     }
 
+    /**
+     * I14: while the stable anchored height is unknown (0: the 256-entry journal may hold only newer confirmations),
+     * a prune retires no pin it already holds; a known stable anchor retires the older ones again.
+     */
+    @Test
+    void anUnknownStableAnchorRetiresNoHeldPin() throws Exception {
+        AtomicLong stable = new AtomicLong(0);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3, 6});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("unknown-stable", stable, anchored, events);
+        try {
+            fill(runtime);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+
+            // The journal moved on (3 and 6 left it) and no stable anchor is known: both pins stay.
+            anchored.set(new long[]{11, 12});
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+            assertThat(storageStatus(runtime).get("pinnedHeights")).isEqualTo(List.of(3L, 6L));
+
+            stable.set(11);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /** D9: a store that pruned does not restart as an archive: the tier would promise versions it no longer holds. */
+    @Test
+    void aStoreThatPrunedDoesNotRestartAsAnArchive() throws Exception {
+        AtomicLong stable = new AtomicLong(3);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("promote", stable, anchored, events);
+        try {
+            fill(runtime);
+            runtime.pruneStateProofsBefore(11);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+
+        SimpleEventBus archiveEvents = new SimpleEventBus();
+        AppLedgerRuntime archive = runtime("promote", stable, anchored, archiveEvents,
+                Map.of(StorageTierSettings.TIER, "archive"));
+        try {
+            assertThatThrownBy(archive::start)
+                    .hasStackTraceContaining("restore from an archive or keep the lower tier");
+        } finally {
+            archive.close();
+            archiveEvents.close();
+        }
+    }
+
+    /** A backend that keeps every trie version (classic JMT) cannot keep pins through a prune, so it refuses one. */
+    @Test
+    void aBackendWithoutPrunableVersionsRefusesAnOperatorPrune() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = new AppLedgerRuntime(config(Map.of(StorageTierSettings.RETAIN_HEIGHTS, "2"),
+                StateCommitmentIdentity.explicit(StateCommitmentProfiles.CLASSIC_JMT, new byte[32])), 424242,
+                events, null, directory.resolve("classic").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+        try {
+            fill(runtime);
+            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("keeps every trie version");
+            for (long height = 1; height <= BLOCKS; height++) {
+                assertThat(runtime.stateRetained(height)).isTrue();
+            }
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
     /** The archive tier keeps every version and refuses an operator prune. */
     @Test
     void theArchiveTierKeepsEveryVersion() throws Exception {
@@ -227,6 +308,10 @@ class AnchoredVersionRetentionRuntimeTest {
     }
 
     private static AppChainConfig config(Map<String, String> storage) {
+        return config(storage, TestStateCommitments.MPF);
+    }
+
+    private static AppChainConfig config(Map<String, String> storage, StateCommitmentIdentity identity) {
         Map<String, String> settings = new java.util.HashMap<>(storage);
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         byte[] seed = new byte[32];
@@ -239,7 +324,7 @@ class AnchoredVersionRetentionRuntimeTest {
                 .threshold(1)
                 .blockIntervalMs(50)
                 .stateMachineId(OrderedLogStateMachine.ID)
-                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .stateCommitmentIdentity(identity)
                 .pluginSettings(settings)
                 .build();
     }

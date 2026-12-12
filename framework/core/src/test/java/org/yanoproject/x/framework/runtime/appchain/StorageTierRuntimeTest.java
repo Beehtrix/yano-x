@@ -243,6 +243,65 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * I13: a replay applies only this chain's history. It refuses a target above the archive's tip before applying
+     * anything, refuses an archive whose block differs from this node's where the replay resumes, and a retried replay
+     * whose target this node already holds still compares that block.
+     */
+    @Test
+    void aReplayRefusesAnotherHistoryAndATargetBeyondTheArchive() throws Exception {
+        Path snapshot = directory.resolve("refuse-snapshot");
+        AppLedgerRuntime archive = runtime(directory.resolve("refuse-archive"), "archive");
+        try {
+            oneMessagePerBlock(archive, 4);
+            assertThat(archive.snapshot(snapshot.toString())).isEqualTo(4);
+            for (int index = 4; index < 10; index++) {
+                archive.submit("history", body(index));
+                int expected = index + 1;
+                await(() -> archive.tipHeight() >= expected, 20);
+            }
+            assertThat(archive.tipHeight()).isEqualTo(10);
+        } finally {
+            archive.close();
+        }
+        // Another history of the same chain: its blocks differ from height 1 on.
+        AppLedgerRuntime other = runtime(directory.resolve("refuse-other"), "archive");
+        try {
+            for (int index = 100; index < 110; index++) {
+                other.submit("history", body(index));
+                int expected = index - 99;
+                await(() -> other.tipHeight() >= expected, 20);
+            }
+        } finally {
+            other.close();
+        }
+        String archiveStore = directory.resolve("refuse-archive").resolve(CHAIN).toString();
+        String otherStore = directory.resolve("refuse-other").resolve(CHAIN).toString();
+
+        Path base = directory.resolve("refuse-replaying");
+        restore(snapshot, base);
+        AppLedgerRuntime replaying = runtime(base, "full");
+        try {
+            assertThatThrownBy(() -> replaying.replayFromArchive(archiveStore, 11))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("above the archive ledger's tip 10");
+            assertThatThrownBy(() -> replaying.replayFromArchive(otherStore, 0))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("block at height 4 differs from this node's");
+            assertThat(replaying.tipHeight()).isEqualTo(4);
+
+            assertThat(replaying.replayFromArchive(archiveStore, 7).toHeight()).isEqualTo(7);
+            assertThat(replaying.tipHeight()).isEqualTo(7);
+            // A retry whose target is already held applies nothing and still compares it.
+            assertThat(replaying.replayFromArchive(archiveStore, 7).blocks()).isZero();
+            assertThatThrownBy(() -> replaying.replayFromArchive(otherStore, 7))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("block at height 7 differs from this node's");
+        } finally {
+            replaying.close();
+        }
+    }
+
     private static void prune(AppLedgerRuntime runtime, long anchorHeight, long retainFrom) {
         // keep-blocks 4: bodies (and, in the pruned tier, ids and outcomes) below the anchor minus 4 go.
         runtime.ledger.metaPutLong("anchor_last_height", anchorHeight);

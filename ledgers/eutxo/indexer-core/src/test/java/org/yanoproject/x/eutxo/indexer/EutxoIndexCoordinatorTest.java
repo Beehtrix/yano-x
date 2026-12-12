@@ -184,6 +184,44 @@ class EutxoIndexCoordinatorTest {
         }
     }
 
+    /**
+     * ADR-071 D9: a block below the node's history horizon (its storage tier
+     * dropped message ids) keeps its header but not its messages; the index
+     * fails instead of recording it with no transactions.
+     */
+    @Test
+    void aBlockBelowTheHistoryHorizonFailsTheIndexInsteadOfSkippingIt()
+            throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        FinalizedChainView gateway = gateway(
+                Map.of(1L, block(1, List.of()), 2L, block(2, List.of())),
+                Map.of(),
+                listener,
+                "",
+                2);
+        InMemoryEutxoIndexStore store =
+                new InMemoryEutxoIndexStore(
+                        EutxoIndexFixtures.identity());
+        try (EutxoIndexCoordinator coordinator =
+                     new EutxoIndexCoordinator(gateway, store)) {
+            coordinator.start();
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(5);
+            while (coordinator.health().status()
+                    != IndexHealth.Status.FAILED
+                    && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.FAILED);
+            assertThat(coordinator.health().diagnostic())
+                    .contains("rebuild the index from an archive");
+            assertThat(store.checkpoint().source().appHeight())
+                    .isZero();
+        }
+    }
+
     @Test
     void checkpointAheadOfAuthoritativeTipFailsClosed() {
         AtomicReference<FinalizedChainView.FinalizedBlockListener> listener =
@@ -219,6 +257,17 @@ class EutxoIndexCoordinatorTest {
                     listener,
             String bridgeHalt
     ) {
+        return gateway(blocks, summaries, listener, bridgeHalt, 1);
+    }
+
+    private static FinalizedChainView gateway(
+            Map<Long, AppBlock> blocks,
+            Map<String, EutxoTransactionSummary> summaries,
+            AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                    listener,
+            String bridgeHalt,
+            long historyRetainedFrom
+    ) {
         return (FinalizedChainView) Proxy.newProxyInstance(
                 EutxoIndexCoordinatorTest.class.getClassLoader(),
                 new Class<?>[]{FinalizedChainView.class},
@@ -230,6 +279,7 @@ class EutxoIndexCoordinatorTest {
                             .orElse(0L);
                     case "block" -> Optional.ofNullable(
                             blocks.get((Long) arguments[0]));
+                    case "historyRetainedFrom" -> historyRetainedFrom;
                     case "subscribe" -> {
                         listener.set((FinalizedChainView.FinalizedBlockListener)
                                 arguments[0]);

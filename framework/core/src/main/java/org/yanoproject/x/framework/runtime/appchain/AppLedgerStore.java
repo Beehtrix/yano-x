@@ -1007,7 +1007,7 @@ public final class AppLedgerStore implements AutoCloseable {
      */
     List<byte[]> blockBytesRange(long fromHeight, long toHeight) {
         List<byte[]> blocks = new ArrayList<>();
-        if (fromHeight <= Math.max(pruneCursor(), historyPruneCursor())) {
+        if (!replayableFrom(fromHeight)) {
             return blocks;
         }
         try {
@@ -1021,7 +1021,16 @@ public final class AppLedgerStore implements AutoCloseable {
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to read app block range", e);
         }
+        // A prune that ran during the read may have stripped a block already read.
+        if (!replayableFrom(fromHeight)) {
+            return new ArrayList<>();
+        }
         return blocks;
+    }
+
+    /** Whether every block from {@code fromHeight} on still carries its bodies and message ids (ADR-071 D9). */
+    private boolean replayableFrom(long fromHeight) {
+        return fromHeight > Math.max(pruneCursor(), historyPruneCursor());
     }
 
     private static final String PRUNE_CURSOR = "prune_body_cursor";
@@ -1175,6 +1184,20 @@ public final class AppLedgerStore implements AutoCloseable {
         long firstReplayableHeight() {
             return Math.max(metaLong(PRUNE_CURSOR.getBytes(StandardCharsets.UTF_8)),
                     metaLong(HISTORY_PRUNE_CURSOR.getBytes(StandardCharsets.UTF_8))) + 1;
+        }
+
+        /**
+         * The hash of the source's block at {@code height}, from its header: a pruned body leaves the header, so this
+         * answers at any height the source holds.
+         */
+        Optional<byte[]> blockHash(long height) {
+            try {
+                byte[] bytes = db.get(blocks, heightKey(height));
+                return bytes == null ? Optional.empty()
+                        : Optional.of(AppBlockCodec.blockHash(AppBlockCodec.deserialize(bytes)));
+            } catch (RocksDBException e) {
+                throw new IllegalStateException("Cannot read the archive ledger: " + e.getMessage(), e);
+            }
         }
 
         /** Raw block CBOR for heights [from, to], stopping at the first missing block; none below the cursors. */
@@ -2207,7 +2230,7 @@ public final class AppLedgerStore implements AutoCloseable {
         if (height < 1 || height > tip || ordinal < 0) {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
         }
-        if (height <= historyPrunedThrough) {
+        if (historyPruned(height, historyPrunedThrough)) {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.PRUNED);
         }
         if (rootHeight < height) {
@@ -2277,10 +2300,21 @@ public final class AppLedgerStore implements AutoCloseable {
                 rootHeight, proven.snapshot().stateRoot(), proven.nativeProof()));
     }
 
-    /** Rows the entry says exist are missing: the side store is damaged. */
-    private static OutcomeProofLookup missingRows(long height, String what) {
+    /**
+     * Rows the entry says exist are missing: pruned by a history prune that ran during the read (ADR-071 D9), or else
+     * the side store is damaged.
+     */
+    private OutcomeProofLookup missingRows(long height, String what) {
+        if (historyPruned(height, historyPruneCursor())) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.PRUNED);
+        }
         throw new IllegalStateException("the entry of block " + height + " names outcome records without their"
                 + " side-store " + what + "; rebuild app_outcomes by replay");
+    }
+
+    /** Whether a history prune through {@code prunedThrough} dropped block {@code height}'s outcome records. */
+    private static boolean historyPruned(long height, long prunedThrough) {
+        return height <= prunedThrough;
     }
 
     private Optional<byte[]> outcomeMeta(long height) {

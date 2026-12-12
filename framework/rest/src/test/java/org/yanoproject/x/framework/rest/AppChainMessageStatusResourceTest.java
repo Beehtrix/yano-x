@@ -131,7 +131,7 @@ class AppChainMessageStatusResourceTest {
                     case "pendingMessageStatus" -> pending;
                     case "messageInclusionProof", "messageProofPackage" -> Optional.empty();
                     case "chainId" -> "status-chain";
-                    case "historyRetainedFrom" -> 1L;
+                    case "historyRetainedFrom", "bodiesRetainedFrom" -> 1L;
                     default -> throw new AssertionError("Unexpected gateway operation: " + method.getName());
                 });
         return new AppChainResource.ChainScopedResource(gateway);

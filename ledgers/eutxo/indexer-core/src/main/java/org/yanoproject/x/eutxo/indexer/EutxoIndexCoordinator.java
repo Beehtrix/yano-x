@@ -103,7 +103,9 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                     checkpoint,
                     finalized,
                     lag,
-                    currentFailure.getClass().getSimpleName());
+                    currentFailure instanceof HistoryPruned
+                            ? currentFailure.getMessage()
+                            : currentFailure.getClass().getSimpleName());
         }
         IndexHealth.Status status = checkpoint.coverage()
                 == IndexCoverage.REBUILDING
@@ -174,6 +176,12 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                         new IllegalStateException(
                                 "finalized app block " + currentHeight
                                         + " is not retained"));
+                // Checked after the read: a prune that ran meanwhile left
+                // the block without its message ids. Stripped bodies do not
+                // matter: the index reads only the ids.
+                if (currentHeight < gateway.historyRetainedFrom()) {
+                    throw new HistoryPruned(currentHeight);
+                }
                 List<EutxoIndexEvent> events =
                         records.atHeight(height, block);
                 long started = System.nanoTime();
@@ -297,6 +305,19 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
     }
 
     private record SequencedDeposit(long sequence, EutxoDepositRecord record) {
+    }
+
+    /**
+     * A block below the node's history horizon (ADR-071 D9: its storage tier
+     * dropped message ids) lists no messages to index; indexing it would skip
+     * its transactions for good.
+     */
+    private static final class HistoryPruned extends IllegalStateException {
+        private HistoryPruned(long height) {
+            super("finalized app block " + height + " no longer carries its"
+                    + " messages on this node (storage tier): rebuild the"
+                    + " index from an archive");
+        }
     }
 
     private final class CanonicalRecords {

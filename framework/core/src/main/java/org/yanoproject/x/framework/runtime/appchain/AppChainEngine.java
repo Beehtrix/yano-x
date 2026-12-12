@@ -993,33 +993,67 @@ public final class AppChainEngine implements AutoCloseable {
      * committing. Invalid blocks stop the batch (fail closed).
      */
     void onCertifiedBlocks(List<byte[]> blockCbors) {
+        executor.execute(() -> applyCertifiedBatch(blockCbors));
+    }
+
+    /**
+     * The catch-up path for an archive replay (ADR-071 D9): the same verification as {@link #onCertifiedBlocks}, on
+     * the engine thread, completing with the batch's outcome once it has run.
+     */
+    CompletableFuture<CertifiedBatch> replayCertifiedBlocks(List<byte[]> blockCbors) {
+        CompletableFuture<CertifiedBatch> outcome = new CompletableFuture<>();
         executor.execute(() -> {
-            taskLabel = "catch-up " + blockCbors.size() + " block(s)";
-            for (byte[] blockCbor : blockCbors) {
-                try {
-                    reconcileWithDurableTip();
-                    if (blockCbor == null || blockCbor.length == 0
-                            || blockCbor.length > config.blockMaxBytes()) {
-                        log.warn("Catch-up block exceeds the configured v3 byte profile — "
-                                + "stopping batch");
-                        return;
-                    }
-                    AppBlock block = AppBlockCodec.deserializeCanonical(
-                            blockCbor, config.blockMaxBytes());
-                    if (block.height() <= ledger.tipHeight()) {
-                        continue; // already have it
-                    }
-                    if (!applyCertifiedBlock(block)) {
-                        return;
-                    }
-                } catch (Throwable e) {
-                    log.warn("Catch-up block rejected (errorType={})",
-                            callbackFailureType(e));
-                    rethrowIfJvmFatal(e);
-                    return;
-                }
+            try {
+                outcome.complete(applyCertifiedBatch(blockCbors));
+            } catch (Throwable failure) {
+                outcome.completeExceptionally(failure);
+                rethrowIfJvmFatal(failure);
             }
         });
+        return outcome;
+    }
+
+    /**
+     * What a catch-up batch did: {@code applied} blocks committed, {@code held} blocks skipped because this node
+     * already holds their height, and the height whose block stopped the batch ({@code 0} when none did).
+     */
+    record CertifiedBatch(int applied, int held, long stoppedAt) {
+        boolean complete() {
+            return stoppedAt == 0;
+        }
+    }
+
+    private CertifiedBatch applyCertifiedBatch(List<byte[]> blockCbors) {
+        taskLabel = "catch-up " + blockCbors.size() + " block(s)";
+        int applied = 0;
+        int held = 0;
+        for (byte[] blockCbor : blockCbors) {
+            try {
+                reconcileWithDurableTip();
+                if (blockCbor == null || blockCbor.length == 0
+                        || blockCbor.length > config.blockMaxBytes()) {
+                    log.warn("Catch-up block exceeds the configured v3 byte profile — "
+                            + "stopping batch");
+                    return new CertifiedBatch(applied, held, ledger.tipHeight() + 1);
+                }
+                AppBlock block = AppBlockCodec.deserializeCanonical(
+                        blockCbor, config.blockMaxBytes());
+                if (block.height() <= ledger.tipHeight()) {
+                    held++;
+                    continue; // already have it
+                }
+                if (!applyCertifiedBlock(block)) {
+                    return new CertifiedBatch(applied, held, block.height());
+                }
+                applied++;
+            } catch (Throwable e) {
+                log.warn("Catch-up block rejected (errorType={})",
+                        callbackFailureType(e));
+                rethrowIfJvmFatal(e);
+                return new CertifiedBatch(applied, held, ledger.tipHeight() + 1);
+            }
+        }
+        return new CertifiedBatch(applied, held, 0);
     }
 
     private boolean applyCertifiedBlock(AppBlock block) {

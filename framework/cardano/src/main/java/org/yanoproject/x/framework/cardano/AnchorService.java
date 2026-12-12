@@ -96,6 +96,8 @@ final class AnchorService {
     /** Best-effort notification after each local completion, from any path (ADR-038 D4a). */
     private volatile Consumer<ConfirmedAnchor> confirmationListener = confirmed -> { };
     private volatile boolean submissionInProgress;
+    /** The app height of the anchor being built and submitted, before it is pending; 0 when none. */
+    private volatile long submittingTarget;
     private volatile long lastAnchorAttemptAt;
     private volatile String lastError;
     private volatile long anchoredCount;
@@ -319,6 +321,7 @@ final class AnchorService {
             return;
         }
         submissionInProgress = true;
+        submittingTarget = toHeight;
         try {
             AppBlock tipBlock = blockByHeight.apply(toHeight);
             if (tipBlock == null) {
@@ -337,6 +340,7 @@ final class AnchorService {
             lastAnchorAttemptAt = System.currentTimeMillis();
             recordFailure("build/submit", failure);
         } finally {
+            submittingTarget = 0;
             submissionInProgress = false;
         }
     }
@@ -718,6 +722,26 @@ final class AnchorService {
             return null;
         }
         return new Confirmation(ledger.metaLong(META_ANCHOR_FROM, 0L), to, tx, slot, hash, null);
+    }
+
+    /**
+     * The app heights of this service's anchor in flight (ADR-071 I14): being submitted, pending on L1, or observed
+     * and not yet recorded in the confirmation journal. Proof pruning keeps their trie versions, so an anchor never
+     * loses its version before it confirms.
+     */
+    long[] inFlightTargetHeights() {
+        List<Long> heights = new ArrayList<>(3);
+        long submitting = submittingTarget;
+        if (submitting > 0) heights.add(submitting);
+        PendingAnchor current = pending;
+        if (current != null && current.toHeight > 0) heights.add(current.toHeight);
+        try {
+            ObservedConfirmation observed = loadObservedConfirmation();
+            if (observed != null && observed.toHeight() > 0) heights.add(observed.toHeight());
+        } catch (IllegalArgumentException unreadable) {
+            // The status reports an unreadable fact; the pending anchor still pins its target.
+        }
+        return heights.stream().mapToLong(Long::longValue).toArray();
     }
 
     Map<String, Object> status() {

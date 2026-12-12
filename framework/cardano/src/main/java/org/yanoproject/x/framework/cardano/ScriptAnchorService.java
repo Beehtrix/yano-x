@@ -2887,6 +2887,26 @@ final class ScriptAnchorService {
         }
     }
 
+    /**
+     * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
+     * transaction, or a submit observed on L1 and not yet recorded in the confirmation journal. Proof pruning keeps
+     * their trie versions, so an anchor never loses its version before it confirms.
+     */
+    long[] inFlightTargetHeights() {
+        List<Long> heights = new ArrayList<>(3);
+        PendingCosign cosign = pendingCosign;
+        if (cosign != null && cosign.toHeight() > 0) heights.add(cosign.toHeight());
+        PendingSubmit submit = pendingSubmit;
+        if (submit != null && submit.toHeight() > 0) heights.add(submit.toHeight());
+        try {
+            AnchorService.ObservedConfirmation observed = loadObservedSubmit();
+            if (observed != null && observed.toHeight() > 0) heights.add(observed.toHeight());
+        } catch (IllegalArgumentException unreadable) {
+            // The status reports an unreadable fact; a round in flight still pins its target.
+        }
+        return heights.stream().mapToLong(Long::longValue).toArray();
+    }
+
     Map<String, Object> status() {
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("enabled", true);

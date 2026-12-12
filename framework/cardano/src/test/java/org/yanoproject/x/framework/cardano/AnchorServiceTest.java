@@ -455,6 +455,30 @@ class AnchorServiceTest {
         assertThat(submitted).hasSize(1);
     }
 
+    /**
+     * ADR-071 I14: the target of an anchor in flight is named for pinning from submission, across a restart, until
+     * the confirmation journal records it, so proof pruning never sweeps its version before it confirms.
+     */
+    @Test
+    void anAnchorInFlightNamesItsTargetUntilTheJournalRecordsIt() {
+        AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
+        service.setCompletionGate(() -> false);
+        assertThat(service.inFlightTargetHeights()).isEmpty();
+
+        assertThat(service.forceAnchorNow()).isTrue();
+        assertThat(service.inFlightTargetHeights()).containsExactly(3);
+        assertThat(service(List.of(utxo(0, 50_000_000)), true, 500).inFlightTargetHeights())
+                .as("the pending anchor is durable").containsExactly(3);
+
+        assertThat(service.onL1Block(100, l1Hash(100), List.of("txhash-1"))).isEqualTo(L1PhaseResult.DURABLE);
+        assertThat(service.inFlightTargetHeights()).contains(3);
+
+        service.setCompletionGate(() -> true);
+        service.tick();
+        assertThat(service.lastAnchoredHeight()).isEqualTo(3);
+        assertThat(service.inFlightTargetHeights()).isEmpty();
+    }
+
     @Test
     void completionWaitsForTheGateAndRedeliveryIsIdempotent() {
         AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);

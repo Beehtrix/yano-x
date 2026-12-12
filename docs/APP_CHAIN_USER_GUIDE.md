@@ -1563,12 +1563,27 @@ yano.app-chain.state.proof-pruning.retain-heights: 10000
 | `full` | window plus anchored versions | window | all | all |
 | `pruned` | window plus anchored versions | window | window | window |
 
+`full` is the default: every node not set to `archive` strips block bodies
+below its history window. Set `storage.tier: archive` on the nodes that must
+serve old message content, epoch observers (which require it) and replay
+sources. The tier is checked against the store at startup: a node that has
+pruned does not restart as `archive`, and one that dropped message ids or
+outcome records does not restart as `full` ("restore from an archive or keep
+the lower tier"). A tier is never raised in place.
+
 The trie-version window is `state.proof-pruning.retain-heights` behind the tip
-(MPF state only). Every tier also keeps the trie version of every anchored
+(MPF state only; a `classic-jmt` chain keeps every version and refuses an
+operator prune). Every tier also keeps the trie version of every anchored
 height from the latest L1-stable anchor on, so proofs against the anchor L1
 references stay servable however far the anchor lags, and an L1 rollback finds
-the previous anchor's root. The history window ends `keep-blocks` below the
-last confirmed L1 anchor: a chain without anchors prunes no history.
+the previous anchor's root. While no stable anchor is known, no anchored version
+already kept is released. A node also keeps the version of the anchor it has in
+flight (being submitted, pending or observed on L1) until the confirmation is
+recorded. A follower learns of an anchor only when it confirms, so its
+`retain-heights` must exceed the blocks the chain produces while an anchor
+confirms (L1 inclusion plus the stability depth); the default 10,000 heights
+covers that at one-second blocks. The history window ends `keep-blocks` below
+the last confirmed L1 anchor: a chain without anchors prunes no history.
 
 Below the history window, message **bodies** are stripped; headers, message
 ids, roots and certificates remain, so message-id inclusion evidence stays
@@ -1579,19 +1594,39 @@ issued earlier stay valid. Pruning never runs ahead of the slowest configured
 sink (§10), so at-least-once delivery is unaffected.
 
 Queries outside a node's windows answer with a typed 410: `STATE_PRUNED` for a
-state or outcome proof at a pruned root, and `PRUNED` (with
-`historyRetainedFrom`) for a message or outcome record older than a `pruned`
-node's history. An archive or a `full` node answers them. A node does not serve
-pruned blocks to catching-up peers: they catch up from an archive peer or a
-snapshot. The chain status reports the tier, the windows and the pinned anchored
-heights under `storage`, with a warning when no archive peer is configured.
+state, typed or outcome proof at a pruned root, and `PRUNED` for history the
+node no longer holds. A finalized message whose body was stripped answers
+`PRUNED` with its `height` and `bodiesRetainedFrom` on the message route (and on
+the proof and evidence routes when they cannot answer). On a `pruned` node a
+message or outcome miss, and a topic or sender page starting below its history,
+answer `PRUNED` with `historyRetainedFrom` (page from that height); the block
+listing reports the message count of a block without its ids from its per-block
+entry. An archive node answers all of them. A local read model that derives
+records from the message ids of blocks (the EUTxO lifecycle index) fails with
+`INDEX_FAILED` instead of indexing a block whose ids were dropped; rebuild it on
+an archive or `full` node.
+
+An outcome lookup by key alone answers the first record the node indexed for
+that key. A `pruned` node drops that lookup row with the record, so it answers
+`PRUNED` until the source emits the key again, and from then on the record
+emitted after the prune, while an archive still answers the first record. Ask by
+explicit position (`recordHeight`/`ordinal`) when a particular record matters.
+
+A node does not serve pruned blocks to catching-up peers: they catch up from an
+archive peer or a snapshot. The chain status reports the tier, the windows and
+the pinned anchored heights under `storage`, with a warning when no archive
+peer is configured.
 
 To rebuild older history, restore a snapshot (§14) and replay an archive's
 blocks over it: `POST /app-chain[/chains/{id}]/replay` with
 `{"source": "<archive ledger directory>", "toHeight": 0}` opens the archive
 read-only (an archive node's snapshot or a stopped archive store) and applies
 its blocks through the catch-up path, which re-executes and verifies every
-block, so the node ends with the same roots, entries and outcome records.
+block, so the node ends with the same roots, entries and outcome records. The
+replay first checks that the archive's block where it resumes is this node's,
+waits for each batch to be applied, and checks the block at the target again at
+the end; a retry whose target the node already holds still compares it.
+`toHeight: 0` replays to the archive's tip; a `toHeight` above it is refused.
 Combined with encrypted bodies (§12), destroying a topic key is
 **crypto-shredding**: content becomes unreadable everywhere while the anchored
 evidence trail survives.

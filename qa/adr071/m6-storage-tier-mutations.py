@@ -9,6 +9,11 @@ list and the outcome records with their lookup rows, and answers PRUNED; no node
 pruned; a replay from an archive refuses a pruned source and reproduces the archive's records (I13); the REST routes
 answer STATE_PRUNED and PRUNED; the status warns without an archive peer; the history window default is 10,000.
 
+Review round 1 adds: a tier is refused at startup when it promises history the store pruned; an anchor in flight
+is pinned; no held pin is retired while the stable anchor is unknown; a backend that keeps every version refuses an
+operator prune; a replay compares the archive's block where it resumes, waits for each batch and refuses a target
+above the archive's tip; the EUTxO index fails on a block whose message ids were dropped.
+
 The shared runner (mutation_runner.py) first runs every test selection unmutated, then applies each edit, runs its
 tests and restores the file. Only a failing-test result counts as KILLED; it exits nonzero unless every mutation is
 killed. Run from the repository root:
@@ -31,11 +36,15 @@ STORE = CORE + "AppLedgerStore.java"
 RUNTIME = CORE + "AppLedgerRuntime.java"
 CONFIG = "framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/AppChainConfig.java"
 REST = "framework/rest/src/main/java/org/yanoproject/x/framework/rest/AppChainResource.java"
+ANCHOR_SERVICE = "framework/cardano/src/main/java/org/yanoproject/x/framework/cardano/AnchorService.java"
+EUTXO_COORDINATOR = "ledgers/eutxo/indexer-core/src/main/java/org/yanoproject/x/eutxo/indexer/EutxoIndexCoordinator.java"
 
 C = ":framework:core:test --tests "
 SETTINGS_TEST = C + "*StorageTierSettingsTest"
 ANCHORED = C + "*AnchoredVersionRetentionRuntimeTest"
 TIERS = C + "*StorageTierRuntimeTest"
+ANCHOR_TEST = ":framework:cardano:test --tests *AnchorServiceTest"
+EUTXO_TEST = ":ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest"
 REST_TEST = ":framework:rest:test --tests *AppChainStorageTierResourceTest"
 
 MUTATIONS = [
@@ -64,7 +73,7 @@ MUTATIONS = [
      "                    new byte[0]);",
      ANCHORED),
     ("I14", "the runtime prunes without the anchored pins", RUNTIME,
-     "        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable);",
+     "        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable, held);",
      "        long[] pins = new long[0];",
      ANCHORED),
     ("D9", "the archive tier prunes block bodies", SETTINGS,
@@ -107,25 +116,67 @@ MUTATIONS = [
      "                return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);",
      TIERS),
     ("D9", "an outcome below the pruned window is not PRUNED", STORE,
-     "        if (height <= historyPrunedThrough) {\n"
-     "            return OutcomeProofLookup.of(OutcomeProofLookup.Status.PRUNED);",
-     "        if (false) {\n"
-     "            return OutcomeProofLookup.of(OutcomeProofLookup.Status.PRUNED);",
+     "    private static boolean historyPruned(long height, long prunedThrough) {\n"
+     "        return height <= prunedThrough;",
+     "    private static boolean historyPruned(long height, long prunedThrough) {\n"
+     "        return false;",
      TIERS),
     ("D9", "a catching-up peer is served pruned blocks", STORE,
-     "        if (fromHeight <= Math.max(pruneCursor(), historyPruneCursor())) {\n            return blocks;",
-     "        if (false) {\n            return blocks;",
+     "        return fromHeight > Math.max(pruneCursor(), historyPruneCursor());",
+     "        return true;",
      TIERS),
     ("I13", "an archive replay reads blocks below the source's cursors", STORE,
      "            if (from < firstReplayableHeight()) {\n                return range;",
      "            if (false) {\n                return range;",
      TIERS),
     ("I13", "an archive replay returns before the blocks are applied", RUNTIME,
+     "                AppChainEngine.CertifiedBatch batch = awaitReplayedBatch(currentEngine.replayCertifiedBlocks(blocks),\n"
+     "                        next);",
      "                currentEngine.onCertifiedBlocks(blocks);\n"
-     "                awaitReplayedTip(currentLedger, expected);",
-     "                currentEngine.onCertifiedBlocks(blocks);\n"
-     "                break;",
+     "                AppChainEngine.CertifiedBatch batch = new AppChainEngine.CertifiedBatch(blocks.size(), 0, 0);",
      TIERS),
+    # Review round 1 (Fable triage of the Codex findings).
+    ("D9", "a store that pruned restarts as an archive", RUNTIME,
+     "            storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),\n"
+     "                    ledgerStore.historyPruneCursor(), ledgerStore.stateBackend().oldestProvableHeight());\n",
+     "",
+     ANCHORED),
+    ("D9", "the full tier accepts a store that dropped ids and outcomes", SETTINGS,
+     "        } else if (tier == Tier.FULL && historyPrunedThrough > 0) {",
+     "        } else if (false) {",
+     SETTINGS_TEST),
+    ("I14", "an anchor pending on L1 is not pinned", ANCHOR_SERVICE,
+     "        if (current != null && current.toHeight > 0) heights.add(current.toHeight);",
+     "",
+     ANCHOR_TEST),
+    ("I14", "an unknown stable anchor retires the pins held", SETTINGS,
+     "        if (stableAnchorHeight <= 0) {",
+     "        if (false) {",
+     SETTINGS_TEST + " --tests *AnchoredVersionRetentionRuntimeTest"),
+    ("I14", "the runtime prunes without the pins it holds", RUNTIME,
+     "        long[] held = currentLedger == null ? new long[0] : currentLedger.mpfProofPinnedHeights();",
+     "        long[] held = new long[0];",
+     ANCHORED),
+    ("D9", "a backend that keeps every version accepts an operator prune", RUNTIME,
+     "            if (!storageTier.trieVersionsPrunable()) {",
+     "            if (false) {",
+     ANCHORED),
+    ("I13", "a replay does not compare the block where it resumes", RUNTIME,
+     "            requireArchiveBlock(currentLedger, source, Math.min(currentLedger.tipHeight(), target));\n",
+     "",
+     TIERS),
+    ("I13", "a replay accepts an archive block that differs from this node's", RUNTIME,
+     "        if (!Arrays.equals(local, archived)) {",
+     "        if (false) {",
+     TIERS),
+    ("I13", "a replay clamps a target above the archive's tip", RUNTIME,
+     "            if (toHeight > sourceTip) {",
+     "            if (false) {",
+     TIERS),
+    ("D9", "the EUTxO index records a block whose ids were dropped", EUTXO_COORDINATOR,
+     "                if (currentHeight < gateway.historyRetainedFrom()) {",
+     "                if (false) {",
+     EUTXO_TEST),
     ("Q8", "no status warning without an archive peer", RUNTIME,
      "            storage.put(\"warnings\", List.of(NO_ARCHIVE_PEER_WARNING));",
      "            storage.put(\"warnings\", List.of());",

@@ -3372,6 +3372,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE) {
                 throw new IllegalStateException("this node's storage tier is archive: it keeps every trie version");
             }
+            if (!storageTier.trieVersionsPrunable()) {
+                throw new IllegalStateException("this chain's state backend keeps every trie version: it cannot "
+                        + "keep anchored versions through a prune");
+            }
             long requested = StorageTierSettings.clampToRetentionFloor(retainFromHeight,
                     applicationRetentionFloor(currentLedger));
             if (requested < retainFromHeight) {
@@ -3394,14 +3398,17 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private long[] pinsForPruning() {
         long stable = stableAnchoredHeight();
         proofPruningLastStableAnchorHeight = stable;
-        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable);
+        AppLedgerStore currentLedger = ledger;
+        long[] held = currentLedger == null ? new long[0] : currentLedger.mpfProofPinnedHeights();
+        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable, held);
         proofPruningLastPins = pins;
         return pins;
     }
 
     /**
-     * The heights of the anchors this node has recorded as confirmed on L1, stable or not; an L1 rollback removes the
-     * rolled-back ones. The framework core has no L1 anchor; the Cardano runtime overrides it.
+     * The heights of the anchors this node has recorded as confirmed on L1, stable or not, and the target of an anchor
+     * it has in flight; an L1 rollback removes the rolled-back ones. The framework core has no L1 anchor; the Cardano
+     * runtime overrides it.
      */
     protected long[] anchoredHeights() {
         return new long[0];
@@ -3429,6 +3436,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return generationUseOr(1L, () -> {
             AppLedgerStore currentLedger = ledger;
             return currentLedger != null ? currentLedger.historyPruneCursor() + 1 : 1L;
+        });
+    }
+
+    @Override
+    public long bodiesRetainedFrom() {
+        return generationUseOr(1L, () -> {
+            AppLedgerStore currentLedger = ledger;
+            return currentLedger != null
+                    ? Math.max(currentLedger.pruneCursor(), currentLedger.historyPruneCursor()) + 1 : 1L;
         });
     }
 
@@ -3646,6 +3662,12 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 if (result.length > MAX_QUERY_RESULT_BYTES) {
                     throw queryFailure(AppQueryException.Code.RESULT_TOO_LARGE,
                             "App-chain query result exceeds the size limit");
+                }
+                // ADR-071 D9: a prune during the callback may have swept the captured root's version, and a read
+                // of a swept version finds nothing; such an answer is not reported against that root.
+                if (!generationLedger.stateRetained(snapshot.height())) {
+                    throw queryFailure(AppQueryException.Code.UNAVAILABLE,
+                            "App-chain state at the query's height was pruned during the query; retry");
                 }
                 return new AppQueryResult(
                         config.chainId(), machineId, snapshot.height(),
@@ -4557,7 +4579,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     /** Blocks handed to the catch-up path per step of an archive replay. */
     static final int ARCHIVE_REPLAY_BATCH = 64;
-    /** An archive replay fails when the tip does not move for this long: the catch-up path rejected a block. */
+    /** An archive replay fails when one batch does not finish in this long. */
     static final long ARCHIVE_REPLAY_STALL_MS = 30_000;
 
     @Override
@@ -4580,7 +4602,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         long started = System.nanoTime();
         long from = currentLedger.tipHeight() + 1;
         try (AppLedgerStore.ArchiveBlocks source = AppLedgerStore.ArchiveBlocks.open(sourcePath)) {
-            long target = toHeight == 0 ? source.tipHeight() : Math.min(toHeight, source.tipHeight());
+            long sourceTip = source.tipHeight();
+            if (toHeight > sourceTip) {
+                throw new IllegalArgumentException("toHeight " + toHeight + " is above the archive ledger's tip "
+                        + sourceTip);
+            }
+            long target = toHeight == 0 ? sourceTip : toHeight;
+            // The archive must continue this node's chain: the same block where the replay resumes (or at the
+            // target, when this node already holds it, for a retried replay).
+            requireArchiveBlock(currentLedger, source, Math.min(currentLedger.tipHeight(), target));
             while (currentLedger.tipHeight() < target) {
                 long next = currentLedger.tipHeight() + 1;
                 List<byte[]> blocks = source.blockBytesRange(next,
@@ -4588,12 +4618,19 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 if (blocks.isEmpty()) {
                     throw new IllegalStateException("The archive ledger has no replayable block at height " + next
                             + " (it replays from height " + source.firstReplayableHeight() + " to "
-                            + source.tipHeight() + ")");
+                            + sourceTip + ")");
                 }
-                long expected = next + blocks.size() - 1;
-                currentEngine.onCertifiedBlocks(blocks);
-                awaitReplayedTip(currentLedger, expected);
+                long last = next + blocks.size() - 1;
+                AppChainEngine.CertifiedBatch batch = awaitReplayedBatch(currentEngine.replayCertifiedBlocks(blocks),
+                        next);
+                if (!batch.complete()) {
+                    throw new IllegalStateException("Archive replay stopped at height " + batch.stoppedAt()
+                            + ": the catch-up path did not apply the block (see the catch-up log)");
+                }
+                // A block this node already held (finalized meanwhile by its own members) must be the archive's.
+                requireArchiveBlock(currentLedger, source, last);
             }
+            requireArchiveBlock(currentLedger, source, target);
         }
         long tip = currentLedger.tipHeight();
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
@@ -4602,25 +4639,36 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return new ArchiveReplay(from, tip, Math.max(0, tip - from + 1), elapsed);
     }
 
-    private void awaitReplayedTip(AppLedgerStore currentLedger, long expected) {
-        long seen = currentLedger.tipHeight();
-        long progressAt = System.nanoTime();
-        while (seen < expected) {
-            if (System.nanoTime() - progressAt > TimeUnit.MILLISECONDS.toNanos(ARCHIVE_REPLAY_STALL_MS)) {
-                throw new IllegalStateException("Archive replay stopped at height " + (seen + 1)
-                        + ": the catch-up path did not apply the block (see the catch-up log)");
-            }
-            try {
-                Thread.sleep(2);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Archive replay interrupted at height " + (seen + 1), e);
-            }
-            long now = currentLedger.tipHeight();
-            if (now > seen) {
-                seen = now;
-                progressAt = System.nanoTime();
-            }
+    /** This node's block at {@code height} is the archive's; height 0 (genesis) always is. */
+    private static void requireArchiveBlock(AppLedgerStore currentLedger, AppLedgerStore.ArchiveBlocks source,
+                                            long height) {
+        if (height <= 0) {
+            return;
+        }
+        byte[] local = currentLedger.block(height).map(AppBlockCodec::blockHash).orElse(null);
+        byte[] archived = source.blockHash(height).orElse(null);
+        if (local == null || archived == null) {
+            throw new IllegalStateException("Archive replay cannot compare the block at height " + height
+                    + " (" + (local == null ? "this node" : "the archive ledger") + " does not hold it)");
+        }
+        if (!Arrays.equals(local, archived)) {
+            throw new IllegalStateException("The archive ledger's block at height " + height
+                    + " differs from this node's: it is not this chain's history");
+        }
+    }
+
+    private static AppChainEngine.CertifiedBatch awaitReplayedBatch(
+            java.util.concurrent.CompletableFuture<AppChainEngine.CertifiedBatch> batch, long next) {
+        try {
+            return batch.get(ARCHIVE_REPLAY_STALL_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Archive replay interrupted at height " + next, e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("Archive replay did not finish the batch from height " + next
+                    + " in " + ARCHIVE_REPLAY_STALL_MS + " ms", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IllegalStateException("Archive replay failed at height " + next, e.getCause());
         }
     }
 
@@ -5479,6 +5527,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             pool.clearFloors(); // floors cached from a previous (or restored-over) ledger must not be reused
             this.ledger = ledgerStore;
             verifyOperatingProfile(ledgerStore, existingStore);
+            storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),
+                    ledgerStore.historyPruneCursor(), ledgerStore.stateBackend().oldestProvableHeight());
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {
                 throw new IllegalStateException("App-chain ledger integrity check failed for '"

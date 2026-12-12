@@ -91,11 +91,46 @@ class StorageTierSettingsTest {
     void pinsEveryAnchoredHeightFromTheLatestStableAnchorOn() {
         long[] anchored = {40, 100, 200, 150, 200};
 
-        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 100)).containsExactly(100, 150, 200);
-        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 200)).containsExactly(200);
-        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 0)).containsExactly(40, 100, 150, 200);
-        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[]{0, 7}, 0)).containsExactly(7);
-        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[0], 50)).isEmpty();
+        long[] none = new long[0];
+        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 100, none)).containsExactly(100, 150, 200);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 200, none)).containsExactly(200);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 0, none)).containsExactly(40, 100, 150, 200);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[]{0, 7}, 0, none)).containsExactly(7);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(none, 50, none)).isEmpty();
+        // A known stable anchor retires the pins below it.
+        assertThat(StorageTierSettings.pinnedAnchorHeights(anchored, 150, new long[]{20, 40}))
+                .containsExactly(150, 200);
+    }
+
+    /**
+     * I14: while the stable anchored height is unknown (0, for instance when the 256-entry journal holds only newer
+     * confirmations), no pin already held is retired; the journal's heights are added to them.
+     */
+    @Test
+    void anUnknownStableAnchorRetiresNoHeldPin() {
+        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[]{300, 310}, 0, new long[]{120, 300}))
+                .containsExactly(120, 300, 310);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[0], 0, new long[]{120})).containsExactly(120);
+    }
+
+    /** D9: a tier never promises history the store has pruned; no tier is raised in place. */
+    @Test
+    void aTierPromisingPrunedHistoryIsRefused() {
+        tier("archive").requireStoreHolds("c", 0, 0, 1);
+        tier("archive").requireStoreHolds("c", 0, 0, 0);
+        tier("full").requireStoreHolds("c", 40, 0, 90);
+        tier("pruned").requireStoreHolds("c", 40, 40, 90);
+
+        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 40, 0, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("restore from an archive or keep the lower tier");
+        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 0, 0, 90))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 0, 40, 1))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> tier("full").requireStoreHolds("c", 40, 40, 90))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("storage tier full");
     }
 
     @Test
