@@ -82,7 +82,10 @@ Start Yaci DevKit and its devnet node first (see the
 pays test ADA from its faucet. On a public test
 network the same commands take `--network preview` or `--network preprod`,
 `gateway prepare` and `gateway deploy` take `--l1 <Blockfrost-compatible URL>`,
-and each command prints the address to fund and waits for the funds.
+and each command prints the address to fund and waits for the funds. The
+[payments gateway runbook](payments-gateway-runbook.md) covers a public
+network end to end: pre-flight, budget, a preprod rehearsal, recovery,
+membership changes, monitoring and the mainnet gates.
 
 ### 1. Choose the plan
 
@@ -603,6 +606,7 @@ a refusal.
 | A withdrawal stays `RESERVED` | Its reserving block is not anchored yet, or the owner (carol) is stopped. After the exit delay it can be paid by proof. |
 | A deposit stays `CREDITED`, or a withdrawal `SETTLING`, just after a restart | The owner waits out what it submitted before the restart (section 12): at most one validity window, or 12 minutes if its record in `data/` was lost. Wait. |
 
-**Next:** [sizing and performance](sizing.md), the
+**Next:** the [payments gateway runbook](payments-gateway-runbook.md) for
+preview, preprod and mainnet, [sizing and performance](sizing.md), the
 [production guide](../PRODUCTION_DEPLOYMENT.md), and
 [asset controls](../ASSET_CONTROLS.md) for issuer-controlled tokens.
