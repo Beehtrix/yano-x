@@ -1,4 +1,4 @@
-baseline: 9 test selections pass on the unmutated tree
+baseline: 11 test selections pass on the unmutated tree
 
 D9   KILLED        a node without a tier setting prunes (the default is not archive)  [:framework:core:test --tests *StorageTierSettingsTest]
 D9   KILLED        the property catalog advertises a pruning default  [:tooling:devtools:test --tests *AppChainMetadataExporterTest]
@@ -37,6 +37,20 @@ D9   KILLED        the history window defaults to every block  [:framework:core:
 T13  KILLED        state at a pruned height answers 404 instead of STATE_PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        a message miss on a pruned node answers 404 instead of PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        an outcome below the pruned window answers another status  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+I14  KILLED        a pass reads its pins before its window  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
+I13  KILLED        a replay whose target the node already passed reads past the target  [:framework:core:test --tests *StorageTierRuntimeTest]
+I13  KILLED        a replay reports the live tip instead of its target  [:framework:core:test --tests *StorageTierRuntimeTest]
+I13  KILLED        a replay fails a slow batch that still makes progress  [:framework:core:test --tests *ArchiveReplayWaitTest]
+D9   KILLED        a message read that a prune overtook answers without its body  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        a topic page that a prune overtook answers incomplete  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        a sender page that a prune overtook answers incomplete  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        an outcome lookup that a prune overtook answers NOT_INDEXED  [:framework:core:test --tests *StorageTierRuntimeTest]
+D9   KILLED        a stream from below the history replays an incomplete history  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        a failed index drain reschedules itself at once  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+T13  KILLED        an undeclared typed subject answers STATE_PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+T13  KILLED        a claim package at a pruned height answers 400  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+T13  KILLED        a topic-policy proof over a pruned parent answers 404  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+I14  KILLED        a co-signing member does not pin the target it signed  [:framework:cardano:integrationTest --tests *ScriptAnchorServiceTest]
 
-37 of 37 mutations killed by their tests; 0 expected survivors; 0 unexpected
+51 of 51 mutations killed by their tests; 0 expected survivors; 0 unexpected
 MUTEXIT=0
