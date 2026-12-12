@@ -41,6 +41,26 @@ class TopicsCliTest {
     @TempDir Path temporary;
     private final AppChainDevtoolsCli cli = new AppChainDevtoolsCli();
 
+    /**
+     * The snapshot's consistency check compares only the chain position: node-local counters in the same status
+     * section (MPF node cache, cost) move with the snapshot's own reads and must not make it look like a new block.
+     */
+    @Test
+    void theTopicSnapshotComparesOnlyTheChainPosition() throws Exception {
+        JsonNode before = TopicPlan.JSON.readTree("""
+                {"generationId":"aa","version":7,"stateRoot":"bb","mpfNodeCache":{"hits":1},"mpfCost":{"stateReads":2}}
+                """);
+        JsonNode countersMoved = TopicPlan.JSON.readTree("""
+                {"generationId":"aa","version":7,"stateRoot":"bb","mpfNodeCache":{"hits":9},"mpfCost":{"stateReads":5}}
+                """);
+        JsonNode advanced = TopicPlan.JSON.readTree("""
+                {"generationId":"aa","version":8,"stateRoot":"cc","mpfNodeCache":{"hits":9}}
+                """);
+        assertThat(TopicsPeer.samePosition(before, countersMoved)).isTrue();
+        assertThat(TopicsPeer.samePosition(before, advanced)).isFalse();
+        assertThat(TopicsPeer.samePosition(TopicPlan.JSON.readTree("{}"), TopicPlan.JSON.readTree("{}"))).isFalse();
+    }
+
     @Test
     void initCreatesYamlWithoutSecretsAndRefusesOverwrite() throws Exception {
         Path yaml = temporary.resolve("topics.yaml");
