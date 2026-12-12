@@ -69,6 +69,32 @@ class GatewayRoleTest {
     }
 
     @Test
+    void aFeeWalletCreatedAgainOnANodeThatBuiltSettlementsGetsNoPendingFile() throws Exception {
+        // The node was an owner with another fee wallet, whose key was removed: its record for this chain remains.
+        NodeDir node = new NodeDir(temporary.resolve("carol-again"));
+        Path base = node.path("data", "settlement-pending-ttl").toAbsolutePath();
+        java.nio.file.Files.createDirectories(base.getParent());
+        Path earlier = base.resolveSibling("settlement-pending-ttl.pay.0badc0de");
+        java.nio.file.Files.writeString(earlier, "377198\n");
+        Path otherChain = base.resolveSibling("settlement-pending-ttl.orders.0badc0de");
+        java.nio.file.Files.writeString(otherChain, "1\n");
+        List<Path> created = new ArrayList<>();
+        var wallet = GatewayNode.feeWallet(node, com.bloxbean.cardano.client.common.model.Networks.testnet(), "pay",
+                base, created::add);
+        assertThat(created).hasSize(1);
+        assertThat(GatewayNode.pendingTtlFile(base, "pay", wallet.address())).doesNotExist();
+        assertThat(java.nio.file.Files.readString(earlier).trim()).isEqualTo("377198");
+        // Another chain's record does not hold this chain back.
+        NodeDir fresh = new NodeDir(temporary.resolve("dave"));
+        Path freshBase = fresh.path("data", "settlement-pending-ttl").toAbsolutePath();
+        java.nio.file.Files.createDirectories(freshBase.getParent());
+        java.nio.file.Files.writeString(freshBase.resolveSibling("settlement-pending-ttl.orders.0badc0de"), "1\n");
+        var other = GatewayNode.feeWallet(fresh, com.bloxbean.cardano.client.common.model.Networks.testnet(), "pay",
+                freshBase, created::add);
+        assertThat(GatewayNode.pendingTtlFile(freshBase, "pay", other.address())).hasContent("0\n");
+    }
+
+    @Test
     void aSuppliedFeeWalletKeyGetsNoPendingFileSoTheStartupGraceStays() throws Exception {
         NodeDir node = new NodeDir(temporary.resolve("bob"));
         NodeDir.writeSecret(node.path("secrets", GatewayCommand.FEE_KEY), org.yanoproject.x.appchain.formats.Ed25519

@@ -129,9 +129,9 @@ final class GatewayNode {
     /**
      * The settlement fee wallet in {@code secrets/}, created when there is none. Only when this call creates the key, it
      * also writes the wallet's pending-TTL file (the name the executor reads: {@code <base>.<chain>.<first 4 bytes of
-     * the key hash>}) with slot 0, and never over an existing file: a key created now has submitted nothing, so the
-     * executor's first start has nothing to wait out. A key that was already there gets no file, and the executor
-     * keeps its no-file startup grace.
+     * the key hash>}) with slot 0: a key created now has submitted nothing, so the executor's first start has nothing
+     * to wait out. It writes none when the chain already has such a file for any wallet, and never over one. A key
+     * that was already there gets no file, and the executor keeps its no-file startup grace.
      */
     static Wallets.Wallet feeWallet(NodeDir node, Network network, String chainId, Path pendingTtlBase,
                                     java.util.function.Consumer<Path> created) {
@@ -144,6 +144,14 @@ final class GatewayNode {
         Path file = pendingTtlFile(pendingTtlBase, chainId, wallet.address());
         try {
             Files.createDirectories(file.getParent());
+            // A record of any earlier fee wallet on this chain (a key removed and created again on a node that built
+            // settlements) may still have transactions to land: the executor then keeps its no-file grace.
+            String chainPrefix = file.getFileName().toString();
+            chainPrefix = chainPrefix.substring(0, chainPrefix.lastIndexOf('.') + 1);
+            try (var siblings = Files.list(file.getParent())) {
+                String prefix = chainPrefix;
+                if (siblings.anyMatch(other -> other.getFileName().toString().startsWith(prefix))) return wallet;
+            }
             Files.writeString(file, "0\n", StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE, StandardOpenOption.SYNC);
         } catch (java.nio.file.FileAlreadyExistsException kept) {
