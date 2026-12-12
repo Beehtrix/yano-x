@@ -8,6 +8,9 @@ import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.CompositeStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch;
@@ -531,9 +534,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         fixture.actorA(), ACTOR_SEED, 2)));
         execute(machine, block(2, proposePolicy), state);
         state.committedHeight = 2;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                proposePolicy.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", proposePolicy.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         RolePendingQueriesV1.GovernancePage pendingPolicy =
                 RolePendingQueriesV1.GovernancePage.decode(machine.query(
@@ -551,9 +552,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         fixture.actorC(), ACTOR_SEED_C, 3)));
         execute(machine, block(3, approvePolicy), state);
         state.committedHeight = 3;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                approvePolicy.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", approvePolicy.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
 
         AppMessage policyTwoAction = directMapMessage(genesis, fixture.actorB(),
@@ -575,9 +574,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                 bytes("issuer-write@2"), state)).isEqualTo(revisionTwo.encode());
         assertThat(machine.query("components/role-approvals/governance-mutation",
                 bytes(policySubject.id()), state)).isNotEmpty();
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                activatePolicy.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", activatePolicy.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         assertThat(RolePendingQueriesV1.GovernancePage.decode(machine.query(
                 "components/role-approvals/pending-governance",
@@ -642,9 +639,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         fixture.actorA(), ACTOR_SEED, 8)));
         execute(machine, block(8, proposeActor), state);
         state.committedHeight = 8;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/domain-actors/command-result",
-                proposeActor.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "domain-actors", proposeActor.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         RolePendingQueriesV1.GovernancePage pendingActor =
                 RolePendingQueriesV1.GovernancePage.decode(machine.query(
@@ -662,9 +657,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         fixture.actorC(), ACTOR_SEED_C, 9)));
         execute(machine, block(9, approveActor), state);
         state.committedHeight = 9;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/domain-actors/command-result",
-                approveActor.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "domain-actors", approveActor.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         AppMessage staleActorAction = directMapMessage(genesis, fixture.actorB(),
                 ACTOR_SEED_B, revisionTwo, repeated(0x75), 29,
@@ -688,9 +681,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                 .isEqualTo(fixture.authority().encode());
         assertThat(machine.query("components/domain-actors/governance-mutation",
                 bytes(actorSubject.id()), state)).isNotEmpty();
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/domain-actors/command-result",
-                activateActor.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "domain-actors", activateActor.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         assertThat(RolePendingQueriesV1.GovernancePage.decode(machine.query(
                 "components/domain-actors/pending-governance",
@@ -777,9 +768,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         fixture.actorA().keys().getFirst().keyId(), ""), ACTOR_SEED);
         execute(machine, block(2, propose, proposeForOtherGenesis), state);
         state.committedHeight = 2;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                propose.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", propose.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
 
         ApprovalPolicyV1 successorPolicy = new ApprovalPolicyV1(
@@ -832,9 +821,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                         bytes(proposalId), state));
         assertThat(consumption.proposalId()).isEqualTo(proposalId);
         assertThat(consumption.actionCommitment()).isEqualTo(commitment);
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                approval.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", approval.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         assertThat(org.yanoproject.x.roles.contracts
                 .ApprovalProposalV1.decode(machine.query(
@@ -1009,19 +996,13 @@ class AuthenticatedMapCompositeAssemblyTest {
         execute(machine, block(2, first, sameBucket, otherBucket), state);
         state.committedHeight = 2;
 
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                first.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", first.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         // The second proposal shares deadline height 10: its bucket is full
         // even though global and per-policy capacity remain open.
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                sameBucket.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", sameBucket.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.CAPACITY_EXCEEDED);
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                otherBucket.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", otherBucket.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
     }
 
@@ -1058,9 +1039,7 @@ class AuthenticatedMapCompositeAssemblyTest {
                 fixture.actorA(), ACTOR_SEED, "");
         execute(machine, block(3, saturated), state);
         state.committedHeight = 3;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                saturated.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", saturated.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.CAPACITY_EXCEEDED);
         RolePendingQueriesV1.ApprovalPage full = RolePendingQueriesV1.ApprovalPage.decode(
                 machine.query("components/role-approvals/pending-approvals",
@@ -1091,9 +1070,7 @@ class AuthenticatedMapCompositeAssemblyTest {
 
         execute(machine, block(5, reopened), state);
         state.committedHeight = 5;
-        assertThat(RoleCommandResultV1.decode(machine.query(
-                "components/role-approvals/command-result",
-                reopened.getMessageId(), state)).resultCode())
+        assertThat(RoleCommandResultV1.decode(commandResult(state, "role-approvals", reopened.getMessageId())).resultCode())
                 .isEqualTo(RoleWorkflowResultCode.ACCEPTED);
         RolePendingQueriesV1.ApprovalPage afterExpiry =
                 RolePendingQueriesV1.ApprovalPage.decode(machine.query(
@@ -1502,12 +1479,40 @@ class AuthenticatedMapCompositeAssemblyTest {
             AppBlock block,
             MemoryState state
     ) {
-        var outcomes = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(block.height());
+        // ADR-059 addition 15: the block's outcome buffer, attached as the runtime does with the machine's id.
+        OutcomeBuffer outcomes = new OutcomeBuffer(block.height());
         machine.apply(
                 AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(outcomes, machine.id()),
                 state,
                 AppEffectEmitter.rejecting("effects are not expected"));
-        state.collect(outcomes);
+        state.outcomes.addAll(outcomes.records());
+        // ADR-071 T10: role command results are outcomes only; no block writes a result key ("r/c/...").
+        for (String component : List.of(DomainActorRegistryComponent.COMPONENT_ID,
+                RoleAwareApprovalsComponent.COMPONENT_ID)) {
+            byte[] namespace = physical(component, new byte[]{0});
+            int prefix = namespace.length - 3;
+            byte[] resultPrefix = bytes("r/c/");
+            assertThat(state.values.keySet()).noneMatch(key -> key.value.length > prefix + 2 + resultPrefix.length
+                    && Arrays.equals(key.value, 0, prefix, namespace, 0, prefix)
+                    && Arrays.equals(key.value, prefix + 2, prefix + 2 + resultPrefix.length,
+                    resultPrefix, 0, resultPrefix.length));
+        }
+    }
+
+    /**
+     * ADR-071 D2/D10: a role command's result, the outcome record its component emitted under the message id. The
+     * record must fold to its block's outcome root, so it is provable from the entry.
+     */
+    private static byte[] commandResult(MemoryState state, String component, byte[] messageId) {
+        OutcomeRecordV1 record = state.outcomes.stream()
+                .filter(candidate -> candidate.source().equals(component)
+                        && Arrays.equals(candidate.lookupKey(), messageId))
+                .findFirst().orElseThrow(() -> new AssertionError("no " + component + " result outcome"));
+        List<byte[]> block = state.outcomes.stream().filter(other -> other.height() == record.height())
+                .map(OutcomeRecordV1::hash).toList();
+        assertThat(OutcomeKeys.verifyOutcomeProof(record.hash(), record.ordinal(), block.size(),
+                OutcomeKeys.outcomeProof(block, record.ordinal()), OutcomeKeys.outcomesRoot(block))).isTrue();
+        return record.body();
     }
 
     private static byte[] physical(String componentId, byte[] localKey) {
@@ -1598,18 +1603,12 @@ class AuthenticatedMapCompositeAssemblyTest {
 
     private static final class MemoryState implements AppStateWriter, AppQueryContext {
         private final Map<Key, byte[]> values = new LinkedHashMap<>();
-        /** ADR-071 D2: outcome records emitted by applied blocks, by source and lookup key. */
-        private final Map<String, byte[]> outcomes = new LinkedHashMap<>();
-
-        void collect(org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer buffer) {
-            for (var record : buffer.records()) {
-                outcomes.put(record.source() + "/" + java.util.HexFormat.of().formatHex(record.lookupKey()),
-                        record.body());
-            }
-        }
+        /** Every outcome record emitted by the executed blocks, in order. */
+        private final List<OutcomeRecordV1> outcomes = new java.util.ArrayList<>();
 
         Optional<byte[]> outcome(String source, byte[] lookupKey) {
-            return Optional.ofNullable(outcomes.get(source + "/" + java.util.HexFormat.of().formatHex(lookupKey)));
+            return outcomes.stream().filter(record -> record.source().equals(source)
+                    && Arrays.equals(record.lookupKey(), lookupKey)).map(OutcomeRecordV1::body).findFirst();
         }
 
         private long committedHeight;

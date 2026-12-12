@@ -1565,7 +1565,7 @@ class AssetPaymentsDomainApiTest {
         useLedger(published);
         publication = new org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings(true, false,
                 true, 2, List.of(new org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings
-                .Store("a", "file", "file/a", false)), true, 600_000, 600_000, false, false,
+                .Store("a", "file", "file/a", false)), true, 600_000, 600_000,
                 java.util.OptionalLong.empty());
         JsonNode field = get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("trust").path("dataAvailability");
         assertThat(field.path("label").asText()).isEqualTo("PUBLISHED");

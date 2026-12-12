@@ -42,11 +42,11 @@ public final class CompositeStateKeys {
     /**
      * Maps a workflow-local key into its reserved authenticated namespace.
      * The encoding is the ASCII prefix {@code ~composite/workflow-state/v1/<workflowId>/} followed by the
-     * unchanged local bytes. It intentionally excludes the generation height so receipts and one-use state
-     * survive governed workflow replacement. Component keys cannot collide with this reserved namespace.
+     * unchanged local bytes. It intentionally excludes the generation height so workflow state survives governed
+     * workflow replacement. Component keys cannot collide with this reserved namespace.
      *
      * @param workflowId validated logical workflow id
-     * @param localKey nonempty local key, such as a 32-byte source-message id
+     * @param localKey nonempty local key
      * @return a fresh physical key of at most {@link #MAX_PHYSICAL_KEY_BYTES} bytes
      * @throws IllegalArgumentException if either identifier or combined key length is invalid
      */

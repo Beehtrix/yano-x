@@ -131,10 +131,27 @@ describe('authenticated-map envelope identity gates', () => {
     expect(() => assertOutcomeEnvelope(outcome, 'map-chain', receiptLookupKey('45'.repeat(32)))).toThrow();
     expect(() => assertOutcomeEnvelope({ ...outcome, chainId: 'other' }, 'map-chain', key)).toThrow();
     expect(() => assertOutcomeEnvelope({ ...outcome, source: 'domain-actors' }, 'map-chain', key)).toThrow();
+    // A role command result is an outcome record of its owning component.
+    const commandResult = { ...outcome, source: 'role-approvals' };
+    expect(() => assertOutcomeEnvelope(commandResult, 'map-chain', key, 'role-approvals')).not.toThrow();
+    expect(() => assertOutcomeEnvelope(commandResult, 'map-chain', key, 'domain-actors')).toThrow();
+    expect(() => assertOutcomeEnvelope(commandResult, 'map-chain', key)).toThrow();
     expect(() => assertOutcomeEnvelope({ ...outcome, outcomeProof: undefined }, 'map-chain', key)).toThrow();
     expect(() => assertOutcomeEnvelope({ ...outcome, verificationLevel: 'authenticated-record' },
       'map-chain', key)).toThrow();
     expect(() => assertOutcomeEnvelope(envelope, 'map-chain', key)).toThrow();
+    // The committed height and root are well formed, and the proof was composed under exactly them.
+    const proof = outcome.outcomeProof!;
+    expect(() => assertOutcomeEnvelope({ ...outcome, committedHeight: -1,
+      outcomeProof: { ...proof, stateHeight: -1 } }, 'map-chain', key)).toThrow();
+    expect(() => assertOutcomeEnvelope({ ...outcome, stateRoot: 'zz',
+      outcomeProof: { ...proof, stateRootHex: 'zz' } }, 'map-chain', key)).toThrow();
+    expect(() => assertOutcomeEnvelope({ ...outcome, outcomeProof: {} as typeof proof }, 'map-chain', key))
+      .toThrow();
+    expect(() => assertOutcomeEnvelope({ ...outcome, outcomeProof: { ...proof, stateHeight: 6 } },
+      'map-chain', key)).toThrow();
+    expect(() => assertOutcomeEnvelope({ ...outcome, outcomeProof: { ...proof, stateRootHex: 'bb'.repeat(32) } },
+      'map-chain', key)).toThrow();
   });
 
   it('derives the outcome lookup keys the map emits', () => {

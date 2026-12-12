@@ -93,9 +93,8 @@ class ProofRetentionFloorRuntimeTest {
         machine.floor.set(OptionalLong.of(3));
         SimpleEventBus events = new SimpleEventBus();
         AppLedgerRuntime runtime = runtime(machine, events, "scheduled", Map.of(
-                StateProofPruningSettings.ENABLED, "true",
-                StateProofPruningSettings.RETAIN_HEIGHTS, "1",
-                StateProofPruningSettings.INTERVAL_SECONDS, "1"));
+                StorageTierSettings.RETAIN_HEIGHTS, "1",
+                StorageTierSettings.INTERVAL_SECONDS, "1"));
         try {
             runtime.start();
             submit(runtime, 6);
@@ -213,11 +212,11 @@ class ProofRetentionFloorRuntimeTest {
 
     @Test
     void theClampNeverRaisesARequestAndKeepsEverythingForAFloorAtOrBelowZero() {
-        assertThat(StateProofPruningSettings.clampToRetentionFloor(9, OptionalLong.empty())).isEqualTo(9);
-        assertThat(StateProofPruningSettings.clampToRetentionFloor(9, OptionalLong.of(4))).isEqualTo(4);
-        assertThat(StateProofPruningSettings.clampToRetentionFloor(3, OptionalLong.of(4))).isEqualTo(3);
-        assertThat(StateProofPruningSettings.clampToRetentionFloor(9, OptionalLong.of(0))).isZero();
-        assertThat(StateProofPruningSettings.clampToRetentionFloor(0, OptionalLong.of(4))).isZero();
+        assertThat(StorageTierSettings.clampToRetentionFloor(9, OptionalLong.empty())).isEqualTo(9);
+        assertThat(StorageTierSettings.clampToRetentionFloor(9, OptionalLong.of(4))).isEqualTo(4);
+        assertThat(StorageTierSettings.clampToRetentionFloor(3, OptionalLong.of(4))).isEqualTo(3);
+        assertThat(StorageTierSettings.clampToRetentionFloor(9, OptionalLong.of(0))).isZero();
+        assertThat(StorageTierSettings.clampToRetentionFloor(0, OptionalLong.of(4))).isZero();
     }
 
     @Test
@@ -260,6 +259,7 @@ class ProofRetentionFloorRuntimeTest {
 
     private static AppChainConfig config(Map<String, String> pruning) {
         Map<String, String> settings = new HashMap<>(pruning);
+        settings.put(StorageTierSettings.TIER, "prune-proofs");
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         byte[] seed = new byte[32];
         Arrays.fill(seed, (byte) 75);

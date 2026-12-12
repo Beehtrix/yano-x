@@ -6,8 +6,8 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "949e8dee31dd7c9ae35306ffbef193b2421f2ebbd3a5f6aed38f3dc0ef7a09fd",
-    "linkedCompositeJarSha256" : "2fab34fc1fdc9d015b741c9a6a8d24b4244ee8db6a622737754d56814a18ff5d"
+    "jarSha256" : "7ed7534027f38c42e16262461a9c1713ad471ba6027427f2947a64e140a43bb6",
+    "linkedCompositeJarSha256" : "8bb4388f186a0881dc3213464c76f596971bfa9d77ae5d98ffe94fc403f24eca"
   },
   "host" : {
     "version" : "0.1.0-pre23-gossip-SNAPSHOT",
@@ -16,7 +16,7 @@
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:cb6b3c14e0c5ccf8b5aff81e400f95bdd956d1b5d41b5923b9e196f1f27710b4",
+    "fingerprint" : "sha256:0f62fa74050696520c3b14df8b0fb98d21e4e45ba19e0ecb45e301630d81dbee",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -24,19 +24,19 @@
     "bundles" : [ {
       "id" : "org.yanoproject.x.composite",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:13c73fe3a896dd09b437afe7508d5218495cf30f1726ecdd570291f6510ee83b",
+      "digest" : "sha256:ceff19f9eb77160d257217f024b4e76c7b6d35d8ac3f391e6a134657e7c6ce20",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.role-workflow",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:b05f59aa3255a67e8a5a92b29f99e174cb46bc53782dadde4a6ed573ef504487",
+      "digest" : "sha256:582ef88c4f0edffe18cb46e70d5f7fda9c92fea3935938d2abcd0921e72f3b0c",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.stdlib",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:726bd481339617e303d6161b8b3819da643bec714a56cd020efc916d61c69433",
+      "digest" : "sha256:fbbd6ecd9791a6dd5dd8c13a73749386833dcce2c1f957f08a888add947f3042",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     } ]
@@ -54,13 +54,13 @@
   }, {
     "role" : "fixture",
     "state" : "read",
-    "bytes" : "1206",
-    "sha256" : "5d7aba0e64aba74c20418cdfafa3c54ad3044e723a034d05ebad18fe2b2ae895"
+    "bytes" : "866",
+    "sha256" : "37d27a48631111231e1c42dfbe0f6a4da3b9b910156c4291b35f1457082b6230"
   }, {
     "role" : "priorResult",
     "state" : "read",
-    "bytes" : "8889",
-    "sha256" : "2015f18763501a65c9c4b184e8cb107bebe19d33ea9b517d034ee194215678cc"
+    "bytes" : "6709",
+    "sha256" : "33fc6b51c973e44bea14b466b4ef12c6c74d820c47986865f463726d6d956af2"
   } ],
   "documentFormat" : "yaml",
   "result" : {
@@ -78,7 +78,7 @@
     "rehearsal" : {
       "continuationOnly" : false,
       "fromPriorResult" : true,
-      "priorPostStateSha256" : "0a28c848926b55d163e15616066312b0044be54beefb401441dc00de69237bb8",
+      "priorPostStateSha256" : "fdc7445e91ff4e750090261275e403c8c022271480edfdf6193989d41dc693ff",
       "assumptions" : {
         "height" : "2",
         "timestamp" : "456",
@@ -87,58 +87,10 @@
       },
       "executionIdentity" : "361068a572774747f252d1910689c65171fc69d0c3737e89253d1a8d325e02f8",
       "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
-      "postStateSha256" : "d4fd5e702e3a1a6a2ee283a5d71f9c5824abdb96a4aae8390fbaa8d9f99c5399",
-      "stateChangeCount" : 9,
+      "postStateSha256" : "c44d534608d57217254a971093bd12803e1badfe7499aa36d2afcebcf4d5eeb2",
+      "stateChangeCount" : 7,
       "messages" : [ {
         "messageIndex" : 0,
-        "messageIdHex" : "1111111111111111111111111111111111111111111111111111111111111111",
-        "topic" : "records.command.v1",
-        "disposition" : "replay-existing-receipt",
-        "receiptHex" : "87015820111111111111111111111111111111111111111111111111111111111111111101684143434550544544f660828b0000f6677265636f726473582011111111111111111111111111111111111111111111111111111111111111118278186b762d72656769737472792e656e7472792d7075742e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e763181826c61756469742d7265636f7264208200f667504c414e4e454460f48b01016c61756469742d7265636f726465617564697458201abf2641e409d9098e32b325fa2d910ebe4591f7428bcd2b0e731235b4ce6f3d82781b646f632d747261696c2e656e7472792d617070656e6465642e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e7631808200f667504c414e4e454460f4",
-        "receipt" : {
-          "version" : 1,
-          "sourceMessageIdHex" : "1111111111111111111111111111111111111111111111111111111111111111",
-          "height" : "1",
-          "status" : "ACCEPTED",
-          "failedStepOrdinal" : null,
-          "code" : "",
-          "steps" : [ {
-            "ordinal" : 0,
-            "depth" : 0,
-            "bindingId" : null,
-            "targetComponentId" : "records",
-            "messageIdHex" : "1111111111111111111111111111111111111111111111111111111111111111",
-            "eventsProduced" : [ "kv-registry.entry-put.v1", "composite.command-accepted.v1" ],
-            "conditions" : [ {
-              "bindingId" : "audit-record",
-              "failedClause" : -1
-            } ],
-            "rules" : {
-              "heldCount" : 0,
-              "failure" : null
-            },
-            "status" : "PLANNED",
-            "code" : "",
-            "rawBody" : false
-          }, {
-            "ordinal" : 1,
-            "depth" : 1,
-            "bindingId" : "audit-record",
-            "targetComponentId" : "audit",
-            "messageIdHex" : "1abf2641e409d9098e32b325fa2d910ebe4591f7428bcd2b0e731235b4ce6f3d",
-            "eventsProduced" : [ "doc-trail.entry-appended.v1", "composite.command-accepted.v1" ],
-            "conditions" : [ ],
-            "rules" : {
-              "heldCount" : 0,
-              "failure" : null
-            },
-            "status" : "PLANNED",
-            "code" : "",
-            "rawBody" : false
-          } ]
-        }
-      }, {
-        "messageIndex" : 1,
         "messageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
         "topic" : "records.command.v1",
         "disposition" : "executed",
@@ -186,14 +138,14 @@
           } ]
         }
       }, {
-        "messageIndex" : 2,
-        "messageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+        "messageIndex" : 1,
+        "messageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
         "topic" : "records.command.v1",
-        "disposition" : "duplicate-in-fixture",
-        "receiptHex" : "87015820333333333333333333333333333333333333333333333333333333333333333302684143434550544544f660828b0000f6677265636f726473582033333333333333333333333333333333333333333333333333333333333333338278186b762d72656769737472792e656e7472792d7075742e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e763181826c61756469742d7265636f7264208200f667504c414e4e454460f48b01016c61756469742d7265636f726465617564697458200469d8361aef120984488d77e4c884df082ab71fa04db6f75d64e8f439feb20082781b646f632d747261696c2e656e7472792d617070656e6465642e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e7631808200f667504c414e4e454460f4",
+        "disposition" : "executed",
+        "receiptHex" : "87015820343434343434343434343434343434343434343434343434343434343434343402684143434550544544f660828b0000f6677265636f726473582034343434343434343434343434343434343434343434343434343434343434348278186b762d72656769737472792e656e7472792d7075742e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e763181826c61756469742d7265636f7264208200f667504c414e4e454460f48b01016c61756469742d7265636f72646561756469745820efa1833b23e997fdcfe40f75d2a92753536c6fe4a3b7489bab4d45abc8709fb882781b646f632d747261696c2e656e7472792d617070656e6465642e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e7631808200f667504c414e4e454460f4",
         "receipt" : {
           "version" : 1,
-          "sourceMessageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+          "sourceMessageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
           "height" : "2",
           "status" : "ACCEPTED",
           "failedStepOrdinal" : null,
@@ -203,7 +155,7 @@
             "depth" : 0,
             "bindingId" : null,
             "targetComponentId" : "records",
-            "messageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+            "messageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
             "eventsProduced" : [ "kv-registry.entry-put.v1", "composite.command-accepted.v1" ],
             "conditions" : [ {
               "bindingId" : "audit-record",
@@ -221,7 +173,7 @@
             "depth" : 1,
             "bindingId" : "audit-record",
             "targetComponentId" : "audit",
-            "messageIdHex" : "0469d8361aef120984488d77e4c884df082ab71fa04db6f75d64e8f439feb200",
+            "messageIdHex" : "efa1833b23e997fdcfe40f75d2a92753536c6fe4a3b7489bab4d45abc8709fb8",
             "eventsProduced" : [ "doc-trail.entry-appended.v1", "composite.command-accepted.v1" ],
             "conditions" : [ ],
             "rules" : {
@@ -234,6 +186,7 @@
           } ]
         }
       } ],
+      "afterCommitReceipts" : [ ],
       "effects" : [ ]
     }
   },
@@ -432,15 +385,9 @@
     "locatesLastCondition" : "never"
   }, {
     "code" : "CONSUMPTION_CONFLICT",
-    "category" : "replay-or-conflict",
+    "category" : "conflict",
     "origin" : "either",
     "levels" : [ "step" ],
-    "locatesLastCondition" : "never"
-  }, {
-    "code" : "REPLAY_OR_CONFLICT",
-    "category" : "replay-or-conflict",
-    "origin" : "either",
-    "levels" : [ "source" ],
     "locatesLastCondition" : "never"
   }, {
     "code" : "RESERVED_ACCOUNTING_KEY",

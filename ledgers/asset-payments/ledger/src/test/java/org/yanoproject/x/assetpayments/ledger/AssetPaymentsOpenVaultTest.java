@@ -846,18 +846,18 @@ class AssetPaymentsOpenVaultTest {
         assertThat(chain.ledger.machine.proofRetentionFloor(chain.ledger.writer())).hasValue(0);
     }
 
-    /** The doctor check of proof retention: pruning without the L1-stable anchor floor on an escape-hatch chain. */
+    /**
+     * ADR-071 D9 (I14): every storage tier keeps the anchored versions from the latest L1-stable anchor on, so an
+     * escape-hatch chain needs no proof-retention warning in any tier.
+     */
     @Test
-    void pruningWithoutTheAnchorFloorIsWarnedOnAnEscapeHatchChain() {
+    void anEscapeHatchChainNeedsNoProofRetentionWarningInAnyTier() {
         Map<String, String> open = new HashMap<>(OpenVaultFixture.openSettings());
         AssetPaymentsSettings withHatch = AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, open);
-        AssetPaymentsSettings without = AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, PaymentsHarness.settings());
-        assertThat(warnings(withHatch, open)).isEmpty();
-        open.put("state.proof-pruning.enabled", "true");
-        assertThat(warnings(withHatch, open)).singleElement().asString().contains("l1-stable-anchor-floor=true");
-        assertThat(warnings(without, open)).isEmpty();
-        open.put("state.proof-pruning.l1-stable-anchor-floor", "true");
-        assertThat(warnings(withHatch, open)).isEmpty();
+        for (String tier : List.of("archive", "prune-proofs", "prune-history")) {
+            open.put("storage.tier", tier);
+            assertThat(warnings(withHatch, open)).as(tier).isEmpty();
+        }
     }
 
     private static List<String> warnings(AssetPaymentsSettings settings, Map<String, String> chain) {

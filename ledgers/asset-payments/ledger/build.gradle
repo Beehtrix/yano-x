@@ -91,9 +91,10 @@ tasks.register('executorParityTest', Test) {
     systemProperty 'payments.executor.min-run', '1'
 }
 
-// ADR-071 M0: the live-state cost baselines (T1, T15). Not part of check. The work directory keeps the prefilled
-// fixture for reuse; every property is optional. See adr/benchmarks/071-m0/BASELINE.md.
-['T1': 't1', 'T15': 't15'].each { suffix, mode ->
+// ADR-071 M0 and M6: the live-state cost baselines (T1, T15) and the bounded-growth run (T16). Not part of check. The
+// work directory keeps the prefilled fixture for reuse; every property is optional. See adr/benchmarks/071-m0/BASELINE.md
+// and adr/benchmarks/071-m6/RESULTS.md.
+['T1': 't1', 'T15': 't15', 'T16': 't16'].each { suffix, mode ->
     tasks.register("benchmarkAdr071${suffix}", JavaExec) {
         group = 'verification'
         description = "Runs the ADR-071 ${suffix} live-state cost baseline"
@@ -104,7 +105,8 @@ tasks.register('executorParityTest', Test) {
         systemProperty 'adr071.mode', mode
         systemProperty 'adr071.dir', providers.gradleProperty('adr071Dir')
                 .getOrElse(layout.buildDirectory.dir('adr071').get().asFile.absolutePath)
-        ['prefill', 'payments', 'block', 'threads', 'window', 'jfr', 'report'].each { name ->
+        ['prefill', 'payments', 'block', 'threads', 'window', 'jfr', 'report', 'tier', 'retain', 'keepBlocks',
+         'anchorEvery', 'liveKeys'].each { name ->
             def value = providers.gradleProperty("adr071${name.capitalize()}")
             if (value.isPresent()) systemProperty "adr071.${name}", value.get()
         }

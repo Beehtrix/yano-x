@@ -40,10 +40,9 @@ import java.util.Set;
  * @param epochStabilityDepth block depth required before epoch observations are offered
  * @param webhookUrls       webhook sinks receiving finalized blocks
  *                          (at-least-once, ordered, per-sink persisted cursor)
- * @param retentionEnabled  prune message bodies below the last L1_FINAL anchor
- *                          (headers/roots/certs/ids kept — proofs stay valid)
- * @param retentionKeepBlocks keep bodies of at least this many most-recent
- *                          blocks regardless of the anchor horizon
+ * @param retentionKeepBlocks in the {@code prune-history} storage tier, block bodies, message ids and outcome
+ *                          records are kept for at least this many blocks below the last anchored height; the
+ *                          storage tier ({@code storage.tier}, ADR-071 D9) decides whether they are pruned at all
  * @param poolMaxMessages   capacity of the pending-message pool; a full pool
  *                          rejects local submissions (429) and drops inbound
  *                          gossip (counted) — ADR app-layer/008.1 I1.1
@@ -72,7 +71,6 @@ public record AppChainConfig(String chainId,
                              int l1StabilityDepth,
                              int epochStabilityDepth,
                              List<String> webhookUrls,
-                             boolean retentionEnabled,
                              int retentionKeepBlocks,
                              int poolMaxMessages,
                              boolean enforceSenderSeq,
@@ -82,6 +80,8 @@ public record AppChainConfig(String chainId,
     public static final long DEFAULT_MAX_TTL_SECONDS = 3600;
     public static final long DEFAULT_DEFAULT_TTL_SECONDS = 600;
     public static final long DEFAULT_BLOCK_INTERVAL_MS = 2000;
+    /** Blocks below the last anchored height whose bodies every pruning storage tier keeps (ADR-071 D9). */
+    public static final int DEFAULT_RETENTION_KEEP_BLOCKS = 10_000;
 
     /**
      * This node's anchoring cadence, {@code anchor.max-interval-minutes} in milliseconds, when it anchors; empty when
@@ -230,8 +230,7 @@ public record AppChainConfig(String chainId,
         private int l1StabilityDepth;
         private int epochStabilityDepth = -1;
         private List<String> webhookUrls = List.of();
-        private boolean retentionEnabled;
-        private int retentionKeepBlocks;
+        private int retentionKeepBlocks = DEFAULT_RETENTION_KEEP_BLOCKS;
         private int poolMaxMessages = DEFAULT_POOL_MAX_MESSAGES;
         private boolean enforceSenderSeq;
         private Map<String, String> pluginSettings = Map.of();
@@ -258,7 +257,6 @@ public record AppChainConfig(String chainId,
         public Builder l1StabilityDepth(int value) { this.l1StabilityDepth = value; return this; }
         public Builder epochStabilityDepth(int value) { this.epochStabilityDepth = value; return this; }
         public Builder webhookUrls(List<String> value) { this.webhookUrls = value; return this; }
-        public Builder retentionEnabled(boolean value) { this.retentionEnabled = value; return this; }
         public Builder retentionKeepBlocks(int value) { this.retentionKeepBlocks = value; return this; }
         public Builder poolMaxMessages(int value) { this.poolMaxMessages = value; return this; }
         public Builder enforceSenderSeq(boolean value) { this.enforceSenderSeq = value; return this; }
@@ -283,7 +281,7 @@ public record AppChainConfig(String chainId,
                     threshold, blockIntervalMs, maxBlockMessages, blockMaxBytes, stateMachineId,
                     ledgerPath, anchor, l1StabilityDepth,
                     epochStabilityDepth >= 0 ? epochStabilityDepth : l1StabilityDepth, webhookUrls,
-                    retentionEnabled, retentionKeepBlocks, poolMaxMessages, enforceSenderSeq,
+                    retentionKeepBlocks, poolMaxMessages, enforceSenderSeq,
                     effectivePluginSettings());
         }
 

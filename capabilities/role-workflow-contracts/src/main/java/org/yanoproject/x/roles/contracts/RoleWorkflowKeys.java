@@ -76,12 +76,6 @@ public final class RoleWorkflowKeys {
                 + RoleWorkflowIdentifiers.id(proposalId, "proposalId"));
     }
     public static byte[] cryptoWork() { return key("w/crypto/v1"); }
-    public static byte[] commandResult(byte[] messageId) {
-        if (messageId == null || messageId.length != 32) {
-            throw new IllegalArgumentException("messageId must be 32 bytes");
-        }
-        return key("r/c/" + java.util.HexFormat.of().formatHex(messageId));
-    }
 
     private static long positive(long value, String name) {
         if (value < 1) throw new IllegalArgumentException(name + " must be positive");

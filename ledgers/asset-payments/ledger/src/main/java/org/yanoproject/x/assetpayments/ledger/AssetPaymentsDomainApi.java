@@ -575,8 +575,9 @@ final class AssetPaymentsDomainApi implements DomainApi {
      *       (outcome roots cannot prove that a receipt never existed), and whether the intent's replay-window marker
      *       is still in state ({@code used}, ADR-071 D6), read at the same committed point; the sweep removes it
      *       once the intent has expired, so {@code false} does not mean the intent was never decided;</li>
-     *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 409 {@code NO_ROOT} when this node has
-     *       no block at the root;</li>
+     *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 410 {@code PRUNED} when the receipt
+     *       is older than this node's {@code prune-history} window (ADR-071 D9), 409 {@code NO_ROOT} when this
+     *       node has no block at the root;</li>
      *   <li>a block entry whose side-store rows are missing, or a record that is not this intent's receipt: the
      *       {@code INTEGRITY} failure, which the host maps to 500.</li>
      * </ul>
@@ -624,6 +625,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
             }
             case STATE_PRUNED -> error(410, "STATE_PRUNED", "the proofs of the requested root were pruned on this"
                     + " node");
+            case PRUNED -> error(410, "PRUNED", "this node's storage tier dropped receipts older than its window;"
+                    + " ask an archive or a full node");
             case NOT_IN_ROOT -> error(409, "NOT_IN_ROOT", "the requested root precedes this receipt");
             case NO_ROOT -> error(409, "NO_ROOT", "this node has no committed block at the requested root");
         };

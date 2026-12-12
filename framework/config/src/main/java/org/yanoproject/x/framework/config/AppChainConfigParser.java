@@ -27,7 +27,7 @@ public final class AppChainConfigParser {
             "anchor.max-interval-minutes", "anchor.metadata-label",
             "anchor.validity-slots", "anchor.fallback-fee-lovelace",
             "anchor.mode", "anchor.script.validator", "anchor.script.thread-policy",
-            "l1.stability-depth", "l1.epoch-stability-depth", "webhooks", "retention.enabled",
+            "l1.stability-depth", "l1.epoch-stability-depth", "webhooks",
             "retention.keep-blocks", "pool.max-messages",
             "message.enforce-sender-seq", "pool.local-submit-limit-percent",
             "message.resequence.max-attempts", "message.resequence.max-per-commit",
@@ -77,7 +77,7 @@ public final class AppChainConfigParser {
     private static final List<String> DYNAMIC_PREFIXES = List.of(
             "sinks.", "zk.", "machines.", "state.", "sequencer.", "membership.",
             "observation.", "observations.", "consensus.", "observers.", "transport.", "effects.", "capabilities.",
-            "block-time.", ANCHOR_PROFILE_PREFIX, TopicChainSettings.PREFIX, ANCHOR_PUBLICATION_PREFIX,
+            "block-time.", "storage.", ANCHOR_PROFILE_PREFIX, TopicChainSettings.PREFIX, ANCHOR_PUBLICATION_PREFIX,
             STATE_PUBLICATION_STORES_PREFIX);
 
     /*
@@ -96,11 +96,10 @@ public final class AppChainConfigParser {
                     StateCommitmentIdentity.FINGERPRINT_SETTING,
                     StateCommitmentIdentity.GENESIS_ID_SETTING,
                     StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING,
-                    "state.proof-pruning.enabled",
                     "state.proof-pruning.retain-heights",
                     "state.proof-pruning.interval-seconds",
-                    "state.proof-pruning.l1-stable-anchor-floor",
-                    "state.mpf-node-cache.max-bytes"));
+                    "state.mpf-node-cache.max-bytes"),
+            "storage.", Set.of("storage.path", "storage.tier", "storage.archive-peers"));
 
     /*
      * Runtime-owned exact keys inside OPEN namespaces. The namespace stays open for plugin
@@ -258,8 +257,8 @@ public final class AppChainConfigParser {
                 (int) parseLong(settings.get("l1.epoch-stability-depth"),
                         parseLong(settings.get("l1.stability-depth"), 0)),
                 webhookUrls,
-                booleanOf(settings.get("retention.enabled"), false),
-                (int) parseLong(settings.get("retention.keep-blocks"), 0),
+                (int) parseLong(settings.get("retention.keep-blocks"),
+                        AppChainConfig.DEFAULT_RETENTION_KEEP_BLOCKS),
                 (int) parseLong(settings.get("pool.max-messages"),
                         AppChainConfig.DEFAULT_POOL_MAX_MESSAGES),
                 booleanOf(settings.get("message.enforce-sender-seq"), false),

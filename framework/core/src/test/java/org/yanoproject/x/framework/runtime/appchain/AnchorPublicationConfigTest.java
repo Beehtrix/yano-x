@@ -22,7 +22,6 @@ class AnchorPublicationConfigTest {
         settings.put("state-publication-stores.file.targets.a.directory", "/tmp/a");
         settings.put("state-publication-stores.s3.targets.b.bucket", "x");
         settings.put("state-publication-stores.s3.targets.b.independent", "true");
-        settings.put("state.proof-pruning.l1-stable-anchor-floor", "true");
         AnchorPublicationSettings parsed = AnchorPublicationConfig.from(config(settings), 1, true);
         assertThat(parsed.enabled()).isTrue();
         assertThat(parsed.coSigning()).isTrue();
@@ -34,8 +33,6 @@ class AnchorPublicationConfigTest {
                 new AnchorPublicationSettings.Store("a", "file", "file/a", false),
                 new AnchorPublicationSettings.Store("b", "s3", "s3/b", true));
         assertThat(parsed.anyIndependent()).isTrue();
-        assertThat(parsed.anchorFloor()).isTrue();
-        assertThat(parsed.proofPruning()).isFalse();
         assertThat(parsed.l1NetworkMagic()).hasValue(1);
         assertThat(AnchorPublicationConfig.from(config(settings), 1, false).coSigning())
                 .as("co-signing is the subsystem's wiring decision, not a setting").isFalse();

@@ -14,7 +14,7 @@
       "description": "Compile bounded event bindings into one committed atomic composite profile.",
       "primaryOutcome": "A source command and its event-derived commands commit atomically with an auditable receipt.",
       "firstCommand": "submit a source command to the source component, then read its binding receipt",
-      "verificationQuery": "query/composite/binding-receipt-v1/{sourceMessageId}",
+      "verificationQuery": "app-chain/outcomes/composite.event-bindings/{sourceMessageId}/proof",
       "capabilities": ["state:declarative-composite", "sequencer:fixed"],
       "recommended": {"blockIntervalMs": "1000"},
       "runtimeTypes": ["jvm"],

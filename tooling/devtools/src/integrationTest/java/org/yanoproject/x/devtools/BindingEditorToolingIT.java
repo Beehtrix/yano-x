@@ -98,7 +98,7 @@ class BindingEditorToolingIT {
     }
 
     @Test
-    void replayedAndDuplicatedMessagesAreNeverPresentedAsThisBlocksExecution() throws Exception {
+    void aContinuedBlockExecutesEachMessageOnceAndRefusesARepeatedId() throws Exception {
         Inputs inputs = inputs(DOCUMENT);
         Output first = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString(),
                 "--report", temporary.resolve("first.json").toString()));
@@ -106,11 +106,20 @@ class BindingEditorToolingIT {
         Path prior = temporary.resolve("prior.json");
         Files.writeString(prior, first.out());
         var fixture = JSON.readValue(inputs.fixture().toFile(), BindingDryRun.Fixture.class);
-        var repeated = fixture.messages().getFirst();
-        var fresh = new BindingDryRun.Message("33".repeat(32), repeated.senderHex(), 2, Long.MAX_VALUE,
-                repeated.topic(), repeated.bodyHex(), "00");
+        var template = fixture.messages().getFirst();
+        var fresh = new BindingDryRun.Message("33".repeat(32), template.senderHex(), 2, Long.MAX_VALUE,
+                template.topic(), template.bodyHex(), "00");
+        var another = new BindingDryRun.Message("34".repeat(32), template.senderHex(), 3, Long.MAX_VALUE,
+                template.topic(), template.bodyHex(), "00");
+        // ADR-071 D5: a message id finalizes once, so a block repeating one is refused.
         JSON.writeValue(inputs.fixture().toFile(), new BindingDryRun.Fixture(2, Long.MAX_VALUE, "00".repeat(32),
-                Long.MAX_VALUE, List.of(), List.of(repeated, fresh, fresh)));
+                Long.MAX_VALUE, List.of(), List.of(fresh, fresh)));
+        Output repeated = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString(),
+                "--prior-result", prior.toString()));
+        assertThat(repeated.exit()).isNotZero();
+        assertThat(repeated.err()).contains("fixture message ids must be unique");
+        JSON.writeValue(inputs.fixture().toFile(), new BindingDryRun.Fixture(2, Long.MAX_VALUE, "00".repeat(32),
+                Long.MAX_VALUE, List.of(), List.of(fresh, another)));
         Path secondReport = temporary.resolve("second.json");
         Output second = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString(),
                 "--prior-result", prior.toString(), "--report", secondReport.toString()));
@@ -119,11 +128,11 @@ class BindingEditorToolingIT {
                 .path("rehearsal");
         JsonNode rehearsal = JSON.readTree(secondReport.toFile()).path("result").path("rehearsal");
         JsonNode messages = rehearsal.path("messages");
-        assertThat(messages.get(0).path("disposition").textValue()).isEqualTo("replay-existing-receipt");
-        assertThat(messages.get(0).path("receipt").path("height").textValue()).isEqualTo("1");
-        assertThat(messages.get(1).path("disposition").textValue()).isEqualTo("executed");
-        assertThat(messages.get(1).path("receipt").path("height").textValue()).isEqualTo("2");
-        assertThat(messages.get(2).path("disposition").textValue()).isEqualTo("duplicate-in-fixture");
+        assertThat(messages.size()).isEqualTo(2);
+        for (JsonNode message : messages) {
+            assertThat(message.path("disposition").textValue()).isEqualTo("executed");
+            assertThat(message.path("receipt").path("height").textValue()).isEqualTo("2");
+        }
         assertThat(rehearsal.path("priorPostStateSha256").textValue())
                 .isEqualTo(firstRehearsal.path("postStateSha256").textValue());
         assertThat(rehearsal.path("fromPriorResult").booleanValue()).isTrue();

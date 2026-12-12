@@ -1,16 +1,14 @@
 package org.yanoproject.x.devtools;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
-import org.yanoproject.x.composite.CompositeStateKeys;
-import org.yanoproject.x.composite.bindings.EventBindingWorkflow;
 import org.yanoproject.x.composite.contracts.BindingCbor;
 import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
-import org.yanoproject.x.framework.api.appchain.AppQueryContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine.AdmissionResult;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
@@ -33,7 +31,8 @@ import java.util.TreeMap;
  *
  * <p>This is an execution rehearsal, not a node or cryptographic verifier. Source envelopes, base state/root,
  * membership, and consensus context are caller-supplied assumptions; no message signature, finality certificate,
- * state proof, or L1 anchor is authenticated. The engine's queried receipt bytes are returned unchanged. No
+ * state proof, or L1 anchor is authenticated. The receipt bytes the engine emits as outcome records are returned
+ * unchanged. No
  * external effect is delivered, and no post-state commitment root is invented. A fresh machine must be supplied
  * for every run so operational caches cannot leak between fixtures.
  */
@@ -69,13 +68,21 @@ final class BindingDryRun {
     }
 
     /**
-     * JSON-ready rehearsal output, with canonical receipt bytes and decoded diagnostic fields.
-     * {@code dispositions} is report-only metadata aligned with fixture message order: {@code executed},
-     * {@code replay-existing-receipt} (the receipt already existed before this block, so the returned receipt is not
-     * this block's outcome) or {@code duplicate-in-fixture}. It is never part of the legacy standard output.
+     * JSON-ready rehearsal output, with canonical receipt bytes and decoded diagnostic fields. {@code receipts}
+     * holds every binding receipt the block emitted, in emission order; each entry's {@code messageIdHex} is the
+     * receipt's source id and outcome lookup key (ADR-071 D2): a fixture message's id, or
+     * {@code EventBindingWorkflow.afterSourceId(component, eventId)} for an after-commit event the block drained,
+     * which an empty block can do too. {@code dispositions} is report-only metadata aligned with fixture message order: {@code executed} for a
+     * message with a binding receipt, or {@code not-routed} for a message on a topic a component owns directly
+     * (ADR-066 D8), which reaches that component without a cascade and has no binding receipt. Message ids are
+     * unique in a block and finalize once (ADR-071 D5), so a fixture repeating one is refused. Dispositions are
+     * never part of the legacy standard output.
      */
     record Result(String assurance, List<Map<String, Object>> receipts, List<Map<String, Object>> effects,
                   List<Entry> stateChanges, List<Entry> postState, List<String> dispositions) { }
+
+    static final String EXECUTED = "executed";
+    static final String NOT_ROUTED = "not-routed";
 
     static Result execute(AppStateMachine machine, BindingCatalogSession.ContextInput context, Fixture fixture) {
         AppChainConsensusProfile consensus = context.consensusProfile();
@@ -99,15 +106,12 @@ final class BindingDryRun {
                     .authProof(input.authProofHex() == null ? new byte[0]
                             : hex(input.authProofHex(), 0, 4096)).build());
         }
-        // Replays return the original receipt without executing; record that before the block runs.
-        List<String> dispositions = new ArrayList<>();
+        // ADR-071 D5: a message id finalizes once, so a block never repeats one.
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (AppMessage message : messages) {
-            String id = HexFormat.of().formatHex(message.getMessageId());
-            if (!seen.add(id)) dispositions.add("duplicate-in-fixture");
-            else if (state.get(CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, message.getMessageId()))
-                    .isPresent()) dispositions.add("replay-existing-receipt");
-            else dispositions.add("executed");
+            if (!seen.add(HexFormat.of().formatHex(message.getMessageId()))) {
+                throw new IllegalArgumentException("fixture message ids must be unique");
+            }
         }
         String member = context.membership().members().getFirst();
         machine.init(state, new AppChainInfo(context.chainId(), member, context.membership().members().size()));
@@ -137,32 +141,35 @@ final class BindingDryRun {
         AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, context.chainId(), fixture.height(),
                 new byte[32], 0, new byte[0], fixture.timestamp(), new byte[32], new byte[32], messages,
                 hex(member, 32, 32), FinalityCert.empty());
-        // ADR-071 D2: components emit outcome records (authenticated-map receipts); collect them as the runtime would.
-        machine.apply(AppBlockExecutionContext.fromValidatedBlock(block)
-                .withOutcomes(new OutcomeBuffer(fixture.height()), machine.id()), state, emitter);
+        // ADR-071 D2: binding receipts are the block's outcome records, collected as the runtime would.
+        OutcomeBuffer outcomes = new OutcomeBuffer(fixture.height());
+        machine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(outcomes, machine.id()), state,
+                emitter);
+        // Every binding receipt the block emitted, in emission order, under its outcome lookup key: a fixture
+        // message's id, or the derived source id of an after-commit event the block drained.
         List<Map<String, Object>> receipts = new ArrayList<>();
-        AppQueryContext query = new AppQueryContext() {
-            @Override public Optional<byte[]> get(byte[] key) { return state.get(key); }
-            @Override public byte[] stateRoot() {
-                throw new UnsupportedOperationException("dry-run does not calculate a post-state commitment root");
-            }
-            @Override public long committedHeight() { return fixture.height(); }
-        };
-        for (AppMessage message : messages) {
-            byte[] encoded = machine.query("composite/binding-receipt-v1/"
-                    + HexFormat.of().formatHex(message.getMessageId()), new byte[0], query);
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (OutcomeRecordV1 record : outcomes.records()) {
+            if (!record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)) continue;
+            byte[] encoded = record.body();
+            String key = HexFormat.of().formatHex(record.lookupKey());
+            keys.add(key);
             // Refuse to present malformed plugin output as a binding receipt.
             BindingReceiptV1 decoded = BindingReceiptV1.decode(encoded);
             Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("messageIdHex", HexFormat.of().formatHex(message.getMessageId()));
+            entry.put("messageIdHex", key);
             entry.put("receiptHex", HexFormat.of().formatHex(encoded));
-            entry.put("receipt", jsonValue(BindingCbor.decode(encoded, 65536)));
+            entry.put("receipt", jsonValue(BindingCbor.decode(encoded, BindingReceiptV1.MAX_BYTES)));
             List<Map<String, Object>> trace = ruleTrace(decoded);
             if (!trace.isEmpty()) entry.put("rules", trace);
             Map<String, Object> refusal = ruleRefusal(decoded);
             if (refusal != null) entry.put("refusal", refusal);
             receipts.add(entry);
         }
+        // A message on a topic its component owns (ADR-066 D8) reaches that component directly and has no receipt.
+        List<String> dispositions = messages.stream()
+                .map(message -> keys.contains(HexFormat.of().formatHex(message.getMessageId())) ? EXECUTED : NOT_ROUTED)
+                .toList();
         return new Result("execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
                 List.copyOf(receipts), List.copyOf(effects), state.changes(), state.snapshot(),
                 List.copyOf(dispositions));

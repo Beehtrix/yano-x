@@ -197,6 +197,8 @@ import java.util.HexFormat;
 
 import org.yanoproject.x.client.AppChainClient;
 import org.yanoproject.x.composite.contracts.BindingReceiptV1;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.proof.OutcomeProofVerifier;
 import org.yanoproject.x.stdlib.contracts.KvRegistryContract;
 
 public final class WorkflowClient {
@@ -233,19 +235,26 @@ public final class WorkflowClient {
         if (id.length != 32) {
             throw new IllegalArgumentException("Source message ID must contain 32 bytes");
         }
-        String canonicalId = HexFormat.of().formatHex(id);
-        var result = client.query(
-                "composite/binding-receipt-v1/" + canonicalId, new byte[0]);
-        if (result.payload().length == 0) {
-            System.out.println("No receipt at committed height " + result.committedHeight());
+        // A binding receipt is the outcome record of source composite.event-bindings, keyed by the source id.
+        var served = client.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, id, null);
+        if (served.isEmpty()) {
+            System.out.println("No receipt indexed on this node yet");
             return;
         }
-        BindingReceiptV1 receipt = BindingReceiptV1.decode(result.payload());
+        var proof = served.get().proof();
+        var checked = OutcomeProofVerifier.verifyFor(proof,
+                OutcomeProofVerifier.Expected.of(BindingReceiptV1.OUTCOME_SOURCE, id),
+                proof.stateRoot(), served.get().stateProfile());
+        if (!checked.valid()) {
+            throw new IllegalStateException("Outcome proof check failed: " + checked.reason());
+        }
+        OutcomeRecordV1 record = checked.record().orElseThrow();
+        BindingReceiptV1 receipt = BindingReceiptV1.decode(record.body());
         if (!Arrays.equals(id, receipt.sourceMessageId())) {
             throw new IllegalStateException("Receipt source ID mismatch");
         }
-        System.out.printf("Source block %d; read at committed height %d; accepted=%s%n",
-                receipt.height(), result.committedHeight(), receipt.accepted());
+        System.out.printf("Source block %d; outcome ordinal %d; accepted=%s%n",
+                receipt.height(), record.ordinal(), receipt.accepted());
         if (!receipt.accepted()) {
             System.out.printf("Rejected step %s: %s%n", receipt.failedStepOrdinal(), receipt.code());
         }
@@ -286,19 +295,23 @@ Set `YANO_API_KEY` through your application's secret-management mechanism when
 the node requires it; do not commit it into this source or binding YAML. Use the
 node's configured HTTPS endpoint outside a local development environment.
 
-An empty payload means no receipt was found in that committed snapshot. It
-does not prove rejection or justify blindly resubmitting. In an application UI,
+An empty result (404 `NOT_INDEXED`) means this node has no receipt indexed for
+that id yet. It is not an authenticated absence: it does not prove rejection or justify
+blindly resubmitting. In an application UI,
 keep a pending state and query with a bounded retry/backoff policy; report
 transport errors separately from a decoded rejected receipt. This sample lets
 SDK errors propagate rather than disguising them as “still pending.”
 
 The real methods used are `submit(String, byte[])`, returning
-`AppChainClient.SubmitResult`, and `query(String, byte[])`, returning
-`AppChainClient.QueryResult`. Query requires an explicit chain ID. The SDK
-decodes the HTTP `payloadHex` into `payload()` bytes and retains snapshot
-`committedHeight()` and `stateRoot()` metadata. Do not hex-decode `payload()` a
-second time. The receipt query takes empty parameters and returns canonical
-receipt CBOR or empty bytes, not a JSON business object.
+`AppChainClient.SubmitResult`, and `outcomeProof(String, byte[], Long)`,
+returning `Optional<AppChainClient.OutcomeProofResult>`. `outcomeProof` reads
+the node's outcome route
+`GET <api>/app-chain/chains/<chain>/outcomes/composite.event-bindings/<source-message-id-hex>/proof`;
+a `null` root height asks for the latest committed root. The result carries the
+outcome record, its Merkle path, the block entry and that entry's state proof.
+The record's body is the canonical receipt CBOR, not a JSON business object.
+The sample checks the proof only against the root the node named; see below for
+a trusted root.
 
 ## Encode the component command, not arbitrary JSON
 
@@ -352,37 +365,26 @@ the receipt is accepted. A `PLANNED` step inside a rejected receipt did not
 commit. In the approval workflow, an accepted proposal receipt means the
 proposal succeeded, not that approval has already happened.
 
-An authenticated proof is a further step. Query bytes and snapshot metadata
-alone do not prove finality to a caller that does not trust the serving node.
-The supported receipt-key query returns raw physical key bytes. With `client`
-and a canonical source `messageId`, the public SDK can retrieve a state proof:
-
-```java
-var keyResult = client.query(
-        "composite/binding-receipt-key-v1/" + messageId, new byte[0]);
-byte[] receiptKey = keyResult.payload();
-var proof = client.proof(receiptKey);
-```
-
-Key discovery works even if the receipt does not exist; it proves no presence
-claim. `proof` returns an `Optional<AppChainClient.Proof>`, and a returned proof
-must still be checked for presence and verified against independently trusted
-chain identity and finality/root information. `client.proof(receiptKey, height)`
-requests a positive retained height when comparing evidence from an exact
-snapshot. Sequential current-state calls can observe different heights.
+An authenticated proof is a further step. The record bytes alone do not prove
+finality to a caller that does not trust the serving node. Pass a state root you
+already trust to `OutcomeProofVerifier.verifyFor` instead of the proof's own
+root: it checks the record's Merkle path to the block entry's outcome root and
+the entry's state proof under that root. The trusted root must come from
+independently verified chain identity and finality or anchor information, not
+from the same response. `client.outcomeProof(source, id, height)` proves under
+the root at an exact retained height.
 
 Use the [registry and proofs tutorial](../tutorials/02-registry-and-proofs.md)
 and [anchor verification tutorial](../tutorials/07-anchors-and-verification.md)
-for that trust boundary. There is no need to import an internal engine namespace
-encoder just to discover a receipt key. Derived commands are not independently
-signed finalized messages, so a source-message inclusion proof and a binding
-receipt state proof answer different questions.
+for that trust boundary. Derived commands are not independently signed
+finalized messages, so a source-message inclusion proof and a binding receipt
+outcome proof answer different questions.
 
 If the host rejects admission with `COMMAND_PAYLOAD_TOO_LARGE` or
 `COMMAND_WORK_EXCEEDED`, fix the command/profile problem before retrying. If a
 finalized receipt rejects dynamically, retain it, correct the cause, and submit
-a fresh message only when appropriate. Same-ID replay retains the original
-terminal receipt. A fresh ID does not bypass authorization, business idempotency,
+a fresh message only when appropriate. A message id finalizes once, so its
+receipt is terminal. A fresh ID does not bypass authorization, business idempotency,
 or one-use approval consumption. See the
 [submission/retry reference](../DECLARATIVE_BINDINGS.md#submission-validity-and-retry).
 
@@ -391,8 +393,8 @@ or one-use approval consumption. See the
 The dependency coordinates are defined in `config/artifacts-v1.json`; transitive
 contract dependencies are declared in `sdk/client/build.gradle`. The methods
 above come from `AppChainClient`, `KvRegistryContract`, `ApprovalsContract`,
-`DocTrailContract`, and `BindingReceiptV1`. Receipt and receipt-key query behavior
-is implemented by `CompositeStateMachine.query`.
+`DocTrailContract`, and `BindingReceiptV1`. The receipt is emitted as an outcome
+record by `EventBindingWorkflow`; the outcome route is served by the node.
 
 Existing verification sources include `AppChainClientSubmitTest`,
 `AppChainClientQueryTest`, and `DeclarativeBindingsRuntimeTest`, which exercises

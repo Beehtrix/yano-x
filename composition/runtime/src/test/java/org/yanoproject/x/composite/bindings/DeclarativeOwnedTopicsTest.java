@@ -10,6 +10,8 @@ import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateMachineContext;
@@ -55,8 +57,18 @@ class DeclarativeOwnedTopicsTest {
                 .isFalse();
 
         MemoryState state = new MemoryState();
-        apply(machine, state, 1, message(1, "vault.deposits", new byte[]{9, 9}));
+        AppMessage deposit = message(1, "vault.deposits", new byte[]{9, 9});
+        List<OutcomeRecordV1> outcomes = apply(machine, state, 1, deposit);
         assertThat(fixture.vault.routed).containsExactly("vault.deposits");
+        // ADR-071 T10: the after-commit cascade leaves its receipt as an outcome record only; the bindings workflow
+        // writes no receipt key and no claim key (an owned-topic message reaches the component, not a cascade).
+        assertThat(CascadeHarness.receiptBytes(outcomes, deposit.getMessageId())).isEmpty();
+        assertThat(CascadeHarness.receiptBytes(outcomes, EventBindingWorkflow.afterSourceId("vault", 0)))
+                .isPresent();
+        for (String reserved : List.of("~composite/workflow-state/v1/", "~composite/workflow-claim/v1/")) {
+            String prefix = HexFormat.of().formatHex(reserved.getBytes(StandardCharsets.US_ASCII));
+            assertThat(state.values.keySet()).noneMatch(key -> key.startsWith(prefix));
+        }
         assertThat(fixture.vault.subscriptions).containsExactly(
                 Optional.of(new AfterCommitEvents.Subscription(Set.of(EVENT), 1)));
         byte[] derived = EventBindingWorkflow.derivedId(EventBindingWorkflow.afterSourceId("vault", 0), "credit", 1);
@@ -127,11 +139,14 @@ class DeclarativeOwnedTopicsTest {
                 CompositeStateMachine.class);
     }
 
-    private static void apply(CompositeStateMachine machine, AppStateWriter state, long height,
-                              AppMessage... messages) {
+    private static List<OutcomeRecordV1> apply(CompositeStateMachine machine, AppStateWriter state, long height,
+                                               AppMessage... messages) {
         AppBlock block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], height, new byte[32],
                 new byte[32], List.of(messages), new byte[32], FinalityCert.empty());
-        machine.apply(AppBlockExecutionContext.fromValidatedBlock(block), state, AppEffectEmitter.rejecting("unused"));
+        OutcomeBuffer buffer = new OutcomeBuffer(height);
+        machine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, machine.id()),
+                state, AppEffectEmitter.rejecting("unused"));
+        return buffer.records();
     }
 
     private static AppMessage message(int identity, String topic, byte[] body) {

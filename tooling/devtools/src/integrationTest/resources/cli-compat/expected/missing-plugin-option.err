@@ -1,6 +1,6 @@
 document, plugin directory, and context required
 Usage: appchain bindings compile|validate|graph|dry-run <document.yml> [options]
-  or: appchain bindings receipt-key <source-message-id-hex>
+  or: appchain bindings outcome-route <source-message-id-hex>
   or: appchain bindings profile-check --profiles <profiles.json> --context <context.json>
         --plugins-directory <directory>
   --plugins-directory <directory>  exact manifested runtime bundles (required except graph --ir)

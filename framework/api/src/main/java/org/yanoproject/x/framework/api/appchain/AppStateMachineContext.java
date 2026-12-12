@@ -63,7 +63,7 @@ public interface AppStateMachineContext {
     }
 
     /**
-     * ADR-059 §7 framework addition 12: this node's state-publication and proof-pruning settings for the chain,
+     * ADR-059 §7 framework addition 12: this node's state-publication settings for the chain,
      * empty when the context is built outside the runtime. Node configuration, like
      * {@link #anchorMaxIntervalMs()}: a machine may only validate against it, and a refusal must print the exact
      * setting to change ({@link AnchorPublicationSettings#property}). Read it from the machine's {@code init} on, not

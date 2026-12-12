@@ -6,8 +6,8 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "949e8dee31dd7c9ae35306ffbef193b2421f2ebbd3a5f6aed38f3dc0ef7a09fd",
-    "linkedCompositeJarSha256" : "2fab34fc1fdc9d015b741c9a6a8d24b4244ee8db6a622737754d56814a18ff5d"
+    "jarSha256" : "7ed7534027f38c42e16262461a9c1713ad471ba6027427f2947a64e140a43bb6",
+    "linkedCompositeJarSha256" : "8bb4388f186a0881dc3213464c76f596971bfa9d77ae5d98ffe94fc403f24eca"
   },
   "host" : {
     "version" : "0.1.0-pre23-gossip-SNAPSHOT",
@@ -16,7 +16,7 @@
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:cb6b3c14e0c5ccf8b5aff81e400f95bdd956d1b5d41b5923b9e196f1f27710b4",
+    "fingerprint" : "sha256:0f62fa74050696520c3b14df8b0fb98d21e4e45ba19e0ecb45e301630d81dbee",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -24,19 +24,19 @@
     "bundles" : [ {
       "id" : "org.yanoproject.x.composite",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:13c73fe3a896dd09b437afe7508d5218495cf30f1726ecdd570291f6510ee83b",
+      "digest" : "sha256:ceff19f9eb77160d257217f024b4e76c7b6d35d8ac3f391e6a134657e7c6ce20",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.role-workflow",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:b05f59aa3255a67e8a5a92b29f99e174cb46bc53782dadde4a6ed573ef504487",
+      "digest" : "sha256:582ef88c4f0edffe18cb46e70d5f7fda9c92fea3935938d2abcd0921e72f3b0c",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.stdlib",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:726bd481339617e303d6161b8b3819da643bec714a56cd020efc916d61c69433",
+      "digest" : "sha256:fbbd6ecd9791a6dd5dd8c13a73749386833dcce2c1f957f08a888add947f3042",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     } ]
@@ -59,8 +59,8 @@
   }, {
     "role" : "priorResult",
     "state" : "read",
-    "bytes" : "7666",
-    "sha256" : "564f2ff647c1edb499ce30814b511ed0379704c050da62deddce8a6e84d344ee"
+    "bytes" : "6062",
+    "sha256" : "acb13fc20737735ac9dcdc7dec62b53962f38aade93c6d3f43fa829517b6a3bd"
   } ],
   "documentFormat" : "yaml",
   "result" : {
@@ -78,7 +78,7 @@
     "rehearsal" : {
       "continuationOnly" : false,
       "fromPriorResult" : true,
-      "priorPostStateSha256" : "7d1b1af8c79aa3777559912ee5e192a96edd77e1a698f427972961869ea516f0",
+      "priorPostStateSha256" : "147760ea22c210e4f938ef446e6775dd9d86a2b8b8b0d75241f783e4a9eef79a",
       "assumptions" : {
         "height" : "2",
         "timestamp" : "2000",
@@ -87,8 +87,8 @@
       },
       "executionIdentity" : "f5741a0e172b7108cc70e00037bb66af06917ea841ebd5c2472270aefc08fbf7",
       "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
-      "postStateSha256" : "7f912d87be286e9503a5b2aff56ec45b2d4411459eff5b630507bef1e3e6a96c",
-      "stateChangeCount" : 8,
+      "postStateSha256" : "cd6bb206be3357f3943e84de14b3f7eb3279a0458d0d1ec6c7c7a23ae1a6a104",
+      "stateChangeCount" : 6,
       "messages" : [ {
         "messageIndex" : 0,
         "messageIdHex" : "4242424242424242424242424242424242424242424242424242424242424242",
@@ -120,6 +120,7 @@
           } ]
         }
       } ],
+      "afterCommitReceipts" : [ ],
       "effects" : [ ]
     }
   },
@@ -318,15 +319,9 @@
     "locatesLastCondition" : "never"
   }, {
     "code" : "CONSUMPTION_CONFLICT",
-    "category" : "replay-or-conflict",
+    "category" : "conflict",
     "origin" : "either",
     "levels" : [ "step" ],
-    "locatesLastCondition" : "never"
-  }, {
-    "code" : "REPLAY_OR_CONFLICT",
-    "category" : "replay-or-conflict",
-    "origin" : "either",
-    "levels" : [ "source" ],
     "locatesLastCondition" : "never"
   }, {
     "code" : "RESERVED_ACCOUNTING_KEY",

@@ -399,10 +399,14 @@ class AppChainL1DeliveryTest {
         return (Map<String, Object>) ((Map<?, ?>) observers.get("journal")).get("states");
     }
 
-    /** ADR-038 §15 item 4: bodies stripped by app-block retention do not leave an upgrade without evidence. */
+    /**
+     * ADR-038 §15 item 4: bodies stripped by app-block retention do not leave an upgrade without evidence. The node
+     * runs the prune-history tier (ADR-071 D9), the one that strips bodies.
+     */
     @Test
     void upgradeReconcilesAChainWhosePrunedBodiesHeldObservations() throws Exception {
-        try (StartedHarness harness = startHarness("upgrade-pruned", new Controls())) {
+        try (StartedHarness harness = startHarness("upgrade-pruned", new Controls(),
+                Map.of("storage.tier", "prune-history"))) {
             harness.block(50);
             harness.block(60);
             awaitCondition(() -> observationCommitted(harness.subsystem, 50));

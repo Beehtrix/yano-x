@@ -4,7 +4,6 @@ import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HexFormat;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -172,9 +171,10 @@ class GovernedAuthorizationContractTest {
         assertThat(governance.entries()).extracting(
                         RolePendingQueriesV1.GovernanceEntry::mutationId)
                 .containsExactly("mutation-001", "mutation-002");
-        assertThat(new String(RoleWorkflowKeys.commandResult(messageId),
-                StandardCharsets.US_ASCII)).isEqualTo("r/c/"
-                + HexFormat.of().formatHex(messageId));
+        // ADR-071 D2: a result is an outcome record body, at most 16,384 bytes; the largest result is far below.
+        assertThat(new RoleCommandResultV1(RoleCommandResultV1.KIND_APPROVAL, "a" + "b".repeat(62),
+                RoleWorkflowResultCode.CAPACITY_EXCEEDED, Long.MAX_VALUE, messageId,
+                RoleCommandResultV1.commandDigest(new byte[0])).encode()).hasSizeLessThan(16_384);
 
         assertThatThrownBy(() -> new RolePendingQueriesV1.ApprovalPage(List.of(
                 approvals.entries().getFirst(), approvals.entries().getFirst()), ""))

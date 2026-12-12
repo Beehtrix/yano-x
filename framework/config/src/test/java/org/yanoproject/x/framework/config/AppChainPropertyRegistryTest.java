@@ -65,7 +65,7 @@ class AppChainPropertyRegistryTest {
                 .containsExactly("anchor-profile.", "anchor.publication.", "block-time.", "capabilities.",
                         "consensus.", "effects.", "effects.result.",
                         "machines.", "membership.", "observation.", "observations.", "observers.", "sequencer.",
-                        "sinks.", "state-publication-stores.", "state.", "topics.", "transport.", "zk.");
+                        "sinks.", "state-publication-stores.", "state.", "storage.", "topics.", "transport.", "zk.");
         assertThat(registry.dynamicNamespace("effects.result.unknown"))
                 .get().extracting(DynamicNamespaceDefinition::coverage)
                 .isEqualTo(ValidationCoverage.FULL);

@@ -737,9 +737,8 @@ public final class CompositeStateMachine implements AppStateMachine {
     }
 
     /**
-     * Serves root-fixed component and composite queries. The binding-receipt-key query returns the raw
-     * physical state-key bytes for a source message, not a receipt or proof of its presence. Its key is
-     * independent of workflow generation so historical receipts remain discoverable after a cutover.
+     * Serves root-fixed component and composite queries. Binding receipts are outcome records (ADR-071 D2), served
+     * by the framework outcome route, not by a query.
      */
     @Override
     public byte[] query(String path, byte[] params, AppQueryContext state) {
@@ -752,21 +751,6 @@ public final class CompositeStateMachine implements AppStateMachine {
                         "active profile query takes no parameters");
             }
             return runtime.profile().canonicalBytes();
-        }
-        boolean receiptKey = path.startsWith("composite/binding-receipt-key-v1/");
-        if (receiptKey || path.startsWith("composite/binding-receipt-v1/")) {
-            if (safeParams.length != 0) throw new AppQueryException(AppQueryException.Code.INVALID_REQUEST,
-                    "binding receipt query takes no parameters");
-            byte[] id;
-            try {
-                String prefix = receiptKey ? "composite/binding-receipt-key-v1/" : "composite/binding-receipt-v1/";
-                id = HexFormat.of().parseHex(path.substring(prefix.length()));
-                if (id.length != 32) throw new IllegalArgumentException("message id length");
-            } catch (IllegalArgumentException invalid) {
-                throw new AppQueryException(AppQueryException.Code.INVALID_REQUEST, "invalid source message id");
-            }
-            byte[] key = CompositeStateKeys.workflowStateKey("event-bindings", id);
-            return receiptKey ? key : state.get(key).orElse(new byte[0]);
         }
         if ("composite/profile-epoch-v1".equals(path)) {
             if (governance == null) {

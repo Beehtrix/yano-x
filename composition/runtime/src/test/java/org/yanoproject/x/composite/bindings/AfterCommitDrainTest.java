@@ -19,6 +19,8 @@ import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectId;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
 import org.yanoproject.x.framework.api.appchain.transition.AfterCommitEvents;
 import org.yanoproject.x.framework.api.appchain.transition.CommandDescriptor;
@@ -72,6 +74,52 @@ class AfterCommitDrainTest {
         assertThat(fixture.ledgerRecords()).hasSize(1);
     }
 
+    /**
+     * ADR-071 T22 (I13): with no binding claim key, a drained entry is never cascaded twice. The entry leaves its
+     * queue in the transition that ran its cascade, so a restarted engine, a node catching up block by block and a
+     * node replaying from a snapshot all cascade each event exactly once, with identical outcomes and state.
+     */
+    @Test
+    void aDrainedEntryIsNeverCascadedTwiceAcrossRestartCatchUpAndReplay() {
+        BindingIrV1 document = document(limits(4096, 2), false, 1, true);
+        Fixture running = new Fixture(document);
+        for (int amount = 1; amount <= 3; amount++) running.enqueue(amount, 0);
+        Fixture snapshot = new Fixture(document);
+        snapshot.copyFrom(running);
+
+        running.apply(2);
+        assertThat(running.header().count()).isEqualTo(1);
+        Fixture restored = new Fixture(document);
+        restored.copyFrom(running);
+        // Restart: a fresh engine over the committed state drains only what is left, then nothing.
+        running.applyWith(running.workflow(document, 1), 3);
+        running.applyWith(running.workflow(document, 1), 4);
+        assertThat(running.ledgerRecords()).hasSize(3);
+        assertThat(running.header().count()).isZero();
+        for (long eventId = 0; eventId < 3; eventId++) {
+            byte[] source = EventBindingWorkflow.afterSourceId("vault", eventId);
+            assertThat(running.outcomes).filteredOn(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)
+                    && java.util.Arrays.equals(record.lookupKey(), source)).hasSize(1);
+            assertThat(running.receipt(eventId).accepted()).isTrue();
+        }
+        // No receipt and no claim in state: the workflow's own namespace is empty after every block.
+        assertThat(running.workflow.values).isEmpty();
+
+        // Catch-up from genesis and replay from the snapshot after block 2 reproduce outcomes and state bit for bit.
+        for (long height = 2; height <= 4; height++) snapshot.apply(height);
+        restored.apply(3);
+        restored.apply(4);
+        assertThat(snapshot.outcomes).isEqualTo(running.outcomes);
+        assertThat(restored.outcomes).isEqualTo(running.outcomes.stream()
+                .filter(record -> record.height() > 2).toList());
+        for (Fixture other : List.of(snapshot, restored)) {
+            assertThat(hexed(other.ledgerState)).isEqualTo(hexed(running.ledgerState));
+            assertThat(hexed(other.vault)).isEqualTo(hexed(running.vault));
+            assertThat(other.workflow.values).isEmpty();
+            assertThat(other.header()).isEqualTo(running.header());
+        }
+    }
+
     @Test
     void aBudgetStoppedEventIsDeferredWithoutAReceiptAndFiresNextBlock() {
         // maxDerivedPerBlock 2: the after-event share is one derived command per block.
@@ -121,7 +169,7 @@ class AfterCommitDrainTest {
         shared.apply(2, CascadeHarness.message(9, "vault.command.v1", new byte[]{1}));
         assertThat(shared.header().count()).isEqualTo(2);
         assertThat(shared.ledgerRecords()).hasSize(2);
-        assertThat(BindingReceiptV1.decode(shared.workflow.get(CascadeHarness.message(9, "vault.command.v1",
+        assertThat(BindingReceiptV1.decode(shared.receiptBytes(CascadeHarness.message(9, "vault.command.v1",
                 new byte[]{1}).getMessageId()).orElseThrow()).accepted()).isTrue();
     }
 
@@ -339,6 +387,7 @@ class AfterCommitDrainTest {
         final MemoryState vault2 = new MemoryState();
         final MemoryState ledgerState = new MemoryState();
         final MemoryState workflow = new MemoryState();
+        final List<OutcomeRecordV1> outcomes = new ArrayList<>();
         final RecordKernel ledger = new RecordKernel();
         final Map<Long, CompositeWorkflow> pinned = new LinkedHashMap<>();
         final Map<String, ComponentGeneration> generations = Map.of(
@@ -370,6 +419,15 @@ class AfterCommitDrainTest {
             return new EventBindingWorkflow(program, descriptor, generations, AppChainTestProfiles.enabledEffects(16));
         }
 
+        /** Copies another fixture's committed component and workflow state, as a snapshot restore does. */
+        void copyFrom(Fixture other) {
+            List.of(vault, vault2, ledgerState, workflow).forEach(state -> state.values.clear());
+            vault.values.putAll(other.vault.values);
+            vault2.values.putAll(other.vault2.values);
+            ledgerState.values.putAll(other.ledgerState.values);
+            workflow.values.putAll(other.workflow.values);
+        }
+
         void enqueue(long amount, int index) {
             enqueue(vault, amount, index);
         }
@@ -389,7 +447,9 @@ class AfterCommitDrainTest {
         void applyWith(EventBindingWorkflow workflow, long height, AppMessage... messages) {
             AppBlock block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], height,
                     new byte[32], new byte[32], List.of(messages), new byte[32], FinalityCert.empty());
-            workflow.apply(AppBlockExecutionContext.fromValidatedBlock(block), this);
+            OutcomeBuffer buffer = new OutcomeBuffer(block.height());
+            workflow.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), this);
+            outcomes.addAll(buffer.records());
         }
 
         AfterCommitEvents.Header header() {
@@ -401,7 +461,11 @@ class AfterCommitDrainTest {
         }
 
         Optional<byte[]> receiptBytes(long eventId) {
-            return workflow.get(EventBindingWorkflow.afterSourceId("vault", eventId));
+            return receiptBytes(EventBindingWorkflow.afterSourceId("vault", eventId));
+        }
+
+        Optional<byte[]> receiptBytes(byte[] sourceMessageId) {
+            return CascadeHarness.receiptBytes(outcomes, sourceMessageId);
         }
 
         BindingReceiptV1 receipt(long eventId) {
@@ -431,7 +495,9 @@ class AfterCommitDrainTest {
         @Override public Optional<byte[]> topicSchema(String irHash) { return Optional.empty(); }
         @Override public AppStateWriter workflowState() { return workflow; }
         @Override public int remainingEffectCapacity() { return 16; }
-        @Override public ClaimResult claim(String id, byte[] hash) { return ClaimResult.CLAIMED; }
+        @Override public ClaimResult claim(String id, byte[] hash) {
+            throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+        }
         @Override public Optional<CompositeWorkflow> generation(long fromHeight) {
             return Optional.ofNullable(pinned.get(fromHeight));
         }
@@ -467,6 +533,11 @@ class AfterCommitDrainTest {
         @Override public ConfigurationDescriptor configuration() { return ConfigurationDescriptor.empty(); }
     }
 
-    @SuppressWarnings("unused")
     private static String hex(byte[] bytes) { return HexFormat.of().formatHex(bytes); }
+
+    private static Map<String, String> hexed(MemoryState state) {
+        Map<String, String> values = new java.util.TreeMap<>();
+        state.values.forEach((key, value) -> values.put(key, hex(value)));
+        return values;
+    }
 }

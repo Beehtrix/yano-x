@@ -119,7 +119,6 @@ public final class AuthenticatedMapPreset {
                 DomainActorRegistryComponent.QUERY_AUTHORITY,
                 DomainActorRegistryComponent.QUERY_AUTHORITY_CURRENT,
                 DomainActorRegistryComponent.QUERY_GOVERNANCE_MUTATION,
-                DomainActorRegistryComponent.QUERY_COMMAND_RESULT,
                 DomainActorRegistryComponent.QUERY_PENDING_GOVERNANCE);
     }
 
@@ -132,7 +131,6 @@ public final class AuthenticatedMapPreset {
                 RoleAwareApprovalsComponent.QUERY_PROPOSAL,
                 RoleAwareApprovalsComponent.QUERY_GOVERNANCE_MUTATION,
                 RoleAwareApprovalsComponent.QUERY_STATS,
-                RoleAwareApprovalsComponent.QUERY_COMMAND_RESULT,
                 RoleAwareApprovalsComponent.QUERY_PENDING_APPROVALS,
                 RoleAwareApprovalsComponent.QUERY_PENDING_GOVERNANCE);
     }

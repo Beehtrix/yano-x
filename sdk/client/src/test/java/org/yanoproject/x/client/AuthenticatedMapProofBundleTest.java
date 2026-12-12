@@ -451,11 +451,38 @@ class AuthenticatedMapProofBundleTest {
                         .KIND_REGISTRY_GOVERNANCE,
                 "mutation-1",
                 org.yanoproject.x.roles.contracts.RoleWorkflowResultCode
-                        .ACCEPTED, 1, messageId, Hex.decode("50".repeat(32)));
+                        .ACCEPTED, 1, messageId, AuthenticatedMapProofBundle.activationDigest("mutation-1"));
 
         var assembled = governanceBundle(result, mutation, authority, actor, organization,
                 messageId);
         assertThat(assembled.bundle().verify(assembled.trusted())).isTrue();
+        // The result binds to the activation command: an APPROVE of the same mutation applied in the same block has
+        // an ACCEPTED result for the same subject and height, but it is not the activation.
+        var approveStatement = new org.yanoproject.x.roles.contracts.AdministratorStatementV1(
+                org.yanoproject.x.roles.contracts.AdministratorStatementV1.Decision.APPROVE,
+                CHAIN, Hex.decode(GENESIS), "registry-admins", 1, "mutation-1",
+                mutationHash, 1, 30, "admin-a", 1, "admin-a-k1", publicKey, 1, 20,
+                org.yanoproject.x.roles.contracts.AdministratorStatementV1.ED25519);
+        byte[] approveCommand = new org.yanoproject.x.roles.contracts.ActorGovernanceCommandV1(
+                org.yanoproject.x.roles.contracts.ActorGovernanceCommandV1.Operation.APPROVE, "mutation-1",
+                new byte[0], List.of(org.yanoproject.x.roles.contracts.SignedAdministratorStatementV1
+                        .sign(approveStatement, adminSeed))).encode();
+        byte[] approveMessageId = Hex.decode("4a".repeat(32));
+        var approvalResult = new org.yanoproject.x.roles.contracts.RoleCommandResultV1(
+                org.yanoproject.x.roles.contracts.RoleCommandResultV1.KIND_REGISTRY_GOVERNANCE, "mutation-1",
+                org.yanoproject.x.roles.contracts.RoleWorkflowResultCode.ACCEPTED, 1, approveMessageId,
+                org.yanoproject.x.roles.contracts.RoleCommandResultV1.commandDigest(approveCommand));
+        var approval = governanceBundle(approvalResult, mutation, authority, actor, organization,
+                approveMessageId);
+        assertThat(approval.bundle().verify(approval.trusted())).isFalse();
+        // ADR-071 D2: the result must be the owning component's outcome record under the command's message id.
+        String approvals = org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.ROLE_APPROVALS_COMPONENT_ID;
+        var otherSource = governanceBundle(result, mutation, authority, actor, organization, approvals, messageId);
+        assertThat(otherSource.bundle().verify(otherSource.trusted())).isFalse();
+        var otherKey = governanceBundle(result, mutation, authority, actor, organization,
+                org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID,
+                Hex.decode("51".repeat(32)));
+        assertThat(otherKey.bundle().verify(otherKey.trusted())).isFalse();
 
         // A fabricated ACTIVATED mutation below the authority threshold must
         // fail: the client re-derives the distinct-administrator threshold.
@@ -484,14 +511,30 @@ class AuthenticatedMapProofBundleTest {
                     organization,
             byte[] messageId
     ) {
+        return governanceBundle(result, mutation, authority, actor, organization,
+                org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID, messageId);
+    }
+
+    private static AssembledBundle governanceBundle(
+            org.yanoproject.x.roles.contracts.RoleCommandResultV1 result,
+            org.yanoproject.x.roles.contracts.GovernedMutationRecordV1
+                    mutation,
+            org.yanoproject.x.roles.contracts.AdministratorAuthorityV1
+                    authority,
+            org.yanoproject.x.roles.contracts.ActorRecordV1 actor,
+            org.yanoproject.x.roles.contracts.OrganizationRecordV1
+                    organization,
+            String resultSource,
+            byte[] resultKey
+    ) {
         String actors = org.yanoproject.x.roles.contracts
                 .RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID;
         byte[] revisionOne = java.nio.ByteBuffer.allocate(Long.BYTES).putLong(1).array();
         java.util.Map<String, byte[][]> leaves = new java.util.LinkedHashMap<>();
-        leaves.put(AuthenticatedMapProofBundle.GOVERNANCE_RESULT, new byte[][]{
-                CompositeCommitmentV1.componentKey(actors,
-                        org.yanoproject.x.roles.contracts.RoleWorkflowKeys
-                                .commandResult(messageId)), result.encode()});
+        // ADR-071 D2: the governance result is the domain-actors component's outcome record under the message id.
+        Outcomes outcomes = new Outcomes();
+        outcomes.add(resultSource, resultKey, result.encode());
+        leaves.put("block-entry", new byte[][]{Outcomes.ENTRY_KEY, outcomes.entryValue()});
         leaves.put(AuthenticatedMapProofBundle.GOVERNANCE_MUTATION, new byte[][]{
                 CompositeCommitmentV1.componentKey(actors,
                         org.yanoproject.x.roles.contracts.RoleWorkflowKeys
@@ -526,6 +569,7 @@ class AuthenticatedMapProofBundleTest {
         leaves.values().forEach(pair -> byKey.put(pair[0], pair[1]));
         byte[] root = tree.put(1, byKey).rootHash();
         List<AuthenticatedMapProofBundle.Fact> facts = leaves.entrySet().stream()
+                .filter(fact -> !fact.getKey().equals("block-entry"))
                 .map(fact -> new AuthenticatedMapProofBundle.Fact(
                         fact.getKey(), fact.getValue()[0], fact.getValue()[1],
                         proof(tree, fact.getValue()[0], fact.getValue()[1], root)))
@@ -533,7 +577,8 @@ class AuthenticatedMapProofBundleTest {
         var bundle = new AuthenticatedMapProofBundle(
                 AuthenticatedMapProofBundle.Kind.ADMINISTRATOR_GOVERNANCE, CHAIN,
                 ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
-                null, null, facts, List.of());
+                null, null, facts,
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.GOVERNANCE_RESULT, 0, tree, root)));
         return new AssembledBundle(bundle, new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 ProofVerifier.TrustedRootSource.CALLER_PINNED));
@@ -660,8 +705,11 @@ class AuthenticatedMapProofBundleTest {
         private final List<OutcomeRecordV1> records = new ArrayList<>();
 
         void add(byte[] lookupKey, byte[] body) {
-            records.add(new OutcomeRecordV1(1, records.size(), AuthenticatedMapContract.STATE_MACHINE_ID,
-                    lookupKey, body));
+            add(AuthenticatedMapContract.STATE_MACHINE_ID, lookupKey, body);
+        }
+
+        void add(String source, byte[] lookupKey, byte[] body) {
+            records.add(new OutcomeRecordV1(1, records.size(), source, lookupKey, body));
         }
 
         byte[] entryValue() {

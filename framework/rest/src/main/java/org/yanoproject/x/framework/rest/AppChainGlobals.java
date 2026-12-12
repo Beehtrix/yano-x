@@ -127,10 +127,7 @@ public class AppChainGlobals implements RuntimeGlobalsContributor {
     @ConfigProperty(name = AppChainPropertyKeys.WEBHOOKS)
     Optional<String> appChainWebhooks;
 
-    @ConfigProperty(name = AppChainPropertyKeys.RETENTION_ENABLED, defaultValue = "false")
-    boolean appChainRetentionEnabled;
-
-    @ConfigProperty(name = AppChainPropertyKeys.RETENTION_KEEP_BLOCKS, defaultValue = "0")
+    @ConfigProperty(name = AppChainPropertyKeys.RETENTION_KEEP_BLOCKS, defaultValue = "10000")
     int appChainRetentionKeepBlocks;
 
     @ConfigProperty(name = AppChainPropertyKeys.POOL_MAX_MESSAGES, defaultValue = "10000")
@@ -201,7 +198,6 @@ public class AppChainGlobals implements RuntimeGlobalsContributor {
                 v -> globals.put(AppChainPropertyKeys.ANCHOR_SCRIPT_THREAD_POLICY, v));
         globals.put(AppChainPropertyKeys.L1_STABILITY_DEPTH, appChainL1StabilityDepth);
         appChainWebhooks.ifPresent(v -> globals.put(AppChainPropertyKeys.WEBHOOKS, v));
-        globals.put(AppChainPropertyKeys.RETENTION_ENABLED, appChainRetentionEnabled);
         globals.put(AppChainPropertyKeys.RETENTION_KEEP_BLOCKS, appChainRetentionKeepBlocks);
         globals.put(AppChainPropertyKeys.POOL_MAX_MESSAGES, appChainPoolMaxMessages);
         globals.put(AppChainPropertyKeys.MESSAGE_ENFORCE_SENDER_SEQ, appChainEnforceSenderSeq);
@@ -250,7 +246,7 @@ public class AppChainGlobals implements RuntimeGlobalsContributor {
                 "anchor.validity-slots", "anchor.fallback-fee-lovelace",
                 "anchor.mode", "anchor.script.validator", "anchor.script.thread-policy",
                 "l1.stability-depth", "l1.epoch-stability-depth", "webhooks",
-                "retention.enabled", "retention.keep-blocks",
+                "retention.keep-blocks",
                 "pool.max-messages", "message.enforce-sender-seq",
                 "pool.local-submit-limit-percent", "message.resequence.max-attempts",
                 "message.resequence.max-per-commit"

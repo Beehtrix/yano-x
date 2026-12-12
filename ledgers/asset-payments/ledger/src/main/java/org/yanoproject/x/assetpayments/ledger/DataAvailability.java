@@ -156,12 +156,13 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
     }
 
     /**
-     * ADR-059 D8g §7 (r28) startup checks, per mode, against this node's publication and proof-pruning settings.
-     * A refusal is an {@link IllegalArgumentException} that names the exact setting to change; every other finding is
-     * a warning. Run from the machine's {@code init}: whether the node co-signs is known only from then on (every
-     * member whose script-anchor co-sign verifier is wired co-signs, whatever its follower settings). Without the
-     * runtime's settings (a context built outside it), pruning is read from the chain's settings and the node counts
-     * as neither co-signing nor anchoring, so only warnings result.
+     * ADR-059 D8g §7 (r28) startup checks, per mode, against this node's publication settings. A refusal is an
+     * {@link IllegalArgumentException} that names the exact setting to change; every other finding is a warning. Run
+     * from the machine's {@code init}: whether the node co-signs is known only from then on (every member whose
+     * script-anchor co-sign verifier is wired co-signs, whatever its follower settings). Without the runtime's
+     * settings (a context built outside it), publication is read from the chain's settings and the node counts as
+     * neither co-signing nor anchoring, so only warnings result. Proof retention needs no check: every storage tier
+     * keeps the anchored versions from the latest L1-stable anchor on (ADR-071 D9, I14).
      *
      * @param settings            the parsed genesis settings
      * @param publication         this node's publication settings, when the runtime supplies them
@@ -174,24 +175,15 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
         DataAvailability da = settings.dataAvailability();
         String modeSetting = AnchorPublicationSettings.property(chainKey(MODE));
         List<String> warnings = new ArrayList<>();
-        boolean member = node.coSigning() || node.anchoring();
-        boolean floorMissing = node.proofPruning() && !node.anchorFloor();
-        String floor = AnchorPublicationSettings.property(AnchorPublicationSettings.ANCHOR_FLOOR);
-        String pruning = AnchorPublicationSettings.property(AnchorPublicationSettings.PROOF_PRUNING);
+        // Every storage tier keeps the trie version of each anchored height from the latest L1-stable anchor on
+        // (ADR-071 D9, I14), so the spent anchor's root and the live anchor's proofs stay on every node.
         switch (da.mode()) {
             case PUBLISHED -> {
                 boolean mainnet = settings.addressNetworkId() == MAINNET_NETWORK_ID;
                 if (node.coSigning()) {
                     checkNetwork(node, mainnet, modeSetting);
                     checkPublishedCoSigner(node, mainnet, modeSetting);
-                    if (floorMissing) {
-                        throw new IllegalArgumentException("asset-payments (" + modeSetting + "=published): this"
-                                + " co-signing node prunes proofs, but its change-set check needs the trie at the"
-                                + " spent anchor's root: set " + floor + "=true, or " + pruning + "=false");
-                    }
                     if (node.anchoring()) checkTiming(settings, node, anchorMaxIntervalMs, modeSetting);
-                } else if (floorMissing && settings.exitModeTopic().isPresent()) {
-                    warnings.add(pruningWarning(floor, pruning));
                 }
                 if (node.anchoring() && !node.coSigning()) {
                     checkTiming(settings, node, anchorMaxIntervalMs, modeSetting);
@@ -223,27 +215,12 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
             }
             case MEMBER_RETENTION -> {
                 refusePublicationOutsidePublished(node, da.mode(), modeSetting);
-                if (floorMissing && member) {
-                    throw new IllegalArgumentException("asset-payments (" + modeSetting + "=member-retention):"
-                            + " this member prunes proofs without the L1-stable anchor floor, so it could stop"
-                            + " serving the proofs exits need while it is the last member organization: set "
-                            + floor + "=true, or " + pruning + "=false");
-                }
-                if (floorMissing && settings.exitModeTopic().isPresent()) {
-                    warnings.add(pruningWarning(floor, pruning));
-                }
                 if (!node.stores().isEmpty()) {
                     warnings.add("asset-payments (" + modeSetting + "=member-retention): this node configures"
                             + " publication stores, which this chain does not use; they are ignored");
                 }
             }
-            case NONE -> {
-                refusePublicationOutsidePublished(node, da.mode(), modeSetting);
-                // r25: only a warning remains in this mode.
-                if (floorMissing && settings.exitModeTopic().isPresent()) {
-                    warnings.add(pruningWarning(floor, pruning));
-                }
-            }
+            case NONE -> refusePublicationOutsidePublished(node, da.mode(), modeSetting);
         }
         return new Startup(warnings);
     }
@@ -337,13 +314,6 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
         return ((a ^ sum) & (b ^ sum)) < 0 ? Long.MAX_VALUE : sum;
     }
 
-    private static String pruningWarning(String floor, String pruning) {
-        return "asset-payments: " + pruning + "=true without " + floor + "=true: this node can prune the proofs under"
-                + " the live anchor's root that Exit relaying and user exits need; set the floor (ADR-059 D8b), or"
-                + " leave proof pruning off. Once exit mode is recorded, the frozen height is kept either way"
-                + " (D8g §7).";
-    }
-
     /** A machine setting's key relative to {@code yano.app-chain.}. */
     static String chainKey(String key) {
         return AssetPaymentsSettings.PREFIX + key;
@@ -354,9 +324,7 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
         return new AnchorPublicationSettings(false, false, flag(chainSettings, AnchorPublicationSettings.ENABLED),
                 AnchorPublicationSettings.DEFAULT_MIN_RETRIEVABLE, List.of(), true,
                 AnchorPublicationSettings.DEFAULT_TIMEOUT_MS,
-                AnchorPublicationSettings.DEFAULT_TIMEOUT_MS,
-                flag(chainSettings, AnchorPublicationSettings.PROOF_PRUNING),
-                flag(chainSettings, AnchorPublicationSettings.ANCHOR_FLOOR), OptionalLong.empty());
+                AnchorPublicationSettings.DEFAULT_TIMEOUT_MS, OptionalLong.empty());
     }
 
     private static boolean flag(Map<String, String> settings, String key) {

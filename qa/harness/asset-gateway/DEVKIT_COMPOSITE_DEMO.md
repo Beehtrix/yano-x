@@ -88,7 +88,10 @@ A=http://localhost:7503/api/v1; CHAIN=cmp-devkit-composite-1
 P=$A/plugins/org.yanoproject.x.asset-payments/chains/$CHAIN/payments
 q() { curl -s -X POST "$A/app-chain/chains/$CHAIN/query/$1" -H 'Content-Type: application/json' \
   -H 'X-API-Key: regression-admin-key' -d "{\"paramsHex\":\"${2:-}\"}"; }
-receipt() { q composite/binding-receipt-v1/$1 | jq -r .payloadHex; }   # a BindingReceiptV1, CBOR
+# A binding receipt is the outcome record of composite.event-bindings keyed by the message id (ADR-071 D2);
+# recordCborHex is [height, ordinal, source, lookup-key, body] and the body is the BindingReceiptV1 CBOR.
+receipt() { curl -s "$A/app-chain/chains/$CHAIN/outcomes/composite.event-bindings/$1/proof" \
+  -H 'X-API-Key: regression-admin-key' | jq -r .recordCborHex; }
 ```
 
 `curl -s $P/info` shows `componentId: payments` and `intentTopic: payments.command.v1`.

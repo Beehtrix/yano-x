@@ -101,9 +101,9 @@ makes them refuse.
 Shard sets are rebuilt from L1 history alone (the L1 node's `txs/{hash}/utxos`), so balance exits and claim exits
 need no node index. Proofs can come from a file saved earlier with `frozen-snapshot` (`GW_PROOFS=file:<file>`), so
 the exit-mode ways out need no operator node at all once that file exists. A pruning node keeps every proof from the
-frozen height on once the ledger has recorded exit mode. Proof pruning is off by default. If you enable it on a chain
-with an exit-mode thread, also set `state.proof-pruning.l1-stable-anchor-floor=true`, so the proofs under the live
-anchor (relayed and user exits, the censored trigger) are never pruned before exit mode.
+frozen height on once the ledger has recorded exit mode. Every storage tier keeps the trie version of every anchored
+height from the latest L1-stable anchor on (ADR-071 D9), so the proofs under the live anchor (relayed and user exits,
+the censored trigger) are never pruned before exit mode.
 
 | Command | When it works |
 |---|---|

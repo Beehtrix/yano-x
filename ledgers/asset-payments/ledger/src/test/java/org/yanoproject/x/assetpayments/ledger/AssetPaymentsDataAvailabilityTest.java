@@ -145,9 +145,9 @@ class AssetPaymentsDataAvailabilityTest {
     // ------------------------------------------------------------------ startup checks (framework addition 12)
 
     static AnchorPublicationSettings node(boolean coSigning, boolean anchoring, boolean enabled, int minRetrievable,
-                                          List<Store> stores, boolean pruning, boolean floor) {
+                                          List<Store> stores) {
         return new AnchorPublicationSettings(coSigning, anchoring, enabled, minRetrievable, stores, true, 600_000,
-                600_000, pruning, floor, OptionalLong.empty());
+                600_000, OptionalLong.empty());
     }
 
     static Store s3(String alias, boolean independent) {
@@ -171,19 +171,18 @@ class AssetPaymentsDataAvailabilityTest {
         return with(AssetPaymentsForcedWithdrawalTest.dedicated(), "data-availability.mode", mode);
     }
 
+    /**
+     * ADR-071 D9 (I14): every storage tier keeps the anchored versions from the latest L1-stable anchor on, so no
+     * member or follower needs a proof-retention setting to serve the proofs exits need.
+     */
     @Test
-    void memberRetentionRefusesAPruningMemberWithoutTheAnchorFloor() {
+    void memberRetentionStartsEveryNodeWithoutAProofRetentionSetting() {
         Map<String, String> settings = escapeHatch("member-retention");
-        assertThat(check(settings, node(true, false, false, 2, List.of(), false, false)).warnings()).isEmpty();
-        assertThatThrownBy(() -> check(settings, node(true, false, false, 2, List.of(), true, false)))
-                .hasMessageContaining("yano.app-chain.state.proof-pruning.l1-stable-anchor-floor=true")
-                .hasMessageContaining("yano.app-chain.machines.asset-payments.data-availability.mode=member-retention");
-        assertThat(check(settings, node(true, false, false, 2, List.of(), true, true)).warnings()).isEmpty();
-        // A follower that prunes is warned, not refused.
-        assertThat(check(settings, node(false, false, false, 2, List.of(), true, false)).warnings())
-                .singleElement().asString().contains("l1-stable-anchor-floor=true");
+        assertThat(check(settings, node(true, false, false, 2, List.of())).warnings()).isEmpty();
+        assertThat(check(settings, node(true, true, false, 2, List.of())).warnings()).isEmpty();
+        assertThat(check(settings, node(false, false, false, 2, List.of())).warnings()).isEmpty();
         // Stores configured anyway are ignored, with a warning.
-        assertThat(check(settings, node(true, false, false, 2, List.of(s3("a", true)), false, false)).warnings())
+        assertThat(check(settings, node(true, false, false, 2, List.of(s3("a", true)))).warnings())
                 .singleElement().asString().contains("ignored");
     }
 
@@ -191,48 +190,45 @@ class AssetPaymentsDataAvailabilityTest {
     void outsidePublishedACoSigningNodeWithPublicationEnabledRefusesToStart() {
         for (String mode : List.of("member-retention", "none")) {
             assertThatThrownBy(() -> check(escapeHatch(mode), node(true, false, true, 2,
-                    List.of(s3("a", true), s3("b", false)), false, false)))
+                    List.of(s3("a", true), s3("b", false)))))
                     .as(mode).hasMessageContaining("yano.app-chain.anchor.publication.enabled=false");
             // A follower's flag is not checked.
-            assertThat(check(escapeHatch(mode), node(false, false, true, 2, List.of(), false, false)).warnings())
+            assertThat(check(escapeHatch(mode), node(false, false, true, 2, List.of())).warnings())
                     .isEmpty();
         }
     }
 
     @Test
-    void noneOnlyWarns() {
-        assertThat(check(escapeHatch("none"), node(true, true, false, 2, List.of(), true, false)).warnings())
-                .singleElement().asString().contains("l1-stable-anchor-floor=true");
+    void noneStartsWithoutWarnings() {
+        assertThat(check(escapeHatch("none"), node(true, true, false, 2, List.of())).warnings())
+                .isEmpty();
         assertThat(check(with(PaymentsHarness.settings(), "data-availability.mode", "none"),
-                node(true, false, false, 2, List.of(), true, false)).warnings()).isEmpty();
+                node(true, false, false, 2, List.of())).warnings()).isEmpty();
     }
 
     @Test
     void publishedRefusesACoSignerThatCannotCheckPublication() {
         Map<String, String> settings = escapeHatch("published");
         List<Store> two = List.of(s3("a", true), s3("b", false));
-        assertThatThrownBy(() -> check(settings, node(true, false, false, 2, two, false, false)))
+        assertThatThrownBy(() -> check(settings, node(true, false, false, 2, two)))
                 .hasMessageContaining("yano.app-chain.anchor.publication.enabled=true");
-        assertThatThrownBy(() -> check(settings, node(true, false, true, 1, two, false, false)))
+        assertThatThrownBy(() -> check(settings, node(true, false, true, 1, two)))
                 .hasMessageContaining("yano.app-chain.anchor.publication.min-retrievable is 1");
-        assertThatThrownBy(() -> check(settings, node(true, false, true, 2, List.of(s3("a", true)), false, false)))
+        assertThatThrownBy(() -> check(settings, node(true, false, true, 2, List.of(s3("a", true)))))
                 .hasMessageContaining("yano.app-chain.anchor.publication.stores names 1 distinct");
-        assertThatThrownBy(() -> check(settings, node(true, false, true, 2, two, true, false)))
-                .hasMessageContaining("yano.app-chain.state.proof-pruning.l1-stable-anchor-floor=true");
         // P4 wired the publication gate: a co-signer configured right starts, with no warning.
         assertThat(check(settings, node(true, false, true, 2,
-                List.of(s3("a", true), s3("b", false), s3("c", false)), true, true)).warnings()).isEmpty();
+                List.of(s3("a", true), s3("b", false), s3("c", false)))).warnings()).isEmpty();
         // Two stores with two required start too, with the one-outage warning.
-        assertThat(check(settings, node(true, false, true, 2, two, false, false)).warnings())
+        assertThat(check(settings, node(true, false, true, 2, two)).warnings())
                 .singleElement().asString().contains("exactly");
         // A follower of a published chain starts.
-        assertThat(check(settings, node(false, false, false, 2, List.of(), false, false)).warnings()).isEmpty();
+        assertThat(check(settings, node(false, false, false, 2, List.of())).warnings()).isEmpty();
     }
 
     @Test
     void publishedOnATestNetworkWarnsAndLabelsADemoSetup() {
-        AnchorPublicationSettings files = node(false, false, true, 2, List.of(file("one"), file("two")), false,
-                false);
+        AnchorPublicationSettings files = node(false, false, true, 2, List.of(file("one"), file("two")));
         DataAvailability.Startup demo = check(escapeHatch("published"), files);
         assertThat(DataAvailability.notices(DataAvailability.Mode.PUBLISHED, Optional.of(files), false))
                 .containsExactly(DataAvailability.FILE_ONLY, DataAvailability.NO_INDEPENDENT_STORE);
@@ -241,7 +237,7 @@ class AssetPaymentsDataAvailabilityTest {
         assertThat(DataAvailability.notices(DataAvailability.Mode.MEMBER_RETENTION, Optional.of(files), true))
                 .isEmpty();
         assertThat(DataAvailability.notices(DataAvailability.Mode.PUBLISHED, Optional.of(node(false, false, false,
-                2, List.of(), false, false)), false)).isEmpty();
+                2, List.of())), false)).isEmpty();
         assertThat(demo.warnings()).hasSize(3).anyMatch(warning -> warning.contains("exactly"))
                 .anyMatch(warning -> warning.contains("demos only"))
                 .anyMatch(warning -> warning.contains(".independent=true"));
@@ -252,14 +248,11 @@ class AssetPaymentsDataAvailabilityTest {
         Map<String, String> mainnet = escapeHatch("published");
         mainnet.replaceAll((key, value) -> key.endsWith("domain.address-network-id") ? "1" : value);
         assertThat(parse(mainnet).addressNetworkId()).isEqualTo(DataAvailability.MAINNET_NETWORK_ID);
-        assertThatThrownBy(() -> check(mainnet, node(true, false, true, 2, List.of(s3("a", false), s3("b", false)),
-                false, false))).hasMessageContaining("mainnet domain")
+        assertThatThrownBy(() -> check(mainnet, node(true, false, true, 2, List.of(s3("a", false), s3("b", false))))).hasMessageContaining("mainnet domain")
                 .hasMessageContaining(".independent=true");
-        assertThatThrownBy(() -> check(mainnet, node(true, false, true, 2, List.of(s3("a", true), file("f")),
-                false, false))).hasMessageContaining("1 distinct non-file store targets");
+        assertThatThrownBy(() -> check(mainnet, node(true, false, true, 2, List.of(s3("a", true), file("f"))))).hasMessageContaining("1 distinct non-file store targets");
         // With an independent store and two counted targets, a mainnet co-signer starts.
-        assertThat(check(mainnet, node(true, false, true, 2, List.of(s3("a", true), s3("b", false), s3("c", false)),
-                false, false)).warnings()).isEmpty();
+        assertThat(check(mainnet, node(true, false, true, 2, List.of(s3("a", true), s3("b", false), s3("c", false)))).warnings()).isEmpty();
     }
 
     @Test
@@ -267,9 +260,9 @@ class AssetPaymentsDataAvailabilityTest {
         Map<String, String> settings = escapeHatch("published");
         List<Store> stores = List.of(s3("a", true), s3("b", false), s3("c", false));
         // The default 72 h timeouts leave 7.2 h for the cadence and the two timeouts.
-        assertThat(check(settings, node(true, true, true, 2, stores, false, false),
+        assertThat(check(settings, node(true, true, true, 2, stores),
                 OptionalLong.of(3_600_000)).warnings()).isEmpty();
-        assertThatThrownBy(() -> check(settings, node(true, true, true, 2, stores, false, false),
+        assertThatThrownBy(() -> check(settings, node(true, true, true, 2, stores),
                 OptionalLong.of(8 * 3_600_000L))).hasMessageContaining("anchor.max-interval-minutes")
                 .hasMessageContaining("yano.app-chain.anchor.publication.publish-timeout-ms");
     }
@@ -279,14 +272,14 @@ class AssetPaymentsDataAvailabilityTest {
     void aCoSignerWhoseL1DisagreesWithTheDomainNetworkRefusesToStart() {
         List<Store> stores = List.of(s3("a", true), s3("b", false), s3("c", false));
         AnchorPublicationSettings onMainnet = new AnchorPublicationSettings(true, false, true, 2, stores, true,
-                600_000, 600_000, false, false, OptionalLong.of(DataAvailability.MAINNET_PROTOCOL_MAGIC));
+                600_000, 600_000, OptionalLong.of(DataAvailability.MAINNET_PROTOCOL_MAGIC));
         assertThatThrownBy(() -> check(escapeHatch("published"), onMainnet))
                 .hasMessageContaining("domain.address-network-id=0").hasMessageContaining("disagree on mainnet");
         Map<String, String> mainnet = escapeHatch("published");
         mainnet.replaceAll((key, value) -> key.endsWith("domain.address-network-id") ? "1" : value);
         assertThat(check(mainnet, onMainnet).warnings()).isEmpty();
         AnchorPublicationSettings onTestnet = new AnchorPublicationSettings(true, false, true, 2, stores, true,
-                600_000, 600_000, false, false, OptionalLong.of(42));
+                600_000, 600_000, OptionalLong.of(42));
         assertThatThrownBy(() -> check(mainnet, onTestnet)).hasMessageContaining("disagree on mainnet");
     }
 
@@ -296,8 +289,7 @@ class AssetPaymentsDataAvailabilityTest {
         Store first = new Store("a", "s3", "bucket-1", false);
         Store alias = new Store("a2", "s3", "bucket-1", true);
         Store second = new Store("b", "s3", "bucket-2", false);
-        assertThat(check(escapeHatch("published"), node(true, false, true, 2, List.of(first, alias, second), false,
-                false)).warnings()).anyMatch(warning -> warning.contains("names exactly"));
+        assertThat(check(escapeHatch("published"), node(true, false, true, 2, List.of(first, alias, second))).warnings()).anyMatch(warning -> warning.contains("names exactly"));
     }
 
     /** Trigger (c): the hint is the resume height only while the anchored status is PAUSED and the tip ACTIVE. */

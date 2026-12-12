@@ -1,3 +1,4 @@
+import { ApiError } from '../api/client';
 import type { AppChainMessage } from '$lib/api/types';
 
 export interface SseFrame { event: string; data: string; }
@@ -38,6 +39,14 @@ export class StreamCursor {
     if (this.seen.has(key)) return null;
     this.seen.add(key);
     return message;
+  }
+
+  /**
+   * A reconnect refused with 410: this node pruned the history the cursor would resume from (ADR-071 D9). The
+   * stream starts again from the tip; the messages in between are on an archive node.
+   */
+  failed(cause: unknown): void {
+    if (cause instanceof ApiError && cause.status === 410) this.reset();
   }
 
   reset(): void {

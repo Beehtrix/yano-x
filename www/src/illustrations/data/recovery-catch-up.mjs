@@ -36,8 +36,8 @@ const request = {
 
 const links = {
   title: 'Check each block',
-  text: 'It checks each block in order, with the same rules as live consensus. It does not re-check message expiry: '
-    + 'those messages were finalized before they expired. A Cardano reference ahead of its own L1 view pauses the '
+  text: 'It checks each block in order, with the same rules as live consensus. Message expiry is re-checked against '
+    + 'the block’s own timestamp, so no local clock is read. A Cardano reference ahead of its own L1 view pauses the '
     + 'batch rather than failing it.',
   checks: checksUpTo(5, -1),
   cards: { lag: { title: 'Block 101', detail: 'checks pass', tone: 'ok' } },
@@ -210,7 +210,7 @@ export default {
   sources: [
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
       anchors: ['every 5s it asks one connected peer for `tip+1 .. tip+50`',
-        'expiry is NOT re-checked — the messages were finalized before expiry',
+        'rules E1 and E2 (§4.2.1) re-checked against the block\'s own timestamp',
         '**the threshold cert is fully verified**, and the block is re-applied with',
         'a required byte-identical state root', 'the pending pool, active round aggregation',
         'per-view prepare locks, prepared certificates + canonical proposal envelopes',

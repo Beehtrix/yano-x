@@ -1,0 +1,19 @@
+baseline: 8 test selections pass on the unmutated tree
+
+M1   KILLED        receipt cap one byte above the outcome body cap  [:composition:runtime:test --tests *EventBindingWorkflowTest]
+M2   KILLED        receipt cap left at 65,536  [:composition:runtime:test --tests *EventBindingWorkflowTest]
+M3   KILLED        condition bound 119 (worst compacted failed step no longer fits)  [:composition:runtime:test --tests *BindingReceiptCompactionTest]
+M4   KILLED        binding receipt not emitted as an outcome record  [:composition:runtime:test --tests *EventBindingWorkflowTest]
+M5   KILLED        binding receipt written to workflow state instead of emitted  [:composition:runtime:test --tests *EventBindingWorkflowTest]
+M6   KILLED        binding receipt emitted under the component source  [:composition:runtime:test --tests *EventBindingWorkflowTest]
+M7   KILLED        governed role approval result not emitted  [:state-machines:stdlib:test --tests *AuthenticatedMapCompositeAssemblyTest]
+M8   KILLED        actor registry governance result not emitted  [:state-machines:stdlib:test --tests *AuthenticatedMapCompositeAssemblyTest]
+M9   KILLED        after-commit entry left in its queue after its cascade  [:composition:runtime:test --tests *AfterCommitDrainTest]
+M10  KILLED        binding cascade claims its source id again  [:composition:runtime:test --tests *AfterCommitDrainTest :composition:runtime:test --tests *EventBindingWorkflowTest]
+M11  KILLED        governance bundle accepts a result under another source  [:sdk:client:test --tests *AuthenticatedMapProofBundleTest]
+M12  KILLED        governance bundle accepts a result under another message id  [:sdk:client:test --tests *AuthenticatedMapProofBundleTest]
+M13  KILLED        command result read under the map source  [:state-machines:stdlib:test --tests *AuthenticatedMapDomainApiTest]
+M14  KILLED        governance bundle accepts any accepted command for the mutation  [:sdk:client:test --tests *AuthenticatedMapProofBundleTest]
+M15  KILLED        dry-run reports only receipts keyed by a fixture message  [:tooling:devtools:test --tests *BindingDryRunReceiptsTest]
+
+15 of 15 mutations killed by their tests; 0 expected survivors; 0 unexpected

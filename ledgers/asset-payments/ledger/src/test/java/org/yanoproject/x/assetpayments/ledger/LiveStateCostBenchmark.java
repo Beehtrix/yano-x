@@ -50,7 +50,17 @@ import java.util.stream.Stream;
  *       encoded as payments exit leaves, loaded through the commit path in bulk blocks that each write one
  *       1/4096 slice of the hashed key space (so each node is written about once). Reports per-update hash count,
  *       ns per update, state and store read latency, disk, compaction and the node cache hit rate.</li>
+ *   <li><b>T16</b> (ADR-071 M6, bounded growth, scaled down): the same payments in smaller blocks over many intent
+ *       lifetimes, with a storage tier applied after every window as a node would (trie versions below the window
+ *       and every anchored version from the latest L1-stable anchor on kept; in the {@code prune-history} tier also
+ *       bodies, ids and outcome records dropped below the anchor horizon). Reports live non-entry keys, which should
+ *       plateau after the first intent lifetime, live per-block entries, which grow by one per block, and the
+ *       retained bytes of each column family.</li>
  * </ul>
+ *
+ * <p>Every mode takes a storage tier ({@code adr071.tier}: {@code archive}, the M0 behaviour and the T1/T15 default,
+ * {@code prune-proofs} or {@code prune-history}); anchors are simulated every {@code adr071.anchorEvery} blocks,
+ * the previous one L1-stable.</p>
  *
  * <p>The prefilled fixture is built once per size under the work directory and copied (a RocksDB checkpoint) for each
  * run, so a run never changes it.</p>
@@ -67,27 +77,42 @@ public final class LiveStateCostBenchmark {
     }
 
     record Config(String mode, Path workDir, long prefill, int payments, int blockMessages, int threads, int window,
-                  boolean jfr, Path report, String nodeCacheBytes, String commit) {
+                  boolean jfr, Path report, String nodeCacheBytes, String commit, String tier, long retain,
+                  long keepBlocks, long anchorEvery, boolean liveKeys) {
         static Config fromProperties() {
             String mode = System.getProperty("adr071.mode", "t1");
             boolean t1 = "t1".equals(mode);
-            if (!t1 && !"t15".equals(mode)) {
-                throw new IllegalArgumentException("adr071.mode must be t1 or t15");
+            boolean t16 = "t16".equals(mode);
+            if (!t1 && !t16 && !"t15".equals(mode)) {
+                throw new IllegalArgumentException("adr071.mode must be t1, t15 or t16");
             }
             Path work = Path.of(System.getProperty("adr071.dir", "build/adr071")).toAbsolutePath();
-            long prefill = Long.parseLong(System.getProperty("adr071.prefill", t1 ? "0" : "2000000"));
-            int payments = Integer.parseInt(System.getProperty("adr071.payments", t1 ? "200000" : "100000"));
-            int block = Integer.parseInt(System.getProperty("adr071.block", "1000"));
+            long prefill = Long.parseLong(System.getProperty("adr071.prefill", t1 || t16 ? "0" : "2000000"));
+            int payments = Integer.parseInt(System.getProperty("adr071.payments",
+                    t1 ? "200000" : t16 ? "300000" : "100000"));
+            int block = Integer.parseInt(System.getProperty("adr071.block", t16 ? "100" : "1000"));
             int threads = Integer.parseInt(System.getProperty("adr071.threads", "8"));
-            int window = Integer.parseInt(System.getProperty("adr071.window", "20"));
+            int window = Integer.parseInt(System.getProperty("adr071.window", t16 ? "150" : "20"));
             boolean jfr = Boolean.parseBoolean(System.getProperty("adr071.jfr", t1 ? "true" : "false"));
             Path report = Path.of(System.getProperty("adr071.report",
                     work.resolve(mode + "-report.json").toString())).toAbsolutePath();
             if (payments < block || payments % block != 0) {
                 throw new IllegalArgumentException("adr071.payments must be a positive multiple of adr071.block");
             }
+            String tier = System.getProperty("adr071.tier", t16 ? "prune-proofs" : "archive");
+            if (!List.of("archive", "prune-proofs", "prune-history").contains(tier)) {
+                throw new IllegalArgumentException("adr071.tier must be archive, prune-proofs or prune-history");
+            }
+            long retain = Long.parseLong(System.getProperty("adr071.retain", "300"));
+            long keepBlocks = Long.parseLong(System.getProperty("adr071.keepBlocks", "300"));
+            long anchorEvery = Long.parseLong(System.getProperty("adr071.anchorEvery", "60"));
+            boolean liveKeys = Boolean.parseBoolean(System.getProperty("adr071.liveKeys", t16 ? "true" : "false"));
+            if (retain < 1 || keepBlocks < 0 || anchorEvery < 1) {
+                throw new IllegalArgumentException("adr071.retain and adr071.anchorEvery must be positive");
+            }
             return new Config(mode, work, prefill, payments, block, threads, window, jfr, report,
-                    System.getProperty("adr071.node-cache-bytes"), System.getProperty("adr071.commit", "unknown"));
+                    System.getProperty("adr071.node-cache-bytes"), System.getProperty("adr071.commit", "unknown"),
+                    tier, retain, keepBlocks, anchorEvery, liveKeys);
         }
 
         Map<String, String> settings() {
@@ -103,7 +128,7 @@ public final class LiveStateCostBenchmark {
         Config config = Config.fromProperties();
         Files.createDirectories(config.workDir());
         Map<String, Object> report = new LinkedHashMap<>();
-        report.put("test", "t1".equals(config.mode()) ? "ADR-071 T1" : "ADR-071 T15");
+        report.put("test", "ADR-071 " + config.mode().toUpperCase(java.util.Locale.ROOT));
         report.put("commit", config.commit());
         report.put("startedAt", Instant.now().toString());
         report.put("machine", machine());
@@ -112,6 +137,8 @@ public final class LiveStateCostBenchmark {
                 "blockIntervalMs", 1000, "intentTtlMs", INTENT_TTL_MS, "window", config.window(),
                 "jfr", config.jfr(), "nodeCacheBytes", config.nodeCacheBytes() == null ? "default"
                         : config.nodeCacheBytes()));
+        report.put("storage", Map.of("tier", config.tier(), "retainHeights", config.retain(),
+                "keepBlocks", config.keepBlocks(), "anchorEvery", config.anchorEvery()));
 
         int wallets = 2 * config.blockMessages() + 1;
         Path fixture = config.workDir().resolve("fixture-prefill-" + config.prefill() + "-wallets-" + wallets);
@@ -301,6 +328,7 @@ public final class LiveStateCostBenchmark {
             int nonce = 1_000_000;
             long applyNanos = 0;
             long windowNanos = 0;
+            long totalPruneNanos = 0;
             for (int block = 0; block < blocks; block++) {
                 long timestamp = time(harness);
                 List<StateMachineConformance.CorpusMessage> messages = new ArrayList<>(perBlock);
@@ -316,9 +344,25 @@ public final class LiveStateCostBenchmark {
                 applyNanos += elapsed;
                 windowNanos += elapsed;
                 if ((block + 1) % config.window() == 0 || block == blocks - 1) {
+                    long pruneStarted = System.nanoTime();
+                    Map<String, Object> pruned = applyTier(config, harness);
+                    long pruneNanos = System.nanoTime() - pruneStarted;
+                    totalPruneNanos += pruneNanos;
                     LargeStateHarness.Reading now = harness.read();
                     long windowPayments = (long) perBlock * (now.height() - previous.height());
-                    rows.add(row(now, previous, windowNanos, windowPayments, (long) perBlock * (block + 1)));
+                    Map<String, Object> row = row(now, previous, windowNanos, windowPayments,
+                            (long) perBlock * (block + 1));
+                    row.put("pruneMs", pruneNanos / 1e6);
+                    row.putAll(pruned);
+                    row.put("columnFamilyBytes", harness.columnFamilyBytes());
+                    if (config.liveKeys()) {
+                        LargeStateHarness.LiveKeys live = harness.liveKeys();
+                        row.put("liveEntries", live.entries());
+                        row.put("liveNonEntryKeys", live.others());
+                        System.out.printf("height %d: live non-entry keys %d, entries %d, prune %.1f ms%n",
+                                now.height(), live.others(), live.entries(), pruneNanos / 1e6);
+                    }
+                    rows.add(row);
                     System.out.printf("height %d: %.3f ms/payment, %.1f hashes/update, %.0f ns/update,"
                                     + " %.0f ns/state read, hit rate %.3f, disk %.1f MB%n", now.height(),
                             windowNanos / 1e6 / windowPayments, now.cost().minus(previous.cost()).hashesPerUpdate(),
@@ -354,12 +398,89 @@ public final class LiveStateCostBenchmark {
             result.put("mpfCompactionWriteGb", end.mpfCompactionWriteGb() - start.mpfCompactionWriteGb());
             result.put("mpfCompactionReadGb", end.mpfCompactionReadGb() - start.mpfCompactionReadGb());
             result.put("pendingCompactionBytesEnd", end.pendingCompactionBytes());
+            result.put("pruneMsTotal", totalPruneNanos / 1e6);
+            result.put("pruneMsPerBlock", totalPruneNanos / 1e6 / blocks);
+            result.put("oldestProvableHeight", harness.oldestProvableHeight());
+            result.put("columnFamilyBytesEnd", harness.columnFamilyBytes());
+            if (config.liveKeys()) {
+                result.put("growth", growth(rows, start.height(), INTENT_TTL_MS / 1_000));
+            }
             result.put("rows", rows);
         }
         if (jfr != null) {
             result.put("jfr", jfr.stopAndSplit(config.workDir().resolve(config.mode() + ".jfr")));
         }
         return result;
+    }
+
+    /**
+     * One pass of the storage tier, as the node's schedules would run it: anchors every {@code anchorEvery} blocks,
+     * the previous one L1-stable; trie versions below the window, keeping every anchored version from the stable
+     * anchor on; in {@code prune-history} also bodies, ids and outcome records through the anchor minus
+     * {@code keepBlocks}.
+     */
+    private static Map<String, Object> applyTier(Config config, LargeStateHarness harness) {
+        Map<String, Object> pass = new LinkedHashMap<>();
+        if ("archive".equals(config.tier())) {
+            return pass;
+        }
+        long tip = harness.tipHeight();
+        long anchored = tip / config.anchorEvery() * config.anchorEvery();
+        long stable = Math.max(0, anchored - config.anchorEvery());
+        List<Long> pins = new ArrayList<>();
+        for (long height = Math.max(config.anchorEvery(), stable); height <= anchored; height += config.anchorEvery()) {
+            pins.add(height);
+        }
+        long retainFrom = Math.max(0, tip - config.retain() + 1);
+        if (retainFrom > 1) {
+            pass.put("trieNodesDeleted", harness.pruneTrieVersions(retainFrom,
+                    pins.stream().mapToLong(Long::longValue).toArray()));
+        }
+        long horizon = anchored - config.keepBlocks();
+        if (horizon > 0 && "prune-history".equals(config.tier())) {
+            pass.put("bodiesPruned", harness.pruneBodies(horizon));
+            pass.put("historyPruned", harness.pruneHistory(horizon));
+        }
+        pass.put("pinnedHeights", pins);
+        return pass;
+    }
+
+    /**
+     * I7 over the run: live non-entry keys after the first intent lifetime (plus one window) against the end, and the
+     * entries against the blocks applied.
+     */
+    private static Map<String, Object> growth(List<Map<String, Object>> rows, long startHeight, long ttlBlocks) {
+        Map<String, Object> growth = new LinkedHashMap<>();
+        Map<String, Object> last = rows.getLast();
+        long lastHeight = ((Number) last.get("height")).longValue();
+        long firstEntries = ((Number) rows.getFirst().get("liveEntries")).longValue()
+                - (((Number) rows.getFirst().get("height")).longValue() - startHeight);
+        long settledMax = 0;
+        long settledMin = Long.MAX_VALUE;
+        Long settledAt = null;
+        for (Map<String, Object> row : rows) {
+            long height = ((Number) row.get("height")).longValue();
+            if (height - startHeight >= 2 * ttlBlocks) {
+                long others = ((Number) row.get("liveNonEntryKeys")).longValue();
+                if (settledAt == null) {
+                    settledAt = height;
+                }
+                settledMax = Math.max(settledMax, others);
+                settledMin = Math.min(settledMin, others);
+            }
+        }
+        growth.put("entriesBeforeRun", firstEntries);
+        growth.put("entriesEnd", ((Number) last.get("liveEntries")).longValue());
+        growth.put("entriesGrowOnePerBlock",
+                ((Number) last.get("liveEntries")).longValue() - firstEntries == lastHeight - startHeight);
+        growth.put("nonEntryKeysEnd", ((Number) last.get("liveNonEntryKeys")).longValue());
+        if (settledAt != null) {
+            growth.put("settledFromHeight", settledAt);
+            growth.put("nonEntryKeysSettledMin", settledMin);
+            growth.put("nonEntryKeysSettledMax", settledMax);
+            growth.put("nonEntryKeysSettledSpread", settledMax == 0 ? 0 : (double) (settledMax - settledMin) / settledMax);
+        }
+        return growth;
     }
 
     private static Map<String, Object> row(LargeStateHarness.Reading now, LargeStateHarness.Reading previous,

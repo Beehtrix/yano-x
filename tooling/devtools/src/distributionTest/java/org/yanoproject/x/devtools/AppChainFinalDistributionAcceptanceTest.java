@@ -92,11 +92,13 @@ class AppChainFinalDistributionAcceptanceTest {
             assertThat(postState.put(entry.path("keyHex").textValue(), entry.path("valueHex").textValue())).isNull();
         }
         String sourceId = rehearsal.path("receipts").get(0).path("messageIdHex").textValue();
-        JsonNode discovered = json.readTree(successfulBindings(launcher, List.of("receipt-key", sourceId)).output());
-        assertThat(postState).containsEntry(discovered.path("stateKeyHex").textValue(),
-                rehearsal.path("receipts").get(0).path("receiptHex").textValue());
-        assertThat(discovered.path("receiptQueryPath").textValue())
-                .isEqualTo("composite/binding-receipt-v1/" + sourceId);
+        // ADR-071 D2: the receipt is an outcome record, not state; outcome-route names its outcome lookup.
+        JsonNode discovered = json.readTree(successfulBindings(launcher, List.of("outcome-route", sourceId)).output());
+        assertThat(discovered.path("outcomeSource").textValue()).isEqualTo("composite.event-bindings");
+        assertThat(discovered.path("lookupKeyHex").textValue()).isEqualTo(sourceId);
+        assertThat(discovered.path("outcomeProofPath").textValue())
+                .isEqualTo("app-chain/outcomes/composite.event-bindings/" + sourceId + "/proof");
+        assertThat(postState).doesNotContainValue(rehearsal.path("receipts").get(0).path("receiptHex").textValue());
 
         // The public marker coordinate identifies the exact authoritative profile leaf; no guessed CBOR offsets
         // or scanning for values that happen to look like profiles is involved.
@@ -135,14 +137,24 @@ class AppChainFinalDistributionAcceptanceTest {
         ObjectNode next = (ObjectNode) json.readTree(fixture.toFile());
         next.put("height", next.path("height").longValue() + 1);
         next.put("timestamp", next.path("timestamp").longValue() + 1);
+        // A message id finalizes once (ADR-071 D5): the continued block carries a fresh message. Dry-run refuses
+        // a repeated id only within one fixture; it does not compare ids across continued fixtures.
+        String freshId = "5a".repeat(32);
+        assertThat(next.path("messages")).hasSize(1);
+        ((ObjectNode) next.path("messages").get(0)).put("messageIdHex", freshId);
         json.writeValue(fixture.toFile(), next);
-        var replayArgs = new ArrayList<>(List.of("dry-run"));
-        replayArgs.addAll(common);
-        replayArgs.addAll(List.of("--fixture", fixture.toString(), "--prior-result", prior.toString()));
-        JsonNode replay = json.readTree(successfulBindings(launcher, replayArgs).output());
-        assertThat(replay.path("receipts")).isEqualTo(rehearsal.path("receipts"));
-        assertThat(replay.path("postState")).isEqualTo(rehearsal.path("postState"));
-        assertThat(replay.path("assurance").textValue()).contains("not authenticated", "no post-state root");
+        var continuedArgs = new ArrayList<>(List.of("dry-run"));
+        continuedArgs.addAll(common);
+        continuedArgs.addAll(List.of("--fixture", fixture.toString(), "--prior-result", prior.toString()));
+        JsonNode continued = json.readTree(successfulBindings(launcher, continuedArgs).output());
+        assertThat(continued.path("receipts")).hasSize(1);
+        assertThat(continued.at("/receipts/0/messageIdHex").textValue()).isEqualTo(freshId);
+        var continuedReceipt = org.yanoproject.x.composite.contracts.BindingReceiptV1.decode(
+                HexFormat.of().parseHex(continued.at("/receipts/0/receiptHex").textValue()));
+        assertThat(continuedReceipt.accepted()).isTrue();
+        assertThat(continuedReceipt.height()).isEqualTo(next.path("height").longValue());
+        assertThat(continued.path("postState").isEmpty()).isFalse();
+        assertThat(continued.path("assurance").textValue()).contains("not authenticated", "no post-state root");
 
         // Governed DPP and feed recipes from the test fixtures; validation runs with the packaged launcher
         // classpath, so the released catalog must accept real governed schemas and policies.
@@ -315,7 +327,7 @@ class AppChainFinalDistributionAcceptanceTest {
                 "reviews", ApprovalsContract.itemKey("a")));
         String auditKey = HexFormat.of().formatHex(CompositeCommitmentV1.componentKey(
                 "audit", DocTrailContract.entityKey("a")));
-        var retainedReceipts = new LinkedHashMap<String, String>();
+        var retainedReceipts = new ArrayList<String>();
         Map<String, String> finalState = null;
         for (int height = 1; height <= 4; height++) {
             fixture.put("height", height).put("timestamp", height * 100);
@@ -362,11 +374,10 @@ class AppChainFinalDistributionAcceptanceTest {
                 var decoded = BindingReceiptV1.decode(HexFormat.of().parseHex(receipt.path("receiptHex").textValue()));
                 assertThat(decoded.accepted()).isTrue();
                 assertThat(decoded.steps()).hasSize(height == 3 ? 2 : 1);
-                JsonNode key = json.readTree(successfulBindings(launcher,
-                        List.of("receipt-key", receipt.path("messageIdHex").textValue())).output());
-                retainedReceipts.put(key.path("stateKeyHex").textValue(), receipt.path("receiptHex").textValue());
+                retainedReceipts.add(receipt.path("receiptHex").textValue());
             }
-            assertThat(state).containsAllEntriesOf(retainedReceipts);
+            // Receipts are outcome records of their own block, never carried in the post-state (ADR-071 D2).
+            assertThat(state.values()).doesNotContainAnyElementsOf(retainedReceipts);
             finalState = state;
             Files.writeString(prior, execution.output());
         }

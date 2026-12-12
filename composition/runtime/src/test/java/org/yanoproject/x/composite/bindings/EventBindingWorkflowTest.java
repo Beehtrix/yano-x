@@ -21,6 +21,9 @@ import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectId;
 import org.yanoproject.x.framework.api.appchain.effects.EffectIntent;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
 import org.yanoproject.x.framework.api.appchain.transition.CommandDescriptor;
 import org.yanoproject.x.framework.api.appchain.transition.ConfigurationDescriptor;
@@ -90,7 +93,7 @@ class EventBindingWorkflowTest {
         AppMessage message = bodyMessage(1, body);
         assertThat(fixture.engine.validate(message).isAccepted()).isTrue();
         fixture.apply(1, List.of(message));
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.accepted()).isTrue();
         assertThat(receipt.steps()).hasSize(2);
         assertThat(fixture.source.get(KEY)).hasValue(body);
@@ -108,7 +111,7 @@ class EventBindingWorkflowTest {
         Fixture defaults = new Fixture(false);
         assertThat(defaults.engine.validate(message).isAccepted()).isTrue();
         defaults.apply(1, List.of(message));
-        assertThat(BindingReceiptV1.decode(defaults.workflow.get(message.getMessageId()).orElseThrow()).accepted())
+        assertThat(BindingReceiptV1.decode(defaults.receiptBytes(message.getMessageId()).orElseThrow()).accepted())
                 .isTrue();
         assertThat(defaults.source.get(KEY)).hasValue(body);
         assertThat(defaults.target.get(KEY)).hasValue(body);
@@ -125,7 +128,7 @@ class EventBindingWorkflowTest {
                     payloadLimits(65536, allowance, 33554432));
             assertThat(boundary.engine.validate(message).isAccepted()).isTrue();
             boundary.apply(1, List.of(message));
-            var receipt = BindingReceiptV1.decode(boundary.workflow.get(message.getMessageId()).orElseThrow());
+            var receipt = BindingReceiptV1.decode(boundary.receiptBytes(message.getMessageId()).orElseThrow());
             assertThat(receipt.accepted()).isEqualTo(allowance == total);
             if (allowance < total) {
                 assertThat(receipt.code()).isEqualTo("EXPRESSION_CAPACITY_EXCEEDED");
@@ -138,7 +141,7 @@ class EventBindingWorkflowTest {
                     payloadLimits(65536, 1048576, allowance));
             assertThat(boundary.engine.validate(message).isAccepted()).isTrue();
             boundary.apply(1, List.of(message));
-            var receipt = BindingReceiptV1.decode(boundary.workflow.get(message.getMessageId()).orElseThrow());
+            var receipt = BindingReceiptV1.decode(boundary.receiptBytes(message.getMessageId()).orElseThrow());
             assertThat(receipt.accepted()).isEqualTo(allowance == shared);
             assertThat(boundary.engine.operationalStatus()).containsEntry("evaluationWork", (long) allowance);
             if (allowance < shared) {
@@ -152,7 +155,7 @@ class EventBindingWorkflowTest {
                 new BindingIrV1.CommandTarget("target", "put", BindingIrV1.Mapping.raw("body")));
         Fixture fanout = new Fixture(false, false, false, List.of(forward(), second));
         fanout.apply(1, List.of(message));
-        var receipt = BindingReceiptV1.decode(fanout.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fanout.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.accepted()).isTrue();
         assertThat(receipt.steps()).hasSize(3);
         assertThat(fanout.target.get(KEY)).hasValue(body);
@@ -171,7 +174,7 @@ class EventBindingWorkflowTest {
             if (cap < exact) assertThat(fixture.engine.validate(message).reason())
                     .isEqualTo("COMMAND_PAYLOAD_TOO_LARGE");
             fixture.apply(1, List.of(message));
-            var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+            var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
             assertThat(receipt.accepted()).isEqualTo(cap >= exact);
             if (cap < exact) {
                 assertThat(receipt.code()).isEqualTo("COMMAND_PAYLOAD_TOO_LARGE");
@@ -191,7 +194,7 @@ class EventBindingWorkflowTest {
             AppMessage message = bodyMessage(1, BODY);
             assertThat(fixture.engine.validate(message).reason()).isEqualTo("COMMAND_WORK_EXCEEDED");
             fixture.apply(1, List.of(message));
-            assertThat(BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow()).code())
+            assertThat(BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow()).code())
                     .isEqualTo("COMMAND_WORK_EXCEEDED");
             assertThat(fixture.sourceKernel.lastContext).isNull();
         }
@@ -204,22 +207,20 @@ class EventBindingWorkflowTest {
                 payloadLimits(65536, 262144, blockWork));
         AppMessage unbound = message(4, "target.v1", 47);
         fixture.apply(1, List.of(first, second, unbound));
-        byte[] retained = fixture.workflow.get(first.getMessageId()).orElseThrow();
-        assertThat(BindingReceiptV1.decode(retained).accepted()).isTrue();
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(second.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(first.getMessageId()).orElseThrow()).accepted())
+                .isTrue();
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(second.getMessageId()).orElseThrow()).code())
                 .isEqualTo("EXPRESSION_CAPACITY_EXCEEDED");
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(unbound.getMessageId()).orElseThrow()).accepted())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(unbound.getMessageId()).orElseThrow()).accepted())
                 .isTrue();
         assertThat(fixture.target.get(KEY)).hasValue(new byte[]{47});
         assertThat(fixture.engine.operationalStatus()).containsEntry("evaluationWork", (long) blockWork);
         fixture.sourceKernel.lastContext = null;
         AppMessage fresh = bodyMessage(3, BODY);
-        fixture.apply(2, List.of(first, fresh));
-        assertThat(fixture.workflow.get(first.getMessageId())).hasValue(retained);
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(fresh.getMessageId()).orElseThrow()).accepted())
+        fixture.apply(2, List.of(fresh));
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(fresh.getMessageId()).orElseThrow()).accepted())
                 .isTrue();
         assertThat(fixture.sourceKernel.lastContext.messageId()).containsExactly(fresh.getMessageId());
-        assertThat(fixture.engine.operationalStatus()).containsEntry("replayed", 1);
         assertThat(fixture.workflow.get("expression-work".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
                 .isEmpty();
     }
@@ -231,7 +232,7 @@ class EventBindingWorkflowTest {
         AppMessage message = bodyMessage(1, body);
         assertThat(fixture.engine.validate(message).isAccepted()).isTrue();
         fixture.apply(1, List.of(message));
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.accepted()).isTrue();
         assertThat(receipt.steps().getFirst().eventsProduced()).containsExactly(BindingProgram.BASELINE);
         assertThat(fixture.source.get(KEY)).hasValue(body);
@@ -248,7 +249,7 @@ class EventBindingWorkflowTest {
                 payloadLimits(65536, 262144, blockWork - 1));
         fixture.targetKernel.corruptCodec = true;
         fixture.apply(1, List.of(message));
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.code()).isEqualTo("EXPRESSION_CAPACITY_EXCEEDED");
         assertThat(fixture.targetKernel.lastContext).isNull();
         assertThat(fixture.source.values).isEmpty();
@@ -263,14 +264,14 @@ class EventBindingWorkflowTest {
         sourceFailure.sourceKernel.decodeFailure = new IllegalStateException("bad wire");
         assertThat(sourceFailure.engine.validate(message).reason()).isEqualTo("MALFORMED_SOURCE_COMMAND");
         sourceFailure.apply(1, List.of(message));
-        assertThat(BindingReceiptV1.decode(sourceFailure.workflow.get(message.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(sourceFailure.receiptBytes(message.getMessageId()).orElseThrow()).code())
                 .isEqualTo("MALFORMED_SOURCE_COMMAND");
         assertThat(sourceFailure.sourceKernel.lastContext).isNull();
 
         Fixture derivedFailure = new Fixture(false);
         derivedFailure.targetKernel.decodeFailure = new IndexOutOfBoundsException("bad derived wire");
         derivedFailure.apply(1, List.of(message));
-        assertThat(BindingReceiptV1.decode(derivedFailure.workflow.get(message.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(derivedFailure.receiptBytes(message.getMessageId()).orElseThrow()).code())
                 .isEqualTo("MALFORMED_DERIVED_COMMAND");
         assertThat(derivedFailure.source.values).isEmpty();
         assertThat(derivedFailure.targetKernel.lastContext).isNull();
@@ -279,7 +280,7 @@ class EventBindingWorkflowTest {
         fatal.sourceKernel.decodeFatal = true;
         assertThatThrownBy(() -> fatal.engine.validate(message)).isInstanceOf(AssertionError.class);
         assertThatThrownBy(() -> fatal.apply(1, List.of(message))).isInstanceOf(AssertionError.class);
-        assertThat(fatal.workflow.get(message.getMessageId())).isEmpty();
+        assertThat(fatal.receiptBytes(message.getMessageId())).isEmpty();
     }
 
     @Test
@@ -300,7 +301,7 @@ class EventBindingWorkflowTest {
         assertThat(contextual.sourceKernel.contextualCalls).isZero();
         contextual.apply(1, List.of(message));
         assertThat(contextual.sourceKernel.contextualCalls).isEqualTo(1);
-        assertThat(BindingReceiptV1.decode(contextual.workflow.get(message.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(contextual.receiptBytes(message.getMessageId()).orElseThrow()).code())
                 .isEqualTo("CONTEXTUAL_BOUND");
         assertThat(contextual.sourceKernel.lastContext).isNull();
     }
@@ -324,7 +325,7 @@ class EventBindingWorkflowTest {
         fixture.targetKernel.contextualAccept = true;
         AppMessage message = bodyMessage(1, BODY);
         fixture.apply(1, List.of(message));
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(1);
         assertThat(fixture.targetKernel.statelessCalls).isEqualTo(1);
@@ -378,7 +379,7 @@ class EventBindingWorkflowTest {
             Fixture fixture = new Fixture(false, false, false, test.bindings(), test.limits());
             fixture.effectCapacity = 10;
             fixture.apply(); // Any infrastructure exception instead of a receipt fails this test.
-            var receipt = BindingReceiptV1.decode(fixture.workflow.get(MESSAGE_ID).orElseThrow());
+            var receipt = BindingReceiptV1.decode(fixture.receiptBytes(MESSAGE_ID).orElseThrow());
             assertThat(receipt.accepted()).as(test.code()).isFalse();
             assertThat(receipt.code()).as(test.code()).isEqualTo(test.code());
             if (test.code().equals("COMMAND_PAYLOAD_TOO_LARGE")) {
@@ -389,7 +390,6 @@ class EventBindingWorkflowTest {
             assertThat(fixture.source.values).as(test.code()).isEmpty();
             assertThat(fixture.target.values).as(test.code()).isEmpty();
             assertThat(fixture.emitted).as(test.code()).isEmpty();
-            assertThat(fixture.claims).as(test.code()).isZero();
             assertThat(receipt.steps()).anySatisfy(step -> {
                 assertThat(step.ordinal()).isEqualTo(receipt.failedStepOrdinal());
                 assertThat(step.status()).isEqualTo("REJECTED");
@@ -432,18 +432,17 @@ class EventBindingWorkflowTest {
                 message(2, "target.v1", 11), message(3, "source.v1", 43), message(4, "target.v1", 12));
         AppBlock block = new AppBlock(1, "chain", 1, new byte[32], 0, new byte[0], 1,
                 new byte[32], new byte[32], messages, new byte[32], FinalityCert.empty());
-        fixture.engine.apply(AppBlockExecutionContext.fromValidatedBlock(block)
-                .routeToMessageIndexes(List.of(0, 2, 3, 4)), fixture);
+        fixture.engine.apply(fixture.context(block).routeToMessageIndexes(List.of(0, 2, 3, 4)), fixture);
         assertThat(order).containsExactly("source:0", "target:0", "target:2",
                 "source:3", "target:3", "target:4");
         assertThat(fixture.source.get(KEY)).hasValue(new byte[]{43});
         assertThat(fixture.target.get(KEY)).hasValue(new byte[]{12});
         for (AppMessage message : messages) {
             if (message.getTopic().equals("unrelated.v1")) {
-                assertThat(fixture.workflow.get(message.getMessageId())).isEmpty();
+                assertThat(fixture.receiptBytes(message.getMessageId())).isEmpty();
                 continue;
             }
-            assertThat(BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow()).accepted())
+            assertThat(BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow()).accepted())
                     .isTrue();
         }
         assertThat(fixture.engine.operationalStatus()).containsEntry("derived", 2).containsEntry("accepted", 4);
@@ -459,24 +458,26 @@ class EventBindingWorkflowTest {
         fixture.apply(1, messages);
         assertThat(fixture.source.values).isEmpty();
         assertThat(fixture.target.get(KEY)).hasValue(new byte[]{12});
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(messages.get(0).getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(messages.get(0).getMessageId()).orElseThrow()).code())
                 .isEqualTo("TARGET_REJECTED");
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(messages.get(2).getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(messages.get(2).getMessageId()).orElseThrow()).code())
                 .isEqualTo("TARGET_REJECTED");
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(messages.get(3).getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(messages.get(3).getMessageId()).orElseThrow()).code())
                 .isEqualTo("CAPACITY_EXCEEDED");
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(messages.get(4).getMessageId()).orElseThrow())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(messages.get(4).getMessageId()).orElseThrow())
                 .accepted())
                 .isTrue();
         assertThat(fixture.engine.operationalStatus()).containsEntry("derived", 2)
                 .containsEntry("accepted", 2).containsEntry("rejected", 3);
-        assertThat(fixture.workflow.values).hasSize(messages.size()); // Only authenticated receipts remain.
+        // ADR-071 T10: receipts are outcome records; the workflow keeps nothing in state.
+        assertThat(fixture.workflow.values).isEmpty();
+        assertThat(fixture.receiptOutcomes()).hasSize(messages.size());
         assertThat(fixture.workflow.get("work".getBytes(java.nio.charset.StandardCharsets.US_ASCII))).isEmpty();
         assertThat(fixture.workflow.get("expression-work".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
                 .isEmpty();
         var next = message(6, "source.v1", 43);
         fixture.apply(2, List.of(next));
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(next.getMessageId()).orElseThrow()).accepted())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(next.getMessageId()).orElseThrow()).accepted())
                 .isTrue();
         assertThat(fixture.source.get(KEY)).hasValue(new byte[]{43});
         assertThat(fixture.target.get(KEY)).hasValue(new byte[]{43});
@@ -498,7 +499,7 @@ class EventBindingWorkflowTest {
         assertThat(fixture.source.values).isEmpty();
         assertThat(fixture.target.values).isEmpty();
         assertThat(fixture.emitted).isEmpty();
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(MESSAGE_ID).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(MESSAGE_ID).orElseThrow());
         assertThat(receipt.code()).isEqualTo("EFFECT_CAPACITY_EXCEEDED");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(2);
         assertThat(receipt.steps().stream().filter(step -> step.ordinal() == 2).findFirst().orElseThrow().bindingId())
@@ -516,8 +517,6 @@ class EventBindingWorkflowTest {
             assertThat(intent.scope()).isEqualTo("binding/" + HexFormat.of().formatHex(
                     EventBindingWorkflow.derivedId(MESSAGE_ID, "notify", 1)));
         });
-        fixture.apply();
-        assertThat(fixture.emitted).hasSize(1);
     }
 
     private static BindingIrV1.Binding effect(String id) {
@@ -537,7 +536,7 @@ class EventBindingWorkflowTest {
                 new BindingIrV1.CommandTarget("target", "put", BindingIrV1.Mapping.raw("body")));
         Fixture fixture = new Fixture(false, false, false, List.of(binding));
         fixture.apply();
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(MESSAGE_ID).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(MESSAGE_ID).orElseThrow());
         assertThat(receipt.code()).isEqualTo("EXPRESSION_DIVISION_BY_ZERO");
         assertThat(receipt.steps()).singleElement().satisfies(step -> {
             assertThat(step.eventsProduced()).containsExactly(BindingProgram.BASELINE);
@@ -554,7 +553,7 @@ class EventBindingWorkflowTest {
                                 new BindingSourceV1.Field("body"), new BindingSourceV1.Literal("missing"))))))));
         Fixture fixture = new Fixture(false, false, false, List.of(forward(), invalidMapping));
         fixture.apply();
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(MESSAGE_ID).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(MESSAGE_ID).orElseThrow());
         assertThat(receipt.code()).isEqualTo("FUNCTION_INVALID_CBOR");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(2);
         assertThat(receipt.steps()).hasSize(2);
@@ -564,6 +563,106 @@ class EventBindingWorkflowTest {
         assertThat(receipt.steps().getLast().depth()).isEqualTo(1);
         assertThat(fixture.source.values).isEmpty();
         assertThat(fixture.target.values).isEmpty();
+    }
+
+    /**
+     * ADR-071 T23: a binding receipt of exactly {@value BindingReceiptV1#MAX_BYTES} bytes is accepted and emitted as
+     * an outcome record that folds to its block's outcome root; with one byte more the same cascade is rejected with
+     * {@code RECEIPT_CAPACITY_EXCEEDED}, commits nothing, and still emits its compacted receipt.
+     */
+    @Test
+    void aReceiptOfExactlyTheOutcomeBodyCapIsAcceptedAndOneByteMoreIsRefused() {
+        assertThat(BindingReceiptV1.MAX_BYTES).isEqualTo(OutcomeKeys.MAX_BODY_BYTES);
+        // Two forwards make two target steps; false bindings on both components fill the receipt with conditions.
+        List<BindingIrV1.Binding> source = new java.util.ArrayList<>(List.of(forward(),
+                new BindingIrV1.Binding("forward-b", "source", BindingProgram.BASELINE, List.of(),
+                        new BindingIrV1.CommandTarget("target", "put", BindingIrV1.Mapping.raw("body")))));
+        List<BindingIrV1.Binding> target = new java.util.ArrayList<>();
+        while (receiptSize(concat(source, target, never("target", "t", target.size(), 63))) > 0) {
+            target.add(never("target", "t", target.size(), 63));
+        }
+        while (receiptSize(concat(source, target, never("source", "s", source.size(), 63))) > 0) {
+            source.add(never("source", "s", source.size(), 63));
+        }
+        // One more full-length binding does not fit; a last one of some length lands exactly on the cap. Shortening
+        // an earlier name shifts the total by a byte, past the one size a name's header change skips. The last name
+        // must grow by one byte when lengthened by one character, so it is shorter than 63 and not 23 (CBOR text of
+        // 24 bytes takes a two-byte header).
+        List<BindingIrV1.Binding> exact = null;
+        for (int shorter = 0; shorter <= 3 && exact == null; shorter++) {
+            List<BindingIrV1.Binding> sources = new java.util.ArrayList<>(source);
+            sources.set(2, never("source", "s", 2, 63 - shorter));
+            for (int length = 1; length < 63 && exact == null; length++) {
+                if (length == 23) continue;
+                var candidate = concat(sources, target, never("source", "z", 0, length));
+                if (receiptSize(candidate) == BindingReceiptV1.MAX_BYTES) exact = candidate;
+            }
+        }
+        assertThat(exact).as("a configuration whose receipt is exactly the cap").isNotNull();
+
+        Fixture accepted = new Fixture(false, false, false, exact);
+        accepted.apply();
+        OutcomeRecordV1 record = accepted.receiptOutcomes().getFirst();
+        assertThat(record.body()).hasSize(OutcomeKeys.MAX_BODY_BYTES);
+        assertThat(record.lookupKey()).containsExactly(MESSAGE_ID);
+        assertThat(BindingReceiptV1.decode(record.body()).accepted()).isTrue();
+        assertThat(accepted.target.get(KEY)).hasValue(BODY);
+        List<byte[]> hashes = accepted.outcomes().stream().map(OutcomeRecordV1::hash).toList();
+        assertThat(OutcomeKeys.verifyOutcomeProof(record.hash(), record.ordinal(), hashes.size(),
+                OutcomeKeys.outcomeProof(hashes, record.ordinal()), OutcomeKeys.outcomesRoot(hashes))).isTrue();
+
+        // The same cascade with its last binding, still on the source component, named one character longer: the
+        // receipt the cascade would produce encodes to one byte over the cap.
+        var last = exact.getLast();
+        var longer = never("source", "z", 0, last.id().length() + 1);
+        assertThat(longer.sourceComponent()).isEqualTo(last.sourceComponent());
+        var over = new java.util.ArrayList<>(exact.subList(0, exact.size() - 1));
+        over.add(longer);
+        Object candidate = renamed(BindingCbor.decode(record.body(), BindingReceiptV1.MAX_BYTES), last.id(), longer.id());
+        assertThat(BindingCbor.encode(candidate)).hasSize(BindingReceiptV1.MAX_BYTES + 1).hasSize(16_385);
+        for (int node = 0; node < 2; node++) { // every node decides the same way
+            Fixture refused = new Fixture(false, false, false, over);
+            refused.apply();
+            var receipt = BindingReceiptV1.decode(refused.receiptBytes(MESSAGE_ID).orElseThrow());
+            assertThat(receipt.accepted()).isFalse();
+            assertThat(receipt.code()).isEqualTo("RECEIPT_CAPACITY_EXCEEDED");
+            assertThat(refused.source.values).isEmpty();
+            assertThat(refused.target.values).isEmpty();
+            assertThat(refused.receiptOutcomes()).singleElement()
+                    .satisfies(outcome -> assertThat(outcome.body().length).isLessThanOrEqualTo(BindingReceiptV1.MAX_BYTES));
+        }
+    }
+
+    /** The decoded CBOR tree with every text equal to {@code from} replaced by {@code to}. */
+    private static Object renamed(Object value, String from, String to) {
+        if (value instanceof List<?> items) return items.stream().map(item -> renamed(item, from, to)).toList();
+        return from.equals(value) ? to : value;
+    }
+
+    /** A binding whose single clause is false on every baseline event: it leaves one condition record. */
+    private static BindingIrV1.Binding never(String component, String prefix, int index, int length) {
+        String id = length < 4 ? prefix.repeat(length)
+                : (prefix + String.format("%03d", index) + "x".repeat(63)).substring(0, length);
+        return new BindingIrV1.Binding(id, component, BindingProgram.BASELINE, List.of(
+                new BindingIrV1.FieldClause("bodyLength", BindingIrV1.Operator.LT,
+                        List.of(new BindingSourceV1.Literal(0L)))),
+                new BindingIrV1.EffectTarget("test", "app-final", "none", 0, BindingIrV1.Mapping.identity()));
+    }
+
+    private static List<BindingIrV1.Binding> concat(List<BindingIrV1.Binding> first, List<BindingIrV1.Binding> second,
+                                                    BindingIrV1.Binding last) {
+        List<BindingIrV1.Binding> all = new java.util.ArrayList<>(first);
+        all.addAll(second);
+        all.add(last);
+        return all;
+    }
+
+    /** The accepted receipt's size for one source message, or -1 when the cascade was rejected. */
+    private static int receiptSize(List<BindingIrV1.Binding> bindings) {
+        Fixture fixture = new Fixture(false, false, false, bindings);
+        fixture.apply();
+        byte[] receipt = fixture.receiptBytes(MESSAGE_ID).orElseThrow();
+        return BindingReceiptV1.decode(receipt).accepted() ? receipt.length : -1;
     }
 
     private static BindingIrV1.Binding forward() {
@@ -580,8 +679,6 @@ class EventBindingWorkflowTest {
         assertThat(fixture.source.get(WORK_KEY))
                 .hasValue(ByteBuffer.allocate(12).putLong(1).putInt(1).array());
         assertThat(fixture.receipt().get(5)).isEqualTo("TARGET_REJECTED");
-        fixture.apply(); // An already-receipted source must not reserve work again.
-        assertThat(fixture.source.writes).isEqualTo(1);
     }
 
     @Test
@@ -613,7 +710,6 @@ class EventBindingWorkflowTest {
         assertThat(fixture.receipt().get(3)).isEqualTo("REJECTED");
         assertThat(fixture.receipt().get(4)).isEqualTo(1L);
         assertThat(fixture.receipt().get(5)).isEqualTo("TARGET_REJECTED");
-        assertThat(fixture.claims).isZero();
     }
 
     @Test
@@ -627,11 +723,9 @@ class EventBindingWorkflowTest {
         assertThat(fixture.targetKernel.lastContext.originalMessageIndex()).isZero();
         assertThat(fixture.targetKernel.lastContext.messageId())
                 .containsExactly(EventBindingWorkflow.derivedId(MESSAGE_ID, "forward", 1));
-        byte[] receipt = fixture.workflow.get(MESSAGE_ID).orElseThrow();
-
-        fixture.apply();
-        assertThat(fixture.claims).isEqualTo(1);
-        assertThat(fixture.workflow.get(MESSAGE_ID)).hasValue(receipt);
+        // ADR-071 T10: the receipt is one outcome record; the workflow writes no receipt and claims nothing.
+        assertThat(fixture.receiptOutcomes()).hasSize(1);
+        assertThat(fixture.workflow.values).isEmpty();
         assertThat(fixture.source.writes).isEqualTo(1);
         assertThat(fixture.target.writes).isEqualTo(1);
     }
@@ -643,7 +737,7 @@ class EventBindingWorkflowTest {
         assertThatThrownBy(fixture::apply).isInstanceOf(IllegalStateException.class)
                 .hasMessage("simulated storage failure");
         // The enclosing host block transaction, not this workflow, rolls back infrastructure failures.
-        assertThat(fixture.workflow.get(MESSAGE_ID)).isEmpty();
+        assertThat(fixture.receiptBytes(MESSAGE_ID)).isEmpty();
     }
 
     @Test
@@ -662,7 +756,7 @@ class EventBindingWorkflowTest {
                 .hasMessage("corrupt persisted entry");
         assertThat(fixture.source.values).isEmpty();
         assertThat(fixture.target.values).isEmpty();
-        assertThat(fixture.workflow.get(MESSAGE_ID)).isEmpty();
+        assertThat(fixture.receiptBytes(MESSAGE_ID)).isEmpty();
     }
 
     private static final class Fixture implements CompositeWorkflowContext {
@@ -673,8 +767,8 @@ class EventBindingWorkflowTest {
         final PutKernel sourceKernel;
         final EventBindingWorkflow engine;
         final List<EffectIntent> emitted = new java.util.ArrayList<>();
+        final List<OutcomeBuffer> buffers = new java.util.ArrayList<>();
         int effectCapacity;
-        int claims;
 
         Fixture(boolean rejectTarget) {
             this(rejectTarget, false);
@@ -723,10 +817,31 @@ class EventBindingWorkflowTest {
         void apply(long height, List<AppMessage> messages) {
             AppBlock block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], height,
                     new byte[32], new byte[32], messages, new byte[32], FinalityCert.empty());
-            engine.apply(AppBlockExecutionContext.fromValidatedBlock(block), this);
+            engine.apply(context(block), this);
         }
 
-        List<?> receipt() { return (List<?>) BindingCbor.decode(workflow.get(MESSAGE_ID).orElseThrow(), 65536); }
+        /** The block's execution view with an outcome buffer, as the runtime attaches it; records land in outcomes. */
+        AppBlockExecutionContext context(AppBlock block) {
+            OutcomeBuffer buffer = new OutcomeBuffer(block.height());
+            buffers.add(buffer);
+            return AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite");
+        }
+
+        List<OutcomeRecordV1> outcomes() {
+            return buffers.stream().flatMap(buffer -> buffer.records().stream()).toList();
+        }
+
+        Optional<byte[]> receiptBytes(byte[] sourceMessageId) {
+            return CascadeHarness.receiptBytes(outcomes(), sourceMessageId);
+        }
+
+        List<OutcomeRecordV1> receiptOutcomes() {
+            return outcomes().stream().filter(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)).toList();
+        }
+
+        List<?> receipt() {
+            return (List<?>) BindingCbor.decode(receiptBytes(MESSAGE_ID).orElseThrow(), BindingReceiptV1.MAX_BYTES);
+        }
         @Override public TopicWire.EffectiveOutcome topicPolicy(String topic) {
             return new TopicWire.EffectiveOutcome(TopicWire.OutcomeKind.DISABLED, null, null, List.of());
         }
@@ -747,7 +862,9 @@ class EventBindingWorkflowTest {
         }
         @Override public AppStateWriter workflowState() { return workflow; }
         @Override public int remainingEffectCapacity() { return effectCapacity - emitted.size(); }
-        @Override public ClaimResult claim(String id, byte[] hash) { claims++; return ClaimResult.CLAIMED; }
+        @Override public ClaimResult claim(String id, byte[] hash) {
+            throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+        }
     }
 
     private static final class PutKernel implements TransitionKernel<byte[], Boolean> {

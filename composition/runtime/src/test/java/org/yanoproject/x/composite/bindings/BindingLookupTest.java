@@ -11,6 +11,8 @@ import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
@@ -87,7 +89,9 @@ class BindingLookupTest {
             }
             @Override public AppStateWriter workflowState() { return receipts; }
             @Override public int remainingEffectCapacity() { return 0; }
-            @Override public ClaimResult claim(String id, byte[] hash) { return ClaimResult.CLAIMED; }
+            @Override public ClaimResult claim(String id, byte[] hash) {
+                throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+            }
         };
         var message = AppMessage.builder().chainId("chain").topic("source.v1").messageId(new byte[32])
                 .sender(new byte[32]).senderSeq(1).expiresAt(Long.MAX_VALUE).body(VALUE)
@@ -95,18 +99,19 @@ class BindingLookupTest {
         var block = new AppBlock(1, "chain", 1, new byte[32], 0, new byte[0], 1, new byte[32], new byte[32],
                 List.of(message), new byte[32], FinalityCert.empty());
         assertThat(states.get("copy").get(KEY)).isEmpty();
-        workflow.apply(AppBlockExecutionContext.fromValidatedBlock(block), context);
-        var receipt = BindingReceiptV1.decode(receipts.get(message.getMessageId()).orElseThrow());
+        OutcomeBuffer buffer = new OutcomeBuffer(block.height());
+        workflow.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), context);
+        var receipt = BindingReceiptV1.decode(CascadeHarness.receiptBytes(buffer.records(), message.getMessageId())
+                .orElseThrow());
         assertThat(receipt.accepted()).isTrue();
         assertThat(receipt.steps()).hasSize(3);
         assertThat(receipt.steps().get(1).conditions())
                 .containsExactly(new BindingReceiptV1.Condition("audit-copy", -1));
         assertThat(states.get("audit").get(KEY)).hasValue(VALUE);
-        byte[] retainedReceipt = receipts.get(message.getMessageId()).orElseThrow();
-        workflow.apply(AppBlockExecutionContext.fromValidatedBlock(block), context);
-        assertThat(receipts.get(message.getMessageId())).hasValue(retainedReceipt);
+        // ADR-071 T10: the receipt is an outcome record; the workflow leaves nothing in its own state.
+        assertThat(receipts.values).isEmpty();
         assertThat(states.values()).allSatisfy(state -> assertThat(state.writes).isEqualTo(1));
-        assertThat(workflow.operationalStatus()).containsEntry("replayed", 1).containsEntry("derived", 0);
+        assertThat(workflow.operationalStatus()).containsEntry("derived", 2);
     }
 
     private static boolean matches(BindingProgram program, BindingIrV1.Binding binding, Memory state) {

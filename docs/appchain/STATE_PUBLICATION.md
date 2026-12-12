@@ -65,10 +65,11 @@ The ledger checks this node's settings when it starts. A refusal names the setti
   - `anchor.publication.min-retrievable` must be at least 2;
   - the distinct store targets must number at least `min-retrievable` (on a mainnet domain, `file` targets are not
     counted);
-  - on a mainnet domain, at least one target must be `independent=true`;
-  - a node that prunes proofs (`state.proof-pruning.enabled=true`) must also set
-    `state.proof-pruning.l1-stable-anchor-floor=true`, because its change-set check needs the trie at the spent
-    anchor's root.
+  - on a mainnet domain, at least one target must be `independent=true`.
+
+  Proof pruning needs no setting here. Nodes keep every trie version unless their operator opts into a pruning
+  storage tier, and every tier keeps the trie version of every anchored height from the
+  latest L1-stable anchor on (ADR-071 D9), which holds the spent anchor's root the change-set check reads.
 - **`published`**, on the anchoring node, when the chain has `forced.*` settings:
   `anchor.max-interval-minutes + anchor.publication.publish-timeout-ms + anchor.publication.verify-timeout-ms` must be
   at most a tenth of `min(forced.heartbeat-timeout-ms, forced.deadline-ms)`.
@@ -76,11 +77,9 @@ The ledger checks this node's settings when it starts. A refusal names the setti
   a mainnet domain) number exactly `min-retrievable`, so one store outage halts new withdrawals; every store is a
   `file` store; no store is declared independent; a store has no read endpoint (the warning names the setting to
   add), so it never counts.
-- **`member-retention`**: a member that prunes proofs must set the anchor floor. A co-signing node with
-  `anchor.publication.enabled=true` refuses to start, because no other member would produce the change sets it
+- **`member-retention`**: a co-signing node with `anchor.publication.enabled=true` refuses to start, because no other member would produce the change sets it
   checks. Configured stores are ignored, with a warning.
-- **`none`**: a co-signing node with `anchor.publication.enabled=true` refuses to start. Pruning without the anchor
-  floor is only a warning.
+- **`none`**: a co-signing node with `anchor.publication.enabled=true` refuses to start.
 
 A **mainnet domain** here means `machines.asset-payments.domain.address-network-id=1`.
 
@@ -334,8 +333,7 @@ a Yano devnet L1 through `gw l1-proxy`.
    yano.app-chain.state-publication-stores.file.targets.b.directory=/tmp/yano-published-demo/stores/b
    ```
 
-   As `-D` system properties, prefix each line with `-D`. A member that prunes proofs also needs
-   `yano.app-chain.state.proof-pruning.l1-stable-anchor-floor=true`.
+   As `-D` system properties, prefix each line with `-D`.
 
 4. Start the members. Each logs `state publication on (2 stores, min-retrievable 2)`, and three expected warnings:
    exactly `min-retrievable` stores, every store a local file store, and no independent store.
@@ -424,8 +422,6 @@ do not reuse them.
 - **Three stores, two required.** With `min-retrievable` 2 and only two stores, one outage halts new withdrawals.
 - **Mainnet strictness.** The domain's `address-network-id=1` makes the rules above hard refusals. Rehearse on a test
   network with the same store layout first.
-- **The anchor floor.** Every co-signing member that prunes proofs sets
-  `state.proof-pruning.l1-stable-anchor-floor=true`; the node refuses to start otherwise.
 - **Root-age paging.** A fresh anchor no longer means a current root: heartbeats keep the anchor's `updatedAtMs`
   moving while publication is down. Page on root age, the time since the last advance that moved the anchored
   height: `anchor.rootAgeMs` in every member's status. Page also on `anchor.anchoredPausedWhileCommittedActive`.

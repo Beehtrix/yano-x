@@ -189,7 +189,8 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
     private DomainApiResponse receipt(String chain, DomainApiRequest request) {
         requireKeys(request, Set.of("message_id"), Set.of("chain"));
         byte[] messageId = exactHex(request.pathParameters().get("message_id"), 32, 32);
-        return outcome(chain, AuthenticatedMapContract.receiptOutcomeKey(messageId), body -> {
+        return outcome(chain, AuthenticatedMapComponent.COMPONENT_ID,
+                AuthenticatedMapContract.receiptOutcomeKey(messageId), body -> {
             AuthenticatedMapContract.Receipt receipt = AuthenticatedMapContract.decodeReceipt(body);
             if (!MessageDigest.isEqual(receipt.messageId(), messageId)) throw corrupt();
             return "{\"type\":\"receipt\",\"messageId\":" + string(hex(messageId))
@@ -206,7 +207,8 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
     private DomainApiResponse directConsumption(String chain, DomainApiRequest request) {
         requireKeys(request, Set.of("statement_digest"), Set.of("chain"));
         byte[] digest = exactHex(request.pathParameters().get("statement_digest"), 32, 32);
-        return outcome(chain, AuthenticatedMapContract.directConsumptionOutcomeKey(digest), body -> {
+        return outcome(chain, AuthenticatedMapComponent.COMPONENT_ID,
+                AuthenticatedMapContract.directConsumptionOutcomeKey(digest), body -> {
             var value = AuthenticatedMapAuthorizationContract.DirectConsumptionV1.decode(body);
             if (!MessageDigest.isEqual(value.statementDigest(), digest)) throw corrupt();
             return "{\"type\":\"direct-consumption\",\"actorId\":"
@@ -221,10 +223,9 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
         });
     }
 
-    /** One outcome record of the map component with its composed proof, rendered by {@code record}. */
-    private DomainApiResponse outcome(String chain, byte[] lookupKey,
+    /** One outcome record of a component of the assembly with its composed proof, rendered by {@code record}. */
+    private DomainApiResponse outcome(String chain, String source, byte[] lookupKey,
                                       java.util.function.Function<byte[], String> record) {
-        String source = AuthenticatedMapComponent.COMPONENT_ID;
         // The same machine-identity gate as every other map route: the chain must run the authenticated map.
         query(chain, AuthenticatedMapContract.CAPABILITIES_QUERY_PATH, new byte[0]);
         OutcomeProofLookup lookup;
@@ -239,6 +240,7 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
             case NOT_INDEXED -> notFound();
             case NOT_IN_ROOT, NO_ROOT -> json(409, "{\"error\":" + string(lookup.status().name()) + "}");
             case STATE_PRUNED -> json(410, "{\"error\":\"STATE_PRUNED\"}");
+            case PRUNED -> json(410, "{\"error\":\"PRUNED\"}");
             case AVAILABLE -> {
                 OutcomeProof proof = lookup.proof();
                 OutcomeRecordV1 outcome = decode(() -> OutcomeRecordV1.decode(proof.record()));
@@ -369,17 +371,15 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
         if (!Set.of(DomainActorRegistryComponent.COMPONENT_ID,
                 RoleAwareApprovalsComponent.COMPONENT_ID).contains(component)) throw invalid();
         byte[] messageId = exactHex(request.pathParameters().get("message_id"), 32, 32);
-        AppQueryResult result = componentQuery(chain, component,
-                "command-result", messageId);
-        if (result.payload().length == 0) return notFound();
-        RoleCommandResultV1 value = decode(
-                () -> RoleCommandResultV1.decode(result.payload()));
-        String record = "{\"type\":\"command-result\",\"commandKind\":"
-                + value.commandKind() + ",\"subjectId\":" + string(value.subjectId())
-                + ",\"resultCode\":" + string(value.resultCode().name())
-                + ",\"appliedHeight\":" + value.appliedHeight() + "}";
-        return response(result, record, componentProofKey(component,
-                RoleWorkflowKeys.commandResult(messageId)), result.payload(), null);
+        // ADR-071 D2: a role command's result is an outcome record of its component, keyed by the message id.
+        return outcome(chain, component, messageId, body -> {
+            RoleCommandResultV1 value = RoleCommandResultV1.decode(body);
+            if (!MessageDigest.isEqual(value.messageId(), messageId)) throw corrupt();
+            return "{\"type\":\"command-result\",\"commandKind\":"
+                    + value.commandKind() + ",\"subjectId\":" + string(value.subjectId())
+                    + ",\"resultCode\":" + string(value.resultCode().name())
+                    + ",\"appliedHeight\":" + value.appliedHeight() + "}";
+        });
     }
 
     private DomainApiResponse pending(

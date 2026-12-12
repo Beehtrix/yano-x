@@ -17,6 +17,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,12 +32,21 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class EutxoIndexCoordinator implements AutoCloseable {
     private static final Logger log =
             LoggerFactory.getLogger(EutxoIndexCoordinator.class);
+    private static final long RETRY_INITIAL_MS = 1_000;
+    private static final long RETRY_MAX_MS = 30_000;
 
     private final FinalizedChainView gateway;
     private final EutxoIndexStore store;
     private final EutxoProjector projector;
     private final EutxoIndexMetrics metrics;
     private final ThreadPoolExecutor worker;
+    /** Fires the one delayed retry after a failed drain; the drain itself runs on {@link #worker}. */
+    private final ScheduledExecutorService retryTimer;
+    private final long retryInitialMs;
+    private final long retryMaxMs;
+    private final Object retryLock = new Object();
+    private ScheduledFuture<?> pendingRetry;
+    private long retryDelayMs;
     private final AtomicLong requestedHeight = new AtomicLong();
     private final AtomicBoolean scheduled = new AtomicBoolean();
     private volatile AutoCloseable subscription;
@@ -54,6 +66,22 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
             EutxoIndexStore store,
             EutxoIndexMetrics metrics
     ) {
+        this(gateway, store, metrics, RETRY_INITIAL_MS, RETRY_MAX_MS);
+    }
+
+    EutxoIndexCoordinator(
+            FinalizedChainView gateway,
+            EutxoIndexStore store,
+            EutxoIndexMetrics metrics,
+            long retryInitialMs,
+            long retryMaxMs
+    ) {
+        if (retryInitialMs < 1 || retryMaxMs < retryInitialMs) {
+            throw new IllegalArgumentException("retry delays");
+        }
+        this.retryInitialMs = retryInitialMs;
+        this.retryMaxMs = retryMaxMs;
+        this.retryDelayMs = retryInitialMs;
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.store = Objects.requireNonNull(store, "store");
         this.metrics = Objects.requireNonNull(metrics, "metrics");
@@ -69,6 +97,13 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                     return thread;
                 },
                 new ThreadPoolExecutor.AbortPolicy());
+        retryTimer = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(
+                    runnable,
+                    "eutxo-index-retry-" + gateway.chainId());
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     public synchronized void start() {
@@ -103,7 +138,9 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                     checkpoint,
                     finalized,
                     lag,
-                    currentFailure.getClass().getSimpleName());
+                    currentFailure instanceof HistoryPruned
+                            ? currentFailure.getMessage()
+                            : currentFailure.getClass().getSimpleName());
         }
         IndexHealth.Status status = checkpoint.coverage()
                 == IndexCoverage.REBUILDING
@@ -128,26 +165,90 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
         return worker.getQueue().size();
     }
 
+    /**
+     * Runs one drain on the worker unless one is already scheduled. A block
+     * notification, and the delayed retry, both come through here; a drain
+     * started here supersedes a pending retry.
+     */
     private void schedule() {
         if (closed || !scheduled.compareAndSet(false, true)) {
             return;
         }
+        cancelPendingRetry();
         try {
             worker.execute(() -> {
                 try {
                     drain();
                 } finally {
                     scheduled.set(false);
-                    if (!closed && store.checkpoint().source().appHeight()
-                            < requestedHeight.get()) {
-                        schedule();
-                    }
+                    afterDrain();
                 }
             });
         } catch (RuntimeException rejected) {
             scheduled.set(false);
             // The durable checkpoint remains authoritative; a later
             // notification/status catch-up retries from it.
+        }
+    }
+
+    /**
+     * What follows a drain. A closed coordinator does nothing, and touches
+     * no store. A drain that succeeded continues only while the checkpoint is
+     * below the target a drain reads now. A failed drain gets one delayed
+     * retry, with backoff; a block below the history horizon is permanent on
+     * this node and gets none.
+     */
+    private void afterDrain() {
+        if (closed) {
+            return;
+        }
+        try {
+            Throwable failed = failure;
+            if (failed == null) {
+                synchronized (retryLock) {
+                    retryDelayMs = retryInitialMs;
+                }
+                long target = Math.max(requestedHeight.get(), gateway.tipHeight());
+                if (store.checkpoint().source().appHeight() < target) {
+                    schedule();
+                }
+            } else if (!(failed instanceof HistoryPruned)) {
+                scheduleRetry();
+            }
+        } catch (RuntimeException unavailable) {
+            if (!closed) {
+                scheduleRetry();
+            }
+        }
+    }
+
+    /** At most one delayed retry is pending; its delay doubles up to the maximum. */
+    private void scheduleRetry() {
+        synchronized (retryLock) {
+            if (closed || pendingRetry != null) {
+                return;
+            }
+            long delay = retryDelayMs;
+            retryDelayMs = Math.min(retryDelayMs * 2, retryMaxMs);
+            try {
+                pendingRetry = retryTimer.schedule(() -> {
+                    synchronized (retryLock) {
+                        pendingRetry = null;
+                    }
+                    schedule();
+                }, delay, TimeUnit.MILLISECONDS);
+            } catch (RuntimeException rejected) {
+                // Closed meanwhile: nothing to retry.
+            }
+        }
+    }
+
+    private void cancelPendingRetry() {
+        synchronized (retryLock) {
+            if (pendingRetry != null) {
+                pendingRetry.cancel(false);
+                pendingRetry = null;
+            }
         }
     }
 
@@ -174,6 +275,12 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                         new IllegalStateException(
                                 "finalized app block " + currentHeight
                                         + " is not retained"));
+                // Checked after the read: a prune that ran meanwhile left
+                // the block without its message ids. Stripped bodies do not
+                // matter: the index reads only the ids.
+                if (currentHeight < gateway.historyRetainedFrom()) {
+                    throw new HistoryPruned(currentHeight);
+                }
                 List<EutxoIndexEvent> events =
                         records.atHeight(height, block);
                 long started = System.nanoTime();
@@ -292,11 +399,26 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                 // Continue deterministic local cleanup.
             }
         }
+        cancelPendingRetry();
+        retryTimer.shutdownNow();
         worker.shutdownNow();
         store.close();
     }
 
     private record SequencedDeposit(long sequence, EutxoDepositRecord record) {
+    }
+
+    /**
+     * A block below the node's history horizon (ADR-071 D9: its storage tier
+     * dropped message ids) lists no messages to index; indexing it would skip
+     * its transactions for good.
+     */
+    private static final class HistoryPruned extends IllegalStateException {
+        private HistoryPruned(long height) {
+            super("finalized app block " + height + " no longer carries its"
+                    + " messages on this node (storage tier): rebuild the"
+                    + " index from an archive");
+        }
     }
 
     private final class CanonicalRecords {

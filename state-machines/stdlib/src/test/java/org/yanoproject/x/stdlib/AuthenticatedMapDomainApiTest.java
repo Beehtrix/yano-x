@@ -7,9 +7,15 @@ import org.yanoproject.x.framework.api.plugin.domain.DomainApiException;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiRequest;
 import org.yanoproject.x.framework.api.plugin.domain.DomainHttpMethod;
 import org.yanoproject.x.framework.api.plugin.domain.DomainQueryService;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.roles.DomainActorRegistryComponent;
 import org.yanoproject.x.roles.RoleAwareApprovalsComponent;
 import org.yanoproject.x.roles.contracts.DirectRolePolicyV1;
 import org.yanoproject.x.roles.contracts.RecordStatus;
+import org.yanoproject.x.roles.contracts.RoleCommandResultV1;
+import org.yanoproject.x.roles.contracts.RoleWorkflowResultCode;
 import org.yanoproject.x.roles.contracts.RolePendingQueriesV1;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 
@@ -18,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -157,6 +165,52 @@ class AuthenticatedMapDomainApiTest {
         return apiWithResult((path, params) -> new AppQueryResult(
                 CHAIN, AuthenticatedMapContract.STATE_MACHINE_ID, 42, ROOT,
                 query.apply(path, params)));
+    }
+
+    /** ADR-071 D2: a role command's result is served as its component's outcome record, with the outcome proof. */
+    @Test
+    void commandResultIsTheComponentOutcomeRecordWithItsProof() {
+        byte[] messageId = filled(0x52);
+        var result = new RoleCommandResultV1(RoleCommandResultV1.KIND_POLICY_GOVERNANCE, "mutation-1",
+                RoleWorkflowResultCode.ACCEPTED, 7, messageId, filled(0x53));
+        var record = new OutcomeRecordV1(7, 0, RoleAwareApprovalsComponent.COMPONENT_ID, messageId, result.encode());
+        List<String> asked = new java.util.ArrayList<>();
+        DomainQueryService service = new DomainQueryService() {
+            @Override public List<String> chainIds() { return List.of(CHAIN); }
+            @Override public AppQueryResult query(String chainId, String path, byte[] params) {
+                // The outcome routes first check that the chain runs the authenticated map.
+                if (!AuthenticatedMapContract.CAPABILITIES_QUERY_PATH.equals(path)) throw new AssertionError(path);
+                return new AppQueryResult(CHAIN, AuthenticatedMapContract.STATE_MACHINE_ID, 42, ROOT,
+                        AuthenticatedMapContract.encodeGenesis(basicGenesis()));
+            }
+            @Override public OutcomeProofLookup outcomeProof(String chainId, String source, byte[] lookupKey,
+                                                             OptionalLong recordHeight, OptionalInt ordinal,
+                                                             OptionalLong rootHeight) {
+                asked.add(source + "/" + hex(lookupKey));
+                if (!source.equals(record.source()) || !Arrays.equals(lookupKey, messageId)) {
+                    return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+                }
+                return OutcomeProofLookup.available(new OutcomeProof(record.encode(), 1, List.of(),
+                        new byte[]{1}, 9, ROOT, new byte[]{2}));
+            }
+        };
+        AuthenticatedMapDomainApi api = new AuthenticatedMapDomainApi(new DomainApiContext(Map.of(), service));
+
+        String found = body(api.handle(request("authenticated-map-command-result",
+                Map.of("component", RoleAwareApprovalsComponent.COMPONENT_ID, "message_id", hex(messageId)),
+                Map.of())));
+        assertThat(found).contains("\"source\":\"" + RoleAwareApprovalsComponent.COMPONENT_ID + "\"",
+                "\"verificationLevel\":\"outcome-record\"", "\"recordCborHex\":\"" + hex(record.encode()) + "\"",
+                "\"type\":\"command-result\"", "\"subjectId\":\"mutation-1\"", "\"appliedHeight\":7");
+        var missing = api.handle(request("authenticated-map-command-result",
+                Map.of("component", DomainActorRegistryComponent.COMPONENT_ID, "message_id", hex(messageId)),
+                Map.of()));
+        assertThat(missing.status()).isEqualTo(404);
+        assertThat(asked).containsExactly(RoleAwareApprovalsComponent.COMPONENT_ID + "/" + hex(messageId),
+                DomainActorRegistryComponent.COMPONENT_ID + "/" + hex(messageId));
+        assertThatThrownBy(() -> api.handle(request("authenticated-map-command-result",
+                Map.of("component", "other", "message_id", hex(messageId)), Map.of())))
+                .isInstanceOf(DomainApiException.class);
     }
 
     private static AuthenticatedMapDomainApi apiWithResult(ResultQuery query) {

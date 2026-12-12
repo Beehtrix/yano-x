@@ -19,6 +19,8 @@ import org.yanoproject.x.dpp.profile.DppStarterProfile;
 import org.yanoproject.x.dpp.profile.DppValues;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch;
@@ -160,18 +162,21 @@ class AdmissionRuleRoleChangeTest {
 
     private static void apply(AppStateMachine machine, MemoryState state, long height, List<AppMessage> messages) {
         byte[] proposer = HexFormat.of().parseHex(BindingProductFixtures.members().getFirst());
-        // Map receipts are outcome records (ADR-071), so blocks run with an outcome buffer as in the runtime.
+        OutcomeBuffer outcomes = new OutcomeBuffer(height);
         machine.apply(AppBlockExecutionContext.fromValidatedBlock(new AppBlock(AppBlock.BLOCK_VERSION,
                 "binding-dpp-demo", height, new byte[32], 0, new byte[0], 1_000 * height, new byte[32], new byte[32],
-                messages, proposer, FinalityCert.empty())).withOutcomes(
-                new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(height), machine.id()),
-                state, NO_EFFECTS);
+                messages, proposer, FinalityCert.empty())).withOutcomes(outcomes, machine.id()), state, NO_EFFECTS);
+        state.outcomes.addAll(outcomes.records());
         state.height = height;
     }
 
     private static BindingReceiptV1 receipt(AppStateMachine machine, MemoryState state, AppMessage message) {
-        return BindingReceiptV1.decode(machine.query("composite/binding-receipt-v1/"
-                + HexFormat.of().formatHex(message.getMessageId()), new byte[0], state));
+        // ADR-071 D2: the receipt is the outcome record keyed by the source message id.
+        return BindingReceiptV1.decode(state.outcomes.stream()
+                .filter(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)
+                        && java.util.Arrays.equals(record.lookupKey(), message.getMessageId()))
+                .reduce((first, second) -> { throw new AssertionError("two receipts for one message"); })
+                .orElseThrow().body());
     }
 
     private static AppStateMachineContext context(BindingProductFixtures.Fixture fixture, BindingIrV1 ir) {
@@ -201,6 +206,7 @@ class AdmissionRuleRoleChangeTest {
 
     private static final class MemoryState implements AppStateWriter, AppQueryContext {
         private final Map<String, byte[]> values = new TreeMap<>();
+        private final List<OutcomeRecordV1> outcomes = new java.util.ArrayList<>();
         private long height;
         @Override public Optional<byte[]> get(byte[] key) {
             return Optional.ofNullable(values.get(HexFormat.of().formatHex(key))).map(byte[]::clone);

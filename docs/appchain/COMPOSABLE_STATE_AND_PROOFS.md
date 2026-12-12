@@ -95,40 +95,38 @@ Classic `jmt-blake2b256-v1` is an off-chain proof profile. Its versioned proofs 
 watermark are supported by the client, but configuration rejects it when
 `state.l1-proof-consumption-required=true`.
 
-MPF reachability pruning is available as an experimental node-local policy. It is disabled by
-default and does not change the commitment identity:
+MPF reachability pruning follows the node's storage tier (ADR-071 D9, `storage.tier`; see the
+[user guide](../APP_CHAIN_USER_GUIDE.md) §13). It is node-local and does not change the commitment
+identity. `archive` (the default) keeps every version; an operator opts into pruning with the `prune-proofs`
+tier, which prunes trie versions only, or `prune-history`, which also prunes block history:
 
 ```yaml
+storage:
+  tier: prune-proofs
 state:
   proof-pruning:
-    enabled: false
     retain-heights: 10000
     interval-seconds: 3600
-    l1-stable-anchor-floor: false
 ```
 
-When enabled, the node retains every root in the configured contiguous height horizon, advances
+The node retains every root in the configured contiguous height horizon, advances
 `oldestProvableHeight` before destructive work, verifies each retained root after the sweep, and
 compacts the MPF column family. A failure disables further pruning for that runtime generation and
 is reported under `stateCommitment.proofPruning`; consensus continues. Cardano History is
 append-only, so a recent retained root still proves facts from older epochs even when the node no
 longer generates a proof against an older anchor height. Already-issued proofs remain verifiable.
 
-`l1-stable-anchor-floor: true` (ADR-059 framework addition 2) also keeps every proof from the
-latest L1-stable anchor height onward:
-`retainFrom = min(tip-derived retention, latest L1-stable anchor height)`. The L1-stable anchor
-height is the highest app height covered by an anchor confirmed at least `l1.stability-depth` L1
-blocks below this node's tip, the same frontier the `L1_ANCHORED` effect gate uses. Until such an
-anchor exists, nothing is pruned. Applications that serve claim proofs against the anchor that L1
-still references, such as the ADR-059 asset gateway, set it so a rolled-back anchor advance never
-leaves the restored anchor without proofs. The payments ledger refuses to start a member that prunes
-without it in `member-retention` mode, and a co-signer that prunes without it in `published` mode (see
-[state publication](STATE_PUBLICATION.md#startup-checks-per-mode)). The floor also clamps operator pruning through
-`AppChainGateway.pruneStateProofsBefore`: a request above the L1-stable anchor height prunes only
-up to it, and nothing while no anchor is L1-stable. While the floor keeps everything, the status
-carries `floorBlockedReason` (for example `l1.stability-depth` is 0, the node has no anchor service
-or no stable L1 point yet, legacy metadata journal entries without an L1 inclusion block, or a
-256-entry confirmation journal holding only anchors newer than the stable point).
+Pruning also keeps the trie version of **every anchored height from the latest L1-stable anchor on**
+(ADR-071 I14), in addition to the window: the stable anchor and every pending anchor, which is whatever an
+L1 rollback can restore. The L1-stable anchor height is the highest app height covered by an anchor confirmed
+at least `l1.stability-depth` L1 blocks below this node's tip, the same frontier the `L1_ANCHORED` effect gate
+uses; the anchored heights come from the node's confirmation journal (256 entries). Until an anchor is
+L1-stable, every anchored height in the journal is kept. Only anchored versions are pinned, not every version
+since the stable anchor, so a stalled anchor does not grow the store without bound. Proofs against the
+anchor L1 references, which claim and exit proofs target, stay servable on every node in every tier.
+Operator pruning through `AppChainGateway.pruneStateProofsBefore` keeps the same versions. The status reports
+the stable height and the kept versions under `stateCommitment.proofPruning` (`stableAnchorHeight`,
+`pinnedHeights`) and `storage.pinnedHeights`. A pin cannot bring back a version that was already pruned.
 
 A state machine can also name a **proof-retention floor** (`AppStateMachine.proofRetentionFloor`, read
 from committed state before every prune). While it names one, pruning keeps every proof from that

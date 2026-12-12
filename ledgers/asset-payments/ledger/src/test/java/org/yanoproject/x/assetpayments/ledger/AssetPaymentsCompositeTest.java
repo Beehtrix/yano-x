@@ -186,9 +186,11 @@ class AssetPaymentsCompositeTest {
         assertThat(receipt.accepted()).isFalse();
         assertThat(receipt.code()).isEqualTo("INSUFFICIENT_BALANCE");
         assertThat(chain.payments(AssetPaymentsContract.intentMarkerKey(intentId(tooMuch)))).isEmpty();
-        // The rejected cascade emitted nothing, not even the holder step's records.
+        // The rejected cascade emitted only its binding receipt, not even the holder step's records.
         assertThat(chain.paymentsReceipt(intentId(tooMuch))).isEmpty();
-        assertThat(chain.outcomes).hasSize(before);
+        assertThat(chain.outcomes.subList(before, chain.outcomes.size()))
+                .extracting(org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1::source)
+                .containsExactly(BindingReceiptV1.OUTCOME_SOURCE);
         // Nothing of the cascade committed: the holder's own write is gone too.
         assertThat(chain.state.keySet()).noneMatch(key -> key.startsWith(hex(CompositeStateKeys.componentKey(
                 "holder", "held/".getBytes(StandardCharsets.US_ASCII)))));
@@ -883,28 +885,23 @@ class AssetPaymentsCompositeTest {
         }
 
         BindingReceiptV1 receipt(AppMessage source) {
-            return BindingReceiptV1.decode(machine.query("composite/binding-receipt-v1/"
-                    + hex(source.getMessageId()), new byte[0], query()));
+            return BindingReceiptV1.decode(receiptBytes(source.getMessageId()).orElseThrow());
         }
 
         Optional<byte[]> afterReceiptBytes(long eventId) {
-            byte[] bytes = machine.query("composite/binding-receipt-v1/"
-                    + hex(EventBindingWorkflow.afterSourceId("payments", eventId)), new byte[0], query());
-            return bytes.length == 0 ? Optional.empty() : Optional.of(bytes);
+            return receiptBytes(EventBindingWorkflow.afterSourceId("payments", eventId));
+        }
+
+        /** ADR-071 D2: a binding receipt is the outcome record keyed by its source message id. */
+        Optional<byte[]> receiptBytes(byte[] sourceId) {
+            var matches = outcomes.stream().filter(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)
+                    && Arrays.equals(record.lookupKey(), sourceId)).toList();
+            assertThat(matches).hasSizeLessThanOrEqualTo(1);
+            return matches.stream().findFirst().map(record -> record.body());
         }
 
         BindingReceiptV1 afterReceipt(long eventId) {
             return BindingReceiptV1.decode(afterReceiptBytes(eventId).orElseThrow());
-        }
-
-        org.yanoproject.x.framework.api.appchain.AppQueryContext query() {
-            return new org.yanoproject.x.framework.api.appchain.AppQueryContext() {
-                @Override public long committedHeight() { return height; }
-                @Override public byte[] stateRoot() { return new byte[32]; }
-                @Override public Optional<byte[]> get(byte[] key) {
-                    return Optional.ofNullable(state.get(hex(key))).map(byte[]::clone);
-                }
-            };
         }
     }
 

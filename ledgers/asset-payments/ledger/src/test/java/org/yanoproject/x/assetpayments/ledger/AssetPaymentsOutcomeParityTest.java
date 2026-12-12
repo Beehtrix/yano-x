@@ -5,6 +5,7 @@ import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
 import org.yanoproject.x.assetpayments.contracts.PaymentsMessageV1;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords;
 import org.yanoproject.x.assets.contracts.Hash32;
+import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.runtime.appchain.StateMachineConformance;
@@ -112,7 +113,11 @@ class AssetPaymentsOutcomeParityTest {
         // Standalone: three accepted receipts and the overdraft's REJECTED one. Composite: the refused intent rejects
         // its cascade and leaves no receipt (ADR-066 D7: the binding receipt is the record).
         assertThat(standalone.outcomes()).extracting(OutcomeRecordV1::source).containsOnly("asset-payments");
-        assertThat(composite.outcomes()).extracting(OutcomeRecordV1::source).containsOnly("payments");
+        // The composite also emits one binding receipt per cascade (ADR-071 D2); compare the payments records.
+        assertThat(composite.outcomes()).extracting(OutcomeRecordV1::source)
+                .containsOnly("payments", BindingReceiptV1.OUTCOME_SOURCE);
+        List<OutcomeRecordV1> payments = composite.outcomes().stream()
+                .filter(record -> record.source().equals("payments")).toList();
         List<OutcomeRecordV1> accepted = new ArrayList<>();
         for (OutcomeRecordV1 record : standalone.outcomes()) {
             PaymentsRecords.ReceiptV1 receipt = PaymentsRecords.ReceiptV1.decode(record.body());
@@ -120,16 +125,17 @@ class AssetPaymentsOutcomeParityTest {
         }
         assertThat(standalone.outcomes()).hasSize(4);
         assertThat(accepted).hasSize(3);
-        assertThat(composite.outcomes()).hasSize(3);
+        assertThat(payments).hasSize(3);
         for (int i = 0; i < accepted.size(); i++) {
             OutcomeRecordV1 expected = accepted.get(i);
-            OutcomeRecordV1 actual = composite.outcomes().get(i);
+            OutcomeRecordV1 actual = payments.get(i);
             assertThat(actual.lookupKey()).isEqualTo(expected.lookupKey());
             assertThat(actual.body()).isEqualTo(expected.body());
             assertThat(actual.height()).isEqualTo(expected.height());
         }
-        // Ordinals are per block and per source, in emission order (D8 allows other orders across sources).
-        assertThat(composite.outcomes()).extracting(OutcomeRecordV1::ordinal).containsExactly(0, 1, 0);
+        // Ordinals count every record of the block in emission order: each cascade's payments record, then its
+        // binding receipt (D8 allows other orders across sources).
+        assertThat(payments).extracting(OutcomeRecordV1::ordinal).containsExactly(0, 2, 0);
         // Neither state holds a receipt key.
         String legacy = HexFormat.of().formatHex("ap/receipt/".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         assertThat(standalone.state().keySet()).noneMatch(key -> key.startsWith(legacy));

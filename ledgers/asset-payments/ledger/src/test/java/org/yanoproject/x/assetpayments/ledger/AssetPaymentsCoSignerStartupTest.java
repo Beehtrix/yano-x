@@ -94,21 +94,6 @@ class AssetPaymentsCoSignerStartupTest {
         return root;
     }
 
-    static Map<String, String> pruningWithoutFloor() {
-        Map<String, String> settings = new LinkedHashMap<>(PaymentsHarness.settings());
-        settings.put("state.proof-pruning.enabled", "true");
-        return settings;
-    }
-
-    @Test
-    void aMemberWithDefaultFollowerSettingsThatPrunesWithoutTheFloorIsRefusedInMemberRetention() {
-        AppChainSubsystem member = member(pruningWithoutFloor());
-        member.wireL1(tx -> "tx", () -> null);
-        assertThatThrownBy(member::start).satisfies(failure -> assertThat(root(failure))
-                .hasMessageContaining("data-availability.mode=member-retention")
-                .hasMessageContaining("yano.app-chain.state.proof-pruning.l1-stable-anchor-floor=true"));
-    }
-
     @Test
     void aCoSignerOfAPublishedChainWithoutThePublicationCheckIsRefused() {
         Map<String, String> settings = new LinkedHashMap<>(PaymentsHarness.settings());
@@ -120,12 +105,14 @@ class AssetPaymentsCoSignerStartupTest {
     }
 
     @Test
-    void theSameNodeWithoutL1AccessIsNoCoSignerAndIsOnlyWarned() {
-        AppChainSubsystem follower = member(pruningWithoutFloor());
+    void theSameNodeWithoutL1AccessIsNoCoSignerAndStartsWithoutWarnings() {
+        Map<String, String> pruned = new LinkedHashMap<>(PaymentsHarness.settings());
+        pruned.put("storage.tier", "prune-history");
+        AppChainSubsystem follower = member(pruned);
         var publication = follower.anchorPublication().orElseThrow();
         assertThat(publication.coSigning()).isFalse();
-        assertThat(DataAvailability.check(AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, pruningWithoutFloor()),
-                Optional.of(publication), pruningWithoutFloor(), java.util.OptionalLong.empty()).warnings()).isEmpty();
+        assertThat(DataAvailability.check(AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, pruned),
+                Optional.of(publication), pruned, java.util.OptionalLong.empty()).warnings()).isEmpty();
         follower.wireL1(tx -> "tx", () -> null);
         assertThat(follower.anchorPublication().orElseThrow().coSigning()).isTrue();
     }

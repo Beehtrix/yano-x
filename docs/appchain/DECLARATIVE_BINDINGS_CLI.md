@@ -31,22 +31,20 @@ state changes and a complete `postState` rehearsal snapshot. Construction failur
 retain authored paths such as `$.composite.components[0].config`; JSON conversion
 failures retain field/index paths rather than only an underlying constructor message.
 
-## Receipt proof-key discovery
+## Receipt lookup
 
 ```bash
-./yano.sh appchain bindings receipt-key "$SOURCE_MESSAGE_ID"
+./yano.sh appchain bindings outcome-route "$SOURCE_MESSAGE_ID"
 ```
 
 This data-only command accepts exactly one 32-byte source message ID and prints
-`stateKeyHex`, `receiptQueryPath`, and `keyQueryPath`. It uses the public workflow
-namespace encoder; no manual CBOR or namespace concatenation is needed. The key
-survives replacement of the same logical workflow. It does **not** assert that
-the receipt exists or prove anything by itself. Use `stateKeyHex` with the normal
-chain state-proof endpoint and verify against a separately trusted root. The
-runtime `composite/binding-receipt-key-v1/<id>` query discovers the same raw
-physical key: the generic HTTP query envelope's `payloadHex` is directly usable
-as the proof key, with no CBOR decoding. This query takes empty parameters and
-works even when the receipt is absent; it is not a presence claim.
+`workflowId`, `outcomeSource` (`composite.event-bindings`), `lookupKeyHex` and
+`outcomeProofPath`. A binding receipt is an outcome record keyed by its source
+message ID, not a state key. The command does **not** assert that the receipt
+exists or prove anything by itself. Fetch `outcomeProofPath` under the node's
+API base (or its chain-scoped form `app-chain/chains/<chain>/outcomes/...`) and
+verify the returned outcome proof against a separately trusted root. A 404
+`NOT_INDEXED` is not an authenticated absence.
 
 ## Consecutive-block rehearsal
 
@@ -74,13 +72,19 @@ receipt encodings; extract the compact fields before continuing those results.
 
 The next fixture must have `state: []` and the immediately following height.
 Its messages, timestamp, assumed predecessor `stateRootHex`, and `pendingEffects`
-remain explicit. The CLI carries the previous complete physical `postState`,
-including retained receipts, rather than incorrectly treating a change set as
-complete state. A fresh catalog machine is constructed for each invocation.
+remain explicit. The CLI carries the previous complete physical `postState`
+rather than incorrectly treating a change set as complete state. Receipts are
+outcome records, so they are reported per block and are not part of `postState`.
+A fresh catalog machine is constructed for each invocation.
 The continuation identity checks canonical IR, explicit chain/context, and the
 catalog-created capability manifest; a changed profile/context is rejected.
-Same-ID replay therefore retains the original receipt without reapplying its
-business effects.
+A message ID finalizes once on a chain, so a fixture listing one twice is refused;
+IDs are not compared across continued fixtures. `receipts` lists every binding
+receipt the block emitted, in emission order, under its outcome lookup key
+(`messageIdHex`): a fixture message's id, or the derived source id of an
+after-commit event the block drained, which an empty block can also do. A
+message on a topic a component owns reaches that component directly and has no
+binding receipt; an editor report marks it `not-routed`.
 
 These artifacts are editable, **unverified rehearsal inputs**, not authenticated
 node exports or backups. Their identity detects accidental mixing, not tampering.
@@ -153,9 +157,9 @@ A report records:
 - for success: canonical IR hex and its SHA-256, the active profile digest and
   execution version, and component/binding counts;
 - for `dry-run`: the assumed height, timestamp, prior root and pending effects,
-  every source message with its disposition (`executed`, `replay-existing-receipt`
-  or `duplicate-in-fixture`), canonical receipt hex and decoded view, effects, the
-  number of state changes and a post-state digest;
+  every source message with its disposition (`executed`, or `not-routed` with no receipt), canonical receipt
+  hex and decoded view, the receipts of drained after-commit events (`afterCommitReceipts`, by lookup key, in
+  emission order), effects, the number of state changes and a post-state digest;
 - structured diagnostics: a stable code, controlled text, the bounded historical
   detail with absolute paths redacted, and the exact authored location when known;
 - the receipt-code table used to explain outcomes.

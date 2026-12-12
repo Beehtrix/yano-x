@@ -145,16 +145,19 @@ yano:
         max-messages: 5000
       pool:
         max-messages: 10000
+      storage:
+        tier: prune-history
       retention:
-        enabled: true
         keep-blocks: 1000
 ```
 
-Keep consensus-affecting settings identical across members. When retention is
-enabled, eligible old message bodies below the confirmed anchor horizon may be
-stripped, while headers, ids, roots, and certificates remain so inclusion
-evidence is preserved. Archive bodies or evidence bundles separately when the
-original content must remain independently verifiable.
+Keep consensus-affecting settings identical across members. In the
+`prune-history` storage tier, which an operator opts into (`archive` is the
+default, and `prune-proofs` keeps every block), message bodies and ids more than
+`keep-blocks` below the confirmed anchor are dropped, while headers, roots and
+certificates remain, so proofs issued earlier stay valid. Archive bodies or
+evidence bundles separately when the original content must remain independently
+verifiable.
 
 Use multiple topics in one chain when the events share the same membership,
 finality, retention, anchoring, and operational lifecycle. Use separate chains

@@ -224,6 +224,8 @@ final class ScriptAnchorService {
     private final Object anchorLock = new Object();
     private volatile PendingBootstrap pendingBootstrap;
     private volatile PendingCosign pendingCosign;
+    /** The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them. */
+    private final CosignedTargets cosignedTargets = new CosignedTargets();
     private volatile PendingSubmit pendingSubmit;
     /** Confirmations are written only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
@@ -1520,6 +1522,8 @@ final class ScriptAnchorService {
                 }
             }
         }
+        // ADR-071 I14: the target this member signed stays pinned while a transaction for it can still confirm.
+        cosignedTargets.add(target.height());
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
@@ -2885,6 +2889,53 @@ final class ScriptAnchorService {
             recordFailure("confirmation history", failure);
             return List.of();
         }
+    }
+
+    /**
+     * The targets this member co-signed (ADR-071 I14). Overlapping rounds each keep theirs: a leader may start a new
+     * round while an earlier transaction still awaits inclusion. A target at or above the L1-stable anchor stays;
+     * at most {@link #MAX} are kept, the lowest dropped first.
+     */
+    static final class CosignedTargets {
+        static final int MAX = 16;
+        private final java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
+
+        synchronized void add(long height) {
+            if (height <= 0) {
+                return;
+            }
+            targets.add(height);
+            // Stale targets sort below live ones, so the cap evicts them first.
+            while (targets.size() > MAX) {
+                targets.pollFirst();
+            }
+        }
+
+        synchronized List<Long> heights(long stableAnchoredHeight) {
+            targets.headSet(stableAnchoredHeight).clear();
+            return List.copyOf(targets);
+        }
+    }
+
+    /**
+     * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
+     * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or a target this member
+     * co-signed for another node's round (held in memory only). Proof pruning keeps
+     * their trie versions, so an anchor never loses its version before it confirms.
+     */
+    long[] inFlightTargetHeights(long stableAnchoredHeight) {
+        List<Long> heights = new ArrayList<>(cosignedTargets.heights(stableAnchoredHeight));
+        PendingCosign cosign = pendingCosign;
+        if (cosign != null && cosign.toHeight() > 0) heights.add(cosign.toHeight());
+        PendingSubmit submit = pendingSubmit;
+        if (submit != null && submit.toHeight() > 0) heights.add(submit.toHeight());
+        try {
+            AnchorService.ObservedConfirmation observed = loadObservedSubmit();
+            if (observed != null && observed.toHeight() > 0) heights.add(observed.toHeight());
+        } catch (IllegalArgumentException unreadable) {
+            // The status reports an unreadable fact; a round in flight still pins its target.
+        }
+        return heights.stream().mapToLong(Long::longValue).toArray();
     }
 
     Map<String, Object> status() {

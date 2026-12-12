@@ -286,6 +286,8 @@ export function receiptErrorText(error: unknown): string {
   switch (code) {
     case 'STATE_PRUNED':
       return 'STATE_PRUNED: this node pruned the state proofs of the requested root; ask a node that keeps them.';
+    case 'PRUNED':
+      return 'PRUNED: this node keeps receipts only for recent blocks; ask an archive or a full node.';
     case 'NO_ROOT':
       return 'NO_ROOT: this node has no committed block at the requested root yet.';
     case 'NOT_IN_ROOT':

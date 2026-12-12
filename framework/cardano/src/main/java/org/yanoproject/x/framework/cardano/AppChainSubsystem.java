@@ -943,9 +943,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         /**
          * Checks every L1 observation in committed app blocks (D8b rule 4). Read-only. Blocks at or below the
          * retention prune cursor had their bodies stripped by configuration, below an L1 anchor, and are treated as
-         * settled (Q8(b) with the prune cursor as the horizon); otherwise a retention-enabled chain could never
-         * reconcile. The journal's finalized cursors are still checked. Any other missing body makes the evidence
-         * unavailable (rule 6).
+         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier
+         * could never reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
+         * evidence unavailable (rule 6).
          */
         private CommittedEvidence scanCommittedObservations(BiPredicate<Long, byte[]> canonicalAtSlot) {
             boolean unavailable = false;
@@ -1241,9 +1241,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 epochObservers = L1EpochObservationCoordinator.observersFromConfig(
                 config.pluginSettings(), pluginProviders);
         if (!epochObservers.isEmpty()) {
-            if (config.retentionEnabled()) {
+            // From-genesis replay reads the retained observation bodies (ADR app-layer/028 §5.7.3).
+            if (!"archive".equals(config.pluginSettings().getOrDefault("storage.tier", "archive").trim())) {
                 throw new IllegalArgumentException(
-                        "L1 epoch observers require retention.enabled=false");
+                        "L1 epoch observers require yano.app-chain.storage.tier=archive");
             }
             var stateSource = epochStateProvider;
             if (stateSource == null) {
@@ -1568,27 +1569,37 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     }
 
     /**
-     * Why the L1-stable anchor floor finds no stable anchor (proof-pruning status): no
-     * stability depth or anchor service, no stable L1 point yet, no confirmation yet,
-     * confirmations without an L1 inclusion block (legacy metadata journal entries), or a
-     * confirmation journal whose bounded window holds only anchors newer than the stable point.
+     * The anchored heights of this node's confirmation journal (ADR-071 D9, I14): every anchor confirmed on L1, stable
+     * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
+     * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
+     * version survives until it confirms. Proof pruning keeps the versions of those from the latest L1-stable anchor
+     * on. An unreadable journal names none of its entries.
      */
     @Override
-    protected String l1StableAnchorFloorReason() {
-        String unreachable = l1AnchoredGateUnreachableReason();
-        if (unreachable != null) {
-            return unreachable;
+    protected long[] anchoredHeights() {
+        java.util.stream.LongStream heights = java.util.stream.LongStream.empty();
+        AnchorService metadataAnchor = anchorService;
+        if (metadataAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(metadataAnchor.inFlightTargetHeights()));
         }
-        AppChainEngine.L1Ref stable = stableL1Ref();
-        if (stable == null) {
-            return "this node has not yet followed l1.stability-depth L1 blocks, so it has no "
-                    + "L1-stable point";
+        ScriptAnchorService scriptAnchor = scriptAnchorService;
+        if (scriptAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchoredHeight())));
         }
         AppLedgerStore currentLedger = ledger;
-        if (currentLedger == null) {
-            return null;
+        byte[] encoded = currentLedger == null ? null : currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+        if (encoded != null && encoded.length > 0) {
+            try {
+                heights = java.util.stream.LongStream.concat(heights,
+                        AnchorService.ConfirmationHistory.decode(encoded).stream()
+                                .mapToLong(AnchorService.Confirmation::toHeight));
+            } catch (IllegalArgumentException unreadable) {
+                // An unreadable journal names no confirmed anchor.
+            }
         }
-        return AnchorService.stableAnchorAbsenceReason(currentLedger, stable.slot());
+        return heights.toArray();
     }
 
     @Override

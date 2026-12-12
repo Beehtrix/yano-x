@@ -240,7 +240,8 @@ binding-binary-operator = "eq" / "ne" / "lt" / "le" / "gt" / "ge" / "and" / "or"
 rule-binary-operator = binding-binary-operator / "in"
 
 ; ---------------------------------------------------------------------------------------------
-; Receipts
+; Receipts: outcome records (ADR-071 D2), source "composite.event-bindings", lookup key the source
+; message id, at most 16384 encoded bytes.
 binding-receipt-v1 = binding-receipt-accepted / binding-receipt-rejected
 binding-receipt-accepted = [1, source: bstr .size 32, height: 0..9223372036854775807, "ACCEPTED",
                             failed: null, code: "", steps: binding-steps]
@@ -258,7 +259,7 @@ binding-step = [ordinal: 0..256, depth: 0..33, binding: binding-name / null, com
 ; otherwise 0..7 names the first false/error clause. Step rejection code distinguishes errors.
 binding-condition = [binding: binding-name, failed-clause: -1 / 0..7]
 binding-event-ids = [] / [1*257 event: binding-name]
-binding-outcomes = [] / [1*256 condition: binding-condition]
+binding-outcomes = [] / [1*100 condition: binding-condition]
 ; Rules are evaluated in a fixed order: admission-slot rules in attachment order, then fact rules in
 ; attachment order, skipping rules whose command selector does not match, stopping at the first
 ; failure. "held" counts the rules that held before the failure (or all evaluated rules).

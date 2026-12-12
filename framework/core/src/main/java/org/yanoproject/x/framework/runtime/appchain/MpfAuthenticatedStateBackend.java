@@ -178,7 +178,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         if (height < 0) {
             return Optional.empty();
         }
-        if (height > 0 && height < oldestProvableHeight()) {
+        if (height > 0 && !retained(height)) {
             return Optional.empty();
         }
         if (height == 0) {
@@ -256,6 +256,14 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     }
 
     /**
+     * Whether the trie version of {@code height} is stored: inside the window (at or above the prune watermark), or
+     * an anchored height pruning pinned below it (ADR-071 D9, I14).
+     */
+    boolean retained(long height) {
+        return height >= oldestProvableHeight() || ledger.mpfProofPinned(height);
+    }
+
+    /**
      * Recomputes, under the backend's write lock (no candidate open, so no block can commit meanwhile), the height to
      * prune below from the committed state at the locked tip: a retention decision read before the lock may predate a
      * block that changed it.
@@ -267,14 +275,16 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     @Override
     public int pruneBefore(long retainFromHeight) {
-        return pruneBefore(retainFromHeight, null);
+        return pruneBefore(retainFromHeight, null, new long[0]);
     }
 
     /**
      * {@link #pruneBefore(long)}, with {@code recheck} applied under the write lock: the prune goes no further than it
-     * allows, and prunes nothing when it allows nothing or only heights already pruned.
+     * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
+     * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
+     * that are still stored, and drops every earlier pin.
      */
-    int pruneBefore(long requestedHeight, LockedRetention recheck) {
+    int pruneBefore(long requestedHeight, LockedRetention recheck, long[] pinned) {
         long stamp = access.writeLock();
         int deleted;
         long retainFromHeight = requestedHeight;
@@ -306,12 +316,26 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 throw new IllegalArgumentException(
                         "MPF proof retain height must be between 1 and the finalized tip");
             }
-            if (retainFromHeight == current
+            // A pin can only keep a version that is still stored: one inside the current window, or one kept before.
+            long[] previousPins = ledger.mpfProofPinnedHeights();
+            long finalRetainFrom = retainFromHeight;
+            long[] pins = Arrays.stream(pinned)
+                    .filter(height -> height >= 1 && height < finalRetainFrom
+                            && (height >= current || Arrays.binarySearch(previousPins, height) >= 0))
+                    .sorted().distinct().toArray();
+            if (retainFromHeight == current && Arrays.equals(pins, previousPins)
                     && ledger.mpfProofGcCompletedWatermark() >= retainFromHeight) {
                 return 0;
             }
 
             List<StateSnapshot> retained = new ArrayList<>();
+            for (long height : pins) {
+                retained.add(ledger.block(height)
+                        .map(AppBlock::stateRoot)
+                        .map(root -> new StateSnapshot(identity, height, root))
+                        .orElseThrow(() -> new IllegalStateException(
+                                "Missing finalized app block while pinning MPF root at height " + height)));
+            }
             for (long height = retainFromHeight; height <= tip; height++) {
                 long retainedHeight = height;
                 retained.add(ledger.block(retainedHeight)
@@ -322,8 +346,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                                         + retainedHeight)));
             }
 
-            // Advance the visible boundary first. A process death can under-claim retained
+            // Advance the visible boundary and the pinned set first. A process death can under-claim retained
             // roots, but can never advertise a root that a partly completed sweep removed.
+            ledger.replaceMpfProofPinnedHeights(pins);
             if (retainFromHeight > current) {
                 ledger.advanceMpfProofPruneWatermark(retainFromHeight);
             }
@@ -341,8 +366,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             } finally {
                 // The sweep deleted nodes no retained root reaches. Every read of a pruned height is refused by the
                 // watermark before the trie is opened, so a cached copy could not be served; the cache is still
-                // emptied, even after a failed sweep, so that every cached node is also stored. Sweeps are opt-in and
-                // hourly by default, and each marks the whole reachable trie, so one refill costs little beside it.
+                // emptied, even after a failed sweep, so that every cached node is also stored. Sweeps run in the full and
+                // pruned storage tiers, hourly by default, and each marks the whole reachable trie, so one refill costs
+                // little beside it.
                 nodeCache.clear();
             }
             verifyRetainedRoots(retained);
@@ -373,7 +399,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         long stamp = access.readLock();
         try {
             long tip = ledger.tipHeight();
-            if (height < 1 || height > tip || height < oldestProvableHeight()) {
+            if (height < 1 || height > tip || !retained(height)) {
                 throw new IllegalStateException("state at height " + height + " is not retained (provable "
                         + oldestProvableHeight() + ".." + tip + ")");
             }

@@ -10,8 +10,9 @@
  * and finality certificate, which Studio never claims. This module executes no transition and encodes nothing.
  */
 
-export const RECEIPT_LIMITS = Object.freeze({maxBytes: 65_536, maxDepth: 72, maxItems: 65_536,
-  maxSteps: 257, maxEvents: 257, maxConditions: 256, maxCode: 127});
+// Mirrors BindingReceiptV1: a receipt is one outcome-record body (ADR-071), at most 16,384 bytes.
+export const RECEIPT_LIMITS = Object.freeze({maxBytes: 16_384, maxDepth: 72, maxItems: 16_384,
+  maxSteps: 257, maxEvents: 257, maxConditions: 100, maxCode: 127});
 
 const NAME = /^[a-zA-Z][a-zA-Z0-9_.-]{0,126}$/;
 const RULE_ID = /^[a-z][a-z0-9-]{0,62}$/;

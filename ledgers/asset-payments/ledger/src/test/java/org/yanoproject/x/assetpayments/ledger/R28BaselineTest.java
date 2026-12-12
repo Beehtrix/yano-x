@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
 import org.yanoproject.x.composite.CompositeStateKeys;
+import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 
 import java.nio.file.Path;
@@ -133,7 +134,9 @@ class R28BaselineTest {
             expected.path("receipts").fields().forEachRemaining(entry -> receipts.put(entry.getKey(),
                     entry.getValue().asText()));
             TreeMap<String, String> emitted = new TreeMap<>();
-            outcomes.stream().filter(record -> record.height() <= height).forEach(record -> {
+            // Binding receipts are outcome records too (ADR-071 D2); the baseline holds the payments receipts.
+            outcomes.stream().filter(record -> record.height() <= height
+                    && !record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)).forEach(record -> {
                 assertThat(record.source()).isEqualTo(source);
                 emitted.put(HexFormat.of().formatHex(record.lookupKey()), HexFormat.of().formatHex(record.body()));
             });
