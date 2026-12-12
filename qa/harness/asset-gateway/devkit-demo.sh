@@ -8,8 +8,8 @@
 #   DIST=<unpacked yano-x-jvm-<version>> RUN=<state dir> [GW=<GatewayDevnet launcher>] devkit-demo.sh <command>
 #
 # Commands:
-#   start   the first start runs the ceremony (about 30 to 60 minutes on a long-running DevKit, most of it the nodes'
-#           first sync of DevKit's history); later starts restart the three nodes on the same chain
+#   start   the first start runs the ceremony (about 12 minutes on a long-running DevKit, most of it the nodes' first
+#           sync of DevKit's history); later starts restart the three nodes on the same chain
 #   stop    stops the three nodes (the chain and its state stay in RUN)
 #   status  yano-appchain status on each member: height, root, anchoring, the gateway's readiness, manifests, roles
 #   urls    the node URLs, the manifest digest and the client command
@@ -33,6 +33,7 @@ CHAIN=pay
 HTTP_A=${HTTP_A:-7480} HTTP_B=${HTTP_B:-7481} HTTP_C=${HTTP_C:-7482}
 N2N_A=${N2N_A:-13750} N2N_B=${N2N_B:-13751} N2N_C=${N2N_C:-13752}
 DEVKIT_ADMIN=${DEVKIT_ADMIN:-http://localhost:10000}
+export YANO_APPCHAIN_DEVKIT_URL=$DEVKIT_ADMIN # the CLI's DevKit (faucet, L1 view) is the one this script checks
 EXIT_DELAY_MS=${EXIT_DELAY_MS:-21600000} ANCHOR_EVERY=${ANCHOR_EVERY:-1} ANCHOR_MAX_MIN=${ANCHOR_MAX_MIN:-2}
 CLI="$DIST/tools/yano-appchain/bin/yano-appchain"
 [ -x "$CLI" ] || CLI="$(ls "$DIST"/tools/*/bin/yano-appchain 2>/dev/null | head -1)"
