@@ -81,6 +81,11 @@ describe('the balance-exit recipient', () => {
     expect(balanceRecipient(exit('11'.repeat(32), 'DEDICATED'), change, deployment())).toBe(change);
   });
 
+  it('is the smart wallet for a vault the pinned manifest lists as CIP-113, whatever the card\'s kind', () => {
+    expect(balanceRecipient(exit(CIP113_VAULT, 'DEDICATED'), change, deployment()))
+      .toBe(toHex(smartWalletAddress(PLB_SCRIPT, PAY_KEY, 0)));
+  });
+
   it('is refused for a CIP-113 vault the pinned manifest gives no PLB', () => {
     expect(() => balanceRecipient(exit('9e'.repeat(32)), change, deployment())).toThrow(/no programmable logic base/);
   });

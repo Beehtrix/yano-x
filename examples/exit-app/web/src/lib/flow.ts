@@ -122,11 +122,11 @@ export function fundingCandidates(utxos: string[], ownership: Ownership, request
 /**
  * The BALANCE_EXIT recipient the browser chooses (A2): for a CIP-113 vault, the smart-wallet address of that vault's
  * own programmable logic base (from the pinned manifest) staked to the holder key; otherwise the wallet's change
- * address.
+ * address. A vault the pinned manifest lists as CIP-113 is one, whatever kind the builder's card gives it.
  */
 export function balanceRecipient(exit: Exit, changeAddress: string, deployment: Deployment): string {
-  if (exit.vault?.kind === 'CIP113') {
-    const vaultId = String(exit.vault.vaultId ?? '').toLowerCase();
+  const vaultId = String(exit.vault?.vaultId ?? '').toLowerCase();
+  if (exit.vault?.kind === 'CIP113' || deployment.plbByVault.has(vaultId)) {
     const plb = deployment.plbByVault.get(vaultId);
     if (!plb) throw new Error(`The pinned manifest names no programmable logic base for CIP-113 vault ${vaultId}.`);
     const change = parseAddress(fromHex(changeAddress));
