@@ -8,7 +8,11 @@
 # the delay, the builder was restarted with --l1 at DevKit's Yaci Store; that store answered blocks/latest in about 3 s while
 # DevKit made a block a second, so the builder's address listings never settled. At 06:06 it was restarted on
 # m4b-split-l1-proxy.py (txs/* from the store, the rest from alice's API); the next poll found the exit READY. The script now
-# takes EXIT_L1 (default DevKit's store). The two restart lines below were appended to the log by hand at the time.
+# takes EXIT_L1 (default DevKit's store). The three lines marked (added by hand) are the operator's, not the script's: copies
+# appended to the live log at the time were overwritten by the script's own later output, so they are restored here.
+# The manifest-pin check below is of the first builder; both later builders were started with the same manifest file.
+# The script's EXIT_L1 setting, its failing stop and start steps, and its payout check (an output of the exit transaction at
+# user1's address holding the claimed lovelace) were changed after this run; the run used the earlier wording shown below.
 #
 [23:24:22] start the test's chain again (its exit trap stopped the nodes) and wait for Live
 Starting alice (paydemo) on devkit, HTTP 7671, node port 13971
@@ -35,6 +39,9 @@ Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/carol   (shows whe
   PASS the builder's manifest matches the node's digest (the ?manifestPin= link check)
 [23:25:45] waiting for the exit delay (6 hours at least; the exit app shows the claim as waiting until then)
     [{"kind":"EXIT_CLAIM","state":"NOT_YET","reason":"the exit delay has not elapsed"}]
+[05:58:01] (added by hand) the last poll on the node's API, from $RUN/discover.json: [{"kind":"EXIT_CLAIM","state":"BLOCKED","reason":"the shard set cannot be rebuilt from L1: the L1 history of shard 9 is not available at 18c9a07c4227d794dc84a21287d6b6b56023cd1fd327c84f65c4104868dcfe68#9: this source cannot show the transaction that created it"}]
+[06:03:29] (added by hand) builder restarted with --l1 http://localhost:8080/api/v1/ (DevKit's Yaci Store); discover: L1_UNAVAILABLE "the L1 listing of <vault address> did not stabilize: a block landed during each of 5 scans; retry"
+[06:06:46] (added by hand) builder restarted with --l1 at m4b-split-l1-proxy.py (txs/* from DevKit's store, the rest from alice's API); discover: [{"kind":"EXIT_CLAIM","state":"READY"}]
   PASS the claim's exit is READY in the exit app after the delay
     built: {"fee":"692279","summary":{"kind":"EXIT_CLAIM","mode":"NORMAL","height":102,"vault":{"kind":"DEDICATED","index":0,"unit":"lovelace","vaultId":"1ea5997e74e584819b585f4a0eb4a725c171c39a8274d4d38cc81434ba610578"},"claimId":"c202a50a4be58d07fdc245a5d237701a129ef4f470c256158e58c1f8bc074779"}}
   PASS the user's exit transaction confirms on L1, signed by the user's wallet alone (812190f960dffc43010b65d914677021564f86dfbf860cefdafbb50ae2f116e4)

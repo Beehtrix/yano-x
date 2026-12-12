@@ -36,7 +36,7 @@ for op in alice bob carol; do yx start --node-dir $op --timeout 3600 || { echo "
 yx status --node-dir alice --wait live --timeout 600 > /dev/null || { echo "VERDICT: FAIL (not live)"; exit 1; }
 
 log "T10 step 7: stop carol (the owner); withdraw; the claim stays RESERVED"
-yx stop --node-dir carol
+yx stop --node-dir carol || fail "stop carol"
 before=$(gw claims | jq length)
 WID=$(gw withdraw user1 0 2000000 0 | grep '^{' | jq -r .intentId)
 reserved() { gw claims | jq -e --argjson n "$before" '.[$n].status == "RESERVED"' >/dev/null; }
@@ -46,7 +46,7 @@ echo "    claim $CLAIM: $(gw claims | jq -c --argjson n "$before" '.[$n] | {stat
 anchored() { gw receipt "$WID" 2>/dev/null | jq -e '.verified == true' >/dev/null; }
 check "the reservation is under the L1-anchored root" until_true 900 anchored
 log "stop bob (the exit relayer): from here on no operator acts; alice alone makes no block"
-yx stop --node-dir bob
+yx stop --node-dir bob || fail "stop bob"
 DIGEST=$(curl -s "http://localhost:$HTTP_A/$PLUGIN/payments/info" | jq -r .gateway.manifest.digest)
 
 log "the exit app's builder on alice's node and the L1 indexer $EXIT_L1, with the manifest file from gateway manifest"
@@ -93,9 +93,12 @@ check "the user's exit transaction confirms on L1, signed by the user's wallet a
 kill $XPID 2>/dev/null
 
 log "start bob and carol; the ledger observes the payout"
-yx start --node-dir bob --timeout 3600 && yx start --node-dir carol --timeout 3600
+yx start --node-dir bob --timeout 3600 || fail "start bob"
+yx start --node-dir carol --timeout 3600 || fail "start carol"
 paid() { gw claims | jq -e --argjson n "$before" --arg t "$EXITTX" '.[$n].status == "PAID" and .[$n].resolvedTx == $t' >/dev/null; }
 check "the claim is PAID by the user's exit transaction" until_true 1800 paid
-in_wallet() { gw utxos "$(gw address user1)" 2>/dev/null | jq -e --arg t "$EXITTX" 'any(.[]; .tx_hash == $t)' >/dev/null; }
-check "the payout is in user1's wallet" until_true 120 in_wallet
+CLAIMED=$(gw claims | jq -r --argjson n "$before" '.[$n].value | capture("lovelace=(?<l>[0-9]+)").l')
+in_wallet() { gw utxos "$(gw address user1)" 2>/dev/null | jq -e --arg t "$EXITTX" --arg q "$CLAIMED" \
+  'any(.[]; .tx_hash == $t and any(.amount[]; .unit == "lovelace" and .quantity == $q))' >/dev/null; }
+check "an output of the exit transaction at user1's address holds the claimed $CLAIMED lovelace" until_true 120 in_wallet
 if [ ${#FAILS[@]} -eq 0 ]; then echo "VERDICT: PASS"; else echo "VERDICT: FAIL (${FAILS[*]})"; exit 1; fi

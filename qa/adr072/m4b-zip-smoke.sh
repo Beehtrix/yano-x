@@ -29,9 +29,10 @@ for op in alice bob; do
     --http-port 768$port --no-wait --yes >> "$WORK/request.log" 2>&1 || fail "request $op"
 done
 "$CLI" gateway prepare smoke.draft.yaml --node-dir alice --yes > "$WORK/prepare.log" 2>&1 \
+  && grep -q 'Seed transaction [0-9a-f]\{12\}' "$WORK/prepare.log" \
   && pass "gateway prepare: $(grep -o 'Seed transaction [0-9a-f]\{12\}' "$WORK/prepare.log") … stable" || fail "prepare"
-"$CLI" seal smoke.draft.yaml > "$WORK/seal.log" 2>&1 && pass "seal derives the gateway: $(grep -c '^    ' "$WORK/seal.log") derived lines" \
-  || fail "seal"
+"$CLI" seal smoke.draft.yaml > "$WORK/seal.log" 2>&1 && [ "$(grep -c '^    ' "$WORK/seal.log")" -gt 0 ] \
+  && pass "seal derives the gateway: $(grep -c '^    ' "$WORK/seal.log") derived lines" || fail "seal"
 FP=$("$CLI" inspect smoke.chain | sed -n 's/.*[Ff]ingerprint[: ]*\([0-9A-Za-z-]*\).*/\1/p' | head -1)
 for op in alice bob; do
   "$CLI" join smoke.chain --node-dir $op --expect-fingerprint "$FP" --yes > "$WORK/join-$op.log" 2>&1 \
