@@ -59,7 +59,8 @@ D9   KILLED        the stream's 410 loses its body under text/event-stream  [:fr
 D9   KILLED        the stream's 410 names the id horizon as its recovery height  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 D9   KILLED        a gap-fill block pruned before the fill is sent stripped  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 I14  KILLED        a co-signed target below the stable anchor is never released  [:framework:cardano:test --tests *CosignedTargetsTest]
+I14  KILLED        a target signed after a stable-anchor rollback is dropped  [:framework:cardano:test --tests *CosignedTargetsTest]
 I14  KILLED        the co-signed set drops its newest target when full  [:framework:cardano:test --tests *CosignedTargetsTest]
 
-60 of 60 mutations killed by their tests; 0 expected survivors; 0 unexpected
+61 of 61 mutations killed by their tests; 0 expected survivors; 0 unexpected
 MUTEXIT=0
