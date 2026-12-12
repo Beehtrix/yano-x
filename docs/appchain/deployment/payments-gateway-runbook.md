@@ -213,10 +213,13 @@ that can take an hour or more on preprod. If `verify` stops with
    wait until an anchor covers its reserving block (anchors need two
    signatures, so alice alone cannot advance them), then stop bob before the
    delay ends; the user pays the claim with the exit app pinned to the
-   manifest, its builder started with `--node` and `--l1` pointing at a
-   member that stays up (alice's `http://<alice-host>:8080/api/v1/app-chain/`
-   and `http://<alice-host>:8080/api/v1/`). Start carol and bob again
-   afterwards.
+   manifest, its builder started with `--node` pointing at a member that
+   stays up (alice's `http://<alice-host>:8080/api/v1/app-chain/`) and `--l1`
+   pointing at an L1 indexer with full transaction history, such as a Yaci
+   Store or a Blockfrost-compatible service. A node's own L1 API is not enough
+   here: the builder rebuilds each shard's paid set from its L1 history and
+   reports `BLOCKED` when the source cannot show a transaction's inputs.
+   Start carol and bob again afterwards.
 
 Do not drill exit mode on a rehearsal you want to keep: entering exit mode is
 final for the deployment. The exit-mode triggers are drilled separately, on a
