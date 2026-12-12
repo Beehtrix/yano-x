@@ -76,6 +76,15 @@ class DevKitTest {
                 Map.of(GatewayNode.SEED_TX, "a1".repeat(32), "anchor.validity-slots", "299"), Map.of(), List.of());
         assertThat(GatewayNode.chainSettings(node, "devkit", "paydemo", planned))
                 .containsEntry(GatewayNode.EXECUTOR + "validity-window-slots", "299");
+        // A public network's sealed anchor validity (7200 on preprod) is no settlement bound: the default stays.
+        var preprod = new org.yanoproject.x.appchain.formats.SealedApp.ChainGenesis("pay", "custom-plugin",
+                Map.of(GatewayNode.SEED_TX, "a1".repeat(32), "anchor.validity-slots", "7200"), Map.of(), List.of());
+        assertThat(GatewayNode.chainSettings(node, "preprod", "paydemo", preprod))
+                .doesNotContainKey(GatewayNode.EXECUTOR + "validity-window-slots");
+        // Within what the executor allows: at least 10 slots, at most 10 minutes.
+        assertThat(GatewayNode.settlementWindow(8, 1000)).isEqualTo(10);
+        assertThat(GatewayNode.settlementWindow(7200, 1000)).isEqualTo(600);
+        assertThat(GatewayNode.settlementWindow(299, 1000)).isEqualTo(299);
     }
 
     @Test

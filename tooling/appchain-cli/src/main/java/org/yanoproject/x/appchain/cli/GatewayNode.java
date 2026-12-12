@@ -50,13 +50,22 @@ final class GatewayNode {
         // ADR-072 D5: every member runs the settlement executor from the start: it co-signs, runs the forced-inbox
         // guard and reconciliation, and settles once gateway verify or gateway role has written its outpoints.
         settings.put(EXECUTOR_ENABLED, "true");
-        slotClock(node, network).forEach((key, value) -> settings.put(EXECUTOR + key, value));
-        // A devnet or DevKit seal bounds the anchor's validity by the network's forecast horizon; Settle, Accept and
-        // relayed Exit transactions take the same bound (their 600-slot default reaches past a fast network's).
+        Map<String, String> clock = slotClock(node, network);
+        clock.forEach((key, value) -> settings.put(EXECUTOR + key, value));
+        // A DevKit seal bounds the anchor's validity by DevKit's forecast horizon; Settle, Accept and relayed Exit
+        // transactions take the same bound (their 600-slot default reaches past it), within what the executor allows.
         String horizonBound = chain.settings().get("anchor.validity-slots");
-        if (horizonBound != null) settings.put(EXECUTOR + "validity-window-slots", horizonBound);
+        if (DevKit.is(network) && horizonBound != null) {
+            settings.put(EXECUTOR + "validity-window-slots", Long.toString(settlementWindow(Long.parseLong(horizonBound),
+                    Long.parseLong(clock.get("slot.length-ms")))));
+        }
         stored(node, app, chain.id()).forEach((key, value) -> settings.put(EXECUTOR + key, value));
         return settings;
+    }
+
+    /** The executor's bounds on a settlement window: at least 10 slots, at most 10 minutes of slots. */
+    static long settlementWindow(long horizonSlots, long slotLengthMs) {
+        return Math.max(10, Math.min(horizonSlots, 600_000 / slotLengthMs));
     }
 
     /** The stored executor settings (relative to {@code effects.executors.asset-settlement.}). */
@@ -128,9 +137,10 @@ final class GatewayNode {
                                     java.util.function.Consumer<Path> created) {
         Path key = node.path("secrets", GatewayCommand.FEE_KEY);
         if (Files.isRegularFile(key)) return Wallets.wallet(NodeDir.read(key).strip(), network);
-        NodeDir.writeSecret(key, Ed25519.newSeed() + "\n");
+        String seed = Ed25519.newSeed();
+        NodeDir.writeSecret(key, seed + "\n");
         created.accept(key);
-        Wallets.Wallet wallet = Wallets.wallet(NodeDir.read(key).strip(), network);
+        Wallets.Wallet wallet = Wallets.wallet(seed, network); // the key generated here, never one found on disk
         Path file = pendingTtlFile(pendingTtlBase, chainId, wallet.address());
         try {
             Files.createDirectories(file.getParent());
