@@ -4783,9 +4783,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             }
             blocks.add(block.get());
         }
-        // A prune during the reads may have stripped the target block (ADR-071 D9): answer as pruned, which the
-        // history routes turn into 410, rather than a bundle that cannot prove the message.
-        if (messageHeight <= Math.max(currentLedger.pruneCursor(), currentLedger.historyPruneCursor())) {
+        // A history prune during the reads may have dropped the target block's message ids (ADR-071 D9): answer as
+        // pruned, which the history routes turn into 410, rather than a bundle that cannot prove the message. A
+        // stripped body is fine: the block still lists the id, and the evidence verifies without the content.
+        if (messageHeight <= currentLedger.historyPruneCursor()) {
             return Optional.empty();
         }
         String requested = HexUtil.encodeHexString(messageId);
