@@ -46,17 +46,20 @@ D9   KILLED        a topic page that a prune overtook answers incomplete  [:fram
 D9   KILLED        a sender page that a prune overtook answers incomplete  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 D9   KILLED        an outcome lookup that a prune overtook answers NOT_INDEXED  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        a stream from below the history replays an incomplete history  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
-D9   KILLED        a failed index drain reschedules itself at once  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        a block below the history horizon is retried on a timer  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
 T13  KILLED        an undeclared typed subject answers STATE_PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        a claim package at a pruned height answers 400  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        a topic-policy proof over a pruned parent answers 404  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 I14  KILLED        a co-signing member does not pin the target it signed  [:framework:cardano:integrationTest --tests *ScriptAnchorServiceTest]
-D9   KILLED        a block notified during a failed drain waits for another block  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        a failed drain on an idle chain is never retried  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        a closed index reads its store after a drain  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        a caught-up drain is followed by another  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        a failing drain is retried without backoff  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
 D9   KILLED        the stream's 410 loses its body under text/event-stream  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 D9   KILLED        the stream's 410 names the id horizon as its recovery height  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 D9   KILLED        a gap-fill block pruned before the fill is sent stripped  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 I14  KILLED        a co-signed target below the stable anchor is never released  [:framework:cardano:test --tests *CosignedTargetsTest]
 I14  KILLED        the co-signed set drops its newest target when full  [:framework:cardano:test --tests *CosignedTargetsTest]
 
-57 of 57 mutations killed by their tests; 0 expected survivors; 0 unexpected
+60 of 60 mutations killed by their tests; 0 expected survivors; 0 unexpected
 MUTEXIT=0
