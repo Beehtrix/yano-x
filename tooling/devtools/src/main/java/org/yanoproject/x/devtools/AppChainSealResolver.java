@@ -55,6 +55,10 @@ public final class AppChainSealResolver {
         default void derived(String chainId, String derivation, List<String> summary) {
         }
 
+        /** A one-line note for the operator about a check seal could not make for the chain. */
+        default void warning(String chainId, String message) {
+        }
+
         /** The L1 network magic a plan is derived with: a public network's, or DevKit's from its genesis (D7). */
         default java.util.OptionalLong networkMagic(String network) {
             return AppChainGenesisDerivations.networkMagic(network);

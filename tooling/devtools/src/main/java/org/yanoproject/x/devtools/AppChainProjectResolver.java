@@ -373,18 +373,26 @@ final class AppChainProjectResolver {
      * derivation that reads its state machine (for {@code asset-payments}: the gateway's domain, vaults, observers and
      * anchor pins). Those values come only from a sealed plan.
      */
+    static final String UNCHECKED_GATEWAY_VALUES = "settings not checked for hand-entered gateway values"
+            + " (ADR-072 I67): no plugin derivation could be loaded; ";
+
     private void refuseUnplannedGatewayValues(AppChainProjectModel.Blueprint blueprint, String chainId,
                                               Map<String, String> settings, List<String> draftKeys) {
         String machine = settings.get("state-machine");
         if (machine == null || machine.isBlank() || draftKeys.isEmpty()) return;
         Path plugins = pluginsDirectory(blueprint, false);
-        if (plugins == null) return; // a seal without plugins: no derivation exists to read the machine
+        if (plugins == null) { // a seal without plugins: no derivation exists to read the machine
+            hooks.warning(chainId, UNCHECKED_GATEWAY_VALUES + "this seal has no plugins directory");
+            return;
+        }
         List<String> authored;
         try (BindingPluginEnvironment environment = BindingPluginEnvironment.open(plugins)) {
             authored = AppChainGenesisDerivations.unplannedDerivedKeys(machine.trim(), draftKeys,
                     environment.providers());
         } catch (IOException | IllegalArgumentException unreadable) {
-            return; // no readable plugin, so no derivation to read the machine (the planned path refuses this case)
+            // No readable plugin, so no derivation to read the machine (the planned path refuses this case).
+            hooks.warning(chainId, UNCHECKED_GATEWAY_VALUES + "no plugin in " + plugins + " could be read");
+            return;
         }
         if (!authored.isEmpty()) {
             throw new IllegalArgumentException("chain " + chainId + ": " + String.join(", ", authored)

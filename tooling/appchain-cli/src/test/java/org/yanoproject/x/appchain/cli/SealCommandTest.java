@@ -51,6 +51,17 @@ class SealCommandTest {
     }
 
     @Test
+    void saysWhenNoDerivationCouldBeLoadedToCheckForHandEnteredGatewayValues() throws Exception {
+        // ADR-072 I67: the fixture's distribution has an empty plugins directory, so no derivation can read the
+        // chain's state machine; seal goes on and says so in one line.
+        CeremonyFixture fixture = new CeremonyFixture(temporary);
+        fixture.draftAndCards("supply", "preprod", OPERATORS, "orders=audit-log");
+        var sealed = fixture.ok("seal", fixture.draft("supply").toString());
+        assertThat(sealed.out()).containsOnlyOnce("! chain orders: settings not checked for hand-entered gateway"
+                + " values (ADR-072 I67): no plugin derivation could be loaded; no plugin in ");
+    }
+
+    @Test
     void reportsMissingCardsWithExitThreeAndRefusesForeignOrDuplicateCards() throws Exception {
         CeremonyFixture fixture = new CeremonyFixture(temporary);
         fixture.draftAndCards("supply", "devnet", List.of("alice", "bob"), "orders=audit-log");

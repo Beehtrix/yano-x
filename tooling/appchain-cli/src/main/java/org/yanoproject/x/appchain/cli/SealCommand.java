@@ -105,6 +105,11 @@ final class SealCommand {
             }
 
             @Override
+            public void warning(String chainId, String message) {
+                terminal.warn("chain " + chainId + ": " + message);
+            }
+
+            @Override
             public String genesisId(String chainId, Map<String, String> settings, JsonNode composite) {
                 return chainGenesisId(draft.invite(), chainId, settings, composite);
             }
