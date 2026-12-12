@@ -5,11 +5,17 @@
 # through the exit app's builder, whose served manifest must match the node's manifest digest (the payments client's
 # ?manifestPin= link check); then bob and carol start and the claim is observed PAID.
 #   DIST=<unpacked distribution> RUN=<the test's run dir> GW=<GatewayDevnet launcher> EXIT_APP_JAR=<builder -all.jar>
-#   HTTP_A/B/C=<the test's ports> m4b-exit-soak.sh
+#   HTTP_A/B/C=<the test's ports> [EXIT_L1=<L1 indexer /api/v1/>] m4b-exit-soak.sh
+# EXIT_L1 is the builder's --l1: an L1 indexer with the full transaction history (default DevKit's Yaci Store). A
+# node's /api/v1/ does not show the inputs of the vault's transactions, which the builder reads to rebuild each
+# shard's paid set. On a long-running DevKit whose store answers blocks/latest in seconds, the builder's address
+# listings do not settle; there, run m4b-split-l1-proxy.py (txs/* from the store, the rest from the node) and point
+# EXIT_L1 at it, as the recorded run did.
 # Never resets DevKit. Prints no key or seed.
 set -u
 : "${DIST:?}" "${RUN:?}" "${GW:?}" "${EXIT_APP_JAR:?}" "${HTTP_A:?}" "${HTTP_B:?}" "${HTTP_C:?}"
 EXIT_PORT=${EXIT_PORT:-7674}
+EXIT_L1=${EXIT_L1:-http://localhost:8080/api/v1/}
 export GW_DIR=$RUN/gw
 CLI=$DIST/tools/yano-appchain/bin/yano-appchain
 [ -x "$CLI" ] || CLI=$(ls "$DIST"/tools/*/bin/yano-appchain | head -1)
@@ -43,8 +49,8 @@ log "stop bob (the exit relayer): from here on no operator acts; alice alone mak
 yx stop --node-dir bob
 DIGEST=$(curl -s "http://localhost:$HTTP_A/$PLUGIN/payments/info" | jq -r .gateway.manifest.digest)
 
-log "the exit app's builder on alice's node and L1 view, with the manifest file from gateway manifest"
-java -jar "$EXIT_APP_JAR" --manifest "$RUN/manifest/paydemo.pay.exit-manifest.json" --l1 "http://localhost:$HTTP_A/api/v1/" \
+log "the exit app's builder on alice's node and the L1 indexer $EXIT_L1, with the manifest file from gateway manifest"
+java -jar "$EXIT_APP_JAR" --manifest "$RUN/manifest/paydemo.pay.exit-manifest.json" --l1 "$EXIT_L1" \
   --node "http://localhost:$HTTP_A/api/v1/app-chain/" --port "$EXIT_PORT" --ui false > "$RUN/exit-app.log" 2>&1 &
 XPID=$!
 trap 'kill $XPID 2>/dev/null' EXIT

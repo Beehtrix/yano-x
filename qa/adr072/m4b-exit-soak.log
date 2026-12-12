@@ -1,0 +1,53 @@
+# ADR-072 T10 step 7 / T11: the exit soak (qa/adr072/m4b-exit-soak.sh) on Yaci DevKit, 2026-12-12 23:24 to 2026-12-13 06:08.
+# Distribution: the M4b JVM ZIP sha256 ddafe0236170b14a... (built at 56c7cf314), on the chain qa/harness/appchain-payments-gateway.sh made (T14 run 3);
+# exit-app builder 0.1.0-pre6 (-all.jar) from the M4b branch. Scratch paths are shown as $SCRATCH; SLF4J notices are dropped.
+#
+# L1 source of the exit app's builder: the run started it with --l1 at alice's node API (the script's old default). After the
+# 6-hour delay its discover still showed the claim BLOCKED: "the shard set cannot be rebuilt from L1: the L1 history of shard 9
+# is not available at 18c9a07c...#9" -- a node's /api/v1/ does not show the inputs of the vault's transactions. At 06:03, after
+# the delay, the builder was restarted with --l1 at DevKit's Yaci Store; that store answered blocks/latest in about 3 s while
+# DevKit made a block a second, so the builder's address listings never settled. At 06:06 it was restarted on
+# m4b-split-l1-proxy.py (txs/* from the store, the rest from alice's API); the next poll found the exit READY. The script now
+# takes EXIT_L1 (default DevKit's store). The two restart lines below were appended to the log by hand at the time.
+#
+[23:24:22] start the test's chain again (its exit trap stopped the nodes) and wait for Live
+Starting alice (paydemo) on devkit, HTTP 7671, node port 13971
+✓ Node alice is up at http://127.0.0.1:7671
+
+Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/alice   (shows whether every member is online)
+Starting bob (paydemo) on devkit, HTTP 7672, node port 13972
+✓ Node bob is up at http://127.0.0.1:7672
+
+Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/bob   (shows whether every member is online)
+Starting carol (paydemo) on devkit, HTTP 7673, node port 13973
+✓ Node carol is up at http://127.0.0.1:7673
+
+Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/carol   (shows whether every member is online)
+[23:25:00] T10 step 7: stop carol (the owner); withdraw; the claim stays RESERVED
+✓ Stopped carol; its data is kept
+  PASS the claim is RESERVED with the owner stopped
+    claim c202a50a4be58d07fdc245a5d237701a129ef4f470c256158e58c1f8bc074779: {"status":"RESERVED","value":"{lovelace=2000000}","reservedAtMs":1797089107221}
+  PASS the reservation is under the L1-anchored root
+[23:25:39] stop bob (the exit relayer): from here on no operator acts; alice alone makes no block
+✓ Stopped bob; its data is kept
+[23:25:40] the exit app's builder on alice's node and L1 view, with the manifest file from gateway manifest
+    node digest 155a8262c29c0ab79113074ab009a800b5c0d08841fe22e8933920a0787609b0; the builder serves document pin 155a8262c29c0ab79113074ab009a800b5c0d08841fe22e8933920a0787609b0
+  PASS the builder's manifest matches the node's digest (the ?manifestPin= link check)
+[23:25:45] waiting for the exit delay (6 hours at least; the exit app shows the claim as waiting until then)
+    [{"kind":"EXIT_CLAIM","state":"NOT_YET","reason":"the exit delay has not elapsed"}]
+  PASS the claim's exit is READY in the exit app after the delay
+    built: {"fee":"692279","summary":{"kind":"EXIT_CLAIM","mode":"NORMAL","height":102,"vault":{"kind":"DEDICATED","index":0,"unit":"lovelace","vaultId":"1ea5997e74e584819b585f4a0eb4a725c171c39a8274d4d38cc81434ba610578"},"claimId":"c202a50a4be58d07fdc245a5d237701a129ef4f470c256158e58c1f8bc074779"}}
+  PASS the user's exit transaction confirms on L1, signed by the user's wallet alone (812190f960dffc43010b65d914677021564f86dfbf860cefdafbb50ae2f116e4)
+[06:08:12] start bob and carol; the ledger observes the payout
+Starting bob (paydemo) on devkit, HTTP 7672, node port 13972
+✓ Node bob is up at http://127.0.0.1:7672
+
+Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/bob   (shows whether every member is online)
+Starting carol (paydemo) on devkit, HTTP 7673, node port 13973
+✓ Node carol is up at http://127.0.0.1:7673
+
+Next: yano.sh appchain status --node-dir $SCRATCH/m4b-t14/run/carol   (shows whether every member is online)
+  PASS the claim is PAID by the user's exit transaction
+  PASS the payout is in user1's wallet
+VERDICT: PASS
+EXIT=0
