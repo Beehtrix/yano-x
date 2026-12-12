@@ -83,8 +83,10 @@ application's whole life: with the default fixed sequencing the lead is the
 chain's fixed proposer, which cannot be removed, so losing that key means a
 new application, even after the gateway is ready
 ([add-chain](/deployment/add-chain/#recover-from-a-lost-key)). The lead's
-`secrets/gateway.key` and `secrets/anchor.key` matter until the deployment is
-complete: losing either before then means a new ceremony (section 6).
+`secrets/anchor.key` matters until the anchor thread is confirmed (step 7);
+after that, anchoring can move to a new anchor wallet, as when the anchor
+leader moves (section 7). `secrets/gateway.key` matters until the deployment
+is complete. Losing either before then means a new ceremony (section 6).
 
 ## 3. Pre-flight
 
@@ -213,7 +215,10 @@ that can take an hour or more on preprod. If `verify` stops with
    wait until an anchor covers its reserving block (anchors need two
    signatures, so alice alone cannot advance them), then stop bob before the
    delay ends; the user pays the claim with the exit app pinned to the
-   manifest. Start carol and bob again afterwards.
+   manifest, its builder started with `--node` and `--l1` pointing at a
+   member that stays up (alice's `http://<alice-host>:8080/api/v1/app-chain/`
+   and `http://<alice-host>:8080/api/v1/`). Start carol and bob again
+   afterwards.
 
 Do not drill exit mode on a rehearsal you want to keep: entering exit mode is
 final for the deployment. The exit-mode triggers are drilled separately, on a
@@ -252,10 +257,10 @@ taken) says so and builds a replacement on the next run.
 |---|---|---|
 | The prepare record, before `seal` | none yet, if the draft already holds `seed-tx` | run `gateway prepare` again: it finds that seed transaction on L1. If the seed transaction was already broadcast but the draft has no `seed-tx` yet (an interrupted `prepare`), a rerun without the record pays for a second seed transaction; the first one's outputs stay in the lead's wallets. Restore the record from a backup first if you can |
 | The prepare record, after `seal` | alice's `join` refuses: `this lead node has no prepare record` | with the sealed `seed-tx` still in the draft and the same `secrets/gateway.key` and `secrets/anchor.key`, run `gateway prepare paydemo.draft.yaml --l1 <l1-url>` again: it finds the seed transaction on L1, checks it against the plan and the wallets, and writes the record without paying; then `join` |
-| The deploy journal | none while the deployment runs; a rerun of `gateway deploy` is where it matters | restore the journal from a backup. If you only need the deploy record to verify, take it from any operator instead of rerunning. Otherwise wait until any transaction the lost journal had broadcast has landed or expired (its validity window is 2 hours on a public network), then run `gateway deploy` again: it rebuilds the journal from L1. Running it sooner could pay a reference script or a floor top-up twice; and once the deployment is in use, a rerun without the journal can pay a vault's floor top-up again, because the vault has since spent the first one |
+| The deploy journal | none while the deployment runs; a rerun of `gateway deploy` is where it matters | restore the journal from a backup. If you only need the deploy record to verify, take it from any operator instead of rerunning. Otherwise wait until any transaction the lost journal had broadcast has landed or expired (its validity window is 2 hours on a public network), then run `gateway deploy` again, with an `--l1` endpoint that serves address transaction history: it rebuilds the journal from L1. Running it sooner could pay a reference script or a floor top-up twice; and once the deployment is in use, a rerun without the journal can pay a vault's floor top-up again, because the vault has since spent the first one If that rerun reports a seed output `spent by another transaction` on a deployment that is in use, do not start a new ceremony: the endpoint lacks the history, so run it again with one that has it |
 | The deploy record `paydemo.pay.gateway.json` | operators cannot verify | take it from any operator; or, with the journal intact, run `gateway deploy` again (it pays nothing) and send the record again |
-| A node's `gateway/<app>/<chain>.node.json` | none while the node runs; the node stops offering deposits and settling once a command next rewrites its node configuration (`join`, `approve`, `anchor`, `gateway verify` or `gateway role`) and the node restarts | restore the file from a backup; or run `gateway verify` again, then `gateway role` again on the owner and relayers, and restart the node |
-| A node's `data/` | the chain state, and the owner's or relayer's record of its last submission | restore from a backup, or recover the chain state as [recovery](/concepts/recovery/) describes. A restored record may predate the node's later submissions, so keep an owner or relayer stopped for 12 minutes before you start it from a backup; after a start with no record it waits 12 minutes itself (below) |
+| A node's `gateway/<app>/<chain>.node.json` | none while the node runs; the node stops offering deposits and settling once a command that rewrites the node configuration has run and the node restarts | restore the file from a backup, then run `gateway verify` again (it rewrites the node configuration) and restart the node; without a backup, run `gateway verify` again, then `gateway role` again on the owner and relayers, and restart |
+| A node's `data/` | the chain state, and the owner's or relayer's record of its last submission | restore from a backup, or recover the chain state as [recovery](/concepts/recovery/) describes. A restored record may predate the node's later submissions: after restoring `data/` from a backup, move the restored `data/settlement-pending-ttl.<chain>.*` file aside before starting an owner or relayer. With no record, the node makes its own 12-minute wait (below) |
 | `secrets/settlement-fee.key` | the fee wallet's funds | run `gateway role` again: it creates and funds a new fee wallet; restart. The new wallet waits 12 minutes after its first start |
 | A member key other than the lead's | that member | [recover from a lost key](/deployment/add-chain/#recover-from-a-lost-key), then section 7 |
 | The lead's member key | the chain's fixed proposer: no new blocks | a new application (below); the runtime refuses to remove the fixed proposer, and moving the anchor leader does not change that. Users leave by the paths in section 8 |
@@ -274,7 +279,11 @@ existing node directories:
 1. On the lead, stop the old chain's anchoring first:
    `./yano.sh appchain anchor <old app> --chain <old chain> --stop`, which
    restarts the lead's node. The lead has one anchor wallet
-   (`secrets/anchor.key`), so it anchors one gateway chain at a time.
+   (`secrets/anchor.key`), so it anchors one gateway chain at a time. Skip
+   this step if `anchor` was never run for the old chain: the command needs
+   the old application joined and its node running (`Start this node first`).
+   A lead whose member key is lost starts from a fresh node directory instead,
+   because `request` reuses the identity a node directory already has.
 2. The coordinator runs `new` with the new name and chain id; each operator
    runs `request <new app>.draft.yaml` in their existing node directory, which
    keeps their member key and address.
@@ -294,7 +303,9 @@ A new ceremony is needed for:
   `… so this gateway can never anchor. Nothing was paid; the gateway needs a new ceremony.`
 - `gateway verify` refusing the current deployment:
   `The deployment does not match the sealed gateway. Do not use its vaults; …`.
-  First run `gateway deploy` again on the lead: with every step done it pays
+  If a check says a transaction is not on L1, first confirm that this
+  member's node shows `up to date` and run `gateway verify` again: a lagging
+  L1 view is not a refusal. Then run `gateway deploy` again on the lead: with every step done it pays
   nothing and writes the deploy record again, with the anchor bootstrap in
   it. Verify that record. Only a refusal of the current record needs a new
   ceremony; an older record, for example one written before `anchor` had
@@ -355,10 +366,10 @@ preprod copy of the application), and rely on it only after that.
 | Change | Steps |
 |---|---|
 | Add a member | the new operator runs `request paydemo.chain`; each existing operator runs `approve <name>.member`; the new operator runs `join paydemo.chain` and `start`, waits for `up to date`, then `gateway verify paydemo.pay.gateway.json` (any operator sends the record) and restarts. `status` must show the new member with the same manifest digest |
-| Remove a member | each other operator runs `approve --remove <name>`. If the member led anchoring or held the owner role, move that role first (below). The lead (alice) cannot be removed: with fixed sequencing she is the chain's fixed proposer, and `approve --remove alice` is refused |
+| Remove a member | each other operator runs `approve --remove <name>` (on a node with more than one application, name it: `approve --remove <name> --app paydemo`). If the member led anchoring or held the owner role, move that role first (below). The lead (alice) cannot be removed: with fixed sequencing she is the chain's fixed proposer, and `approve --remove alice` is refused |
 | Replace a member (lost key, new host) | for any member but the lead, remove it and add it under a new name, as in [recover from a lost key](/deployment/add-chain/#recover-from-a-lost-key). The lead's lost key means a new application (section 6) |
-| Move the anchor leader | the current leader runs `anchor --stop --chain pay`; the new leader runs `anchor paydemo --chain pay`, which creates and asks you to fund its own anchor wallet. If the old leader is gone for good, the new one adds `--take-over`. Check before and after as the [anchor leader handover runbook](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/ANCHOR_LEADER_HANDOVER.md) lists; a slow leader is not a gone one. Moving the anchor leader away from alice does not make her removable: she stays the fixed proposer |
-| Move the settlement owner | stop the current owner's node; wait until anything it submitted has landed or expired on L1: the old owner's `data/settlement-pending-ttl.pay.*` file holds the last slot of its latest submission's validity window, so wait until the L1 tip slot is past it (elapsed time alone is not the check); make sure the new owner's node shows `up to date`; then, on the new owner, `gateway role owner paydemo --chain pay`, fund the fee wallet, restart. Exactly one member may run as owner: `status` reports `… all run as the gateway's owner; exactly one may` otherwise. This release has no command that takes the owner role back from a node: move it when the old owner leaves for good, and ask the maintainers before moving it between two members that both stay |
+| Move the anchor leader | the current leader runs `anchor paydemo --chain pay --stop` (the application is named, as a node may run more than one); the new leader runs `anchor paydemo --chain pay`, which creates and asks you to fund its own anchor wallet. If the old leader is gone for good, the new one adds `--take-over`. Check before and after as the [anchor leader handover runbook](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/ANCHOR_LEADER_HANDOVER.md) lists; a slow leader is not a gone one. Moving the anchor leader away from alice does not make her removable: she stays the fixed proposer |
+| Move the settlement owner | stop the current owner's node; wait until anything it submitted has landed or expired on L1: the old owner's `data/settlement-pending-ttl.pay.*` file holds the last slot of its latest submission's validity window, so wait until the L1 tip slot is past it (elapsed time alone is not the check). When that file cannot be read, wait 12 minutes with the new owner's node up to date; make sure the new owner's node shows `up to date`; then, on the new owner, `gateway role owner paydemo --chain pay`, fund the fee wallet, restart. Exactly one member may run as owner: `status` reports `… all run as the gateway's owner; exactly one may` otherwise. This release has no command that takes the owner role back from a node: move it when the old owner leaves for good, and ask the maintainers before moving it between two members that both stay |
 | Add a relayer | `gateway role relayer paydemo --chain pay` on that member, fund, restart |
 
 ## 8. Users: deposits, exits and the forced inbox
@@ -384,14 +395,15 @@ deposit in normal mode, but this release has no command that carries one out,
 so the deposit stays in the vault while the chain runs normally. It leaves
 only through exit mode's refund of uncredited deposits (`REFUND_UNCREDITED`),
 and only once the gateway is deployed. Users therefore deposit only through a
-node that offers deposits.
+node that offers deposits, built as
+[the payments guide](/deployment/payments-chain/#deposit-from-cardano) describes.
 
 **A user's ways out.** The user signs each request in their own wallet; a
 normal payout needs no second signature from them:
 
 | Situation | What happens | Who acts |
 |---|---|---|
-| Normal withdrawal | `RESERVED`, then `SETTLING` once the reserving block is anchored and the owner submits `Settle`, then `PAID` once the ledger records the L1 payout | the owner builds and pays for `Settle`; a threshold of members co-signs |
+| Normal withdrawal | `RESERVED`, then `SETTLING` while the claim is in a settlement batch (which does not by itself show that the owner has submitted `Settle`), then `PAID` once the ledger records the L1 payout | the owner builds and pays for `Settle`; a threshold of members co-signs |
 | A claim not settled within `exit-delay-ms` | it becomes `EXIT_ELIGIBLE`, and anyone pays it by proof with an `Exit` | a relayer automatically, or the user in the exit app (`EXIT_CLAIM`) |
 | The operators do not process a user | the user posts a forced withdrawal request to the inbox on L1 (the exit app's forced panel, `FORCED_WITHDRAW`); the ledger records it and pays it | the operators' nodes, automatically |
 | A forced request not recorded by `forced-deadline-ms`, an anchor older than `heartbeat-timeout-ms`, or a pause longer than `max-pause-ms` | anyone may put the deployment into exit mode (`ENTER_EXIT_MODE` with `censored`, `stale` or `paused`); the last anchored root is frozen | anyone |
@@ -420,9 +432,9 @@ API key ([which calls need the API key](/deployment/payments-chain/#13-check)).
 | Anchor freshness | the same status, under `anchor`: `anchorUpdatedAtMs`, and `lastAnchoredHeight`, `stableAnchoredHeight` | `anchorUpdatedAtMs` refreshed at the chain's cadence. On an idle chain the anchored height stays the same and `rootAgeMs` keeps growing while the heartbeat still refreshes `anchorUpdatedAtMs`, so neither is the heartbeat check | now minus `anchorUpdatedAtMs` reaches a tenth of `heartbeat-timeout-ms`: alert; move the leader (section 7) long before it reaches the timeout |
 | Co-signing | the same status, `anchor.lastCosignRefusalKind` | absent | present: that member refused an anchor; read its log |
 | Forced inbox | each node's log | no `forced inbox … holds … request(s) the ledger never recorded` | page at once: past launch the node keeps running and alerts, and the request's deadline runs |
-| Exit-mode triggers | an exit app builder's `GET /api/status`: `mode`, `anchor`, `exitModeTriggers` | `mode: NORMAL`, `anchor` present (a live anchor), and every trigger `satisfied: false` | any trigger nears `readyAtMs`. A builder with no live anchor, or without its proofs, also shows `satisfied: false`, so the check counts only with `mode: NORMAL` and `anchor` present |
+| Exit-mode triggers | an exit app builder's `GET /api/status`: `mode`, `anchor`, `exitModeTriggers` | `mode: NORMAL`, `anchor` present (a live anchor), and every trigger `satisfied: false` | any trigger nears `readyAtMs`. A builder with no live anchor, or without its proofs, also shows `satisfied: false`, so the check counts only with `mode: NORMAL` and `anchor` present A missing result is unknown, not healthy: a `censored` entry with `recorded: null`, a `paused` entry without a result, or an entry marked `unevaluated` (more than 50 pending requests). Investigate it |
 | Forced requests and pauses | the same `exitModeTriggers`: each `censored` entry's `deadlineMs` and `recorded`; and any pause | each forced request recorded, and each pause resumed, in a block an anchor covers well before `forced-deadline-ms` or `max-pause-ms` runs out | a request or a resume not yet anchored as its deadline nears: get it anchored now |
-| Wallets | the anchor wallet (`anchor.walletAddress` in the status) and each fee wallet (printed by `gateway role`) on any L1 explorer | the anchor wallet's pure ADA above 30 ADA (more than three days of idle anchors); each fee wallet above 25 ADA | below either: top the anchor wallet up to 100 ADA, a fee wallet up to 50 ADA |
+| Wallets | the anchor wallet (`anchor.walletAddress` in the status) and each fee wallet (printed by `gateway role`) on any L1 explorer | the anchor wallet's pure ADA above 30 ADA (more than three days of idle anchors); each fee wallet's pure ADA above 25 ADA | below either: top the anchor wallet up to 100 ADA, a fee wallet up to 50 ADA |
 | Clocks | NTP on every member | synchronized | drift; members then refuse honest `Settle` intervals |
 | Node health | `yano-node/logs/yano.log`; the console output, which goes to `journalctl -u yano-appchain-<name>.service` under systemd and to `yano-node/logs/node.log` for a node started without it; disk, process | — | as for any node ([what to back up and monitor](/deployment/operators/#what-to-back-up-and-monitor)) |
 
@@ -455,7 +467,7 @@ itself. On a public network you may also see:
 
 ## 11. Mainnet gates
 
-**Before a payments chain is sealed on `mainnet`**, every item holds:
+**Before `gateway prepare` on mainnet** (step 3, which pays the seed transaction), every item holds:
 
 1. The project's production and audit gates are met, and until they are the
    deployment holds no material funds:
