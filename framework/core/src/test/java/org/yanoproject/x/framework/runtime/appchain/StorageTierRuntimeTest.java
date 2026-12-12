@@ -305,15 +305,51 @@ class StorageTierRuntimeTest {
                     .hasMessageContaining("block at height 4 differs from this node's");
             assertThat(replaying.tipHeight()).isEqualTo(4);
 
-            assertThat(replaying.replayFromArchive(archiveStore, 7).toHeight()).isEqualTo(7);
+            AppLedgerRuntime.ArchiveReplay toSeven = replaying.replayFromArchive(archiveStore, 7);
+            assertThat(toSeven.fromHeight()).isEqualTo(5);
+            assertThat(toSeven.toHeight()).isEqualTo(7);
+            assertThat(toSeven.blocks()).isEqualTo(3);
             assertThat(replaying.tipHeight()).isEqualTo(7);
             // A retry whose target is already held applies nothing and still compares it.
             assertThat(replaying.replayFromArchive(archiveStore, 7).blocks()).isZero();
             assertThatThrownBy(() -> replaying.replayFromArchive(otherStore, 7))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("block at height 7 differs from this node's");
+
+            // The node finalizes a block of its own past the target: a replay to the target compares the target,
+            // answers it rather than the live tip, and does not read beyond it.
+            replaying.submit("history", body(200));
+            await(() -> replaying.tipHeight() >= 8, 20);
+            AppLedgerRuntime.ArchiveReplay behindTheTip = replaying.replayFromArchive(archiveStore, 7);
+            assertThat(behindTheTip.toHeight()).isEqualTo(7);
+            assertThat(behindTheTip.blocks()).isZero();
+            assertThat(replaying.replayFromArchive(archiveStore, 5).toHeight()).isEqualTo(5);
         } finally {
             replaying.close();
+        }
+    }
+
+    /**
+     * D9: a lookup that a first history prune overtakes mid-read answers {@code PRUNED} from the cursor read again,
+     * not {@code NOT_INDEXED} from the one it started with.
+     */
+    @Test
+    void aLookupOvertakenByAHistoryPruneAnswersPruned() throws Exception {
+        AppLedgerRuntime runtime = runtime(directory.resolve("overtaken"), "prune-history");
+        try {
+            oneMessagePerBlock(runtime, BLOCKS);
+            runtime.ledger.metaPutLong("anchor_last_height", 10);
+            java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
+            runtime.ledger.afterHistoryCursorReadForTesting = () -> {
+                if (once.getAndSet(false)) {
+                    runtime.retentionTickForTesting();
+                }
+            };
+
+            assertThat(outcome(runtime, 3, OptionalLong.empty())).isEqualTo(OutcomeProofLookup.Status.PRUNED);
+            assertThat(runtime.historyRetainedFrom()).isEqualTo(7);
+        } finally {
+            runtime.close();
         }
     }
 

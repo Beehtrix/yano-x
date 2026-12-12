@@ -3387,7 +3387,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     return 0;
                 }
             }
-            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pinsForPruning());
+            // The pins are read after the requested height is fixed, as in the scheduled pass.
+            long[] pins = pinsForPruning();
+            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pins);
         });
     }
 
@@ -4611,8 +4613,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             // The archive must continue this node's chain: the same block where the replay resumes (or at the
             // target, when this node already holds it, for a retried replay).
             requireArchiveBlock(currentLedger, source, Math.min(currentLedger.tipHeight(), target));
-            while (currentLedger.tipHeight() < target) {
+            while (true) {
+                // One tip read per batch: catch-up may finalize the target meanwhile, and then the final check
+                // below decides.
                 long next = currentLedger.tipHeight() + 1;
+                if (next > target) {
+                    break;
+                }
                 List<byte[]> blocks = source.blockBytesRange(next,
                         Math.min(target, next + ARCHIVE_REPLAY_BATCH - 1));
                 if (blocks.isEmpty()) {
@@ -4622,7 +4629,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 }
                 long last = next + blocks.size() - 1;
                 AppChainEngine.CertifiedBatch batch = awaitReplayedBatch(currentEngine.replayCertifiedBlocks(blocks),
-                        next);
+                        next, currentLedger::tipHeight, ARCHIVE_REPLAY_STALL_MS);
                 if (!batch.complete()) {
                     throw new IllegalStateException("Archive replay stopped at height " + batch.stoppedAt()
                             + ": the catch-up path did not apply the block (see the catch-up log)");
@@ -4631,12 +4638,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 requireArchiveBlock(currentLedger, source, last);
             }
             requireArchiveBlock(currentLedger, source, target);
+            // The result names the last block compared with the archive, not a tip that moved on since.
+            long blocks = Math.max(0, target - from + 1);
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            log.info("App-chain '{}' replayed {} block(s) from the archive ledger, heights {}..{} in {} ms",
+                    config.chainId(), blocks, from, target, elapsed);
+            return new ArchiveReplay(from, target, blocks, elapsed);
         }
-        long tip = currentLedger.tipHeight();
-        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-        log.info("App-chain '{}' replayed {} block(s) from the archive ledger, heights {}..{} in {} ms",
-                config.chainId(), Math.max(0, tip - from + 1), from, tip, elapsed);
-        return new ArchiveReplay(from, tip, Math.max(0, tip - from + 1), elapsed);
     }
 
     /** This node's block at {@code height} is the archive's; height 0 (genesis) always is. */
@@ -4657,18 +4665,30 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         }
     }
 
-    private static AppChainEngine.CertifiedBatch awaitReplayedBatch(
-            java.util.concurrent.CompletableFuture<AppChainEngine.CertifiedBatch> batch, long next) {
-        try {
-            return batch.get(ARCHIVE_REPLAY_STALL_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Archive replay interrupted at height " + next, e);
-        } catch (java.util.concurrent.TimeoutException e) {
-            throw new IllegalStateException("Archive replay did not finish the batch from height " + next
-                    + " in " + ARCHIVE_REPLAY_STALL_MS + " ms", e);
-        } catch (java.util.concurrent.ExecutionException e) {
-            throw new IllegalStateException("Archive replay failed at height " + next, e.getCause());
+    /**
+     * Waits for a replayed batch. A slow batch is fine while it makes progress: the wait fails only when the local
+     * tip did not move during a whole {@code stallMs}.
+     */
+    static AppChainEngine.CertifiedBatch awaitReplayedBatch(
+            java.util.concurrent.CompletableFuture<AppChainEngine.CertifiedBatch> batch, long next,
+            java.util.function.LongSupplier tip, long stallMs) {
+        long seen = tip.getAsLong();
+        while (true) {
+            try {
+                return batch.get(stallMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Archive replay interrupted at height " + next, e);
+            } catch (java.util.concurrent.TimeoutException e) {
+                long now = tip.getAsLong();
+                if (now <= seen) {
+                    throw new IllegalStateException("Archive replay made no progress for " + stallMs
+                            + " ms in the batch from height " + next + " (local tip " + now + ")", e);
+                }
+                seen = now;
+            } catch (java.util.concurrent.ExecutionException e) {
+                throw new IllegalStateException("Archive replay failed at height " + next, e.getCause());
+            }
         }
     }
 
@@ -4762,6 +4782,17 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 return Optional.empty();
             }
             blocks.add(block.get());
+        }
+        // A prune during the reads may have stripped the target block (ADR-071 D9): answer as pruned, which the
+        // history routes turn into 410, rather than a bundle that cannot prove the message.
+        if (messageHeight <= Math.max(currentLedger.pruneCursor(), currentLedger.historyPruneCursor())) {
+            return Optional.empty();
+        }
+        String requested = HexUtil.encodeHexString(messageId);
+        if (blocks.getFirst().messages().stream()
+                .noneMatch(message -> message.getMessageIdHex().equalsIgnoreCase(requested))) {
+            throw new IllegalStateException("the block at height " + messageHeight + " does not hold message "
+                    + requested + " that the id index places there");
         }
         if (anchored) {
             anchorRef = new EvidenceBundle.AnchorRef(
@@ -5139,6 +5170,11 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return Map.copyOf(status);
     }
 
+    /** Test seam: one scheduled trie-version pass now, on the caller's thread (ADR-071 D9). */
+    void proofPruningTickForTesting() {
+        proofPruningTick();
+    }
+
     private void proofPruningTick() {
         if (!storageTier.prunesTrieVersions() || proofPruningDegraded.get()) {
             return;
@@ -5150,9 +5186,11 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 if (currentLedger == null) {
                     throw new IllegalStateException("App-chain ledger is unavailable");
                 }
-                long[] pins = pinsForPruning();
+                // The window first, the pins second: an anchor that starts between the two reads targets a height at
+                // or above the tip read here, so the window still covers it (I14).
                 long retainFrom = StorageTierSettings.clampToRetentionFloor(
                         storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));
+                long[] pins = pinsForPruning();
                 if (retainFrom == 0) {
                     return new long[]{retainFrom, 0};
                 }

@@ -423,7 +423,11 @@ public interface AppChainGateway {
         throw new UnsupportedOperationException("Archive replay is not available on this node");
     }
 
-    /** The result of {@link #replayFromArchive}: heights {@code fromHeight..toHeight} were applied. */
+    /**
+     * The result of {@link #replayFromArchive}: this node holds the archive's blocks through {@code toHeight}, the
+     * target, checked by hash; {@code blocks} counts heights {@code fromHeight..toHeight} ({@code 0} when the node
+     * already held the target).
+     */
     record ArchiveReplay(long fromHeight, long toHeight, long blocks, long elapsedMillis) {
     }
 

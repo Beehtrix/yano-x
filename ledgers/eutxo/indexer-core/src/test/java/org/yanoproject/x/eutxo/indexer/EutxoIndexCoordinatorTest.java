@@ -222,6 +222,60 @@ class EutxoIndexCoordinatorTest {
         }
     }
 
+    /**
+     * A failed drain is not retried in a loop: the worker waits for the next
+     * block notification instead of re-reading the same pruned block.
+     */
+    @Test
+    void aFailedDrainWaitsForTheNextBlockInsteadOfSpinning()
+            throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        FinalizedChainView pruned = gateway(
+                Map.of(1L, block(1, List.of()), 2L, block(2, List.of())),
+                Map.of(),
+                listener,
+                "",
+                2);
+        java.util.concurrent.atomic.AtomicLong drains =
+                new java.util.concurrent.atomic.AtomicLong();
+        FinalizedChainView gateway = (FinalizedChainView) Proxy.newProxyInstance(
+                EutxoIndexCoordinatorTest.class.getClassLoader(),
+                new Class<?>[]{FinalizedChainView.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("historyRetainedFrom")) {
+                        drains.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(pruned, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        InMemoryEutxoIndexStore store =
+                new InMemoryEutxoIndexStore(
+                        EutxoIndexFixtures.identity());
+        try (EutxoIndexCoordinator coordinator =
+                     new EutxoIndexCoordinator(gateway, store)) {
+            coordinator.start();
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(5);
+            while (coordinator.health().status()
+                    != IndexHealth.Status.FAILED
+                    && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.FAILED);
+            Thread.sleep(300);
+            long settled = drains.get();
+            Thread.sleep(300);
+            assertThat(drains.get()).as("drain attempts while idle")
+                    .isEqualTo(settled);
+            assertThat(settled).isLessThanOrEqualTo(2);
+        }
+    }
+
     @Test
     void checkpointAheadOfAuthoritativeTipFailsClosed() {
         AtomicReference<FinalizedChainView.FinalizedBlockListener> listener =

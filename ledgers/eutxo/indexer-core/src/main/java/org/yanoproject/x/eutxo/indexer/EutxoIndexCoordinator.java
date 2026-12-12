@@ -140,7 +140,10 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
                     drain();
                 } finally {
                     scheduled.set(false);
-                    if (!closed && store.checkpoint().source().appHeight()
+                    // After a failed drain the next block notification (or a
+                    // status catch-up) retries; rescheduling here would spin.
+                    if (!closed && failure == null
+                            && store.checkpoint().source().appHeight()
                             < requestedHeight.get()) {
                         schedule();
                     }

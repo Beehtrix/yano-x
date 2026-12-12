@@ -1586,11 +1586,18 @@ references stay servable however far the anchor lags, and an L1 rollback finds
 the previous anchor's root. While no stable anchor is known, no anchored version
 already kept is released. A node also keeps the version of the anchor it has in
 flight (being submitted, pending or observed on L1) until the confirmation is
-recorded. A follower learns of an anchor only when it confirms, so its
-`retain-heights` must exceed the blocks the chain produces while an anchor
-confirms (L1 inclusion plus the stability depth); the default 10,000 heights
-covers that at one-second blocks. The history window ends `keep-blocks` below
-the last confirmed L1 anchor: a chain without anchors prunes no history.
+recorded, and a co-signing member keeps the target of the last advance it
+signed. Two of these pins live in memory only: the co-signed target, and a
+submitted script anchor that L1 has not yet shown. A restart releases them, and
+the version then stays only while it is inside the window.
+
+So `retain-heights` must exceed the blocks the chain finalizes while an anchor
+confirms (L1 inclusion plus the stability depth, and a restart in between). The
+default 10,000 heights covers that at one-second blocks. The node also records
+at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
+window, so the journal still holds the latest stable anchor; at the default
+cadence the chain makes a few. The history window ends `keep-blocks` below the
+last confirmed L1 anchor: a chain without anchors prunes no history.
 
 Below the history window, a `prune-history` node strips message **bodies** and
 drops the message ids, the id and query indexes and the outcome records; headers,
@@ -1599,17 +1606,21 @@ commit to what was dropped, so proofs issued earlier stay valid. Pruning never r
 sink (§10), so at-least-once delivery is unaffected.
 
 Queries outside a node's windows answer with a typed 410: `STATE_PRUNED` for a
-state, typed or outcome proof at a pruned root, and `PRUNED` for history the
-node no longer holds. A finalized message whose body was stripped answers
+state, typed, claim-package, topic-policy or outcome proof at a pruned root, and
+`PRUNED` for history the node no longer holds. A read that a prune overtakes
+answers the same 410, never a partial page or an empty body. A finalized message whose body was stripped answers
 `PRUNED` with its `height` and `bodiesRetainedFrom` on the message route (and on
 the proof and evidence routes when they cannot answer). On a `prune-history` node a
 message or outcome miss, and a topic or sender page starting below its history,
-answer `PRUNED` with `historyRetainedFrom` (page from that height); the block
+answer `PRUNED` with `historyRetainedFrom` (page from that height), and so
+does `/stream` with a `fromHeight` below it (the console then resumes from the
+tip); the block
 listing reports the message count of a block without its ids from its per-block
 entry. An archive node answers all of them. A local read model that derives
 records from the message ids of blocks (the EUTxO lifecycle index) fails with
-`INDEX_FAILED` instead of indexing a block whose ids were dropped; rebuild it on
-an `archive` or `prune-proofs` node.
+`INDEX_FAILED` instead of indexing a block whose ids were dropped, and retries
+only on the next finalized block; rebuild it on an `archive` or `prune-proofs`
+node.
 
 An outcome lookup by key alone answers the first record the node indexed for
 that key. A `prune-history` node drops that lookup row with the record, so it answers

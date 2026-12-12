@@ -224,6 +224,8 @@ final class ScriptAnchorService {
     private final Object anchorLock = new Object();
     private volatile PendingBootstrap pendingBootstrap;
     private volatile PendingCosign pendingCosign;
+    /** The target of the last advance this member co-signed (ADR-071 I14), kept pinned until the next one. */
+    private volatile long lastCosignedTarget;
     private volatile PendingSubmit pendingSubmit;
     /** Confirmations are written only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
@@ -1520,6 +1522,8 @@ final class ScriptAnchorService {
                 }
             }
         }
+        // ADR-071 I14: the target this member signed stays pinned until the next one replaces it.
+        lastCosignedTarget = target.height();
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
@@ -2889,11 +2893,14 @@ final class ScriptAnchorService {
 
     /**
      * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
-     * transaction, or a submit observed on L1 and not yet recorded in the confirmation journal. Proof pruning keeps
+     * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or the last target this
+     * member co-signed for another node's round (held in memory only). Proof pruning keeps
      * their trie versions, so an anchor never loses its version before it confirms.
      */
     long[] inFlightTargetHeights() {
-        List<Long> heights = new ArrayList<>(3);
+        List<Long> heights = new ArrayList<>(4);
+        long cosigned = lastCosignedTarget;
+        if (cosigned > 0) heights.add(cosigned);
         PendingCosign cosign = pendingCosign;
         if (cosign != null && cosign.toHeight() > 0) heights.add(cosign.toHeight());
         PendingSubmit submit = pendingSubmit;

@@ -16,6 +16,12 @@ is pinned; no held pin is retired while the stable anchor is unknown; a backend 
 operator prune; a replay compares the archive's block where it resumes, waits for each batch and refuses a target
 above the archive's tip; the EUTxO index fails on a block whose message ids were dropped.
 
+Review round 2 adds: a pass reads its window before its pins; a replay stops at its target and reports it, and waits
+while the tip advances; a read that a prune overtakes answers PRUNED (message, topic and sender pages, outcome by
+key); a stream from below the history answers PRUNED; a failed index drain does not reschedule itself; the claim
+package and topic-policy proofs answer STATE_PRUNED, and only for a declared subject; a co-signing member pins the
+target it signed.
+
 The shared runner (mutation_runner.py) first runs every test selection unmutated, then applies each edit, runs its
 tests and restores the file. Only a failing-test result counts as KILLED; it exits nonzero unless every mutation is
 killed. Run from the repository root:
@@ -39,6 +45,7 @@ RUNTIME = CORE + "AppLedgerRuntime.java"
 CONFIG = "framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/AppChainConfig.java"
 REST = "framework/rest/src/main/java/org/yanoproject/x/framework/rest/AppChainResource.java"
 ANCHOR_SERVICE = "framework/cardano/src/main/java/org/yanoproject/x/framework/cardano/AnchorService.java"
+SCRIPT_ANCHOR = "framework/cardano/src/main/java/org/yanoproject/x/framework/cardano/ScriptAnchorService.java"
 EUTXO_COORDINATOR = "ledgers/eutxo/indexer-core/src/main/java/org/yanoproject/x/eutxo/indexer/EutxoIndexCoordinator.java"
 
 C = ":framework:core:test --tests "
@@ -48,6 +55,8 @@ TIERS = C + "*StorageTierRuntimeTest"
 ANCHOR_TEST = ":framework:cardano:test --tests *AnchorServiceTest"
 EUTXO_TEST = ":ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest"
 REST_TEST = ":framework:rest:test --tests *AppChainStorageTierResourceTest"
+REPLAY_WAIT = C + "*ArchiveReplayWaitTest"
+SCRIPT_ANCHOR_TEST = ":framework:cardano:integrationTest --tests *ScriptAnchorServiceTest"
 REGISTRY = "framework/config/src/main/java/org/yanoproject/x/framework/config/AppChainPropertyRegistry.java"
 METADATA_TEST = ":tooling:devtools:test --tests *AppChainMetadataExporterTest"
 
@@ -123,7 +132,7 @@ MUTATIONS = [
      "                    batch.delete(outcomesCf, indexKey);",
      TIERS),
     ("D9", "an id-only outcome miss on a pruned node is NOT_INDEXED", STORE,
-     "                return OutcomeProofLookup.of(historyPrunedThrough > 0\n"
+     "                return OutcomeProofLookup.of(historyPruneCursor() > 0\n"
      "                        ? OutcomeProofLookup.Status.PRUNED : OutcomeProofLookup.Status.NOT_INDEXED);",
      "                return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);",
      TIERS),
@@ -148,7 +157,7 @@ MUTATIONS = [
      TIERS),
     ("I13", "an archive replay returns before the blocks are applied", RUNTIME,
      "                AppChainEngine.CertifiedBatch batch = awaitReplayedBatch(currentEngine.replayCertifiedBlocks(blocks),\n"
-     "                        next);",
+     "                        next, currentLedger::tipHeight, ARCHIVE_REPLAY_STALL_MS);",
      "                currentEngine.onCertifiedBlocks(blocks);\n"
      "                AppChainEngine.CertifiedBatch batch = new AppChainEngine.CertifiedBatch(blocks.size(), 0, 0);",
      TIERS),
@@ -221,6 +230,78 @@ MUTATIONS = [
      "                    if (true) return outcomeBadRequest(\"pruned\");\n"
      "                    return historyPruned(",
      REST_TEST),
+    ("I14", "a pass reads its pins before its window", RUNTIME,
+     "                long retainFrom = StorageTierSettings.clampToRetentionFloor(\n"
+     "                        storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));\n"
+     "                long[] pins = pinsForPruning();",
+     "                long[] pins = pinsForPruning();\n"
+     "                long retainFrom = StorageTierSettings.clampToRetentionFloor(\n"
+     "                        storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));",
+     ANCHORED),
+    ("I13", "a replay whose target the node already passed reads past the target", RUNTIME,
+     "                if (next > target) {\n                    break;",
+     "                if (next > target + 1_000_000) {\n                    break;",
+     TIERS),
+    ("I13", "a replay reports the live tip instead of its target", RUNTIME,
+     "            return new ArchiveReplay(from, target, blocks, elapsed);",
+     "            return new ArchiveReplay(from, currentLedger.tipHeight(), blocks, elapsed);",
+     TIERS),
+    ("I13", "a replay fails a slow batch that still makes progress", RUNTIME,
+     "                if (now <= seen) {",
+     "                if (true) {",
+     REPLAY_WAIT),
+    ("D9", "a message read that a prune overtook answers without its body", REST,
+     "                        if (height < gateway.bodiesRetainedFrom()) {\n"
+     "                            return bodyPruned(normalizedId, height);",
+     "                        if (false) {\n"
+     "                            return bodyPruned(normalizedId, height);",
+     REST_TEST),
+    ("D9", "a topic page that a prune overtook answers incomplete", REST,
+     "            var refs = gateway.messagesByTopic(topic, fromHeight, limit);\n"
+     "            // A prune during the scan may have dropped rows the page should hold: read the horizon again.\n"
+     "            pruned = refsPruned(fromHeight);",
+     "            var refs = gateway.messagesByTopic(topic, fromHeight, limit);\n"
+     "            pruned = Optional.empty();",
+     REST_TEST),
+    ("D9", "a sender page that a prune overtook answers incomplete", REST,
+     "            var refs = gateway.messagesBySender(sender, fromHeight, limit);\n"
+     "            // A prune during the scan may have dropped rows the page should hold: read the horizon again.\n"
+     "            pruned = refsPruned(fromHeight);",
+     "            var refs = gateway.messagesBySender(sender, fromHeight, limit);\n"
+     "            pruned = Optional.empty();",
+     REST_TEST),
+    ("D9", "an outcome lookup that a prune overtook answers NOT_INDEXED", STORE,
+     "return OutcomeProofLookup.of(historyPruneCursor() > 0",
+     "return OutcomeProofLookup.of(historyPrunedThrough > 0",
+     TIERS),
+    ("D9", "a stream from below the history replays an incomplete history", REST,
+     "                Optional<Response> pruned = streamPruned(Math.max(1, fromHeight));",
+     "                Optional<Response> pruned = Optional.empty();",
+     REST_TEST),
+    ("D9", "a failed index drain reschedules itself at once", EUTXO_COORDINATOR,
+     "                    if (!closed && failure == null\n",
+     "                    if (!closed\n",
+     EUTXO_TEST),
+    ("T13", "an undeclared typed subject answers STATE_PRUNED", REST,
+     "            return declared ? Optional.of(statePruned(height)) : Optional.empty();",
+     "            return Optional.of(statePruned(height));",
+     REST_TEST),
+    ("T13", "a claim package at a pruned height answers 400", REST,
+     "                        request.coordinates(), typedView(request), typedClaim(request))).build();\n"
+     "            } catch (IllegalArgumentException invalid) {\n"
+     "                return typedStatePruned(subjectId, request).orElseGet(() -> badRequest(invalid.getMessage()));",
+     "                        request.coordinates(), typedView(request), typedClaim(request))).build();\n"
+     "            } catch (IllegalArgumentException invalid) {\n"
+     "                return badRequest(invalid.getMessage());",
+     REST_TEST),
+    ("T13", "a topic-policy proof over a pruned parent answers 404", REST,
+     "                if (parent <= gateway.tipHeight() && !gateway.stateRetained(parent)) {",
+     "                if (false) {",
+     REST_TEST),
+    ("I14", "a co-signing member does not pin the target it signed", SCRIPT_ANCHOR,
+     "        if (cosigned > 0) heights.add(cosigned);",
+     "",
+     SCRIPT_ANCHOR_TEST),
 ]
 
 if __name__ == "__main__":

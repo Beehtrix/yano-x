@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
 
 import java.util.List;
@@ -116,6 +117,59 @@ class AppChainStorageTierResourceTest {
                 .isEqualTo(200);
     }
 
+    /**
+     * D9: a history read that a prune overtakes reads the horizon again and answers 410 PRUNED, not an empty body, an
+     * inconsistent index or an incomplete page. Each case's first horizon read is 1 and every later one is 7.
+     */
+    @Test
+    void aHistoryReadOvertakenByAPruneIsPruned() {
+        for (String route : List.of("message", "topic", "sender")) {
+            assertOvertakenReadIsPruned(route);
+        }
+    }
+
+    private static void assertOvertakenReadIsPruned(String route) {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.historyRetainedFrom()).thenReturn(1L, 7L);
+        when(gateway.bodiesRetainedFrom()).thenReturn(1L, 7L);
+        when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
+        when(gateway.block(3)).thenReturn(Optional.of(block(3)));
+        when(gateway.messagesByTopic(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
+        when(gateway.messagesBySender(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(List.of());
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response response = switch (route) {
+            case "message" -> resource.messageById(ID);
+            case "topic" -> resource.messagesByTopic("t", 0, 100);
+            default -> resource.messagesBySender(ID, 0, 100);
+        };
+
+        assertThat(response.getStatus()).as(route).isEqualTo(410);
+        assertThat(((Map<?, ?>) response.getEntity()).get("code")).isEqualTo("PRUNED");
+    }
+
+    /** D9: a stream replay from below the history horizon is 410 PRUNED, the same rule as the pages. */
+    @Test
+    void aStreamFromBelowTheHistoryHorizonIsPruned() {
+        AppChainGateway gateway = gateway(7);
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+        var sse = mock(jakarta.ws.rs.sse.Sse.class);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> resource.stream(3, null, sse,
+                        mock(jakarta.ws.rs.sse.SseEventSink.class)))
+                .isInstanceOfSatisfying(jakarta.ws.rs.WebApplicationException.class, gone -> {
+                    assertThat(gone.getResponse().getStatus()).isEqualTo(410);
+                    Map<?, ?> body = (Map<?, ?>) gone.getResponse().getEntity();
+                    assertThat(body.get("code")).isEqualTo("PRUNED");
+                    assertThat(body.get("historyRetainedFrom")).isEqualTo(7L);
+                });
+        org.assertj.core.api.Assertions.assertThatCode(() -> resource.stream(7, null, sse,
+                mock(jakarta.ws.rs.sse.SseEventSink.class))).doesNotThrowAnyException();
+        org.assertj.core.api.Assertions.assertThatCode(() -> resource.stream(-1, null, sse,
+                mock(jakarta.ws.rs.sse.SseEventSink.class))).as("live only").doesNotThrowAnyException();
+    }
+
     /** A pruned node's block kept without its message ids reports the count from its permanent per-block entry. */
     @Test
     void aBlockKeptWithoutItsMessagesCountsThemFromItsEntry() {
@@ -143,14 +197,32 @@ class AppChainStorageTierResourceTest {
                 .thenThrow(new IllegalArgumentException("typed historical proof is unavailable"));
         var resource = new AppChainResource.ChainScopedResource(gateway);
 
-        Response pruned = resource.typedProof("subject", new AppChainResource.ChainScopedResource.TypedProofRequest(
-                Map.of(), "height", 4L, null, false));
-        assertThat(pruned.getStatus()).isEqualTo(410);
-        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+        when(gateway.stateClaimProofPackage(any(), any(), any(), any()))
+                .thenThrow(new IllegalArgumentException("typed historical proof is unavailable"));
+        String subject = FinalizedMessageProofSubjectProvider.SUBJECT_ID;
+        when(gateway.proofSubjects()).thenReturn(List.of(FinalizedMessageProofSubjectProvider.DESCRIPTOR));
+        var atFour = new AppChainResource.ChainScopedResource.TypedProofRequest(Map.of(), "height", 4L, null, false);
+
+        for (Response pruned : new Response[]{resource.typedProof(subject, atFour),
+                resource.typedProofPackage(subject, atFour)}) {
+            assertThat(pruned.getStatus()).isEqualTo(410);
+            assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+            assertThat(((Map<?, ?>) pruned.getEntity()).get("height")).isEqualTo(4L);
+        }
+        // A subject this chain does not declare is a bad request, not a pruned height.
+        assertThat(resource.typedProof("undeclared", atFour).getStatus()).isEqualTo(400);
+        assertThat(resource.typedProofPackage("undeclared", atFour).getStatus()).isEqualTo(400);
 
         when(gateway.stateRetained(9)).thenReturn(true);
-        assertThat(resource.typedProof("subject", new AppChainResource.ChainScopedResource.TypedProofRequest(
+        assertThat(resource.typedProof(subject, new AppChainResource.ChainScopedResource.TypedProofRequest(
                 Map.of(), "height", 9L, null, false)).getStatus()).isEqualTo(400);
+
+        // A topic-policy proof whose parent state was pruned: the same answer.
+        when(gateway.topicPolicyProof(any(), anyLong())).thenReturn(Optional.empty());
+        Response topic = resource.topicPolicyProof("t", "5");
+        assertThat(topic.getStatus()).isEqualTo(410);
+        assertThat(((Map<?, ?>) topic.getEntity()).get("height")).isEqualTo(4L);
+        assertThat(resource.topicPolicyProof("t", "10").getStatus()).as("a retained parent").isEqualTo(404);
     }
 
     private static AppBlock block(long height) {

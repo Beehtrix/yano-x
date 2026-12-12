@@ -2198,6 +2198,9 @@ public final class AppLedgerStore implements AutoCloseable {
      * A missing row that the entry says must exist is an integrity failure, raised as an
      * {@link IllegalStateException}. The proof keeps only the requested record and the hashes on its path.
      */
+    /** Test seam: runs after a history read takes its first cursor, so a test can prune in between. */
+    volatile Runnable afterHistoryCursorReadForTesting = () -> { };
+
     OutcomeProofLookup outcomeProof(String source, byte[] lookupKey, OptionalLong recordHeight,
                                     OptionalInt recordOrdinal, long rootHeight) {
         Objects.requireNonNull(source, "source");
@@ -2210,6 +2213,7 @@ public final class AppLedgerStore implements AutoCloseable {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.STATE_PRUNED);
         }
         long historyPrunedThrough = historyPruneCursor();
+        afterHistoryCursorReadForTesting.run();
         boolean explicit = recordHeight.isPresent();
         long height;
         int ordinal;
@@ -2220,8 +2224,9 @@ public final class AppLedgerStore implements AutoCloseable {
         } else {
             Optional<long[]> position = outcomeIndex(source, lookupKey);
             if (position.isEmpty()) {
-                // In the prune-history tier a miss cannot tell an older record from none (ADR-071 D9).
-                return OutcomeProofLookup.of(historyPrunedThrough > 0
+                // In the prune-history tier a miss cannot tell an older record from none (ADR-071 D9). The cursor is
+                // read again: a first prune may have dropped the row after the read above.
+                return OutcomeProofLookup.of(historyPruneCursor() > 0
                         ? OutcomeProofLookup.Status.PRUNED : OutcomeProofLookup.Status.NOT_INDEXED);
             }
             height = position.get()[0];

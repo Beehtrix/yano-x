@@ -123,6 +123,63 @@ class AnchoredVersionRetentionRuntimeTest {
         }
     }
 
+    /**
+     * I14: the scheduled pass reads its window before its pins. An anchor that starts between the two reads targets
+     * the tip the window was read at, so the pass keeps it even though the pins it read do not name it and a block
+     * was finalized meanwhile.
+     */
+    @Test
+    void anAnchorStartingDuringAPassKeepsItsTarget() throws Exception {
+        AtomicLong stable = new AtomicLong(0);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[0]);
+        java.util.concurrent.atomic.AtomicBoolean startAnchorDuringPinRead =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicLong target = new java.util.concurrent.atomic.AtomicLong();
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime[] self = new AppLedgerRuntime[1];
+        AppLedgerRuntime runtime = new AppLedgerRuntime(config(Map.of(StorageTierSettings.RETAIN_HEIGHTS, "1")),
+                424242, events, null, directory.resolve("mid-pass").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass())) {
+            @Override
+            protected long stableAnchoredHeight() {
+                return stable.get();
+            }
+
+            @Override
+            protected long[] anchoredHeights() {
+                long[] readNow = anchored.get().clone();
+                if (startAnchorDuringPinRead.compareAndSet(true, false)) {
+                    // After this read, an anchor starts at the current tip and one more block is finalized.
+                    long tip = self[0].tipHeight();
+                    target.set(tip);
+                    anchored.set(new long[]{tip});
+                    self[0].submit("history", "during-the-pass".getBytes(StandardCharsets.UTF_8));
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                    while (self[0].tipHeight() <= tip && System.nanoTime() < deadline) {
+                        Thread.onSpinWait();
+                    }
+                    assertThat(self[0].tipHeight()).isGreaterThan(tip);
+                }
+                return readNow;
+            }
+        };
+        self[0] = runtime;
+        try {
+            fill(runtime);
+            startAnchorDuringPinRead.set(true);
+            runtime.proofPruningTickForTesting();
+
+            assertThat(target.get()).isEqualTo(BLOCKS);
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(runtime.stateRetained(target.get())).as("the anchor target of a pass already under way")
+                    .isTrue();
+            assertThat(runtime.stateRetained(target.get() - 1)).isFalse();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
     /** The scheduled pass applies the same rule: window plus pins, never every version since the stable anchor. */
     @Test
     void theScheduledPassPinsAnchoredVersionsOnly() throws Exception {
