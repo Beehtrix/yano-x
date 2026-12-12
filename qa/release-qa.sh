@@ -21,7 +21,8 @@ REGISTRY='appchain-cluster|Two-node cluster, proofs, L1 anchor, L1 rollbacks wit
 appchain-extensions|Multi-chain, query, SSE, admin, rotation, snapshot|25|qa/harness/appchain-extensions.sh
 appchain-rotation-governance|Rotating sequencer + governed membership|20|qa/harness/appchain-rotation-governance.sh
 appchain-script-anchor|Script anchors + L1 deposit observations|25|qa/harness/appchain-script-anchor.sh
-appchain-standalone|Standalone three-node app ledger: late join, restart, no Cardano state|15|qa/harness/appchain-standalone-cluster.sh "$OUT/runs/appchain-standalone"'
+appchain-standalone|Standalone three-node app ledger: late join, restart, no Cardano state|15|qa/harness/appchain-standalone-cluster.sh "$OUT/runs/appchain-standalone"
+appchain-payments-gateway|Payments chain and gateway on Yaci DevKit by the standard ceremony; deposit, transfer, withdraw, restart|90|qa/harness/appchain-payments-gateway.sh "$OUT/runs/appchain-payments-gateway"'
 HARNESS_PORTS="7371 7372 13641 13642 9199 17771 17772 17773 23441 23442 23443"
 
 usage() {
