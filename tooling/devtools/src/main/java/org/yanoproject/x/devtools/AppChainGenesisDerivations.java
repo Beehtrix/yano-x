@@ -62,6 +62,22 @@ public final class AppChainGenesisDerivations {
         return GenesisDerivations.derivedKeys(GenesisDerivations.namespaces(reading), toMap(draftKeys));
     }
 
+    /**
+     * Node start of a chain joined from a sealed file (ADR-072 I67): the sealed keys, consensus and node-local, in the
+     * derived namespaces of a derivation that reads the chain's state machine, when the chain has no plan. Empty for a
+     * planned chain, a chain with no state machine, or a distribution without bundles (nothing derives there).
+     */
+    public static List<String> unplannedDerivedKeys(Path plugins, Map<String, String> settings,
+                                                    Map<String, String> nodeSettings) throws IOException {
+        String machine = settings.get(GenesisDerivations.STATE_MACHINE);
+        if (planned(settings) || machine == null || machine.isBlank() || !hasBundles(plugins)) return List.of();
+        List<String> keys = new ArrayList<>(settings.keySet());
+        keys.addAll(nodeSettings.keySet());
+        try (BindingPluginEnvironment environment = BindingPluginEnvironment.open(plugins)) {
+            return unplannedDerivedKeys(machine.trim(), keys, environment.providers());
+        }
+    }
+
     /** The {@code genesis-derivation} contributions of a plugin catalog. */
     static List<GenesisDerivationProvider> providers(PluginProviderRegistry registry) {
         List<GenesisDerivationProvider> providers = new ArrayList<>();

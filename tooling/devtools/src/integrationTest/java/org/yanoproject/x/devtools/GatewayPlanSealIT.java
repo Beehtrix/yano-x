@@ -229,6 +229,23 @@ class GatewayPlanSealIT {
     }
 
     @Test
+    void nodeStartFindsGatewayValuesOnASealedChainWithoutAPlan() throws Exception {
+        // ADR-072 I67 at start: a file sealed where no derivation could be loaded still carries no gateway values.
+        Map<String, String> sealed = new TreeMap<>(Map.of("state-machine", "asset-payments",
+                "machines.asset-payments.vaults.0.script-hash", "00".repeat(28), "l1.stability-depth", "36"));
+        Map<String, String> nodeLocal = Map.of("anchor-profile.pinned.genesis-id", "00".repeat(32));
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, sealed, nodeLocal))
+                .containsExactly("anchor-profile.pinned.genesis-id", "machines.asset-payments.vaults.0.script-hash");
+        // A chain another machine runs, a chain without a state machine, and a planned chain are not this check's.
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins,
+                Map.of("state-machine", "audit-log", "observers.deposits.type", "address-deposit"), Map.of())).isEmpty();
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins,
+                Map.of("observers.deposits.type", "address-deposit"), Map.of())).isEmpty();
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, seal(draft("a1")).settings(), Map.of()))
+                .isEmpty();
+    }
+
+    @Test
     void joinRefusesAnyChangeAdditionOrRemovalInADerivedNamespace() throws Exception {
         Map<String, String> sealed = seal(draft("a1")).settings();
         assertThat(AppChainGenesisDerivations.requireSealed(plugins, CHAIN, "preview", OptionalLong.of(2), sealed).summaries())
