@@ -3,13 +3,13 @@
 
 Rules: a balance exit's recipient follows the pinned manifest's CIP-113 list (D8); settlement transactions on DevKit
 keep the sealed horizon bound within the executor's limits, and public networks keep the default (D5); a fee wallet
-gateway role creates starts with a pending-TTL file at slot 0, and a supplied key gets none (D5); under a link pin,
-the exit app keeps a builder vault entry only when the node's document names it, with the kind of the document list
-that names it (D8); seal says in one line when no derivation could be loaded to check a chain for hand-entered gateway
-values (I67); node start of a chain joined from a sealed file refuses keys, consensus or node-local, in the derived
-namespaces of a derivation that reads the chain's state machine, when the chain has no plan, and checks nothing on a
-planned chain, for another machine, or for a key left at its framework default (seal fills anchor-profile.version in
-on every Cardano chain) (I67).
+gateway role creates starts with a pending-TTL file at slot 0, and a supplied key, or a chain with an earlier wallet's
+record, gets none (D5); under a link pin, the exit app keeps a builder vault entry only when the node's document names
+it, with the kind of the document list that names it (D8); seal says in one line when no derivation could be loaded to
+check a chain for hand-entered gateway values (I67); node start of a chain joined from a sealed file refuses keys,
+consensus or node-local, in the derived namespaces of a derivation that reads the chain's state machine, when the
+chain has no plan, and checks nothing on a planned chain, for another machine, or for a key left at its framework
+default (seal fills anchor-profile.version in on every Cardano chain) (I67).
 
 Expected survivor: removing the start command's call to the check. No appchain-cli test runs with real plugin
 bundles; the built ZIP's smoke run seals a chain without plugins and checks that start refuses it
@@ -94,6 +94,10 @@ MUTATIONS = [
     ("D5", "a fee wallet gateway role creates gets no pending-TTL file", GATEWAY_NODE,
      '            Files.writeString(file, "0\\n", StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,',
      '            if (false) Files.writeString(file, "0\\n", StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,',
+     ROLE_TEST),
+    ("D5", "a fee wallet created again on a chain with an earlier record gets a pending-TTL file", GATEWAY_NODE,
+     "                if (siblings.anyMatch(other -> other.getFileName().toString().startsWith(prefix))) return wallet;",
+     "                siblings.count();",
      ROLE_TEST),
     ("D5", "a supplied fee wallet key gets a pending-TTL file too", GATEWAY_NODE,
      "        if (Files.isRegularFile(key)) return Wallets.wallet(NodeDir.read(key).strip(), network);\n"

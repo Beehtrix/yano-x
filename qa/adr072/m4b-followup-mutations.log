@@ -7,6 +7,7 @@ D5   KILLED        settlement windows on DevKit keep the 600-slot default  [:too
 D5   KILLED        a public network's sealed anchor validity becomes the settlement window  [:tooling:appchain-cli:test --tests *DevKitTest]
 D5   KILLED        the settlement window drops below the executor's 10-slot minimum  [:tooling:appchain-cli:test --tests *DevKitTest]
 D5   KILLED        a fee wallet gateway role creates gets no pending-TTL file  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
+D5   KILLED        a fee wallet created again on a chain with an earlier record gets a pending-TTL file  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
 D5   KILLED        a supplied fee wallet key gets a pending-TTL file too  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
 I67  KILLED        seal says nothing when no plugin could be read  [:tooling:appchain-cli:test --tests *SealCommandTest]
 I67  KILLED        start ignores a sealed node-local key in a derived namespace  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
@@ -16,4 +17,4 @@ I67  KILLED        start reads the machine from the consensus settings alone  [:
 I67  KILLED        start reads a key left at its framework default as hand-entered  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
 I67  SURVIVED      the start command does not call the check  [:tooling:appchain-cli:test]
 
-14 of 15 mutations killed by their tests; 1 expected survivors; 0 unexpected
+15 of 16 mutations killed by their tests; 1 expected survivors; 0 unexpected
