@@ -1,8 +1,8 @@
-# ZIP: yano-x-jvm-0.1.0-pre6.zip (sha256 ddafe0236170b14a…) built from feat/adr-072-m4b at 56c7cf314 merged with #214 on a local run branch
+# ZIP: yano-x-jvm-0.1.0-pre6.zip (sha256 aa2071eafac8067a…) built from feat/adr-072-m4b at 60c83f4ce merged with #214 on a local run branch
   PASS the ZIP unpacks with its CLI (yano-x-jvm-0.1.0-pre6)
-    ddafe0236170b14a…  19 plugin bundles
+    aa2071eafac8067a…  19 plugin bundles
   PASS new --network devkit --gateway
-  PASS gateway prepare: Seed transaction 4ab50bb62720 … stable
+  PASS gateway prepare: Seed transaction 0685ae22d0e3 … stable
   PASS seal derives the gateway: 8 derived lines
   PASS join alice re-derives the gateway
   PASS join bob re-derives the gateway
