@@ -1589,7 +1589,7 @@ flight (being submitted, pending or observed on L1) until the confirmation is
 recorded. A co-signing member keeps the targets of the advances it signed (at
 most 16, released once an L1-stable anchor passes them). A follower that
 co-signs more than 16 overlapping rounds before any of them becomes stable
-releases the oldest. Two kinds of pin live in
+releases the lowest target height. Two kinds of pin live in
 memory only: the co-signed targets, and a submitted script anchor that L1 has
 not yet shown. A restart releases them, and the version then stays only while it
 is inside the window.
