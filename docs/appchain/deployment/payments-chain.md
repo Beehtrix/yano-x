@@ -570,12 +570,16 @@ builds these transactions from L1 and from proofs: proofs the payments client
 saved in the browser (on by default), proofs served by any node that still
 runs, or, in the `published` mode, proofs rebuilt from the
 [published state](../STATE_PUBLICATION.md). It holds no key; the user's wallet
-signs. Its builder starts with the manifest file from step 14:
+signs. Its builder starts with the manifest file from step 14. Its `--l1` is
+an L1 indexer with the full transaction history, here DevKit's Yaci Store; a
+node's `/api/v1/` is not enough, because it does not show the inputs of the
+vault's transactions, which the builder reads to rebuild each shard's paid
+set:
 
 ```bash
 java -jar yano-x-exit-app-builder-<version>-all.jar \
   --manifest manifest/paydemo.pay.exit-manifest.json \
-  --l1 http://127.0.0.1:7660/api/v1/ --node http://127.0.0.1:7660/api/v1/app-chain/
+  --l1 http://localhost:8080/api/v1/ --node http://127.0.0.1:7660/api/v1/app-chain/
 ```
 
 A deployment that hosts an exit app names it as `exitAppUrl` in the payments

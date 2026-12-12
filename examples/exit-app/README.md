@@ -88,7 +88,7 @@ are gone. It is not on L1.
 ./gradlew :examples:exit-app-builder:shadowJar
 java -jar examples/exit-app/builder/build/libs/yano-x-exit-app-builder-*-all.jar \
   --manifest exit-manifest.json \
-  --l1 http://localhost:7497/api/v1/ \
+  --l1 http://localhost:8080/api/v1/ \
   --node http://localhost:7496/api/v1/app-chain/ --node http://localhost:7498/api/v1/app-chain/ \
   --port 8787
 # open http://localhost:8787/
@@ -103,7 +103,7 @@ Every flag can also be set through an environment variable:
 | Flag | Environment | Meaning |
 |---|---|---|
 | `--manifest <file>` | `EXIT_APP_MANIFEST` | The deployment manifest (required). |
-| `--l1 <url>` | `EXIT_APP_L1` | A Blockfrost-compatible base URL: a Yano node's `/api/v1/`, Blockfrost, or Yaci Store (required). |
+| `--l1 <url>` | `EXIT_APP_L1` | A Blockfrost-compatible L1 indexer with the full transaction history: Blockfrost or Yaci Store (required). A Yano node's `/api/v1/` is not one: it does not show the inputs of the vault's transactions, which the builder reads to rebuild each shard's paid set. |
 | `--l1-project-id <id>` | `EXIT_APP_L1_PROJECT_ID` | Blockfrost's `project_id` header, if the API needs one. It is never logged. |
 | `--node <url>` | `EXIT_APP_NODES` (comma-separated) | An app-chain node's `/api/v1/app-chain/` base. Repeatable and optional. Without a node, proofs come only from an uploaded snapshot. The builder reads only the manifest chain's routes (`chains/{chainId}/state/proof/{key}?height=`, `chains/{chainId}/query/...`), so a node may host several chains. |
 | `--port <n>` | `EXIT_APP_PORT` | The port, default `8787`. |
