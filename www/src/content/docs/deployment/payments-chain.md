@@ -382,10 +382,16 @@ DevKit's faucet:
 > `✓ This node is an exit relayer: it relays eligible exits, …` on bob's.
 
 The settlement executor reads the reference scripts and its role when the node
-starts, so restart every node. After a restart the owner and the relayer wait
-about 12 minutes before they build anything, so that no transaction they
-submitted before the restart can still land; a deposit is accepted, and a
-withdrawal paid, once that wait is over.
+starts, so restart every node.
+
+After a restart the owner and the relayer build nothing until every
+transaction they submitted before it has landed or expired. Each records the
+expiry slot of its latest submission in its node's `data/` and waits until
+DevKit is past it, at most one validity window (about 5 minutes on DevKit). A
+fee wallet `gateway role` has just created has submitted nothing, so the
+restart in this step has nothing to wait for. A node whose record is missing,
+for example after its `data/` was lost, waits the longest window allowed plus
+2 minutes (12 minutes).
 
 ```bash
 for op in alice bob carol; do
@@ -542,8 +548,8 @@ without a wallet prompt; it can never withdraw.
 
 Choose **Withdraw**, the amount and the destination address. The tracker shows
 `RESERVED`, `SETTLING` and `PAID`, with a link to the L1 payout. On DevKit a
-withdrawal is paid within a minute of being signed, once the owner's wait
-after a restart (section 12) is over. A token withdrawal
+withdrawal is paid within a minute of being signed (after a restart, once the
+owner's wait in section 12 is over). A token withdrawal
 too small to pay its own minimum ADA is refused before signing, and an
 existing one is shown as **Payable by exit**.
 
@@ -598,7 +604,7 @@ a refusal.
 | Members show different heights or roots | Compare `status` on every member. A member with different plugins or settings cannot agree; install the sealed release and `join` again. |
 | A deposit stays uncredited | The L1 block is not stable yet, the account was not registered, or the deposit did not pay a configured vault with the exact datum. The deposit's record (`vaults/{vaultId}/deposits/{txId}/{index}`) says which. |
 | A withdrawal stays `RESERVED` | Its reserving block is not anchored yet, or the owner (carol) is stopped. After the exit delay it can be paid by proof. |
-| A deposit stays `CREDITED`, or a withdrawal `SETTLING`, just after a restart | The owner waits about 12 minutes after a restart before it builds `Accept` or `Settle`. Wait. |
+| A deposit stays `CREDITED`, or a withdrawal `SETTLING`, just after a restart | The owner waits out what it submitted before the restart (section 12): at most one validity window, or 12 minutes if its record in `data/` was lost. Wait. |
 
 **Next:** [sizing and performance](/deployment/sizing/), the
 [production guide](/deployment/production/), and
