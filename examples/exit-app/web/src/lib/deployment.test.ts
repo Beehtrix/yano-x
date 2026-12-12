@@ -86,6 +86,18 @@ describe('the manifest pin', () => {
     expect((withDocumentVaults(forged).vaults as { vaultId: string }[]).map((v) => v.vaultId).sort()).toEqual(named);
   });
 
+  it('takes a vault kind from the document list that names the vault, not from the builder entry', () => {
+    const vector = JSON.parse(readFileSync(new URL('../../../builder/src/test/resources/gateway-manifest-pin-v1.json',
+      import.meta.url), 'utf8')) as { digest: string; manifest: Manifest; served: Manifest };
+    const dedicated = (vector.manifest.dedicatedVaults as { vaultId: string }[])[0].vaultId;
+    const cip113 = 'c1'.repeat(32);
+    const served = { ...vector.served, cip113Vaults: [{ vaultId: cip113 }],
+      vaults: [{ vaultId: dedicated, kind: 'CIP113' }, { vaultId: cip113, kind: 'DEDICATED' }] };
+    const kinds = Object.fromEntries((withDocumentVaults(served).vaults as { vaultId: string; kind: string }[])
+      .map((v) => [v.vaultId, v.kind]));
+    expect(kinds).toEqual({ [dedicated]: 'DEDICATED', [cip113]: 'CIP113' });
+  });
+
   const served = { format: 'yano-x-exit-manifest/v1', networkId: 0, chainId: 'gw-1',
     vaults: [{ kind: 'DEDICATED', vaultId: '11'.repeat(32) }], programmableLogicBaseScriptHash: 'f0'.repeat(28) };
 

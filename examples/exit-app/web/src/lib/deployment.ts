@@ -196,20 +196,22 @@ export function documentView(manifest: Manifest): Manifest {
 
 /**
  * The served manifest with its builder-derived vault list cut to the vaults the node's document names (its dedicated
- * and CIP-113 vaults): under a link pin, the vault picker offers nothing the pinned document does not name.
+ * and CIP-113 vaults), each with the kind of the document list that names it: under a link pin, the vault picker
+ * offers nothing the pinned document does not name, and a builder's entry cannot change how a vault is treated.
  */
 export function withDocumentVaults(served: Manifest): Manifest {
-  const named = new Set<string>();
-  for (const list of [served.dedicatedVaults, served.cip113Vaults]) {
+  const kinds = new Map<string, string>();
+  for (const [list, kind] of [[served.dedicatedVaults, 'DEDICATED'], [served.cip113Vaults, 'CIP113']] as const) {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       const id = record(entry)?.vaultId;
-      if (typeof id === 'string') named.add(id.toLowerCase());
+      if (typeof id === 'string') kinds.set(id.toLowerCase(), kind);
     }
   }
-  const vaults = Array.isArray(served.vaults) ? served.vaults.filter((entry) => {
+  const vaults = Array.isArray(served.vaults) ? served.vaults.flatMap((entry) => {
     const id = record(entry)?.vaultId;
-    return typeof id === 'string' && named.has(id.toLowerCase());
+    const kind = typeof id === 'string' ? kinds.get(id.toLowerCase()) : undefined;
+    return kind ? [{ ...record(entry), kind }] : [];
   }) : [];
   return { ...served, vaults };
 }
