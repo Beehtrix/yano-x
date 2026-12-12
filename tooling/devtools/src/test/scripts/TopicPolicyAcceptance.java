@@ -587,16 +587,26 @@ public final class TopicPolicyAcceptance {
         schemaActivationHeight = boundary + 1;
         heldOldPolicyMessageId = held;
         await("candidate-height mempool re-admission", () -> clients[0].status().path("poolSize").asInt() == 0);
-        check(get(0, "/messages/" + held).path("height").asLong() == 0,
-                "old-policy pending message finalized after its schema contract stopped matching");
+        checkNotFinalized(0, held, "old-policy pending message finalized after its schema contract stopped matching");
         long after = finalized(submit("heartbeat", new byte[]{100}));
         agree(after);
         for (int node = 0; node < 3; node++) {
-            check(get(node, "/messages/" + held).path("height").asLong() == 0,
-                    "a peer indexed a message that candidate-height re-admission refused");
+            checkNotFinalized(node, held, "a peer indexed a message that candidate-height re-admission refused");
+        }
+        for (int node = 0; node < 3; node++) {
             expectRefusal(node, "games/rides", frame("games/rides", RIDE), "RULE_PAYLOAD_SCHEMA_MISMATCH");
         }
         System.out.println("PASS: an old-policy pooled message is re-admitted and dropped at the schema activation height");
+    }
+
+    /**
+     * A message that was never finalized: 404 (no record), or, on the node that accepted it while it still tracks
+     * the id, 410 with {@code DROPPED_STALE} (it can never be finalized). Neither answer carries a height.
+     */
+    private void checkNotFinalized(int node, String messageId, String failure) {
+        JsonNode answer = request(node, "/messages/" + messageId, null, 410); // a 404 answers an empty node
+        check(answer.isEmpty() || ("DROPPED_STALE".equals(answer.path("status").asText())
+                && answer.path("height").asLong() == 0), failure + ": " + answer);
     }
 
     private void agree(long height) {
