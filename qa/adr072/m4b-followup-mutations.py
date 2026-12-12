@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """ADR-072 M4b: each rule of the M4a review follow-ups must be caught by a test when it is removed.
 
-Rules: a balance exit's recipient follows the pinned manifest's CIP-113 list (D8); settlement transactions on a devnet
-or DevKit keep the sealed horizon bound (D5); a fee wallet gateway role creates starts with a pending-TTL file at slot
-0, and a supplied key gets none (D5); under a link pin, the exit app keeps a builder vault entry only when the node's
-document names it, with the kind of the document list that names it (D8); seal says in one line when no derivation
-could be loaded to check a chain for hand-entered gateway values (I67); node start of a chain joined from a sealed
-file refuses keys, consensus or node-local, in the derived namespaces of a derivation that reads the chain's state
-machine, when the chain has no plan, and checks nothing on a planned chain, for another machine, or for a key left at
-its framework default (seal fills anchor-profile.version in on every Cardano chain) (I67).
+Rules: a balance exit's recipient follows the pinned manifest's CIP-113 list (D8); settlement transactions on DevKit
+keep the sealed horizon bound within the executor's limits, and public networks keep the default (D5); a fee wallet
+gateway role creates starts with a pending-TTL file at slot 0, and a supplied key gets none (D5); under a link pin,
+the exit app keeps a builder vault entry only when the node's document names it, with the kind of the document list
+that names it (D8); seal says in one line when no derivation could be loaded to check a chain for hand-entered gateway
+values (I67); node start of a chain joined from a sealed file refuses keys, consensus or node-local, in the derived
+namespaces of a derivation that reads the chain's state machine, when the chain has no plan, and checks nothing on a
+planned chain, for another machine, or for a key left at its framework default (seal fills anchor-profile.version in
+on every Cardano chain) (I67).
 
 Expected survivor: removing the start command's call to the check. No appchain-cli test runs with real plugin
 bundles; the built ZIP's smoke run seals a chain without plugins and checks that start refuses it
@@ -79,8 +80,16 @@ MUTATIONS = [
      "  if (exit.vault?.kind === 'CIP113') {",
      EXIT_FLOW_TEST),
     ("D5", "settlement windows on DevKit keep the 600-slot default", GATEWAY_NODE,
-     '        if (horizonBound != null) settings.put(EXECUTOR + "validity-window-slots", horizonBound);',
-     "",
+     '        if (DevKit.is(network) && horizonBound != null) {',
+     "        if (false) {",
+     DEVKIT_TEST),
+    ("D5", "a public network's sealed anchor validity becomes the settlement window", GATEWAY_NODE,
+     '        if (DevKit.is(network) && horizonBound != null) {',
+     '        if (horizonBound != null) {',
+     DEVKIT_TEST),
+    ("D5", "the settlement window drops below the executor's 10-slot minimum", GATEWAY_NODE,
+     "        return Math.max(10, Math.min(horizonSlots, 600_000 / slotLengthMs));",
+     "        return Math.min(horizonSlots, 600_000 / slotLengthMs);",
      DEVKIT_TEST),
     ("D5", "a fee wallet gateway role creates gets no pending-TTL file", GATEWAY_NODE,
      '            Files.writeString(file, "0\\n", StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,',
@@ -88,9 +97,8 @@ MUTATIONS = [
      ROLE_TEST),
     ("D5", "a supplied fee wallet key gets a pending-TTL file too", GATEWAY_NODE,
      "        if (Files.isRegularFile(key)) return Wallets.wallet(NodeDir.read(key).strip(), network);\n"
-     "        NodeDir.writeSecret(key, Ed25519.newSeed() + \"\\n\");\n        created.accept(key);\n",
-     "        if (!Files.isRegularFile(key)) {\n"
-     "        NodeDir.writeSecret(key, Ed25519.newSeed() + \"\\n\");\n        created.accept(key);\n        }\n",
+     "        String seed = Ed25519.newSeed();\n",
+     "        String seed = Files.isRegularFile(key) ? NodeDir.read(key).strip() : Ed25519.newSeed();\n",
      ROLE_TEST),
     ("I67", "seal says nothing when no plugin could be read", SEAL,
      '                terminal.warn("chain " + chainId + ": " + message);',
