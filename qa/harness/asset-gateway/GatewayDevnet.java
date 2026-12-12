@@ -3452,6 +3452,17 @@ public final class GatewayDevnet {
      * must be ADA and {@link #tokenAsset}. Checks the domain and vault ids it recomputes against the manifest's.
      */
     static void importManifest(Path file) throws Exception {
+        Properties before = (Properties) state.clone(); // a refused manifest records nothing
+        try {
+            recordManifest(file);
+        } catch (Exception refused) {
+            state.clear();
+            state.putAll(before);
+            throw refused;
+        }
+    }
+
+    static void recordManifest(Path file) throws Exception {
         JsonNode m = JSON.readTree(Files.readAllBytes(file));
         if (!"yano-x-exit-manifest/v1".equals(m.path("format").asText())) {
             throw new IllegalArgumentException(file + " is not a yano-x-exit-manifest/v1");
