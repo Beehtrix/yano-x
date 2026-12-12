@@ -365,7 +365,9 @@ final class GatewayCommand {
         }
         long magic = magic(genesis.network());
         Network network = network(genesis.network(), magic);
-        Wallets.Wallet fee = wallet(node, FEE_KEY, network, "settlement fee");
+        Path pendingTtl = node.path("data", "settlement-pending-ttl").toAbsolutePath();
+        Wallets.Wallet fee = GatewayNode.feeWallet(node, network, chain.id(), pendingTtl,
+                created -> terminal.ok("Created the settlement fee wallet key in " + created));
         BlockfrostL1 l1;
         if (args.value("l1") != null || DevKit.is(genesis.network())) {
             l1 = l1(genesis.network(), args.value("l1"));
@@ -389,7 +391,7 @@ final class GatewayCommand {
             awaitBalance(l1, fee, wanted, Set.of(), timeout(args));
         }
         GatewayNode.role(node, genesis.name(), chain.id(), role, node.path("secrets", FEE_KEY).toAbsolutePath()
-                .toString(), node.path("data", "settlement-pending-ttl").toAbsolutePath().toString());
+                .toString(), pendingTtl.toString());
         NodeConfig.write(node, node.joined());
         terminal.ok("This node is " + (role == GatewayNode.Role.OWNER ? "the gateway's owner: it builds and submits"
                 + " Settle and Accept" : "an exit relayer: it relays eligible exits") + ", paying from "

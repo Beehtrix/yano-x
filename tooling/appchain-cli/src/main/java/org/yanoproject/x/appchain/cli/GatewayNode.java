@@ -6,9 +6,15 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 
+import com.bloxbean.cardano.client.common.model.Network;
+import org.yanoproject.x.appchain.formats.Ed25519;
+import org.yanoproject.x.appchain.gateway.Wallets;
+
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -109,6 +115,40 @@ final class GatewayNode {
             if (!"true".equals(settings.get("owner"))) settings.put("exit-relayer.fee-wallet.key-file", feeKeyFile);
         }
         return settings;
+    }
+
+    /**
+     * The settlement fee wallet in {@code secrets/}, created when there is none. Only when this call creates the key, it
+     * also writes the wallet's pending-TTL file (the name the executor reads: {@code <base>.<chain>.<first 4 bytes of
+     * the key hash>}) with slot 0, and never over an existing file: a key created now has submitted nothing, so the
+     * executor's first start has nothing to wait out. A key that was already there gets no file, and the executor
+     * keeps its no-file startup grace.
+     */
+    static Wallets.Wallet feeWallet(NodeDir node, Network network, String chainId, Path pendingTtlBase,
+                                    java.util.function.Consumer<Path> created) {
+        Path key = node.path("secrets", GatewayCommand.FEE_KEY);
+        if (Files.isRegularFile(key)) return Wallets.wallet(NodeDir.read(key).strip(), network);
+        NodeDir.writeSecret(key, Ed25519.newSeed() + "\n");
+        created.accept(key);
+        Wallets.Wallet wallet = Wallets.wallet(NodeDir.read(key).strip(), network);
+        Path file = pendingTtlFile(pendingTtlBase, chainId, wallet.address());
+        try {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "0\n", StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, StandardOpenOption.SYNC);
+        } catch (java.nio.file.FileAlreadyExistsException kept) {
+            // never overwritten: the executor's own record wins
+        } catch (IOException error) {
+            throw CliException.failure("Cannot write " + file + ": " + error.getMessage());
+        }
+        return wallet;
+    }
+
+    /** The executor's pending-TTL file for {@code chainId} and the fee wallet at {@code address}. */
+    static Path pendingTtlFile(Path base, String chainId, String address) {
+        byte[] bytes = new com.bloxbean.cardano.client.address.Address(address).getBytes();
+        return base.resolveSibling(base.getFileName() + "." + chainId.replaceAll("[^A-Za-z0-9._-]", "_") + "."
+                + java.util.HexFormat.of().formatHex(bytes, 1, 5));
     }
 
     /** Records {@code role} in this node's executor settings for the chain. */

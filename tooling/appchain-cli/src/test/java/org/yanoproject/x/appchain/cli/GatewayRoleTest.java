@@ -47,6 +47,42 @@ class GatewayRoleTest {
     }
 
     @Test
+    void aFeeWalletCreatedByTheRoleHasNothingPendingSoTheFirstStartWaitsForNothing() throws Exception {
+        NodeDir node = new NodeDir(temporary.resolve("carol"));
+        Path base = node.path("data", "settlement-pending-ttl").toAbsolutePath();
+        List<Path> created = new ArrayList<>();
+        var wallet = GatewayNode.feeWallet(node, com.bloxbean.cardano.client.common.model.Networks.testnet(), "pay",
+                base, created::add);
+        assertThat(created).containsExactly(node.path("secrets", GatewayCommand.FEE_KEY));
+        // The executor's name: <base>.<chain>.<the first 4 bytes of the fee wallet's key hash>.
+        byte[] keyHash = new com.bloxbean.cardano.client.address.Address(wallet.address()).getPaymentCredentialHash()
+                .orElseThrow();
+        Path file = base.resolveSibling("settlement-pending-ttl.pay." + java.util.HexFormat.of().formatHex(keyHash, 0, 4));
+        assertThat(GatewayNode.pendingTtlFile(base, "pay", wallet.address())).isEqualTo(file);
+        assertThat(java.nio.file.Files.readString(file).trim()).isEqualTo("0");
+        // A second run finds the key and leaves the file as the executor left it.
+        java.nio.file.Files.writeString(file, "377198\n");
+        assertThat(GatewayNode.feeWallet(node, com.bloxbean.cardano.client.common.model.Networks.testnet(), "pay",
+                base, created::add).address()).isEqualTo(wallet.address());
+        assertThat(created).hasSize(1);
+        assertThat(java.nio.file.Files.readString(file).trim()).isEqualTo("377198");
+    }
+
+    @Test
+    void aSuppliedFeeWalletKeyGetsNoPendingFileSoTheStartupGraceStays() throws Exception {
+        NodeDir node = new NodeDir(temporary.resolve("bob"));
+        NodeDir.writeSecret(node.path("secrets", GatewayCommand.FEE_KEY), org.yanoproject.x.appchain.formats.Ed25519
+                .newSeed() + "\n");
+        Path base = node.path("data", "settlement-pending-ttl").toAbsolutePath();
+        List<Path> created = new ArrayList<>();
+        var wallet = GatewayNode.feeWallet(node, com.bloxbean.cardano.client.common.model.Networks.testnet(), "pay",
+                base, created::add);
+        assertThat(created).isEmpty();
+        assertThat(GatewayNode.pendingTtlFile(base, "pay", wallet.address())).doesNotExist();
+        assertThat(node.path("data")).doesNotExist();
+    }
+
+    @Test
     void theManifestReadsTheSealedPinsTheSlotClockAndWhatVerifyStored() {
         NodeDir node = new NodeDir(temporary);
         SealedApp.ChainGenesis chain = new SealedApp.ChainGenesis("pay", "custom-plugin",
