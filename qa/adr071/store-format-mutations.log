@@ -4,6 +4,6 @@ baseline: 1 test selections pass on the unmutated tree
 §7   KILLED        a new store is not stamped  [:framework:core:test --tests *AppLedgerFormatTest]
 §7   KILLED        a store with blocks and no format id is stamped instead of refused  [:framework:core:test --tests *AppLedgerFormatTest]
 §7   KILLED        a store with another format id is accepted  [:framework:core:test --tests *AppLedgerFormatTest]
+§7   KILLED        the archive replay does not check its source's ledger format  [:framework:core:test --tests *AppLedgerFormatTest]
 
-4 of 4 mutations killed by their tests; 0 expected survivors; 0 unexpected
-EXIT=0
+5 of 5 mutations killed by their tests; 0 expected survivors; 0 unexpected

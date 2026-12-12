@@ -127,6 +127,28 @@ class AppLedgerFormatTest {
         assertThat(meta(store.toString(), AppLedgerStore.KEY_LEDGER_FORMAT)).isNull();
     }
 
+    /**
+     * The archive replay reads a stopped source store directly: a source with blocks and no format id is refused
+     * before any block is read, and the reader releases the store; a stamped source reads.
+     */
+    @Test
+    void theArchiveReplayRefusesASourceStoreWithoutTheFormatId(@TempDir Path directory) {
+        String store = directory.resolve("ledger").toString();
+        try (AppLedgerStore ledger = open(store)) {
+            commitOneBlock(ledger);
+        }
+        try (AppLedgerStore.ArchiveBlocks archive = AppLedgerStore.ArchiveBlocks.open(store)) {
+            assertThat(archive.tipHeight()).isEqualTo(1);
+            assertThat(archive.blockBytesRange(1, 1)).hasSize(1);
+        }
+        rawMeta(store, (db, meta) -> delete(db, meta, AppLedgerStore.KEY_LEDGER_FORMAT));
+        assertThatThrownBy(() -> AppLedgerStore.ArchiveBlocks.open(store)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("an unmarked format")
+                .hasMessageContaining("stores written before the ADR-071 formats are refused at open");
+        // Released: the store opens again (here directly, to read the unchanged meta).
+        assertThat(meta(store, AppLedgerStore.KEY_LEDGER_FORMAT)).isNull();
+    }
+
     private static AppLedgerStore open(String path) {
         return new AppLedgerStore(path, LoggerFactory.getLogger(AppLedgerFormatTest.class), IDENTITY);
     }

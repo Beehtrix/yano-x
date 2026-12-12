@@ -1207,7 +1207,14 @@ public final class AppLedgerStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions),
                         new ColumnFamilyDescriptor(CF_BLOCKS, cfOptions),
                         new ColumnFamilyDescriptor(CF_META, cfOptions)), handles);
-                return new ArchiveBlocks(db, handles, options, cfOptions);
+                ArchiveBlocks archive = new ArchiveBlocks(db, handles, options, cfOptions);
+                try {
+                    archive.checkLedgerFormat(path);
+                } catch (RuntimeException refused) {
+                    archive.close();
+                    throw refused;
+                }
+                return archive;
             } catch (RocksDBException e) {
                 handles.forEach(ColumnFamilyHandle::close);
                 cfOptions.close();
@@ -1218,6 +1225,22 @@ public final class AppLedgerStore implements AutoCloseable {
 
         long tipHeight() {
             return metaLong(KEY_TIP_HEIGHT);
+        }
+
+        /**
+         * ADR-071 §7: a source written before the current ledger format is refused before any block is read, as the
+         * node's own open and the cutover tools refuse it. A store with no block is new.
+         */
+        private void checkLedgerFormat(String path) {
+            byte[] format;
+            try {
+                format = db.get(meta, KEY_LEDGER_FORMAT);
+            } catch (RocksDBException e) {
+                throw new IllegalStateException("Cannot read the archive ledger: " + e.getMessage(), e);
+            }
+            if (format != null || tipHeight() != 0) {
+                AppLedgerStore.requireLedgerFormat(format, path);
+            }
         }
 
         /** The lowest height whose block still carries its bodies and message ids. */

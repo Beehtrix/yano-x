@@ -2,8 +2,9 @@
 """ADR-071 §7: stores written before the ADR-071 formats are refused at open. Each rule must be caught by a test when
 it is removed.
 
-Rules: the open checks the ledger format id; a new store (no block, no state identity) is stamped with it; a store
-with blocks and no id is refused, not stamped; a store with another id is refused.
+Rules: the open, and the archive replay's source open, check the ledger format id; a new store (no block, no state
+identity) is stamped with it; a store with blocks and no id is refused, not stamped; a store with another id is
+refused.
 
 The shared runner (mutation_runner.py) first runs every test selection unmutated, then applies each edit, runs its
 tests and restores the file. Only a failing-test result counts as KILLED; it exits nonzero unless every mutation is
@@ -38,6 +39,10 @@ MUTATIONS = [
     ("§7", "a store with another format id is accepted", STORE,
      "        if (!Arrays.equals(retained, LEDGER_FORMAT)) {",
      "        if (retained == null) {",
+     TESTS),
+    ("§7", "the archive replay does not check its source's ledger format", STORE,
+     "                    archive.checkLedgerFormat(path);\n",
+     "",
      TESTS),
 ]
 
