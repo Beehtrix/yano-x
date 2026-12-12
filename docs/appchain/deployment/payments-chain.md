@@ -577,7 +577,9 @@ vault's transactions, which the builder reads to rebuild each shard's paid
 set. The indexer must also answer its tip faster than the network makes
 blocks: on DevKit's one-second blocks, a store slow to answer (as on a
 long-running DevKit) keeps the builder's address listings from settling, and
-`discover` answers `L1_UNAVAILABLE`; retry once the store answers quickly.
+`discover` answers `L1_UNAVAILABLE`. If `discover` keeps answering
+`L1_UNAVAILABLE`, the store answers its tip more slowly than DevKit makes
+blocks, and this step does not complete on that DevKit in this release.
 Public networks (about 20 s a block) are not affected:
 
 ```bash
