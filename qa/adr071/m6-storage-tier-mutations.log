@@ -1,4 +1,4 @@
-baseline: 11 test selections pass on the unmutated tree
+baseline: 12 test selections pass on the unmutated tree
 
 D9   KILLED        a node without a tier setting prunes (the default is not archive)  [:framework:core:test --tests *StorageTierSettingsTest]
 D9   KILLED        the property catalog advertises a pruning default  [:tooling:devtools:test --tests *AppChainMetadataExporterTest]
@@ -51,6 +51,12 @@ T13  KILLED        an undeclared typed subject answers STATE_PRUNED  [:framework
 T13  KILLED        a claim package at a pruned height answers 400  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        a topic-policy proof over a pruned parent answers 404  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 I14  KILLED        a co-signing member does not pin the target it signed  [:framework:cardano:integrationTest --tests *ScriptAnchorServiceTest]
+D9   KILLED        a block notified during a failed drain waits for another block  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+D9   KILLED        the stream's 410 loses its body under text/event-stream  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        the stream's 410 names the id horizon as its recovery height  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+D9   KILLED        a gap-fill block pruned before the fill is sent stripped  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
+I14  KILLED        a co-signed target below the stable anchor is never released  [:framework:cardano:test --tests *CosignedTargetsTest]
+I14  KILLED        the co-signed set drops its newest target when full  [:framework:cardano:test --tests *CosignedTargetsTest]
 
-51 of 51 mutations killed by their tests; 0 expected survivors; 0 unexpected
+57 of 57 mutations killed by their tests; 0 expected survivors; 0 unexpected
 MUTEXIT=0
