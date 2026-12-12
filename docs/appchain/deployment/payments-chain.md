@@ -574,7 +574,11 @@ signs. Its builder starts with the manifest file from step 14. Its `--l1` is
 an L1 indexer with the full transaction history, here DevKit's Yaci Store; a
 node's `/api/v1/` is not enough, because it does not show the inputs of the
 vault's transactions, which the builder reads to rebuild each shard's paid
-set:
+set. The indexer must also answer its tip faster than the network makes
+blocks: on DevKit's one-second blocks, a store slow to answer (as on a
+long-running DevKit) keeps the builder's address listings from settling, and
+`discover` answers `L1_UNAVAILABLE`; retry once the store answers quickly.
+Public networks (about 20 s a block) are not affected:
 
 ```bash
 java -jar yano-x-exit-app-builder-<version>-all.jar \

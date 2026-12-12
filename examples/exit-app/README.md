@@ -103,7 +103,7 @@ Every flag can also be set through an environment variable:
 | Flag | Environment | Meaning |
 |---|---|---|
 | `--manifest <file>` | `EXIT_APP_MANIFEST` | The deployment manifest (required). |
-| `--l1 <url>` | `EXIT_APP_L1` | A Blockfrost-compatible L1 indexer with the full transaction history: Blockfrost or Yaci Store (required). A Yano node's `/api/v1/` is not one: it does not show the inputs of the vault's transactions, which the builder reads to rebuild each shard's paid set. |
+| `--l1 <url>` | `EXIT_APP_L1` | A Blockfrost-compatible L1 indexer with the full transaction history: Blockfrost or Yaci Store (required). A Yano node's `/api/v1/` is not one: it does not show the inputs of the vault's transactions, which the builder reads to rebuild each shard's paid set. The indexer must answer its tip faster than the network makes blocks: on DevKit's one-second blocks a slow store (as on a long-running DevKit) keeps the builder's address listings from settling (`L1_UNAVAILABLE`); retry once it answers quickly. Public networks (about 20 s a block) are not affected. |
 | `--l1-project-id <id>` | `EXIT_APP_L1_PROJECT_ID` | Blockfrost's `project_id` header, if the API needs one. It is never logged. |
 | `--node <url>` | `EXIT_APP_NODES` (comma-separated) | An app-chain node's `/api/v1/app-chain/` base. Repeatable and optional. Without a node, proofs come only from an uploaded snapshot. The builder reads only the manifest chain's routes (`chains/{chainId}/state/proof/{key}?height=`, `chains/{chainId}/query/...`), so a node may host several chains. |
 | `--port <n>` | `EXIT_APP_PORT` | The port, default `8787`. |
