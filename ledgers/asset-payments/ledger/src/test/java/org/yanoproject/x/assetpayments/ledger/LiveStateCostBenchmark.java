@@ -52,15 +52,15 @@ import java.util.stream.Stream;
  *       ns per update, state and store read latency, disk, compaction and the node cache hit rate.</li>
  *   <li><b>T16</b> (ADR-071 M6, bounded growth, scaled down): the same payments in smaller blocks over many intent
  *       lifetimes, with a storage tier applied after every window as a node would (trie versions below the window
- *       and every anchored version from the latest L1-stable anchor on kept; bodies, and in the {@code pruned} tier
- *       ids and outcome records, dropped below the anchor horizon). Reports live non-entry keys, which should
+ *       and every anchored version from the latest L1-stable anchor on kept; in the {@code prune-history} tier also
+ *       bodies, ids and outcome records dropped below the anchor horizon). Reports live non-entry keys, which should
  *       plateau after the first intent lifetime, live per-block entries, which grow by one per block, and the
  *       retained bytes of each column family.</li>
  * </ul>
  *
  * <p>Every mode takes a storage tier ({@code adr071.tier}: {@code archive}, the M0 behaviour and the T1/T15 default,
- * {@code full} or {@code pruned}); anchors are simulated every {@code adr071.anchorEvery} blocks, the previous one
- * L1-stable.</p>
+ * {@code prune-proofs} or {@code prune-history}); anchors are simulated every {@code adr071.anchorEvery} blocks,
+ * the previous one L1-stable.</p>
  *
  * <p>The prefilled fixture is built once per size under the work directory and copied (a RocksDB checkpoint) for each
  * run, so a run never changes it.</p>
@@ -99,9 +99,9 @@ public final class LiveStateCostBenchmark {
             if (payments < block || payments % block != 0) {
                 throw new IllegalArgumentException("adr071.payments must be a positive multiple of adr071.block");
             }
-            String tier = System.getProperty("adr071.tier", t16 ? "full" : "archive");
-            if (!List.of("archive", "full", "pruned").contains(tier)) {
-                throw new IllegalArgumentException("adr071.tier must be archive, full or pruned");
+            String tier = System.getProperty("adr071.tier", t16 ? "prune-proofs" : "archive");
+            if (!List.of("archive", "prune-proofs", "prune-history").contains(tier)) {
+                throw new IllegalArgumentException("adr071.tier must be archive, prune-proofs or prune-history");
             }
             long retain = Long.parseLong(System.getProperty("adr071.retain", "300"));
             long keepBlocks = Long.parseLong(System.getProperty("adr071.keepBlocks", "300"));
@@ -416,7 +416,8 @@ public final class LiveStateCostBenchmark {
     /**
      * One pass of the storage tier, as the node's schedules would run it: anchors every {@code anchorEvery} blocks,
      * the previous one L1-stable; trie versions below the window, keeping every anchored version from the stable
-     * anchor on; bodies (and in {@code pruned} ids and outcome records) through the anchor minus {@code keepBlocks}.
+     * anchor on; in {@code prune-history} also bodies, ids and outcome records through the anchor minus
+     * {@code keepBlocks}.
      */
     private static Map<String, Object> applyTier(Config config, LargeStateHarness harness) {
         Map<String, Object> pass = new LinkedHashMap<>();
@@ -436,11 +437,9 @@ public final class LiveStateCostBenchmark {
                     pins.stream().mapToLong(Long::longValue).toArray()));
         }
         long horizon = anchored - config.keepBlocks();
-        if (horizon > 0) {
+        if (horizon > 0 && "prune-history".equals(config.tier())) {
             pass.put("bodiesPruned", harness.pruneBodies(horizon));
-            if ("pruned".equals(config.tier())) {
-                pass.put("historyPruned", harness.pruneHistory(horizon));
-            }
+            pass.put("historyPruned", harness.pruneHistory(horizon));
         }
         pass.put("pinnedHeights", pins);
         return pass;

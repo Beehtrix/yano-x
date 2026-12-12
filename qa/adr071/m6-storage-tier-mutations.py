@@ -3,11 +3,13 @@
 is removed.
 
 Rules: every tier keeps the trie version of every anchored height from the latest L1-stable anchor on, in addition to
-the window, durably, and only anchored versions (I14, T21); archive prunes nothing, full prunes trie versions and
-bodies, pruned also message ids and outcome records (D9); pruned history drops the id index, the block's message
-list and the outcome records with their lookup rows, and answers PRUNED; no node serves a catching-up peer a block it
-pruned; a replay from an archive refuses a pruned source and reproduces the archive's records (I13); the REST routes
-answer STATE_PRUNED and PRUNED; the status warns without an archive peer; the history window default is 10,000.
+the window, durably, and only anchored versions (I14, T21); archive prunes nothing, prune-proofs prunes trie versions
+only and still serves catch-up from genesis, prune-history also drops block bodies, message ids and outcome records
+(D9); pruned history drops the id index, the block's message list and the outcome records with their lookup rows,
+and answers PRUNED; no node serves a catching-up peer a block it pruned; a replay from an archive refuses a pruned
+source and reproduces the archive's records (I13); the REST routes answer STATE_PRUNED and PRUNED; a prune-history
+node warns without an archive peer; the history window default is 10,000; archive is the default tier, so pruning is
+opt-in.
 
 Review round 1 adds: a tier is refused at startup when it promises history the store pruned; an anchor in flight
 is pinned; no held pin is retired while the stable anchor is unknown; a backend that keeps every version refuses an
@@ -46,8 +48,18 @@ TIERS = C + "*StorageTierRuntimeTest"
 ANCHOR_TEST = ":framework:cardano:test --tests *AnchorServiceTest"
 EUTXO_TEST = ":ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest"
 REST_TEST = ":framework:rest:test --tests *AppChainStorageTierResourceTest"
+REGISTRY = "framework/config/src/main/java/org/yanoproject/x/framework/config/AppChainPropertyRegistry.java"
+METADATA_TEST = ":tooling:devtools:test --tests *AppChainMetadataExporterTest"
 
 MUTATIONS = [
+    ("D9", "a node without a tier setting prunes (the default is not archive)", SETTINGS,
+     "Tier tier = configuredTier == null ? Tier.ARCHIVE : Tier.parse(configuredTier);",
+     "Tier tier = configuredTier == null ? Tier.PRUNE_PROOFS : Tier.parse(configuredTier);",
+     SETTINGS_TEST),
+    ("D9", "the property catalog advertises a pruning default", REGISTRY,
+     'definitions.add(enumerated(AppChainPropertyKeys.STORAGE_TIER, "archive",',
+     'definitions.add(enumerated(AppChainPropertyKeys.STORAGE_TIER, "prune-proofs",',
+     METADATA_TEST),
     ("I14", "pins include anchors older than the latest L1-stable one", SETTINGS,
      ".filter(height -> height > 0 && height >= stableAnchorHeight)",
      ".filter(height -> height > 0)",
@@ -76,20 +88,20 @@ MUTATIONS = [
      "        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable, held);",
      "        long[] pins = new long[0];",
      ANCHORED),
-    ("D9", "the archive tier prunes block bodies", SETTINGS,
-     "    boolean prunesBodies() {\n        return tier != Tier.ARCHIVE;",
-     "    boolean prunesBodies() {\n        return true;",
+    ("D9", "the archive tier prunes history", SETTINGS,
+     "    boolean prunesHistory() {\n        return tier == Tier.PRUNE_HISTORY;",
+     "    boolean prunesHistory() {\n        return true;",
      TIERS),
+    ("D9", "the prune-proofs tier drops bodies, message ids and outcome records", SETTINGS,
+     "    boolean prunesHistory() {\n        return tier == Tier.PRUNE_HISTORY;",
+     "    boolean prunesHistory() {\n        return tier != Tier.ARCHIVE;",
+     SETTINGS_TEST + " --tests *StorageTierRuntimeTest"),
     ("D9", "the archive tier accepts an operator prune", RUNTIME,
      "            if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE) {",
      "            if (false) {",
      ANCHORED),
-    ("D9", "the full tier drops message ids and outcome records", SETTINGS,
-     "        return tier == Tier.PRUNED;",
-     "        return tier != Tier.ARCHIVE;",
-     SETTINGS_TEST + " --tests *StorageTierRuntimeTest"),
-    ("D9", "the pruned tier keeps message ids and outcome records", RUNTIME,
-     "        if (storageTier.prunesIdsAndOutcomes() && horizon > currentLedger.historyPruneCursor()) {",
+    ("D9", "the prune-history tier keeps message ids and outcome records", RUNTIME,
+     "        if (horizon > currentLedger.historyPruneCursor()) {",
      "        if (false && horizon > currentLedger.historyPruneCursor()) {",
      TIERS),
     ("D9", "pruned history keeps the id index", STORE,
@@ -125,6 +137,11 @@ MUTATIONS = [
      "        return fromHeight > Math.max(pruneCursor(), historyPruneCursor());",
      "        return true;",
      TIERS),
+    ("D9", "a prune-proofs node stops serving catch-up below its trie window", STORE,
+     "        return fromHeight > Math.max(pruneCursor(), historyPruneCursor());",
+     "        return fromHeight > Math.max(Math.max(pruneCursor(), historyPruneCursor()),\n"
+     "                stateBackend.oldestProvableHeight() - 1);",
+     TIERS),
     ("I13", "an archive replay reads blocks below the source's cursors", STORE,
      "            if (from < firstReplayableHeight()) {\n                return range;",
      "            if (false) {\n                return range;",
@@ -141,8 +158,8 @@ MUTATIONS = [
      "                    ledgerStore.historyPruneCursor(), ledgerStore.stateBackend().oldestProvableHeight());\n",
      "",
      ANCHORED),
-    ("D9", "the full tier accepts a store that dropped ids and outcomes", SETTINGS,
-     "        } else if (tier == Tier.FULL && historyPrunedThrough > 0) {",
+    ("D9", "the prune-proofs tier accepts a store that dropped bodies, ids or outcomes", SETTINGS,
+     "        } else if (tier == Tier.PRUNE_PROOFS && (bodiesPrunedThrough > 0 || historyPrunedThrough > 0)) {",
      "        } else if (false) {",
      SETTINGS_TEST),
     ("I14", "an anchor pending on L1 is not pinned", ANCHOR_SERVICE,
@@ -177,6 +194,10 @@ MUTATIONS = [
      "                if (currentHeight < gateway.historyRetainedFrom()) {",
      "                if (false) {",
      EUTXO_TEST),
+    ("Q8", "a prune-proofs node, which still serves catch-up from genesis, warns without an archive peer", SETTINGS,
+     "    boolean needsArchivePeer() {\n        return tier == Tier.PRUNE_HISTORY;",
+     "    boolean needsArchivePeer() {\n        return tier != Tier.ARCHIVE;",
+     SETTINGS_TEST + " --tests *StorageTierRuntimeTest"),
     ("Q8", "no status warning without an archive peer", RUNTIME,
      "            storage.put(\"warnings\", List.of(NO_ARCHIVE_PEER_WARNING));",
      "            storage.put(\"warnings\", List.of());",

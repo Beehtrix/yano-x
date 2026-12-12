@@ -275,7 +275,7 @@ class AppChainConfigParserTest {
                         StateCommitmentProfiles.MPF.formatFingerprint()));
         values.put(StateCommitmentIdentity.GENESIS_ID_SETTING, "ab".repeat(32));
         values.put(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
-        values.put("storage.tier", "pruned");
+        values.put("storage.tier", "prune-history");
         values.put("state.proof-pruning.retain-heights", "10000");
         values.put("state.proof-pruning.interval-seconds", "3600");
 
@@ -289,7 +289,7 @@ class AppChainConfigParserTest {
         assertThat(config.pluginSettings())
                 .containsEntry(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
         assertThat(config.pluginSettings())
-                .containsEntry("storage.tier", "pruned")
+                .containsEntry("storage.tier", "prune-history")
                 .containsEntry("state.proof-pruning.retain-heights", "10000")
                 .containsEntry("state.proof-pruning.interval-seconds", "3600");
     }

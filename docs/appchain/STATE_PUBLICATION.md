@@ -67,7 +67,8 @@ The ledger checks this node's settings when it starts. A refusal names the setti
     counted);
   - on a mainnet domain, at least one target must be `independent=true`.
 
-  Proof pruning needs no setting here: every storage tier keeps the trie version of every anchored height from the
+  Proof pruning needs no setting here. Nodes keep every trie version unless their operator opts into a pruning
+  storage tier, and every tier keeps the trie version of every anchored height from the
   latest L1-stable anchor on (ADR-071 D9), which holds the spent anchor's root the change-set check reads.
 - **`published`**, on the anchoring node, when the chain has `forced.*` settings:
   `anchor.max-interval-minutes + anchor.publication.publish-timeout-ms + anchor.publication.verify-timeout-ms` must be
@@ -76,11 +77,9 @@ The ledger checks this node's settings when it starts. A refusal names the setti
   a mainnet domain) number exactly `min-retrievable`, so one store outage halts new withdrawals; every store is a
   `file` store; no store is declared independent; a store has no read endpoint (the warning names the setting to
   add), so it never counts.
-- **`member-retention`**: a member that prunes proofs must set the anchor floor. A co-signing node with
-  `anchor.publication.enabled=true` refuses to start, because no other member would produce the change sets it
+- **`member-retention`**: a co-signing node with `anchor.publication.enabled=true` refuses to start, because no other member would produce the change sets it
   checks. Configured stores are ignored, with a warning.
-- **`none`**: a co-signing node with `anchor.publication.enabled=true` refuses to start. Pruning without the anchor
-  floor is only a warning.
+- **`none`**: a co-signing node with `anchor.publication.enabled=true` refuses to start.
 
 A **mainnet domain** here means `machines.asset-payments.domain.address-network-id=1`.
 

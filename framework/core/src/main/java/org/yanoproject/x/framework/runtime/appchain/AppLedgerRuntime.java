@@ -3428,8 +3428,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     /**
-     * The first height whose message ids and outcome records this node still holds (ADR-071 D9: the {@code pruned}
-     * tier drops them below the anchor horizon); {@code 1} when it has dropped none.
+     * The first height whose message ids and outcome records this node still holds (ADR-071 D9: the
+     * {@code prune-history} tier drops them below the anchor horizon); {@code 1} when it has dropped none.
      */
     @Override
     public long historyRetainedFrom() {
@@ -5080,7 +5080,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             storage.put("bodiesPrunedThrough", currentLedger.pruneCursor());
             storage.put("historyPrunedThrough", currentLedger.historyPruneCursor());
         }
-        if (storageTier.tier() != StorageTierSettings.Tier.ARCHIVE && storageTier.archivePeers().isEmpty()) {
+        if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
             storage.put("warnings", List.of(NO_ARCHIVE_PEER_WARNING));
         } else {
             storage.put("warnings", List.of());
@@ -5865,14 +5865,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     sinkRunners.stream().map(SinkRunner::id).toList());
         }
         scheduleIntegration(exec);
-        if (storageTier.prunesBodies()) {
+        if (storageTier.prunesHistory()) {
             exec.scheduleWithFixedDelay(this::retentionTick, 30, 30, TimeUnit.SECONDS);
-            log.info("App-chain '{}' storage tier {}: block bodies{} pruned below the anchored height less {} "
-                            + "block(s)", config.chainId(), storageTier.tier().wire(),
-                    storageTier.prunesIdsAndOutcomes() ? ", message ids and outcome records" : "",
+            log.info("App-chain '{}' storage tier {}: block bodies, message ids and outcome records pruned below the "
+                            + "anchored height less {} block(s)", config.chainId(), storageTier.tier().wire(),
                     config.retentionKeepBlocks());
         }
-        if (storageTier.tier() != StorageTierSettings.Tier.ARCHIVE && storageTier.archivePeers().isEmpty()) {
+        if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
             log.warn("App-chain '{}': {}", config.chainId(), NO_ARCHIVE_PEER_WARNING);
         }
         EffectRuntime currentFx = effectRuntime;
@@ -5983,9 +5982,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     /**
-     * The storage tier's history pruning (ADR-071 D9, E4.4): block bodies below the anchored height less
-     * {@code retention.keep-blocks}, and in the {@code pruned} tier also the message ids, the id index and the
-     * outcome records below the same horizon.
+     * The {@code prune-history} tier's history pruning (ADR-071 D9, E4.4): block bodies, message ids, the id index
+     * and the outcome records below the anchored height less {@code retention.keep-blocks}.
      */
     private void retentionTick() {
         generationUseOrNoop(this::retentionTickWithinGeneration);
@@ -5997,12 +5995,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     static final String NO_ARCHIVE_PEER_WARNING = "no archive peer is configured for this chain ("
-            + StorageTierSettings.ARCHIVE_PEERS + "); history this node prunes (trie versions, block bodies"
-            + " and, in the pruned tier, message ids and outcome records) is recoverable only from an archive";
+            + StorageTierSettings.ARCHIVE_PEERS + "); this prune-history node serves no catch-up below its history"
+            + " window, and the block bodies, message ids and outcome records it prunes are recoverable only from an"
+            + " archive";
 
     private void retentionTickWithinGeneration() {
         AppLedgerStore currentLedger = ledger;
-        if (!running.get() || currentLedger == null || !storageTier.prunesBodies()) {
+        if (!running.get() || currentLedger == null || !storageTier.prunesHistory()) {
             return;
         }
         long anchored = currentLedger.metaLong("anchor_last_height", 0L);
@@ -6022,7 +6021,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         e.getClass().getName());
             }
         }
-        if (storageTier.prunesIdsAndOutcomes() && horizon > currentLedger.historyPruneCursor()) {
+        if (horizon > currentLedger.historyPruneCursor()) {
             try {
                 currentLedger.pruneHistoryBelow(horizon);
             } catch (Exception e) {

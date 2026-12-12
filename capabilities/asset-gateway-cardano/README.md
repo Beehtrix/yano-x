@@ -401,8 +401,8 @@ Notes on these commands:
   lane is checked by formula (`laneId(asset) == vaultId`, or the dedicated vault's id). A claim already paid is
   refused by the L1 shard set.
 
-**Node retention.** A node prunes proofs by its storage tier (`storage.tier`, ADR-071 D9; `full` by default, `archive`
-keeps everything). A node that prunes keeps:
+**Node retention.** A node prunes proofs by its storage tier (`storage.tier`, ADR-071 D9; `archive`, the default, keeps
+everything, and `prune-proofs` or `prune-history` opt into pruning). A node that prunes keeps:
 - the trie version of every anchored height from the latest L1-stable anchor on, so proofs under the live anchor
   (relayed and user exits, the censored trigger) are served by every node;
 - once the ledger has recorded exit mode, every proof from the frozen height on. This is the asset-payments ledger's

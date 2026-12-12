@@ -313,6 +313,8 @@ class AnchoredVersionRetentionRuntimeTest {
 
     private static AppChainConfig config(Map<String, String> storage, StateCommitmentIdentity identity) {
         Map<String, String> settings = new java.util.HashMap<>(storage);
+        // These cases prune trie versions, which needs an opt-in tier; the archive cases set theirs.
+        settings.putIfAbsent(StorageTierSettings.TIER, "prune-proofs");
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         byte[] seed = new byte[32];
         Arrays.fill(seed, (byte) 74);

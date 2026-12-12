@@ -27,9 +27,10 @@ public record OutcomeProofLookup(Status status, OutcomeProof proof) {
         /** The requested root's state proofs were pruned on this node, before or during the read. */
         STATE_PRUNED,
         /**
-         * The record's block is older than this node's retained history (ADR-071 D9, the {@code pruned} tier), or a
-         * lookup by id alone missed on a node that has dropped history, which cannot tell an older record from none.
-         * An archive or a {@code full} node can answer.
+         * The record's block is older than this node's retained history (ADR-071 D9, the {@code prune-history}
+         * tier), or a lookup by id alone missed on a node that has dropped history, which cannot tell an older record
+         * from none.
+         * An {@code archive} or a {@code prune-proofs} node can answer.
          */
         PRUNED
     }

@@ -1,25 +1,28 @@
-baseline: 8 test selections pass on the unmutated tree
+baseline: 9 test selections pass on the unmutated tree
 
+D9   KILLED        a node without a tier setting prunes (the default is not archive)  [:framework:core:test --tests *StorageTierSettingsTest]
+D9   KILLED        the property catalog advertises a pruning default  [:tooling:devtools:test --tests *AppChainMetadataExporterTest]
 I14  KILLED        pins include anchors older than the latest L1-stable one  [:framework:core:test --tests *StorageTierSettingsTest --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        a prune keeps no pinned root below the window  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        a pinned version is not reported as retained  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        a pin can bring back a version already pruned  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        the pinned set is not durable across a restart  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        the runtime prunes without the anchored pins  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
-D9   KILLED        the archive tier prunes block bodies  [:framework:core:test --tests *StorageTierRuntimeTest]
+D9   KILLED        the archive tier prunes history  [:framework:core:test --tests *StorageTierRuntimeTest]
+D9   KILLED        the prune-proofs tier drops bodies, message ids and outcome records  [:framework:core:test --tests *StorageTierSettingsTest --tests *StorageTierRuntimeTest]
 D9   KILLED        the archive tier accepts an operator prune  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
-D9   KILLED        the full tier drops message ids and outcome records  [:framework:core:test --tests *StorageTierSettingsTest --tests *StorageTierRuntimeTest]
-D9   KILLED        the pruned tier keeps message ids and outcome records  [:framework:core:test --tests *StorageTierRuntimeTest]
+D9   KILLED        the prune-history tier keeps message ids and outcome records  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        pruned history keeps the id index  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        pruned history keeps the block's message list  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        pruned history keeps the outcome lookup rows  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        an id-only outcome miss on a pruned node is NOT_INDEXED  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        an outcome below the pruned window is not PRUNED  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        a catching-up peer is served pruned blocks  [:framework:core:test --tests *StorageTierRuntimeTest]
+D9   KILLED        a prune-proofs node stops serving catch-up below its trie window  [:framework:core:test --tests *StorageTierRuntimeTest]
 I13  KILLED        an archive replay reads blocks below the source's cursors  [:framework:core:test --tests *StorageTierRuntimeTest]
 I13  KILLED        an archive replay returns before the blocks are applied  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        a store that pruned restarts as an archive  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
-D9   KILLED        the full tier accepts a store that dropped ids and outcomes  [:framework:core:test --tests *StorageTierSettingsTest]
+D9   KILLED        the prune-proofs tier accepts a store that dropped bodies, ids or outcomes  [:framework:core:test --tests *StorageTierSettingsTest]
 I14  KILLED        an anchor pending on L1 is not pinned  [:framework:cardano:test --tests *AnchorServiceTest]
 I14  KILLED        an unknown stable anchor retires the pins held  [:framework:core:test --tests *StorageTierSettingsTest --tests *AnchoredVersionRetentionRuntimeTest]
 I14  KILLED        the runtime prunes without the pins it holds  [:framework:core:test --tests *AnchoredVersionRetentionRuntimeTest]
@@ -28,11 +31,12 @@ I13  KILLED        a replay does not compare the block where it resumes  [:frame
 I13  KILLED        a replay accepts an archive block that differs from this node's  [:framework:core:test --tests *StorageTierRuntimeTest]
 I13  KILLED        a replay clamps a target above the archive's tip  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        the EUTxO index records a block whose ids were dropped  [:ledgers:eutxo:indexer-core:test --tests *EutxoIndexCoordinatorTest]
+Q8   KILLED        a prune-proofs node, which still serves catch-up from genesis, warns without an archive peer  [:framework:core:test --tests *StorageTierSettingsTest --tests *StorageTierRuntimeTest]
 Q8   KILLED        no status warning without an archive peer  [:framework:core:test --tests *StorageTierRuntimeTest]
 D9   KILLED        the history window defaults to every block  [:framework:core:test --tests *StorageTierSettingsTest]
 T13  KILLED        state at a pruned height answers 404 instead of STATE_PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        a message miss on a pruned node answers 404 instead of PRUNED  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 T13  KILLED        an outcome below the pruned window answers another status  [:framework:rest:test --tests *AppChainStorageTierResourceTest]
 
-33 of 33 mutations killed by their tests; 0 expected survivors; 0 unexpected
-EXIT=0
+37 of 37 mutations killed by their tests; 0 expected survivors; 0 unexpected
+MUTEXIT=0

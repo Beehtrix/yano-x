@@ -1081,8 +1081,8 @@ public class AppChainResource {
         }
 
         /**
-         * 410 {@code PRUNED} (ADR-071 D9): the history asked for is older than this node's {@code pruned}-tier window.
-         * An archive or a {@code full} node can answer.
+         * 410 {@code PRUNED} (ADR-071 D9): the history asked for is older than this node's {@code prune-history}
+         * window. An {@code archive} or a {@code prune-proofs} node can answer.
          */
         private Response historyPruned(String error) {
             return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
@@ -1122,7 +1122,7 @@ public class AppChainResource {
 
         /**
          * A block's message count: from its messages, or, for a block this node keeps without them (ADR-071 D9:
-         * a {@code pruned} node dropped its message ids), from its permanent per-block entry.
+         * a {@code prune-history} node dropped its message ids), from its permanent per-block entry.
          */
         private int messageCount(AppBlock block) {
             if (block.height() >= gateway.historyRetainedFrom()) {

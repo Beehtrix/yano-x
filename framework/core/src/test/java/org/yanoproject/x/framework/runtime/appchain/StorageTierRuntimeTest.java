@@ -40,8 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * ADR-071 T13 (D9, I10, I13) through the runtime: a {@code pruned} node answers typed {@code STATE_PRUNED}/
- * {@code PRUNED} below its windows, {@code full} answers Q-B and Q-C for any height, {@code archive} answers
+ * ADR-071 T13 (D9, I10, I13) through the runtime: a {@code prune-history} node answers typed {@code STATE_PRUNED}/
+ * {@code PRUNED} below its windows, {@code prune-proofs} answers Q-B and Q-C for any height and serves catch-up
+ * from genesis, {@code archive} answers
  * everything, and a node restored from a snapshot replays an archive's blocks and regenerates the same roots,
  * entries and outcome records.
  */
@@ -59,8 +60,8 @@ class StorageTierRuntimeTest {
     Path directory;
 
     @Test
-    void aPrunedNodeAnswersTypedPrunedBelowItsWindows() throws Exception {
-        AppLedgerRuntime runtime = runtime(directory.resolve("pruned"), "pruned");
+    void aPruneHistoryNodeAnswersTypedPrunedBelowItsWindows() throws Exception {
+        AppLedgerRuntime runtime = runtime(directory.resolve("prune-history"), "prune-history");
         try {
             List<byte[]> ids = oneMessagePerBlock(runtime, BLOCKS);
             byte[] rootAtThree = runtime.block(3).orElseThrow().stateRoot();
@@ -93,7 +94,7 @@ class StorageTierRuntimeTest {
             assertThat(runtime.ledger.blockBytesRange(7, BLOCKS)).hasSize(BLOCKS - 6);
 
             Map<?, ?> storage = (Map<?, ?>) runtime.status().get("storage");
-            assertThat(storage.get("tier")).isEqualTo("pruned");
+            assertThat(storage.get("tier")).isEqualTo("prune-history");
             assertThat(((Number) storage.get("historyPrunedThrough")).longValue()).isEqualTo(6);
             assertThat(((Number) storage.get("bodiesPrunedThrough")).longValue()).isEqualTo(6);
             assertThat((List<?>) storage.get("warnings")).singleElement()
@@ -103,32 +104,46 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * D9: a {@code prune-proofs} node prunes trie versions only. It keeps every block body, message id and outcome
+     * record, so it answers for any height and still serves a catching-up peer from genesis; it needs no archive
+     * peer.
+     */
     @Test
-    void aFullNodeAnswersMessageAndOutcomeQueriesForAnyHeight() throws Exception {
-        AppLedgerRuntime runtime = runtime(directory.resolve("full"), "full",
-                Map.of(StorageTierSettings.ARCHIVE_PEERS, "http://archive:7070"));
+    void aPruneProofsNodeServesCatchUpFromGenesisAfterItsTrieVersionsArePruned() throws Exception {
+        AppLedgerRuntime runtime = runtime(directory.resolve("prune-proofs"), "prune-proofs");
         try {
             List<byte[]> ids = oneMessagePerBlock(runtime, BLOCKS);
             prune(runtime, 10, 11);
 
+            assertThat(runtime.stateRetained(3)).as("trie versions below the window are pruned").isFalse();
+            assertThat(runtime.stateRetained(11)).isTrue();
             assertThat(runtime.historyRetainedFrom()).isEqualTo(1);
-            assertThat(runtime.messageHeight(ids.get(2))).hasValue(3L);
-            AppBlock three = runtime.block(3).orElseThrow();
-            assertThat(three.messages()).singleElement().satisfies(message -> {
-                assertThat(message.getMessageId()).isEqualTo(ids.get(2));
-                assertThat(message.getBody()).isEmpty();
-            });
-            assertThat(outcome(runtime, 3, OptionalLong.empty())).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
-            assertThat(outcome(runtime, 3, OptionalLong.of(3))).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
-            assertThat(runtime.stateRetained(3)).isFalse();
+            assertThat(runtime.bodiesRetainedFrom()).isEqualTo(1);
+            for (int height = 1; height <= BLOCKS; height++) {
+                assertThat(runtime.messageHeight(ids.get(height - 1))).hasValue((long) height);
+                assertThat(runtime.block(height).orElseThrow().messages().get(0).getBody()).isNotEmpty();
+                assertThat(outcome(runtime, height, OptionalLong.of(height)))
+                        .isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
+            }
 
-            assertThat(runtime.ledger.blockBytesRange(6, BLOCKS)).as("bodies stripped through 6").isEmpty();
-            assertThat(runtime.ledger.blockBytesRange(7, BLOCKS)).hasSize(BLOCKS - 6);
+            List<byte[]> served = runtime.ledger.blockBytesRange(1, BLOCKS);
+            assertThat(served).as("catch-up from height 1").hasSize(BLOCKS);
+            for (int height = 1; height <= BLOCKS; height++) {
+                AppBlock block = AppBlockCodec.deserialize(served.get(height - 1));
+                assertThat(block.height()).isEqualTo(height);
+                assertThat(block.messages()).singleElement().satisfies(message ->
+                        assertThat(message.getBody()).as("the body a catching-up peer re-executes").isNotEmpty());
+                assertThat(AppBlockCodec.blockHash(block))
+                        .isEqualTo(AppBlockCodec.blockHash(runtime.block(height).orElseThrow()));
+            }
 
             Map<?, ?> storage = (Map<?, ?>) runtime.status().get("storage");
+            assertThat(storage.get("tier")).isEqualTo("prune-proofs");
             assertThat(((Number) storage.get("historyPrunedThrough")).longValue()).isZero();
-            assertThat(((Number) storage.get("bodiesPrunedThrough")).longValue()).isEqualTo(6);
-            assertThat((List<?>) storage.get("warnings")).isEmpty();
+            assertThat(((Number) storage.get("bodiesPrunedThrough")).longValue()).isZero();
+            assertThat(((Number) storage.get("oldestProvableHeight")).longValue()).isGreaterThan(1);
+            assertThat((List<?>) storage.get("warnings")).as("no archive peer needed").isEmpty();
         } finally {
             runtime.close();
         }
@@ -188,7 +203,7 @@ class StorageTierRuntimeTest {
 
         Path replayBase = directory.resolve("replaying");
         restore(snapshot, replayBase);
-        AppLedgerRuntime replaying = runtime(replayBase, "full");
+        AppLedgerRuntime replaying = runtime(replayBase, "prune-proofs");
         AppChainGateway.ArchiveReplay replay;
         try {
             assertThat(replaying.tipHeight()).isEqualTo(4);
@@ -231,7 +246,7 @@ class StorageTierRuntimeTest {
         }
         Path secondBase = directory.resolve("second");
         restore(snapshot, secondBase);
-        AppLedgerRuntime second = runtime(secondBase, "full");
+        AppLedgerRuntime second = runtime(secondBase, "prune-proofs");
         try {
             assertThatThrownBy(() -> second.replayFromArchive(prunedSource.toString(), 0))
                     .isInstanceOf(IllegalStateException.class)
@@ -280,7 +295,7 @@ class StorageTierRuntimeTest {
 
         Path base = directory.resolve("refuse-replaying");
         restore(snapshot, base);
-        AppLedgerRuntime replaying = runtime(base, "full");
+        AppLedgerRuntime replaying = runtime(base, "prune-proofs");
         try {
             assertThatThrownBy(() -> replaying.replayFromArchive(archiveStore, 11))
                     .isInstanceOf(IllegalArgumentException.class)
@@ -303,7 +318,7 @@ class StorageTierRuntimeTest {
     }
 
     private static void prune(AppLedgerRuntime runtime, long anchorHeight, long retainFrom) {
-        // keep-blocks 4: bodies (and, in the pruned tier, ids and outcomes) below the anchor minus 4 go.
+        // keep-blocks 4: in the prune-history tier, bodies, ids and outcomes below the anchor minus 4 go.
         runtime.ledger.metaPutLong("anchor_last_height", anchorHeight);
         runtime.retentionTickForTesting();
         runtime.pruneStateProofsBefore(retainFrom);

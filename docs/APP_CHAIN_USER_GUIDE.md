@@ -1037,9 +1037,9 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `membership.anchor-handoff` | `false` | Governed changes wait for an L1-stable anchor handoff (§5.3); consensus profile; requires `membership.mode: governed`, a script anchor with L1 access and `membership.anchor-handoff-gate` |
 | `membership.anchor-handoff-gate` | — | Id of the registered `membership-handoff-gate` contribution that finalizes handoffs; required with `membership.anchor-handoff: true`, rejected without it; consensus profile. Keys starting `membership.anchor` / `membership.handoff` must be one of these two exactly |
 | `block-time.max-backward-skew-ms` | `0` (off) | Opt-in: voters refuse a fresh proposal more than this many ms behind their clock (consensus profile); 0 or 1000..600000 |
-| `storage.tier` | `full` | Node-local storage tier (ADR-071 D9, §13): `archive` keeps everything; `full` prunes trie versions below `state.proof-pruning.retain-heights` and block bodies below the anchor horizon; `pruned` also drops message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
-| `storage.archive-peers` | — | Comma-separated archive nodes for this chain. Without one, a `full` or `pruned` node reports a status warning (`storage.warnings`) |
-| `state.proof-pruning.retain-heights` | `10000` | Trie-version window of the `full` and `pruned` tiers (MPF state only) |
+| `storage.tier` | `archive` | Node-local storage tier (ADR-071 D9, §13): `archive` keeps everything; `prune-proofs` prunes trie versions below `state.proof-pruning.retain-heights` and keeps every block, so it still serves catch-up from genesis; `prune-history` also drops block bodies, message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
+| `storage.archive-peers` | — | Comma-separated archive nodes for this chain. Without one, a `prune-history` node reports a status warning (`storage.warnings`) |
+| `state.proof-pruning.retain-heights` | `10000` | Trie-version window of the `prune-proofs` and `prune-history` tiers (MPF state only) |
 | `state.proof-pruning.interval-seconds` | `3600` | How often the trie-version prune runs |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
@@ -1551,7 +1551,7 @@ proofs preserved. Each node picks a tier; it is node-local and never part of the
 chain identity:
 
 ```yaml
-yano.app-chain.storage.tier: full          # archive | full (default) | pruned
+yano.app-chain.storage.tier: prune-proofs  # archive (default) | prune-proofs | prune-history
 yano.app-chain.storage.archive-peers: http://archive-1:7070
 yano.app-chain.retention.keep-blocks: 10000
 yano.app-chain.state.proof-pruning.retain-heights: 10000
@@ -1560,16 +1560,23 @@ yano.app-chain.state.proof-pruning.retain-heights: 10000
 | Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
 |---|---|---|---|---|
 | `archive` | all | all | all | all |
-| `full` | window plus anchored versions | window | all | all |
-| `pruned` | window plus anchored versions | window | window | window |
+| `prune-proofs` | window plus anchored versions | all | all | all |
+| `prune-history` | window plus anchored versions | window | window | window |
 
-`full` is the default: every node not set to `archive` strips block bodies
-below its history window. Set `storage.tier: archive` on the nodes that must
-serve old message content, epoch observers (which require it) and replay
-sources. The tier is checked against the store at startup: a node that has
-pruned does not restart as `archive`, and one that dropped message ids or
-outcome records does not restart as `full` ("restore from an archive or keep
-the lower tier"). A tier is never raised in place.
+`archive` is the default: a node keeps all history unless its operator opts
+into pruning. `prune-proofs` bounds only the trie history: it keeps every block,
+so it still answers for any message or outcome and serves catching-up peers from
+genesis. `prune-history` also bounds the block history; it serves catch-up only
+above its history window, so name an archive in `storage.archive-peers` on such a
+node (without one it reports a status warning). Keep `archive` on the nodes that
+must serve old trie versions, epoch observers (which require it) and replay
+sources.
+
+The tier is checked against the store at startup: a node that pruned anything
+does not restart as `archive`, and one that stripped bodies or dropped message
+ids or outcome records does not restart as `prune-proofs` ("restore from an
+archive or keep the lower tier"). `prune-history` accepts any store. A tier is
+never raised in place.
 
 The trie-version window is `state.proof-pruning.retain-heights` behind the tip
 (MPF state only; a `classic-jmt` chain keeps every version and refuses an
@@ -1585,37 +1592,37 @@ confirms (L1 inclusion plus the stability depth); the default 10,000 heights
 covers that at one-second blocks. The history window ends `keep-blocks` below
 the last confirmed L1 anchor: a chain without anchors prunes no history.
 
-Below the history window, message **bodies** are stripped; headers, message
-ids, roots and certificates remain, so message-id inclusion evidence stays
-valid while original content verification is explicitly unavailable. A
-`pruned` node also drops the message ids, the id index and the outcome records
-there; the block header and the per-block entry still commit to them, so proofs
-issued earlier stay valid. Pruning never runs ahead of the slowest configured
+Below the history window, a `prune-history` node strips message **bodies** and
+drops the message ids, the id and query indexes and the outcome records; headers,
+roots and certificates remain. The block header and the per-block entry still
+commit to what was dropped, so proofs issued earlier stay valid. Pruning never runs ahead of the slowest configured
 sink (§10), so at-least-once delivery is unaffected.
 
 Queries outside a node's windows answer with a typed 410: `STATE_PRUNED` for a
 state, typed or outcome proof at a pruned root, and `PRUNED` for history the
 node no longer holds. A finalized message whose body was stripped answers
 `PRUNED` with its `height` and `bodiesRetainedFrom` on the message route (and on
-the proof and evidence routes when they cannot answer). On a `pruned` node a
+the proof and evidence routes when they cannot answer). On a `prune-history` node a
 message or outcome miss, and a topic or sender page starting below its history,
 answer `PRUNED` with `historyRetainedFrom` (page from that height); the block
 listing reports the message count of a block without its ids from its per-block
 entry. An archive node answers all of them. A local read model that derives
 records from the message ids of blocks (the EUTxO lifecycle index) fails with
 `INDEX_FAILED` instead of indexing a block whose ids were dropped; rebuild it on
-an archive or `full` node.
+an `archive` or `prune-proofs` node.
 
 An outcome lookup by key alone answers the first record the node indexed for
-that key. A `pruned` node drops that lookup row with the record, so it answers
+that key. A `prune-history` node drops that lookup row with the record, so it answers
 `PRUNED` until the source emits the key again, and from then on the record
 emitted after the prune, while an archive still answers the first record. Ask by
 explicit position (`recordHeight`/`ordinal`) when a particular record matters.
 
-A node does not serve pruned blocks to catching-up peers: they catch up from an
-archive peer or a snapshot. The chain status reports the tier, the windows and
-the pinned anchored heights under `storage`, with a warning when no archive
-peer is configured.
+A `prune-history` node does not serve blocks below its history window to
+catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
+snapshot. Pruned trie versions never limit catch-up, since a catching-up peer
+re-executes blocks. The chain status reports the tier, the windows and the
+pinned anchored heights under `storage`, with a warning when a `prune-history`
+node has no archive peer configured.
 
 To rebuild older history, restore a snapshot (§14) and replay an archive's
 blocks over it: `POST /app-chain[/chains/{id}]/replay` with
@@ -1745,7 +1752,12 @@ and verifies the tip's finality certificate against membership-at-height — a
 ledger whose stored values merely agree with each other no longer passes.
 
 The restored node catches up from the snapshot height over protocol 103.
-Snapshots are also the onboarding path past a pruning horizon (§13).
+Snapshots are also the onboarding path past a `prune-history` horizon (§13).
+Peers in the `archive` and `prune-proofs` tiers keep every block and serve
+catch-up from genesis; a `prune-history` peer serves only blocks above its
+history window. The donor's storage tier does not carry over: the restored
+node starts in the tier it is configured with, which must not promise history
+the snapshot no longer holds (§13).
 
 A store also needs its **cutover marker** beside it (§14.5): this release
 refuses to start an existing store without one. Copy the donor's

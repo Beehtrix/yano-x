@@ -63,8 +63,8 @@ public final class AppChainPropertyKeys {
     public static final String STATE_PROOF_PRUNING_INTERVAL_SECONDS =
             "yano.app-chain.state.proof-pruning.interval-seconds";
     /**
-     * The node's storage tier (ADR-071 D9): {@code archive}, {@code full} (default) or {@code pruned}. Node-local;
-     * never in consensus identity.
+     * The node's storage tier (ADR-071 D9): {@code archive} (default), {@code prune-proofs} or
+     * {@code prune-history}. Node-local; never in consensus identity.
      */
     public static final String STORAGE_TIER = "yano.app-chain.storage.tier";
     /** Comma-separated archive nodes for this chain; without one a pruning tier reports a status warning. */
@@ -97,8 +97,8 @@ public final class AppChainPropertyKeys {
     /** Comma-separated webhook URLs receiving finalized blocks (at-least-once, cursored). */
     public static final String WEBHOOKS = "yano.app-chain.webhooks";
     /**
-     * Blocks below the last anchored height whose bodies a pruning storage tier keeps (and, in the {@code pruned}
-     * tier, their message ids and outcome records).
+     * Blocks below the last anchored height whose bodies, message ids and outcome records the {@code prune-history}
+     * storage tier keeps.
      */
     public static final String RETENTION_KEEP_BLOCKS = "yano.app-chain.retention.keep-blocks";
     /** Pending-pool capacity; full pool = 429 on submit, counted drops inbound. */

@@ -243,8 +243,8 @@ RocksDB write-ahead log and unpruned MPF history:
    when the advance is committed, not when asked). Not changed here.
 4. **Disk** (operations). Unpruned MPF history costs about 15–17 KB per payment per node, and the WAL can reach about
    10.7 GB per node. Setting `max_total_wal_size` on the ledger's RocksDB (for example 512 MB to 1 GB) would bound the
-   WAL; MPF reachability pruning (`state.proof-pruning.*`, off by default at the time of this pilot; the `full`
-   storage tier of ADR-071 D9 now prunes by default) bounds the history. Neither was tried here.
+   WAL; MPF reachability pruning (`state.proof-pruning.*`, off by default at the time of this pilot; the opt-in `prune-proofs`
+   and `prune-history` storage tiers of ADR-071 D9 now prune) bounds the history. Neither was tried here.
 5. **Short commit stalls during anchor rounds** (latency, not root-caused). See section 1.
 
 ## The committed-root fix experiment

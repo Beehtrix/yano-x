@@ -6,6 +6,12 @@ lists them with their commands. Raw reports: [`t16-full.json`](t16-full.json), [
 [`t16-archive.json`](t16-archive.json), [`t1-archive.json`](t1-archive.json), [`t1-full.json`](t1-full.json)
 (`<work>` stands for the local work directory).
 
+> **Tier names.** These runs were recorded before the tier set changed (ADR-071 r4.6). The measured `full` tier
+> pruned trie versions and block bodies; it no longer exists. Its trie-version numbers (node SST, prune rate, ms per
+> payment) are what `prune-proofs` does, but `prune-proofs` keeps every block body. The measured `pruned` tier is
+> today's `prune-history`. The raw reports keep the names they were recorded with. A scaled `prune-proofs` T16 run
+> is listed under what remains.
+
 ## What is measured, and how
 
 `LiveStateCostBenchmark` (asset-payments ledger tests, the M0 harness) applies owner-signed USDM transfers through the
@@ -13,8 +19,8 @@ production commit path to one RocksDB store. M6 adds a storage tier to every mod
 for T1 and T15, which is the M0 behaviour) and a T16 mode. After every window of blocks the harness runs the tier as a
 node's schedules would: an anchor every `anchorEvery` blocks (default 60, one minute of block time), the previous one
 L1-stable; trie versions below a window of `retain` heights pruned, keeping the version of every anchored height from
-the stable anchor on (I14); block bodies, and in the `pruned` tier message ids and outcome records, dropped through
-the anchor minus `keepBlocks`. T16 also walks the tip's trie after every window and counts the per-block entries and
+the stable anchor on (I14); in `prune-history`, block bodies, message ids and outcome records dropped through the
+anchor minus `keepBlocks`. T16 also walks the tip's trie after every window and counts the per-block entries and
 every other live key (I7), and reports the bytes of each column family.
 
 Heap 2 GB (the reference spec), MPF node cache at its default bound (256 MB). Apple silicon, 16 cores, macOS 26.0.1,
@@ -100,22 +106,22 @@ second; a test-sized machine on a busy host, one member, no network).
 GF=(-PyanoVersion=0.1.0-pre23-gossip-SNAPSHOT \
     -PyanoJvmDist=/path/to/yano-0.1.0-pre23-gossip.zip -PuseMavenLocal=true)
 
-# T16, scaled (defaults: 300,000 payments in blocks of 100, window 150 blocks, tier full)
-./gradlew :ledgers:asset-payments:ledger:benchmarkAdr071T16 -Padr071Tier=full -Padr071Heap=2g "${GF[@]}"
+# T16, scaled (defaults: 300,000 payments in blocks of 100, window 150 blocks, tier prune-proofs)
+./gradlew :ledgers:asset-payments:ledger:benchmarkAdr071T16 -Padr071Tier=prune-proofs -Padr071Heap=2g "${GF[@]}"
 
 # T1 scale, after
-./gradlew :ledgers:asset-payments:ledger:benchmarkAdr071T1 -Padr071Tier=full -Padr071Payments=500000 \
+./gradlew :ledgers:asset-payments:ledger:benchmarkAdr071T1 -Padr071Tier=prune-proofs -Padr071Payments=500000 \
     -Padr071Window=100 -Padr071Retain=100 -Padr071Jfr=false -Padr071Heap=2g "${GF[@]}"
 ```
 
-Tier properties: `-Padr071Tier` (`archive`, `full`, `pruned`), `-Padr071Retain` (trie window, default 300),
+Tier properties: `-Padr071Tier` (`archive`, `prune-proofs`, `prune-history`), `-Padr071Retain` (trie window, default 300),
 `-Padr071KeepBlocks` (default 300), `-Padr071AnchorEvery` (default 60), `-Padr071LiveKeys` (default on for T16).
 
 ## What remains for qualification
 
 1. **T15 after at 100 M and 500 M entries.** Same fixture as M0, with the tier:
-   `benchmarkAdr071T15 -Padr071Prefill=100000000 -Padr071Payments=1000000 -Padr071Window=100 -Padr071Tier=full
-   -Padr071Retain=10000 -Padr071Heap=8g`, then `-Padr071Prefill=500000000` (about 90 GB of disk, several hours). M0
+   `benchmarkAdr071T15 -Padr071Prefill=100000000 -Padr071Payments=1000000 -Padr071Window=100
+   -Padr071Tier=prune-proofs -Padr071Retain=10000 -Padr071Heap=8g`, then `-Padr071Prefill=500000000` (about 90 GB of disk, several hours). M0
    used an 8 GB heap for T15; keep it for comparability, and repeat at 2 GB to confirm the reference spec.
 2. **T16 at full size on the ledger-sync VM.** 250 M payments at 96 per second (blocks of 96, about 2.6 M blocks) on
    1 M accounts: `benchmarkAdr071T16 -Padr071Prefill=1000000 -Padr071Block=96 -Padr071Payments=249999936
@@ -124,7 +130,8 @@ Tier properties: `-Padr071Tier` (`archive`, `full`, `pruned`), `-Padr071Retain` 
    Assert the plateau and one-entry-per-block growth from the report's `growth` section; record the column-family
    bytes per tier and the prune pass length.
 3. **T18, WAN run comparable to run 7, before and after,** on the multi-VM setup: the same payment load with
-   `yano.app-chain.storage.tier=archive` (before) and the default `full` (after), throughput runs without any shadow
+   the default `yano.app-chain.storage.tier=archive` (before) and `prune-proofs` (after), throughput runs without any shadow
    mode. Compare throughput, p95 and disk per node; watch the hourly trie-version pass.
-4. **T13 against a live cluster:** one node per tier, then `POST /app-chain/replay` on a node restored from an early
+4. **T16 scaled for `prune-proofs`** with the command above, to record its body bytes next to the trie bound.
+5. **T13 against a live cluster:** one node per tier, then `POST /app-chain/replay` on a node restored from an early
    snapshot with an archive node's snapshot as the source, and the typed answers of the history routes on each.

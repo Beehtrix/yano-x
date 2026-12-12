@@ -40,8 +40,8 @@ import java.util.Set;
  * @param epochStabilityDepth block depth required before epoch observations are offered
  * @param webhookUrls       webhook sinks receiving finalized blocks
  *                          (at-least-once, ordered, per-sink persisted cursor)
- * @param retentionKeepBlocks block bodies (and, in the {@code pruned} storage tier, message ids and outcome
- *                          records) are kept for at least this many blocks below the last anchored height; the
+ * @param retentionKeepBlocks in the {@code prune-history} storage tier, block bodies, message ids and outcome
+ *                          records are kept for at least this many blocks below the last anchored height; the
  *                          storage tier ({@code storage.tier}, ADR-071 D9) decides whether they are pruned at all
  * @param poolMaxMessages   capacity of the pending-message pool; a full pool
  *                          rejects local submissions (429) and drops inbound

@@ -1333,8 +1333,8 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
-     * The {@code pruned} tier's history pruning (ADR-071 D9) for blocks in (cursor, toHeight]: drops each block's
-     * message ids (the stored block keeps its header, roots and certificate, with no messages), the id → height
+     * The {@code prune-history} tier's history pruning (ADR-071 D9) for blocks in (cursor, toHeight]: drops each
+     * block's message ids (the stored block keeps its header, roots and certificate, with no messages), the id → height
      * index rows, the topic and sender index rows, and the block's outcome records with their metadata and the lookup
      * rows that name them. The header's {@code messagesRoot} and the permanent per-block entry still commit to what
      * was dropped, so a proof issued earlier stays valid; the E2 dedupe set is never touched (D5). One atomic batch
@@ -1481,8 +1481,8 @@ public final class AppLedgerStore implements AutoCloseable {
 
     /**
      * Whether {@code messageId} was finalized as far as this node can tell: in the E2 dedupe set (ADR-071 D5) or in
-     * the id → height index. Admission uses it to drop envelopes already in a block; the {@code pruned} tier drops old
-     * index rows (D9), and the dedupe set covers every id a block could still carry.
+     * the id → height index. Admission uses it to drop envelopes already in a block; the {@code prune-history} tier
+     * drops old index rows (D9), and the dedupe set covers every id a block could still carry.
      */
     boolean finalizedId(byte[] messageId) {
         return envelopeIdRetained(messageId) || messageHeight(messageId).isPresent();
@@ -2220,7 +2220,7 @@ public final class AppLedgerStore implements AutoCloseable {
         } else {
             Optional<long[]> position = outcomeIndex(source, lookupKey);
             if (position.isEmpty()) {
-                // In the pruned tier a miss cannot tell an older record from none (ADR-071 D9).
+                // In the prune-history tier a miss cannot tell an older record from none (ADR-071 D9).
                 return OutcomeProofLookup.of(historyPrunedThrough > 0
                         ? OutcomeProofLookup.Status.PRUNED : OutcomeProofLookup.Status.NOT_INDEXED);
             }

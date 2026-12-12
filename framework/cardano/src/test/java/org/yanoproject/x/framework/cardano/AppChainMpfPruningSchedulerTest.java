@@ -34,7 +34,7 @@ class AppChainMpfPruningSchedulerTest {
                 .blockIntervalMs(100)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .pluginSettings(Map.of(
-                        "storage.tier", "full",
+                        "storage.tier", "prune-proofs",
                         "state.proof-pruning.retain-heights", "2",
                         "state.proof-pruning.interval-seconds", "1"))
                 .build();

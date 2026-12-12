@@ -97,11 +97,12 @@ watermark are supported by the client, but configuration rejects it when
 
 MPF reachability pruning follows the node's storage tier (ADR-071 D9, `storage.tier`; see the
 [user guide](../APP_CHAIN_USER_GUIDE.md) §13). It is node-local and does not change the commitment
-identity. The `full` (default) and `pruned` tiers prune; `archive` keeps every version:
+identity. `archive` (the default) keeps every version; an operator opts into pruning with the `prune-proofs`
+tier, which prunes trie versions only, or `prune-history`, which also prunes block history:
 
 ```yaml
 storage:
-  tier: full
+  tier: prune-proofs
 state:
   proof-pruning:
     retain-heights: 10000

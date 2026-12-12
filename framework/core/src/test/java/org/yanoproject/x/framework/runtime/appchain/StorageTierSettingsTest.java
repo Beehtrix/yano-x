@@ -14,10 +14,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /** ADR-071 D9: the storage tier, its windows, and the anchored versions it keeps (I14). */
 class StorageTierSettingsTest {
     @Test
-    void defaultsToTheFullTierWithATenThousandHeightWindow() {
+    void defaultsToTheArchiveTierWithATenThousandHeightWindow() {
         StorageTierSettings defaults = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of()));
 
-        assertThat(defaults.tier()).isEqualTo(StorageTierSettings.Tier.FULL);
+        // Pruning is opt-in: by default a node keeps all history.
+        assertThat(defaults.tier()).isEqualTo(StorageTierSettings.Tier.ARCHIVE);
+        assertThat(defaults.prunesTrieVersions()).isFalse();
+        assertThat(defaults.prunesHistory()).isFalse();
+        assertThat(defaults.needsArchivePeer()).isFalse();
         assertThat(defaults.retainHeights()).isEqualTo(10_000);
         assertThat(defaults.intervalSeconds()).isEqualTo(3_600);
         assertThat(defaults.archivePeers()).isEmpty();
@@ -31,37 +35,48 @@ class StorageTierSettingsTest {
     @Test
     void eachTierNamesWhatItPrunes() {
         StorageTierSettings archive = tier("archive");
-        StorageTierSettings full = tier("full");
-        StorageTierSettings pruned = tier("pruned");
+        StorageTierSettings proofs = tier("prune-proofs");
+        StorageTierSettings history = tier("prune-history");
 
+        assertThat(archive.tier()).isEqualTo(StorageTierSettings.Tier.ARCHIVE);
         assertThat(archive.prunesTrieVersions()).isFalse();
-        assertThat(archive.prunesBodies()).isFalse();
-        assertThat(archive.prunesIdsAndOutcomes()).isFalse();
+        assertThat(archive.prunesHistory()).isFalse();
+        assertThat(archive.needsArchivePeer()).isFalse();
 
-        assertThat(full.prunesTrieVersions()).isTrue();
-        assertThat(full.prunesBodies()).isTrue();
-        assertThat(full.prunesIdsAndOutcomes()).isFalse();
+        // prune-proofs keeps every block, so it still serves catch-up from genesis and needs no archive peer.
+        assertThat(proofs.tier()).isEqualTo(StorageTierSettings.Tier.PRUNE_PROOFS);
+        assertThat(proofs.tier().wire()).isEqualTo("prune-proofs");
+        assertThat(proofs.prunesTrieVersions()).isTrue();
+        assertThat(proofs.prunesHistory()).isFalse();
+        assertThat(proofs.needsArchivePeer()).isFalse();
 
-        assertThat(pruned.prunesTrieVersions()).isTrue();
-        assertThat(pruned.prunesBodies()).isTrue();
-        assertThat(pruned.prunesIdsAndOutcomes()).isTrue();
+        assertThat(history.tier()).isEqualTo(StorageTierSettings.Tier.PRUNE_HISTORY);
+        assertThat(history.tier().wire()).isEqualTo("prune-history");
+        assertThat(history.prunesTrieVersions()).isTrue();
+        assertThat(history.prunesHistory()).isTrue();
+        assertThat(history.needsArchivePeer()).isTrue();
     }
 
     @Test
     void aJmtChainKeepsEveryTrieVersionInEveryTier() {
         StorageTierSettings jmt = StorageTierSettings.from(config(StateCommitmentProfiles.CLASSIC_JMT,
-                Map.of(StorageTierSettings.TIER, "pruned")));
+                Map.of(StorageTierSettings.TIER, "prune-history")));
 
         assertThat(jmt.prunesTrieVersions()).isFalse();
-        assertThat(jmt.prunesBodies()).isTrue();
-        assertThat(jmt.prunesIdsAndOutcomes()).isTrue();
+        assertThat(jmt.prunesHistory()).isTrue();
     }
 
     @Test
     void refusesUnknownTiersAndNonPositiveWindows() {
-        assertThatThrownBy(() -> tier("Full"))
+        assertThatThrownBy(() -> tier("Archive"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(StorageTierSettings.TIER);
+        // The former tier names are gone, with no alias.
+        for (String former : new String[]{"full", "pruned", "prune_proofs"}) {
+            assertThatThrownBy(() -> tier(former)).as(former)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("archive, prune-proofs or prune-history");
+        }
         assertThatThrownBy(() -> tier(""))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(StorageTierSettings.TIER);
@@ -118,8 +133,9 @@ class StorageTierSettingsTest {
     void aTierPromisingPrunedHistoryIsRefused() {
         tier("archive").requireStoreHolds("c", 0, 0, 1);
         tier("archive").requireStoreHolds("c", 0, 0, 0);
-        tier("full").requireStoreHolds("c", 40, 0, 90);
-        tier("pruned").requireStoreHolds("c", 40, 40, 90);
+        tier("prune-proofs").requireStoreHolds("c", 0, 0, 90);
+        tier("prune-history").requireStoreHolds("c", 40, 40, 90);
+        tier("prune-history").requireStoreHolds("c", 0, 0, 1);
 
         assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 40, 0, 1))
                 .isInstanceOf(IllegalStateException.class)
@@ -128,9 +144,13 @@ class StorageTierSettingsTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 0, 40, 1))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> tier("full").requireStoreHolds("c", 40, 40, 90))
+        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 40, 90))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("storage tier full");
+                .hasMessageContaining("storage tier prune-proofs");
+        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 0, 90))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 0, 40, 90))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

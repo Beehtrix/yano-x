@@ -315,8 +315,9 @@ public final class AppChainPropertyRegistry {
                 PropertyType.BOOLEAN, "false", PropertyScope.CONSENSUS_SHARED,
                 ChangePolicy.NEW_CHAIN_REQUIRED, true,
                 "Require an MPF commitment profile consumable by L1 validators"));
-        definitions.add(enumerated(AppChainPropertyKeys.STORAGE_TIER, "full",
-                Set.of("archive", "full", "pruned"), PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+        definitions.add(enumerated(AppChainPropertyKeys.STORAGE_TIER, "archive",
+                Set.of("archive", "prune-proofs", "prune-history"), PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
                 "Storage tier: what this node keeps of trie versions, block bodies, message ids and outcome records"));
         definitions.add(plain(AppChainPropertyKeys.STORAGE_ARCHIVE_PEERS, PropertyType.STRING_LIST, null,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,

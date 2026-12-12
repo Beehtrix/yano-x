@@ -261,7 +261,7 @@ public interface AppChainGateway {
 
     /**
      * The first height whose message ids and outcome records this node holds (ADR-071 D9); {@code 1} unless its
-     * storage tier ({@code pruned}) has dropped older history. A miss below it is answered {@code PRUNED}.
+     * storage tier ({@code prune-history}) has dropped older history. A miss below it is answered {@code PRUNED}.
      */
     default long historyRetainedFrom() {
         return 1;
@@ -269,8 +269,9 @@ public interface AppChainGateway {
 
     /**
      * The first height whose block still carries its message bodies on this node (ADR-071 D9): above both the body
-     * and the history prune cursors; {@code 1} in the archive tier. Below it a finalized message's content is gone
-     * (the {@code full} tier keeps its id and position, the {@code pruned} tier neither).
+     * and the history prune cursors; {@code 1} unless the node is in the {@code prune-history} tier. Below it a
+     * finalized message's content is gone. The {@code prune-history} pass strips bodies just before it drops ids,
+     * so for a moment a message's id and position may still be known without its content.
      */
     default long bodiesRetainedFrom() {
         return 1;

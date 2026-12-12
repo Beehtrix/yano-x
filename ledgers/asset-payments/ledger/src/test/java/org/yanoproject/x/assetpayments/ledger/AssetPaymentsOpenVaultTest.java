@@ -854,7 +854,7 @@ class AssetPaymentsOpenVaultTest {
     void anEscapeHatchChainNeedsNoProofRetentionWarningInAnyTier() {
         Map<String, String> open = new HashMap<>(OpenVaultFixture.openSettings());
         AssetPaymentsSettings withHatch = AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, open);
-        for (String tier : List.of("archive", "full", "pruned")) {
+        for (String tier : List.of("archive", "prune-proofs", "prune-history")) {
             open.put("storage.tier", tier);
             assertThat(warnings(withHatch, open)).as(tier).isEmpty();
         }

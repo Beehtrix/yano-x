@@ -259,6 +259,7 @@ class ProofRetentionFloorRuntimeTest {
 
     private static AppChainConfig config(Map<String, String> pruning) {
         Map<String, String> settings = new HashMap<>(pruning);
+        settings.put(StorageTierSettings.TIER, "prune-proofs");
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         byte[] seed = new byte[32];
         Arrays.fill(seed, (byte) 75);

@@ -164,12 +164,12 @@ public final class LargeStateHarness implements AutoCloseable {
         return store.pruneStateProofsBefore(retainFrom, null, pinned);
     }
 
-    /** ADR-071 D9: strips message bodies through {@code height} (the {@code full} and {@code pruned} tiers). */
+    /** ADR-071 D9: strips message bodies through {@code height} (the {@code prune-history} tier). */
     public int pruneBodies(long height) {
         return store.pruneBodiesBelow(height);
     }
 
-    /** ADR-071 D9: drops message ids and outcome records through {@code height} (the {@code pruned} tier). */
+    /** ADR-071 D9: drops message ids and outcome records through {@code height} (the {@code prune-history} tier). */
     public int pruneHistory(long height) {
         return store.pruneHistoryBelow(height);
     }

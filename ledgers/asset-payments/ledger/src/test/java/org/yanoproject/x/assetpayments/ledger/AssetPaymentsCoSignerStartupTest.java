@@ -107,7 +107,7 @@ class AssetPaymentsCoSignerStartupTest {
     @Test
     void theSameNodeWithoutL1AccessIsNoCoSignerAndStartsWithoutWarnings() {
         Map<String, String> pruned = new LinkedHashMap<>(PaymentsHarness.settings());
-        pruned.put("storage.tier", "pruned");
+        pruned.put("storage.tier", "prune-history");
         AppChainSubsystem follower = member(pruned);
         var publication = follower.anchorPublication().orElseThrow();
         assertThat(publication.coSigning()).isFalse();

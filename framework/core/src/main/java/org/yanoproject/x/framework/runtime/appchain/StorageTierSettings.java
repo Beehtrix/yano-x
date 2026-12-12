@@ -14,12 +14,15 @@ import java.util.OptionalLong;
  * The node's storage tier (ADR-071 D9): node-local and restart-required; it never enters consensus identity.
  *
  * <ul>
- *   <li>{@code archive} keeps every trie version, block body, message id and outcome record;</li>
- *   <li>{@code full} (the default) prunes trie versions below the {@code state.proof-pruning.retain-heights}
- *       window and block bodies below the anchor horizon less {@code retention.keep-blocks}; it keeps message ids,
- *       outcome records and the outcome lookup index forever;</li>
- *   <li>{@code pruned} also drops message ids, the id index and outcome records below that body horizon.</li>
+ *   <li>{@code archive} (the default) keeps every trie version, block body, message id and outcome record;</li>
+ *   <li>{@code prune-proofs} prunes trie versions below the {@code state.proof-pruning.retain-heights} window and
+ *       keeps block bodies, message ids, outcome records and the outcome lookup index forever, so it still serves
+ *       catch-up from genesis;</li>
+ *   <li>{@code prune-history} also drops block bodies, message ids, the id index, the query index and outcome
+ *       records below the anchor horizon less {@code retention.keep-blocks}.</li>
  * </ul>
+ *
+ * <p>Pruning is opt-in: only an operator who sets {@code prune-proofs} or {@code prune-history} gives up history.</p>
  *
  * <p>Every tier that prunes trie versions keeps, besides the window, the version of every anchored height from the
  * latest L1-stable anchor onward (I14). The state machine's proof-retention floor
@@ -31,8 +34,9 @@ import java.util.OptionalLong;
  * @param tier                 the configured tier
  * @param retainHeights        the trie-version window
  * @param intervalSeconds      the delay between trie-version pruning passes
- * @param archivePeers         archive nodes the operator names for this chain; without one, a pruning tier reports
- *                             a status warning (Q8)
+ * @param archivePeers         archive nodes the operator names for this chain; without one, a
+ *                             {@code prune-history} node, which cannot serve catch-up from genesis, reports a status
+ *                             warning (Q8)
  * @param trieVersionsPrunable whether the chain's state backend can prune trie versions (MPF only)
  */
 record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, List<String> archivePeers,
@@ -46,10 +50,10 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
 
     /** The storage tiers of ADR-071 D9. */
     enum Tier {
-        ARCHIVE, FULL, PRUNED;
+        ARCHIVE, PRUNE_PROOFS, PRUNE_HISTORY;
 
         String wire() {
-            return name().toLowerCase(Locale.ROOT);
+            return name().toLowerCase(Locale.ROOT).replace('_', '-');
         }
 
         static Tier parse(String value) {
@@ -59,7 +63,7 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
                     return tier;
                 }
             }
-            throw new IllegalArgumentException(TIER + " must be archive, full or pruned");
+            throw new IllegalArgumentException(TIER + " must be archive, prune-proofs or prune-history");
         }
     }
 
@@ -70,7 +74,7 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
     static StorageTierSettings from(AppChainConfig config) {
         Map<String, String> settings = config.pluginSettings();
         String configuredTier = settings.get(TIER);
-        Tier tier = configuredTier == null ? Tier.FULL : Tier.parse(configuredTier);
+        Tier tier = configuredTier == null ? Tier.ARCHIVE : Tier.parse(configuredTier);
         long retainHeights = parsePositive(settings, RETAIN_HEIGHTS, DEFAULT_RETAIN_HEIGHTS);
         long intervalSeconds = parsePositive(settings, INTERVAL_SECONDS, DEFAULT_INTERVAL_SECONDS);
         List<String> archivePeers = Arrays.stream(settings.getOrDefault(ARCHIVE_PEERS, "").split(","))
@@ -85,14 +89,20 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
         return tier != Tier.ARCHIVE && trieVersionsPrunable;
     }
 
-    /** Whether this node strips block bodies below the anchor horizon. */
-    boolean prunesBodies() {
-        return tier != Tier.ARCHIVE;
+    /**
+     * Whether this node drops history below the anchor horizon: block bodies, message ids, the id and query indexes
+     * and outcome records.
+     */
+    boolean prunesHistory() {
+        return tier == Tier.PRUNE_HISTORY;
     }
 
-    /** Whether this node drops message ids, the id index and outcome records below the anchor horizon. */
-    boolean prunesIdsAndOutcomes() {
-        return tier == Tier.PRUNED;
+    /**
+     * Whether this node needs a named archive peer (Q8): a {@code prune-history} node no longer serves catch-up
+     * from genesis, while a {@code prune-proofs} node still holds every block.
+     */
+    boolean needsArchivePeer() {
+        return tier == Tier.PRUNE_HISTORY;
     }
 
     /** The first height of the trie-version window at {@code tipHeight}; {@code 0} before the first block. */
@@ -132,8 +142,9 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
 
     /**
      * Refuses a tier that promises more history than the store holds (ADR-071 D9): {@code archive} needs a store
-     * that never pruned bodies, history or trie versions, and {@code full} one that never pruned message ids or
-     * outcome records. A tier is never raised in place: the missing history comes back only from an archive.
+     * that never pruned bodies, history or trie versions, and {@code prune-proofs} one that never pruned bodies,
+     * message ids or outcome records; {@code prune-history} accepts any store. A tier is never raised in place: the
+     * missing history comes back only from an archive.
      *
      * @param bodiesPrunedThrough  the body prune cursor ({@code 0} when no body was stripped)
      * @param historyPrunedThrough the history prune cursor ({@code 0} when no id or outcome was dropped)
@@ -146,8 +157,9 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
                 || oldestProvableHeight > 1)) {
             missing = "block bodies through " + bodiesPrunedThrough + ", message ids and outcome records through "
                     + historyPrunedThrough + ", trie versions below " + Math.max(1, oldestProvableHeight);
-        } else if (tier == Tier.FULL && historyPrunedThrough > 0) {
-            missing = "message ids and outcome records through " + historyPrunedThrough;
+        } else if (tier == Tier.PRUNE_PROOFS && (bodiesPrunedThrough > 0 || historyPrunedThrough > 0)) {
+            missing = "block bodies through " + bodiesPrunedThrough + ", message ids and outcome records through "
+                    + historyPrunedThrough;
         }
         if (missing != null) {
             throw new IllegalStateException("App-chain '" + chainId + "': storage tier " + tier.wire()

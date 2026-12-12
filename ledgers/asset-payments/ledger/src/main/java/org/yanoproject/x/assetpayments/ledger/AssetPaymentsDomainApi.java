@@ -576,8 +576,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
      *       is still in state ({@code used}, ADR-071 D6), read at the same committed point; the sweep removes it
      *       once the intent has expired, so {@code false} does not mean the intent was never decided;</li>
      *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 410 {@code PRUNED} when the receipt
-     *       is older than this node's {@code pruned}-tier window (ADR-071 D9), 409 {@code NO_ROOT} when this node has
-     *       no block at the root;</li>
+     *       is older than this node's {@code prune-history} window (ADR-071 D9), 409 {@code NO_ROOT} when this
+     *       node has no block at the root;</li>
      *   <li>a block entry whose side-store rows are missing, or a record that is not this intent's receipt: the
      *       {@code INTEGRITY} failure, which the host maps to 500.</li>
      * </ul>

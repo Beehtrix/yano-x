@@ -943,9 +943,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         /**
          * Checks every L1 observation in committed app blocks (D8b rule 4). Read-only. Blocks at or below the
          * retention prune cursor had their bodies stripped by configuration, below an L1 anchor, and are treated as
-         * settled (Q8(b) with the prune cursor as the horizon); otherwise a chain in the full or pruned storage
-         * tier could never reconcile. The journal's finalized cursors are still checked. Any other missing body makes the evidence
-         * unavailable (rule 6).
+         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier
+         * could never reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
+         * evidence unavailable (rule 6).
          */
         private CommittedEvidence scanCommittedObservations(BiPredicate<Long, byte[]> canonicalAtSlot) {
             boolean unavailable = false;
@@ -1242,7 +1242,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 config.pluginSettings(), pluginProviders);
         if (!epochObservers.isEmpty()) {
             // From-genesis replay reads the retained observation bodies (ADR app-layer/028 §5.7.3).
-            if (!"archive".equals(config.pluginSettings().getOrDefault("storage.tier", "full").trim())) {
+            if (!"archive".equals(config.pluginSettings().getOrDefault("storage.tier", "archive").trim())) {
                 throw new IllegalArgumentException(
                         "L1 epoch observers require yano.app-chain.storage.tier=archive");
             }
