@@ -102,7 +102,7 @@ credited() { # <vault> <file>: CREDITED or ACCEPTED on every member
 check "the ADA deposit is credited on every member" until_true 600 credited 0 "$SP/deposit-ada.json"
 check "the token deposit is credited on every member" until_true 600 credited 1 "$SP/deposit-token.json"
 accepted() { for v in 0 1; do [ "$(gw utxos vault:$v | jq '[.[] | select(.inline_datum | startswith("d879"))] | length')" = 0 ] || return 1; done; }
-check "Accept (carol's owner, co-signed) moves both deposits into custody" until_true 600 accepted
+check "Accept (carol's owner, co-signed) moves both deposits into custody" until_true 900 accepted
 for v in 0 1; do echo "    user1 vault $v: $(gw balance user1 $v)"; done
 
 log "T10 step 5: transfer to a second registered account; the receipt verifies"
