@@ -24,7 +24,8 @@ target it signed.
 
 Review round 3 adds: a block notified during a failed drain is still indexed; the stream's 410 keeps its JSON body
 through dispatch and names bodiesRetainedFrom; a gap-fill block pruned before the fill ends the stream; a member
-keeps up to 16 co-signed targets, released below the stable anchor.
+keeps up to 16 co-signed targets, released below the stable anchor, and a target signed after a stable-anchor
+rollback stays pinned.
 
 Review round 4 adds: after a drain, a closed index touches no store, a successful drain continues only while behind
 the target it would read, and a failed drain gets one delayed retry with backoff (none for a pruned block).
@@ -345,8 +346,12 @@ MUTATIONS = [
      "                                // Pruned before the fill read it",
      REST_TEST),
     ("I14", "a co-signed target below the stable anchor is never released", SCRIPT_ANCHOR,
-     "            targets.headSet(this.stableAnchoredHeight).clear();",
+     "            targets.headSet(stableAnchoredHeight).clear();",
      "",
+     ":framework:cardano:test --tests *CosignedTargetsTest"),
+    ("I14", "a target signed after a stable-anchor rollback is dropped", SCRIPT_ANCHOR,
+     "            targets.add(height);\n            // Stale targets sort below live ones",
+     "            targets.add(height);\n            targets.headSet(9L).clear();\n            // Stale targets sort below live ones",
      ":framework:cardano:test --tests *CosignedTargetsTest"),
     ("I14", "the co-signed set drops its newest target when full", SCRIPT_ANCHOR,
      "                targets.pollFirst();",

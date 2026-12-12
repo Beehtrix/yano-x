@@ -84,6 +84,19 @@ class CosignedTargetsTest {
         }
     }
 
+    /**
+     * An L1 rollback lowers the stable anchor after a read: a target signed then, above the new stable height, stays
+     * pinned while its transaction can still confirm.
+     */
+    @Test
+    void aTargetSignedAfterAStableAnchorRollbackIsKept() {
+        ScriptAnchorService.CosignedTargets targets = new ScriptAnchorService.CosignedTargets();
+        targets.heights(9);
+        targets.add(7);
+
+        assertThat(targets.heights(4)).containsExactly(7L);
+    }
+
     @Test
     void atMostSixteenAreKeptTheLowestDroppedFirst() {
         ScriptAnchorService.CosignedTargets targets = new ScriptAnchorService.CosignedTargets();
