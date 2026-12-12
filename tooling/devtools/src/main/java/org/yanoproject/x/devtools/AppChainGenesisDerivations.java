@@ -9,6 +9,7 @@ import org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivations;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.config.AppChainConfigParser;
 import org.yanoproject.x.framework.config.AppChainEffectsConfig;
+import org.yanoproject.x.framework.config.AppChainPropertyRegistry;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -64,17 +65,23 @@ public final class AppChainGenesisDerivations {
 
     /**
      * Node start of a chain joined from a sealed file (ADR-072 I67): the sealed keys, consensus and node-local, in the
-     * derived namespaces of a derivation that reads the chain's state machine, when the chain has no plan. Empty for a
-     * planned chain, a chain with no state machine, or a distribution without bundles (nothing derives there).
+     * derived namespaces of a derivation that reads the chain's state machine, when the chain has no plan. A key at its
+     * framework default (seal fills {@code anchor-profile.version: 1} in on every Cardano chain) was not entered by
+     * hand. Empty for a planned chain, a chain with no state machine, or a distribution without bundles.
      */
     public static List<String> unplannedDerivedKeys(Path plugins, Map<String, String> settings,
                                                     Map<String, String> nodeSettings) throws IOException {
         String machine = settings.get(GenesisDerivations.STATE_MACHINE);
         if (planned(settings) || machine == null || machine.isBlank() || !hasBundles(plugins)) return List.of();
-        List<String> keys = new ArrayList<>(settings.keySet());
-        keys.addAll(nodeSettings.keySet());
+        Map<String, String> sealed = new TreeMap<>(settings);
+        sealed.putAll(nodeSettings);
+        AppChainPropertyRegistry reference = AppChainPropertyRegistry.framework();
+        List<String> entered = sealed.entrySet().stream().filter(entry -> !reference
+                        .find(AppChainPropertyRegistry.APP_CHAIN_PREFIX + entry.getKey())
+                        .map(match -> entry.getValue().equals(match.definition().defaultValue())).orElse(false))
+                .map(Map.Entry::getKey).toList();
         try (BindingPluginEnvironment environment = BindingPluginEnvironment.open(plugins)) {
-            return unplannedDerivedKeys(machine.trim(), keys, environment.providers());
+            return unplannedDerivedKeys(machine.trim(), entered, environment.providers());
         }
     }
 

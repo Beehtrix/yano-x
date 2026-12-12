@@ -236,6 +236,14 @@ class GatewayPlanSealIT {
         Map<String, String> nodeLocal = Map.of("anchor-profile.pinned.genesis-id", "00".repeat(32));
         assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, sealed, nodeLocal))
                 .containsExactly("anchor-profile.pinned.genesis-id", "machines.asset-payments.vaults.0.script-hash");
+        // Seal fills anchor-profile.version in at its default on every Cardano chain: not a hand-entered value; the
+        // gateway's version is.
+        sealed.put("anchor-profile.version", "1");
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, sealed, nodeLocal))
+                .doesNotContain("anchor-profile.version");
+        sealed.put("anchor-profile.version", "2");
+        assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins, sealed, nodeLocal))
+                .contains("anchor-profile.version");
         // A chain another machine runs, a chain without a state machine, and a planned chain are not this check's.
         assertThat(AppChainGenesisDerivations.unplannedDerivedKeys(plugins,
                 Map.of("state-machine", "audit-log", "observers.deposits.type", "address-deposit"), Map.of())).isEmpty();
