@@ -476,6 +476,77 @@ class EutxoIndexCoordinatorTest {
         }
     }
 
+    /**
+     * E2: a close that lands just after a drain succeeded leaves the store
+     * untouched: the follow-up decision returns before reading it.
+     */
+    @Test
+    void aCloseAfterASuccessfulDrainReadsNoStore() throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        FinalizedChainView gateway = gateway(
+                Map.of(1L, block(1, List.of())), Map.of(), listener);
+        AtomicReference<EutxoIndexCoordinator> self = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean storeClosed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicInteger readsAfterClose =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch committed =
+                new java.util.concurrent.CountDownLatch(1);
+        EutxoIndexStore inner = new InMemoryEutxoIndexStore(EutxoIndexFixtures.identity());
+        EutxoIndexStore store = (EutxoIndexStore) Proxy.newProxyInstance(
+                EutxoIndexCoordinatorTest.class.getClassLoader(),
+                new Class<?>[]{EutxoIndexStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("close")) {
+                        storeClosed.set(true);
+                    } else if (storeClosed.get()) {
+                        readsAfterClose.incrementAndGet();
+                    }
+                    Object result;
+                    try {
+                        result = method.invoke(inner, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                    if (method.getName().equals("begin")) {
+                        EutxoIndexWrite write = (EutxoIndexWrite) result;
+                        return new EutxoIndexWrite() {
+                            @Override
+                            public void apply(EutxoIndexEvent event) {
+                                write.apply(event);
+                            }
+
+                            @Override
+                            public void commit(IndexCheckpoint checkpoint) {
+                                write.commit(checkpoint);
+                            }
+
+                            @Override
+                            public void abort() {
+                                write.abort();
+                            }
+
+                            @Override
+                            public void close() {
+                                write.close();
+                                // The drain's last write is done: close now, before the drain returns.
+                                self.get().close();
+                                committed.countDown();
+                            }
+                        };
+                    }
+                    return result;
+                });
+        EutxoIndexCoordinator coordinator = new EutxoIndexCoordinator(gateway, store,
+                new EutxoIndexMetrics(), 20, 200);
+        self.set(coordinator);
+        coordinator.start();
+        assertThat(committed.await(5, TimeUnit.SECONDS)).isTrue();
+        Thread.sleep(200);
+        assertThat(readsAfterClose).hasValue(0);
+    }
+
     /** A failure that never clears is retried with backoff: a bounded number of drains. */
     @Test
     void aPermanentFailureIsRetriedABoundedNumberOfTimes() throws Exception {
