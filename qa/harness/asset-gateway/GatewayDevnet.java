@@ -304,6 +304,9 @@ public final class GatewayDevnet {
                     the exit app (examples/exit-app):
                               exit-manifest <file>   (the deployment's yano-x-exit-manifest/v1; no secrets;
                                               GW_CIP113_MANIFEST names CIP-113 vault entries to include)
+                    a chain set up with the standard commands (ADR-072 D10, devkit-demo.sh):
+                              token-asset   (the drill token as <policy>.<name hex>, for appchain new --gateway)
+                              import-manifest <file>   (records the chain from a gateway manifest file)
                     ADR-066 controls demo (GW_CIP113_VAULT=1 at distribute and derive; DEVKIT_CONTROLS_DEMO.md):
                               cip-deploy | cip-boot-shards | cip-floor-topup <lovelace>
                               cip-deposit <user> <qty> [lovelace] | cip-listing | cip-tokens <user> | cip-smart <wallet>
@@ -468,6 +471,8 @@ public final class GatewayDevnet {
                     + Hash32.ofHex(rest[0]).hex()));
             case "forced-burn" -> refusing(() -> forcedBurn(rest));
             case "exit-manifest" -> exitManifest(Path.of(rest[0]));
+            case "import-manifest" -> importManifest(Path.of(rest[0]));
+            case "token-asset" -> System.out.println(tokenAsset());
             case "publication" -> publication(rest);
             case "cip-deploy" -> cipDeploy();
             case "cip-boot-shards" -> cipBootShards();
@@ -3431,6 +3436,86 @@ public final class GatewayDevnet {
      * vaults of the file {@code GW_CIP113_MANIFEST} names (see {@link #cip113Vaults}). It holds no seed, key or
      * credential; the builder re-derives every pinned script from these parameters at startup.
      */
+    /**
+     * ADR-072 D10: the drill tool's token, as the ceremony names a vault's asset ({@code <policy>.<name hex>}): the
+     * issuer's single-key policy and the tool's fixed name, so {@code mint-token} and {@code send-token} mint and send
+     * it for a chain set up with the standard commands.
+     */
+    static String tokenAsset() throws Exception {
+        return keyPolicy("issuer").getPolicyId() + "." + HEX.formatHex(ascii(TOKEN_NAME));
+    }
+
+    /**
+     * ADR-072 D10: records a chain set up with the standard commands ({@code new} ... {@code gateway role}) from the
+     * deployment manifest a member writes with {@code gateway manifest} (yano-x-exit-manifest/v1), so the user-side
+     * commands (register, deposit, transfer, withdraw, claims, exit) drill it. The ceremony's two dedicated vaults
+     * must be ADA and {@link #tokenAsset}. Checks the domain and vault ids it recomputes against the manifest's.
+     */
+    static void importManifest(Path file) throws Exception {
+        JsonNode m = JSON.readTree(Files.readAllBytes(file));
+        if (!"yano-x-exit-manifest/v1".equals(m.path("format").asText())) {
+            throw new IllegalArgumentException(file + " is not a yano-x-exit-manifest/v1");
+        }
+        if (m.path("networkMagic").asLong() != NETWORK_MAGIC || m.path("networkId").asInt() != NETWORK_ID) {
+            throw new IllegalArgumentException("the manifest is not for this tool's network (magic " + NETWORK_MAGIC + ")");
+        }
+        JsonNode chain = m.path("chain");
+        state.setProperty("chain-id", m.path("chainId").asText());
+        state.setProperty("chain-genesis-id", chain.path("genesisId").asText());
+        JsonNode slots = m.path("slotConfig");
+        long slotMs = slots.path("slotLengthMs").asLong();
+        state.setProperty("slot-length-ms", Long.toString(slotMs));
+        state.setProperty("genesis-time-ms", Long.toString(slots.path("zeroTimeMs").asLong()
+                - slots.path("zeroSlot").asLong() * slotMs));
+        JsonNode exit = m.path("exitMode");
+        state.setProperty("timing.max-pause-ms", exit.path("maxPauseMs").asText());
+        state.setProperty("timing.heartbeat-timeout-ms", exit.path("heartbeatTimeoutMs").asText());
+        state.setProperty("timing.forced-deadline-ms", exit.path("forcedDeadlineMs").asText());
+        loadTimings();
+        state.setProperty("shard-backend", m.path("profile").path("shardBackend").asText());
+        state.setProperty("stability-depth", System.getenv().getOrDefault("GW_DEPTH", "4"));
+        JsonNode anchor = m.path("anchor");
+        state.setProperty("anchor.policy-id", anchor.path("policyId").asText());
+        state.setProperty("anchor.script-hash", anchor.path("scriptHash").asText());
+        state.setProperty("anchor.asset-name", anchor.path("assetName").asText());
+        state.setProperty("exit.policy-id", exit.path("policyId").asText());
+        state.setProperty("exit.script-hash", exit.path("scriptHash").asText());
+        state.setProperty("exit.address", exit.path("address").asText());
+        state.setProperty("inbox.policy-id", m.path("forcedInbox").path("policyId").asText());
+        String token = tokenAsset();
+        state.setProperty("token.policy", token.substring(0, token.indexOf('.')));
+        state.setProperty("token.name-hex", token.substring(token.indexOf('.') + 1));
+        Hash32 domain = domain();
+        if (!domain.hex().equals(chain.path("domainId").asText())) {
+            throw new IllegalStateException("the recomputed domain id " + domain.hex() + " is not the manifest's "
+                    + chain.path("domainId").asText());
+        }
+        state.setProperty("domain-id", domain.hex());
+        JsonNode vaults = m.path("dedicatedVaults");
+        if (vaults.size() != 2) throw new IllegalArgumentException("the drill expects two dedicated vaults, ADA and "
+                + token + "; the manifest has " + vaults.size());
+        for (JsonNode vault : vaults) {
+            int v = vault.path("index").asInt();
+            String p = "vault." + v + ".";
+            if (!vaultId(v).hex().equals(vault.path("vaultId").asText())) {
+                throw new IllegalStateException("vault " + v + " is not " + (v == 0 ? "ADA" : token)
+                        + ": the manifest's vault id " + vault.path("vaultId").asText() + " is not the drill's");
+            }
+            state.setProperty(p + "asset", v == 0 ? "lovelace" : asset(v).toString());
+            state.setProperty(p + "vault-id", vault.path("vaultId").asText());
+            state.setProperty(p + "script-hash", vault.path("scriptHash").asText());
+            state.setProperty(p + "address", vault.path("address").asText());
+            JsonNode shard = vault.path("shard");
+            state.setProperty(p + "shard-policy-id", shard.path("policyId").asText());
+            state.setProperty(p + "shard-script-hash", shard.path("scriptHash").asText());
+            state.setProperty(p + "shard-address", shard.path("address").asText());
+            state.setProperty(p + "shard-seed", shard.path("seed").asText());
+            state.setProperty("ref.vault." + v, vault.path("referenceScripts").path("vault").asText());
+            state.setProperty("ref.shard." + v, vault.path("referenceScripts").path("shard").asText());
+        }
+        System.out.println("imported chain " + need("chain-id") + " domain " + domain.hex() + " from " + file);
+    }
+
     static void exitManifest(Path file) throws Exception {
         ObjectNode m = JSON.createObjectNode();
         m.put("format", "yano-x-exit-manifest/v1");

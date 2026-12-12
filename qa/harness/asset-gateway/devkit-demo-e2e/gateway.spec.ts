@@ -31,6 +31,12 @@ test('deposit into the real vault, withdraw, and see the L1 payout', async ({ pa
   await page.getByTestId('wallet-yacidevkit').click();
   // The account id is shown as hex or, in newer clients, as a bech32 acct_ id.
   await expect(page.getByTestId('account-id')).toHaveText(/^([0-9a-f]{56}|acct_test1[0-9a-z]+)$/);
+  // ADR-072 D8: the chain panel shows the gateway ready and the manifest digest the node serves (MANIFEST_DIGEST, the
+  // digest of the ceremony's gateway manifest file, when given).
+  await expect(page.getByTestId('gateway-ready')).toHaveText('ready');
+  if (process.env.MANIFEST_DIGEST) {
+    await expect(page.getByTestId('manifest-digest')).toContainText(process.env.MANIFEST_DIGEST);
+  }
 
   const registration = page.getByTestId('registration');
   await expect(registration).toBeVisible();
