@@ -1110,12 +1110,20 @@ public class AppChainResource {
                     .build();
         }
 
-        /** A stream replay whose first block's messages this node no longer holds (ADR-071 D9). */
+        /**
+         * A stream replay whose first block's messages this node no longer holds (ADR-071 D9). The route negotiates
+         * {@code text/event-stream}, so the typed body names its JSON type; {@code bodiesRetainedFrom} is where a
+         * replay can start.
+         */
         private Optional<Response> streamPruned(long fromHeight) {
             long retainedFrom = gateway.bodiesRetainedFrom();
             if (retainedFrom > 1 && fromHeight < retainedFrom) {
-                return Optional.of(historyPruned("Messages before height " + retainedFrom
-                        + " were pruned on this node; stream from height " + retainedFrom + " on"));
+                return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)
+                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", retainedFrom,
+                                "historyRetainedFrom", gateway.historyRetainedFrom(),
+                                "error", "Messages before height " + retainedFrom
+                                        + " were pruned on this node; stream from height " + retainedFrom + " on"))
+                        .build());
             }
             return Optional.empty();
         }
@@ -2998,7 +3006,12 @@ public class AppChainResource {
                         }
                         // Fill any gap (queue overflow / bursts) from the ledger
                         for (long h = lastSent + 1; h < block.height() && !sink.isClosed(); h++) {
-                            chainGateway.block(h).ifPresent(missed -> emitBlock(sse, sink, missed, topic));
+                            var missed = chainGateway.block(h);
+                            if (h < chainGateway.bodiesRetainedFrom()) {
+                                // Pruned before the fill read it: end the stream, as in the replay.
+                                return;
+                            }
+                            missed.ifPresent(found -> emitBlock(sse, sink, found, topic));
                         }
                         emitBlock(sse, sink, block, topic);
                         lastSent = block.height();

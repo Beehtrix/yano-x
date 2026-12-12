@@ -276,6 +276,60 @@ class EutxoIndexCoordinatorTest {
         }
     }
 
+    /**
+     * A block finalized during a drain finds the drain scheduled. If that
+     * drain then fails once, the block's notification still retries: the
+     * index reaches READY without another block.
+     */
+    @Test
+    void aBlockFinalizedDuringAFailedDrainIsStillIndexed()
+            throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        Map<Long, AppBlock> blocks =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        blocks.put(1L, block(1, List.of()));
+        FinalizedChainView chain = gateway(blocks, Map.of(), listener);
+        java.util.concurrent.atomic.AtomicBoolean failOnce =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        FinalizedChainView gateway = (FinalizedChainView) Proxy.newProxyInstance(
+                EutxoIndexCoordinatorTest.class.getClassLoader(),
+                new Class<?>[]{FinalizedChainView.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("query")
+                            && failOnce.getAndSet(false)) {
+                        // Block 2 finalizes while this drain is running, and
+                        // the drain's query then fails once.
+                        AppBlock second = block(2, List.of());
+                        blocks.put(2L, second);
+                        listener.get().onFinalized(second, new byte[32]);
+                        throw new IllegalStateException("query timed out");
+                    }
+                    try {
+                        return method.invoke(chain, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        InMemoryEutxoIndexStore store =
+                new InMemoryEutxoIndexStore(
+                        EutxoIndexFixtures.identity());
+        try (EutxoIndexCoordinator coordinator =
+                     new EutxoIndexCoordinator(gateway, store)) {
+            coordinator.start();
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(5);
+            while (coordinator.health().status() != IndexHealth.Status.READY
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(failOnce).isFalse();
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.READY);
+            assertThat(store.checkpoint().source().appHeight()).isEqualTo(2);
+        }
+    }
+
     @Test
     void checkpointAheadOfAuthoritativeTipFailsClosed() {
         AtomicReference<FinalizedChainView.FinalizedBlockListener> listener =

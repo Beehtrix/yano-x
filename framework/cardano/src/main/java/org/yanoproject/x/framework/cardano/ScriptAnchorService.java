@@ -224,8 +224,8 @@ final class ScriptAnchorService {
     private final Object anchorLock = new Object();
     private volatile PendingBootstrap pendingBootstrap;
     private volatile PendingCosign pendingCosign;
-    /** The target of the last advance this member co-signed (ADR-071 I14), kept pinned until the next one. */
-    private volatile long lastCosignedTarget;
+    /** The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them. */
+    private final CosignedTargets cosignedTargets = new CosignedTargets();
     private volatile PendingSubmit pendingSubmit;
     /** Confirmations are written only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
@@ -1522,8 +1522,8 @@ final class ScriptAnchorService {
                 }
             }
         }
-        // ADR-071 I14: the target this member signed stays pinned until the next one replaces it.
-        lastCosignedTarget = target.height();
+        // ADR-071 I14: the target this member signed stays pinned while a transaction for it can still confirm.
+        cosignedTargets.add(target.height());
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
@@ -2892,15 +2892,39 @@ final class ScriptAnchorService {
     }
 
     /**
+     * The targets this member co-signed (ADR-071 I14). Overlapping rounds each keep theirs: a leader may start a new
+     * round while an earlier transaction still awaits inclusion. A target at or above the L1-stable anchor stays;
+     * at most {@link #MAX} are kept, the lowest dropped first.
+     */
+    static final class CosignedTargets {
+        static final int MAX = 16;
+        private final java.util.concurrent.ConcurrentSkipListSet<Long> targets =
+                new java.util.concurrent.ConcurrentSkipListSet<>();
+
+        void add(long height) {
+            if (height <= 0) {
+                return;
+            }
+            targets.add(height);
+            while (targets.size() > MAX) {
+                targets.pollFirst();
+            }
+        }
+
+        List<Long> heights(long stableAnchoredHeight) {
+            targets.headSet(stableAnchoredHeight).clear();
+            return List.copyOf(targets);
+        }
+    }
+
+    /**
      * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
-     * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or the last target this
-     * member co-signed for another node's round (held in memory only). Proof pruning keeps
+     * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or a target this member
+     * co-signed for another node's round (held in memory only). Proof pruning keeps
      * their trie versions, so an anchor never loses its version before it confirms.
      */
-    long[] inFlightTargetHeights() {
-        List<Long> heights = new ArrayList<>(4);
-        long cosigned = lastCosignedTarget;
-        if (cosigned > 0) heights.add(cosigned);
+    long[] inFlightTargetHeights(long stableAnchoredHeight) {
+        List<Long> heights = new ArrayList<>(cosignedTargets.heights(stableAnchoredHeight));
         PendingCosign cosign = pendingCosign;
         if (cosign != null && cosign.toHeight() > 0) heights.add(cosign.toHeight());
         PendingSubmit submit = pendingSubmit;

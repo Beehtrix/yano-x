@@ -301,7 +301,8 @@ class ScriptAnchorServiceTest {
         assertThat(advanceTx.getBody().getTotalCollateral()).isNotNull();
 
         // ADR-071 I14: the follower pins the target it co-signed until the anchor confirms.
-        assertThat(follower.inFlightTargetHeights()).contains(9L);
+        assertThat(follower.inFlightTargetHeights(0)).contains(9L);
+        assertThat(follower.inFlightTargetHeights(10)).doesNotContain(9L);
 
         // One authenticated member request records only a candidate. It does
         // not authoritatively pin the identity or open finality/effect gates.

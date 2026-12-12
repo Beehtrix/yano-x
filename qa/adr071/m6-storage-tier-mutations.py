@@ -22,6 +22,10 @@ key); a stream from below the history answers PRUNED; a failed index drain does 
 package and topic-policy proofs answer STATE_PRUNED, and only for a declared subject; a co-signing member pins the
 target it signed.
 
+Review round 3 adds: a block notified during a failed drain is still indexed; the stream's 410 keeps its JSON body
+through dispatch and names bodiesRetainedFrom; a gap-fill block pruned before the fill ends the stream; a member
+keeps up to 16 co-signed targets, released below the stable anchor.
+
 The shared runner (mutation_runner.py) first runs every test selection unmutated, then applies each edit, runs its
 tests and restores the file. Only a failing-test result counts as KILLED; it exits nonzero unless every mutation is
 killed. Run from the repository root:
@@ -279,8 +283,8 @@ MUTATIONS = [
      "                Optional<Response> pruned = Optional.empty();",
      REST_TEST),
     ("D9", "a failed index drain reschedules itself at once", EUTXO_COORDINATOR,
-     "                    if (!closed && failure == null\n",
-     "                    if (!closed\n",
+     "                    if (!closed && ((failure == null && behind)",
+     "                    if (!closed && ((behind)",
      EUTXO_TEST),
     ("T13", "an undeclared typed subject answers STATE_PRUNED", REST,
      "            return declared ? Optional.of(statePruned(height)) : Optional.empty();",
@@ -299,9 +303,36 @@ MUTATIONS = [
      "                if (false) {",
      REST_TEST),
     ("I14", "a co-signing member does not pin the target it signed", SCRIPT_ANCHOR,
-     "        if (cosigned > 0) heights.add(cosigned);",
-     "",
+     "        List<Long> heights = new ArrayList<>(cosignedTargets.heights(stableAnchoredHeight));",
+     "        List<Long> heights = new ArrayList<>();",
      SCRIPT_ANCHOR_TEST),
+    # Review round 3.
+    ("D9", "a block notified during a failed drain waits for another block", EUTXO_COORDINATOR,
+     "                            || notifiedMeanwhile)) {",
+     "                            )) {",
+     EUTXO_TEST),
+    ("D9", "the stream's 410 loses its body under text/event-stream", REST,
+     "                return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)",
+     "                return Optional.of(Response.status(Response.Status.GONE)",
+     REST_TEST),
+    ("D9", "the stream's 410 names the id horizon as its recovery height", REST,
+     '                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", retainedFrom,',
+     '                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", gateway.historyRetainedFrom(),',
+     REST_TEST),
+    ("D9", "a gap-fill block pruned before the fill is sent stripped", REST,
+     "                            if (h < chainGateway.bodiesRetainedFrom()) {\n"
+     "                                // Pruned before the fill read it",
+     "                            if (false) {\n"
+     "                                // Pruned before the fill read it",
+     REST_TEST),
+    ("I14", "a co-signed target below the stable anchor is never released", SCRIPT_ANCHOR,
+     "            targets.headSet(stableAnchoredHeight).clear();",
+     "",
+     ":framework:cardano:test --tests *CosignedTargetsTest"),
+    ("I14", "the co-signed set drops its newest target when full", SCRIPT_ANCHOR,
+     "                targets.pollFirst();",
+     "                targets.pollLast();",
+     ":framework:cardano:test --tests *CosignedTargetsTest"),
 ]
 
 if __name__ == "__main__":

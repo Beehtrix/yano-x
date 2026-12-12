@@ -1586,14 +1586,18 @@ references stay servable however far the anchor lags, and an L1 rollback finds
 the previous anchor's root. While no stable anchor is known, no anchored version
 already kept is released. A node also keeps the version of the anchor it has in
 flight (being submitted, pending or observed on L1) until the confirmation is
-recorded, and a co-signing member keeps the target of the last advance it
-signed. Two of these pins live in memory only: the co-signed target, and a
-submitted script anchor that L1 has not yet shown. A restart releases them, and
-the version then stays only while it is inside the window.
+recorded. A co-signing member keeps the targets of the advances it signed (at
+most 16, released once an L1-stable anchor passes them). Two kinds of pin live in
+memory only: the co-signed targets, and a submitted script anchor that L1 has
+not yet shown. A restart releases them, and the version then stays only while it
+is inside the window.
 
 So `retain-heights` must exceed the blocks the chain finalizes while an anchor
 confirms (L1 inclusion plus the stability depth, and a restart in between). The
-default 10,000 heights covers that at one-second blocks. The node also records
+window is the guarantee and the pins are a second line. A pass running while an
+anchor picks its target can still miss the new pin, so a window of only a few
+heights can lose a target. The default 10,000 heights covers this at one-second
+blocks. The node also records
 at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
 window, so the journal still holds the latest stable anchor; at the default
 cadence the chain makes a few. The history window ends `keep-blocks` below the

@@ -136,15 +136,22 @@ public final class EutxoIndexCoordinator implements AutoCloseable {
         }
         try {
             worker.execute(() -> {
+                long requestedAtStart = requestedHeight.get();
                 try {
                     drain();
                 } finally {
                     scheduled.set(false);
-                    // After a failed drain the next block notification (or a
-                    // status catch-up) retries; rescheduling here would spin.
-                    if (!closed && failure == null
-                            && store.checkpoint().source().appHeight()
-                            < requestedHeight.get()) {
+                    // A drain that succeeded and is still behind continues. A
+                    // block finalized during the drain found it scheduled, so
+                    // its notification is honoured here, even after a
+                    // failure. A failure with no new block waits for the next
+                    // notification: rescheduling it here would spin.
+                    boolean behind = store.checkpoint().source().appHeight()
+                            < requestedHeight.get();
+                    boolean notifiedMeanwhile =
+                            requestedHeight.get() > requestedAtStart;
+                    if (!closed && ((failure == null && behind)
+                            || notifiedMeanwhile)) {
                         schedule();
                     }
                 }

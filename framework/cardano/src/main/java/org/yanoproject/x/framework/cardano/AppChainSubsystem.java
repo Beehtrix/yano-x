@@ -1586,7 +1586,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         ScriptAnchorService scriptAnchor = scriptAnchorService;
         if (scriptAnchor != null) {
             heights = java.util.stream.LongStream.concat(heights,
-                    Arrays.stream(scriptAnchor.inFlightTargetHeights()));
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchoredHeight())));
         }
         AppLedgerStore currentLedger = ledger;
         byte[] encoded = currentLedger == null ? null : currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
