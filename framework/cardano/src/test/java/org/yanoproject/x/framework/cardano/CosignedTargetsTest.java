@@ -27,6 +27,63 @@ class CosignedTargetsTest {
         assertThat(targets.heights(0)).as("released for good").containsExactly(210L);
     }
 
+    /**
+     * Fifteen stale targets and a pending 200, then a new round signs 210 while a prune reads the pins at stable
+     * anchor 165. In either order, and with the two running concurrently, 200 stays pinned: stale targets go before
+     * the cap.
+     */
+    @Test
+    void aStaleSetNeverEvictsALiveTargetWhenANewOneArrives() throws Exception {
+        CosignedTargetsTest.assertBothLive(staleWithPending(), true);
+        CosignedTargetsTest.assertBothLive(staleWithPending(), false);
+        for (int round = 0; round < 2_000; round++) {
+            ScriptAnchorService.CosignedTargets targets = staleWithPending();
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            Thread signer = new Thread(() -> {
+                awaitQuietly(go);
+                targets.add(210);
+            });
+            Thread pruner = new Thread(() -> {
+                awaitQuietly(go);
+                targets.heights(165);
+            });
+            signer.start();
+            pruner.start();
+            go.countDown();
+            signer.join();
+            pruner.join();
+            assertThat(targets.heights(165)).as("round " + round).containsExactly(200L, 210L);
+        }
+    }
+
+    private static void assertBothLive(ScriptAnchorService.CosignedTargets targets, boolean readFirst) {
+        if (readFirst) {
+            targets.heights(165);
+            targets.add(210);
+        } else {
+            targets.add(210);
+            targets.heights(165);
+        }
+        assertThat(targets.heights(165)).containsExactly(200L, 210L);
+    }
+
+    private static ScriptAnchorService.CosignedTargets staleWithPending() {
+        ScriptAnchorService.CosignedTargets targets = new ScriptAnchorService.CosignedTargets();
+        for (long height = 10; height <= 150; height += 10) {
+            targets.add(height);
+        }
+        targets.add(200);
+        return targets;
+    }
+
+    private static void awaitQuietly(java.util.concurrent.CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Test
     void atMostSixteenAreKeptTheLowestDroppedFirst() {
         ScriptAnchorService.CosignedTargets targets = new ScriptAnchorService.CosignedTargets();

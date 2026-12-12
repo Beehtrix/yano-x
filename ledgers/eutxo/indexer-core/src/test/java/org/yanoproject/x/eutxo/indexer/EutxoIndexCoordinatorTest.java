@@ -223,8 +223,8 @@ class EutxoIndexCoordinatorTest {
     }
 
     /**
-     * A failed drain is not retried in a loop: the worker waits for the next
-     * block notification instead of re-reading the same pruned block.
+     * A block below the history horizon is permanent on this node: no
+     * delayed retry re-reads it; only a new block notification drains again.
      */
     @Test
     void aFailedDrainWaitsForTheNextBlockInsteadOfSpinning()
@@ -256,7 +256,8 @@ class EutxoIndexCoordinatorTest {
                 new InMemoryEutxoIndexStore(
                         EutxoIndexFixtures.identity());
         try (EutxoIndexCoordinator coordinator =
-                     new EutxoIndexCoordinator(gateway, store)) {
+                     new EutxoIndexCoordinator(gateway, store,
+                             new EutxoIndexMetrics(), 20, 200)) {
             coordinator.start();
             long deadline = System.nanoTime()
                     + TimeUnit.SECONDS.toNanos(5);
@@ -327,6 +328,218 @@ class EutxoIndexCoordinatorTest {
             assertThat(coordinator.health().status())
                     .isEqualTo(IndexHealth.Status.READY);
             assertThat(store.checkpoint().source().appHeight()).isEqualTo(2);
+        }
+    }
+
+    /**
+     * N1: start() reads the tip before the block's callback arrives, so the
+     * callback raises nothing. One query then fails on an idle chain; the
+     * delayed retry still brings the index to READY.
+     */
+    @Test
+    void aFailedQueryAtStartupIsRetriedOnAnIdleChain() throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        Map<Long, AppBlock> blocks = Map.of(
+                1L, block(1, List.of()), 2L, block(2, List.of()));
+        FinalizedChainView chain = gateway(blocks, Map.of(), listener);
+        java.util.concurrent.atomic.AtomicBoolean failOnce =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        FinalizedChainView gateway = intercepting(chain, (method, arguments) -> {
+            if (method.equals("query") && failOnce.getAndSet(false)) {
+                // The callback for block 2 arrives now: start() already read tip 2.
+                listener.get().onFinalized(blocks.get(2L), new byte[32]);
+                throw new IllegalStateException("query timed out");
+            }
+            return null;
+        });
+        try (EutxoIndexCoordinator coordinator = coordinator(gateway, 20, 200)) {
+            coordinator.start();
+            awaitStatus(coordinator, IndexHealth.Status.READY);
+            assertThat(failOnce).isFalse();
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.READY);
+            assertThat(coordinator.health().checkpoint().source().appHeight())
+                    .isEqualTo(2);
+        }
+    }
+
+    /**
+     * E1: a drain that indexed through the target it read is not followed by
+     * another, even when a block was notified during it.
+     */
+    @Test
+    void aCaughtUpDrainIsNotFollowedByAnother() throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        Map<Long, AppBlock> blocks =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        blocks.put(1L, block(1, List.of()));
+        FinalizedChainView chain = gateway(blocks, Map.of(), listener);
+        java.util.concurrent.atomic.AtomicBoolean firstWorkerTip =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger drains =
+                new java.util.concurrent.atomic.AtomicInteger();
+        FinalizedChainView gateway = intercepting(chain, (method, arguments) -> {
+            boolean worker = Thread.currentThread().getName()
+                    .equals("eutxo-index-payments");
+            if (method.equals("tipHeight") && worker
+                    && firstWorkerTip.getAndSet(false)) {
+                // Block 2 finalizes and is notified before the drain reads the tip.
+                AppBlock second = block(2, List.of());
+                blocks.put(2L, second);
+                listener.get().onFinalized(second, new byte[32]);
+            }
+            if (method.equals("query")
+                    && EutxoQueryCodec.BRIDGE_HALT_PATH.equals(arguments[0])
+                    && drains.incrementAndGet() > 1) {
+                throw new IllegalStateException("query timed out");
+            }
+            return null;
+        });
+        try (EutxoIndexCoordinator coordinator = coordinator(gateway, 20, 200)) {
+            coordinator.start();
+            awaitStatus(coordinator, IndexHealth.Status.READY);
+            Thread.sleep(300);
+            assertThat(drains).hasValue(1);
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.READY);
+            assertThat(coordinator.health().checkpoint().source().appHeight())
+                    .isEqualTo(2);
+        }
+    }
+
+    /** E2: closing during a query leaves the worker without an uncaught failure. */
+    @Test
+    void closingDuringAQueryDoesNotThrowFromTheWorker() throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        FinalizedChainView chain = gateway(
+                Map.of(1L, block(1, List.of())), Map.of(), listener);
+        java.util.concurrent.CountDownLatch inQuery =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch released =
+                new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch finished =
+                new java.util.concurrent.CountDownLatch(1);
+        FinalizedChainView gateway = intercepting(chain, (method, arguments) -> {
+            if (method.equals("query")) {
+                inQuery.countDown();
+                try {
+                    released.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                finished.countDown();
+                throw new java.util.concurrent.CancellationException("query cancelled");
+            }
+            return null;
+        });
+        AtomicReference<Throwable> uncaught = new AtomicReference<>();
+        Thread.UncaughtExceptionHandler previous =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> uncaught.set(failure));
+        // Counts every store read after close: a closed coordinator touches no store.
+        java.util.concurrent.atomic.AtomicBoolean storeClosed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicInteger readsAfterClose =
+                new java.util.concurrent.atomic.AtomicInteger();
+        EutxoIndexStore inner = new InMemoryEutxoIndexStore(EutxoIndexFixtures.identity());
+        EutxoIndexStore store = (EutxoIndexStore) Proxy.newProxyInstance(
+                EutxoIndexCoordinatorTest.class.getClassLoader(),
+                new Class<?>[]{EutxoIndexStore.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("close")) {
+                        storeClosed.set(true);
+                    } else if (storeClosed.get()) {
+                        readsAfterClose.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(inner, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        try {
+            EutxoIndexCoordinator coordinator = new EutxoIndexCoordinator(gateway, store,
+                    new EutxoIndexMetrics(), 20, 200);
+            coordinator.start();
+            assertThat(inQuery.await(5, TimeUnit.SECONDS)).isTrue();
+            coordinator.close();
+            released.countDown();
+            assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+            Thread.sleep(200);
+            assertThat(uncaught.get()).isNull();
+            assertThat(readsAfterClose).hasValue(0);
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+    }
+
+    /** A failure that never clears is retried with backoff: a bounded number of drains. */
+    @Test
+    void aPermanentFailureIsRetriedABoundedNumberOfTimes() throws Exception {
+        AtomicReference<FinalizedChainView.FinalizedBlockListener>
+                listener = new AtomicReference<>();
+        FinalizedChainView chain = gateway(
+                Map.of(1L, block(1, List.of())), Map.of(), listener);
+        java.util.concurrent.atomic.AtomicInteger drains =
+                new java.util.concurrent.atomic.AtomicInteger();
+        FinalizedChainView gateway = intercepting(chain, (method, arguments) -> {
+            if (method.equals("query")) {
+                drains.incrementAndGet();
+                throw new IllegalStateException("query unavailable");
+            }
+            return null;
+        });
+        try (EutxoIndexCoordinator coordinator = coordinator(gateway, 20, 160)) {
+            coordinator.start();
+            Thread.sleep(1_000);
+            // Retries at 20, 40, 80, then every 160 ms: about nine drains in a second.
+            assertThat(drains.get()).isBetween(3, 12);
+            assertThat(coordinator.health().status())
+                    .isEqualTo(IndexHealth.Status.FAILED);
+        }
+    }
+
+    /** Hook for {@link #intercepting}: returns null to let the call through. */
+    private interface Interception {
+        Object intercept(String method, Object[] arguments) throws Throwable;
+    }
+
+    private static FinalizedChainView intercepting(
+            FinalizedChainView chain, Interception interception) {
+        return (FinalizedChainView) Proxy.newProxyInstance(
+                EutxoIndexCoordinatorTest.class.getClassLoader(),
+                new Class<?>[]{FinalizedChainView.class},
+                (proxy, method, arguments) -> {
+                    Object answer = interception.intercept(method.getName(),
+                            arguments == null ? new Object[0] : arguments);
+                    if (answer != null) {
+                        return answer;
+                    }
+                    try {
+                        return method.invoke(chain, arguments);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    private static EutxoIndexCoordinator coordinator(
+            FinalizedChainView gateway, long retryInitialMs, long retryMaxMs) {
+        return new EutxoIndexCoordinator(gateway,
+                new InMemoryEutxoIndexStore(EutxoIndexFixtures.identity()),
+                new EutxoIndexMetrics(), retryInitialMs, retryMaxMs);
+    }
+
+    private static void awaitStatus(EutxoIndexCoordinator coordinator,
+                                    IndexHealth.Status status)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (coordinator.health().status() != status
+                && System.nanoTime() < deadline) {
+            Thread.sleep(10);
         }
     }
 

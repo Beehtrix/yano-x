@@ -1587,7 +1587,9 @@ the previous anchor's root. While no stable anchor is known, no anchored version
 already kept is released. A node also keeps the version of the anchor it has in
 flight (being submitted, pending or observed on L1) until the confirmation is
 recorded. A co-signing member keeps the targets of the advances it signed (at
-most 16, released once an L1-stable anchor passes them). Two kinds of pin live in
+most 16, released once an L1-stable anchor passes them). A follower that
+co-signs more than 16 overlapping rounds before any of them becomes stable
+releases the oldest. Two kinds of pin live in
 memory only: the co-signed targets, and a submitted script anchor that L1 has
 not yet shown. A restart releases them, and the version then stays only while it
 is inside the window.
@@ -1622,9 +1624,10 @@ tip); the block
 listing reports the message count of a block without its ids from its per-block
 entry. An archive node answers all of them. A local read model that derives
 records from the message ids of blocks (the EUTxO lifecycle index) fails with
-`INDEX_FAILED` instead of indexing a block whose ids were dropped, and retries
-only on the next finalized block; rebuild it on an `archive` or `prune-proofs`
-node.
+`INDEX_FAILED` instead of indexing a block whose ids were dropped. That failure
+is permanent on the node: the index tries again only when another block is
+finalized. Rebuild it on an `archive` or `prune-proofs` node. Any other failure
+is retried after 1 s, with the delay doubling up to 30 s.
 
 An outcome lookup by key alone answers the first record the node indexed for
 that key. A `prune-history` node drops that lookup row with the record, so it answers

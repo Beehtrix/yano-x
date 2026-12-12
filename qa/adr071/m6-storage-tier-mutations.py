@@ -26,6 +26,9 @@ Review round 3 adds: a block notified during a failed drain is still indexed; th
 through dispatch and names bodiesRetainedFrom; a gap-fill block pruned before the fill ends the stream; a member
 keeps up to 16 co-signed targets, released below the stable anchor.
 
+Review round 4 adds: after a drain, a closed index touches no store, a successful drain continues only while behind
+the target it would read, and a failed drain gets one delayed retry with backoff (none for a pruned block).
+
 The shared runner (mutation_runner.py) first runs every test selection unmutated, then applies each edit, runs its
 tests and restores the file. Only a failing-test result counts as KILLED; it exits nonzero unless every mutation is
 killed. Run from the repository root:
@@ -282,9 +285,9 @@ MUTATIONS = [
      "                Optional<Response> pruned = streamPruned(Math.max(1, fromHeight));",
      "                Optional<Response> pruned = Optional.empty();",
      REST_TEST),
-    ("D9", "a failed index drain reschedules itself at once", EUTXO_COORDINATOR,
-     "                    if (!closed && ((failure == null && behind)",
-     "                    if (!closed && ((behind)",
+    ("D9", "a block below the history horizon is retried on a timer", EUTXO_COORDINATOR,
+     "            } else if (!(failed instanceof HistoryPruned)) {",
+     "            } else if (true) {",
      EUTXO_TEST),
     ("T13", "an undeclared typed subject answers STATE_PRUNED", REST,
      "            return declared ? Optional.of(statePruned(height)) : Optional.empty();",
@@ -307,9 +310,25 @@ MUTATIONS = [
      "        List<Long> heights = new ArrayList<>();",
      SCRIPT_ANCHOR_TEST),
     # Review round 3.
-    ("D9", "a block notified during a failed drain waits for another block", EUTXO_COORDINATOR,
-     "                            || notifiedMeanwhile)) {",
-     "                            )) {",
+    ("D9", "a failed drain on an idle chain is never retried", EUTXO_COORDINATOR,
+     "            } else if (!(failed instanceof HistoryPruned)) {\n"
+     "                scheduleRetry();",
+     "            } else if (!(failed instanceof HistoryPruned)) {\n"
+     "                failed.getClass();",
+     EUTXO_TEST),
+    ("D9", "a closed index reads its store after a drain", EUTXO_COORDINATOR,
+     "    private void afterDrain() {\n        if (closed) {\n            return;\n        }",
+     "    private void afterDrain() {",
+     EUTXO_TEST),
+    ("D9", "a caught-up drain is followed by another", EUTXO_COORDINATOR,
+     "                if (store.checkpoint().source().appHeight() < target) {\n"
+     "                    schedule();",
+     "                if (store.checkpoint().source().appHeight() <= target) {\n"
+     "                    schedule();",
+     EUTXO_TEST),
+    ("D9", "a failing drain is retried without backoff", EUTXO_COORDINATOR,
+     "            retryDelayMs = Math.min(retryDelayMs * 2, retryMaxMs);",
+     "            retryDelayMs = Math.min(retryDelayMs, retryMaxMs);",
      EUTXO_TEST),
     ("D9", "the stream's 410 loses its body under text/event-stream", REST,
      "                return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)",
@@ -326,7 +345,7 @@ MUTATIONS = [
      "                                // Pruned before the fill read it",
      REST_TEST),
     ("I14", "a co-signed target below the stable anchor is never released", SCRIPT_ANCHOR,
-     "            targets.headSet(stableAnchoredHeight).clear();",
+     "            targets.headSet(this.stableAnchoredHeight).clear();",
      "",
      ":framework:cardano:test --tests *CosignedTargetsTest"),
     ("I14", "the co-signed set drops its newest target when full", SCRIPT_ANCHOR,

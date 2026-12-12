@@ -2898,21 +2898,25 @@ final class ScriptAnchorService {
      */
     static final class CosignedTargets {
         static final int MAX = 16;
-        private final java.util.concurrent.ConcurrentSkipListSet<Long> targets =
-                new java.util.concurrent.ConcurrentSkipListSet<>();
+        private final java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
+        /** The stable anchored height last read; nothing below it needs a pin. */
+        private long stableAnchoredHeight;
 
-        void add(long height) {
+        synchronized void add(long height) {
             if (height <= 0) {
                 return;
             }
             targets.add(height);
+            // Stale targets go before the cap, so the cap only ever drops a live target when 16 are live.
+            targets.headSet(stableAnchoredHeight).clear();
             while (targets.size() > MAX) {
                 targets.pollFirst();
             }
         }
 
-        List<Long> heights(long stableAnchoredHeight) {
-            targets.headSet(stableAnchoredHeight).clear();
+        synchronized List<Long> heights(long stableAnchoredHeight) {
+            this.stableAnchoredHeight = stableAnchoredHeight;
+            targets.headSet(this.stableAnchoredHeight).clear();
             return List.copyOf(targets);
         }
     }
