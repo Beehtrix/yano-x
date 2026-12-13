@@ -85,6 +85,26 @@ class AppChainGlobalsTest {
         });
     }
 
+    /**
+     * ADR-071 D5: a flat config that sets only max-ttl-seconds below the 600 s default TTL starts, with the default
+     * TTL capped at the bound; a configured default TTL is projected as written.
+     */
+    @Test
+    void defaultTtlIsProjectedOnlyWhenConfigured() throws Exception {
+        var shortTtl = projection(Map.of(), Optional.of("org.yanoproject.x.app-ledger"));
+        shortTtl.appChainId = Optional.of("orders");
+        shortTtl.appChainMaxTtlSeconds = 60;
+        Map<String, Object> globals = shortTtl.globals();
+        assertFalse(globals.containsKey("yano.app-chain.default-ttl-seconds"));
+        var config = AppChainConfigParser.parseChains(globals, false).getFirst();
+        assertEquals(60, config.maxTtlSeconds());
+        assertEquals(60, config.defaultTtlSeconds());
+
+        shortTtl.appChainDefaultTtlSeconds = Optional.of(30L);
+        assertEquals(30, AppChainConfigParser.parseChains(shortTtl.globals(), false).getFirst()
+                .defaultTtlSeconds());
+    }
+
     @Test
     void dynamicSettingsAreForwardedForFlatAndIndexedAppChains() {
         var producer = new AppChainGlobals();

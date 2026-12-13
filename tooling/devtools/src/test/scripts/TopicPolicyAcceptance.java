@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfileCommitment;
 import org.yanoproject.x.framework.api.appchain.consensus.ConsensusContext;
 import org.yanoproject.x.framework.api.appchain.consensus.ConsensusQuorum;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProfileV1;
 import org.yanoproject.x.framework.api.appchain.topics.TopicKeys;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
@@ -506,7 +507,10 @@ public final class TopicPolicyAcceptance {
     }
 
     private BindingReceiptV1 receipt(String id, int node) {
-        return BindingReceiptV1.decode(clients[node].query("composite/binding-receipt-v1/" + id, new byte[0]).payload());
+        // ADR-071 D2: a binding receipt is the outcome record of composite.event-bindings keyed by the message id.
+        var located = clients[node].outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, Hex.decode(id), null)
+                .orElseThrow(() -> new AssertionError("no binding receipt for " + id));
+        return BindingReceiptV1.decode(OutcomeRecordV1.decode(located.proof().record()).body());
     }
 
     private void balance(long expected) {
@@ -583,16 +587,26 @@ public final class TopicPolicyAcceptance {
         schemaActivationHeight = boundary + 1;
         heldOldPolicyMessageId = held;
         await("candidate-height mempool re-admission", () -> clients[0].status().path("poolSize").asInt() == 0);
-        check(get(0, "/messages/" + held).path("height").asLong() == 0,
-                "old-policy pending message finalized after its schema contract stopped matching");
+        checkNotFinalized(0, held, "old-policy pending message finalized after its schema contract stopped matching");
         long after = finalized(submit("heartbeat", new byte[]{100}));
         agree(after);
         for (int node = 0; node < 3; node++) {
-            check(get(node, "/messages/" + held).path("height").asLong() == 0,
-                    "a peer indexed a message that candidate-height re-admission refused");
+            checkNotFinalized(node, held, "a peer indexed a message that candidate-height re-admission refused");
+        }
+        for (int node = 0; node < 3; node++) {
             expectRefusal(node, "games/rides", frame("games/rides", RIDE), "RULE_PAYLOAD_SCHEMA_MISMATCH");
         }
         System.out.println("PASS: an old-policy pooled message is re-admitted and dropped at the schema activation height");
+    }
+
+    /**
+     * A message that was never finalized: 404 (no record), or, on the node that accepted it while it still tracks
+     * the id, 410 with {@code DROPPED_STALE} (it can never be finalized). Neither answer carries a height.
+     */
+    private void checkNotFinalized(int node, String messageId, String failure) {
+        JsonNode answer = request(node, "/messages/" + messageId, null, 410); // a 404 answers an empty node
+        check(answer.isEmpty() || ("DROPPED_STALE".equals(answer.path("status").asText())
+                && answer.path("height").asLong() == 0), failure + ": " + answer);
     }
 
     private void agree(long height) {

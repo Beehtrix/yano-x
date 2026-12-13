@@ -317,7 +317,7 @@ class BindingAuthoringLanguageConformanceTest {
         assertThat(found).hasSizeGreaterThan(30);
         assertThat(table).isEqualTo(found);
         for (var code : BindingAuthoringLanguage.receiptCodes()) {
-            assertThat(Set.of("target-rejection", "resource-exhaustion", "evaluation-error", "replay-or-conflict",
+            assertThat(Set.of("target-rejection", "resource-exhaustion", "evaluation-error", "conflict",
                     "contract-violation", "admission-rule")).contains((String) code.get("category"));
             assertThat(Set.of("always", "never", "ambiguous")).contains((String) code.get("locatesLastCondition"));
         }

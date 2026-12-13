@@ -21,6 +21,7 @@ import org.yanoproject.x.framework.api.appchain.AdmissionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine.AdmissionResult;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.transition.AfterCommitEvents;
 import org.yanoproject.x.framework.api.appchain.transition.CommandDescriptor;
 import org.yanoproject.x.framework.api.appchain.transition.ConfigurationDescriptor;
@@ -64,14 +65,17 @@ import java.util.function.Function;
  * the command, the context and the facts.
  *
  * <p><b>Decision.</b> An authenticated, unused intent that passes every business check is {@code Approved} with one
- * plan: its writes as mutations, its single-use marker as the only consumption, and the {@code ACCEPTED} receipt as the
- * plan's one outcome record ({@link TransitionPlan#outcomes()}, ADR-059 r28: never a state write). Every business
- * refusal, the ADR-066 freeze, hold, pause and KYC refusals among them, is {@code Rejected(code)}; the receipt's asset
- * and amount ({@code Result.about}) ride beside it in {@link Decided}, and the standalone driver writes the marker and
- * emits the {@code REJECTED} receipt. Replay protection rests on the single-use marker alone. In a composite a
- * rejection rejects the cascade and
- * consumes nothing, so the intent stays submittable until its {@code notAfterMs}. An intent that does not
- * authenticate or was already used is rejected and writes nothing in either mode.
+ * plan: its writes as mutations and the {@code ACCEPTED} receipt as the plan's one outcome record
+ * ({@link TransitionPlan#outcomes()}, ADR-059 r28: never a state write). Every business refusal, the ADR-066 freeze,
+ * hold, pause and KYC refusals among them, is {@code Rejected(code)}; the receipt's asset and amount
+ * ({@code Result.about}) ride beside it in {@link Decided}, and the standalone driver emits the {@code REJECTED}
+ * receipt. Replay protection rests on the intents' replay window alone ({@link AssetPaymentsContract#intentWindow},
+ * ADR-071 D6). The standalone driver records the intent in the window once its writes are merged, and closes the
+ * window once per block. In a composite the plan carries the window itself: its marker as the plan's only
+ * consumption, and the window's bucket, meta and sweep as mutations, so the window opens and closes once per
+ * committing intent (ADR-071 D6, plan-carried windows). In a composite a rejection rejects the cascade and consumes
+ * nothing, so the intent stays submittable until its {@code notAfterMs}. An intent that does not authenticate or was
+ * already used is rejected and writes nothing in either mode.
  *
  * <p><b>Component mode.</b> The kernel {@link AssetPaymentsStateMachine#transitionKernel()} returns also refuses an
  * amount above 2^63-1 with {@code AMOUNT_UNREPRESENTABLE} at admission, so no rule sees a narrowed value; the driver's
@@ -94,6 +98,8 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
     private final AssetPaymentsStateMachine ledger;
     private final AssetPaymentsSettings settings;
     private final WalletAuthorizer authorizer;
+    /** ADR-071 D6: the intents' replay window ({@code maxSpan = max-intent-ttl-ms}). */
+    private final ReplayWindow window;
     private final boolean componentMode;
     private final Dropped dropped;
 
@@ -108,6 +114,7 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
         this.ledger = ledger;
         this.settings = settings;
         this.authorizer = authorizer;
+        this.window = AssetPaymentsContract.intentWindow(settings.maxIntentTtlMs());
         this.componentMode = componentMode;
         this.dropped = dropped;
     }
@@ -159,7 +166,7 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
      * Advisory admission of one intent (D14, r28), standalone and on a composite's ingress: authenticated against the
      * committed view (signatures, owner and grant, without the clock), then refused {@code EXPIRED} only when the
      * committed tip's timestamp is past the {@code notAfterMs} of the envelope that authentication returned, and
-     * {@code REPLAYED} while its single-use marker exists. The TTL cap is not checked here: on an idle chain the tip
+     * {@code REPLAYED} while its replay-window marker exists. The TTL cap is not checked here: on an idle chain the tip
      * is old, so it would refuse every fresh intent; {@code apply} checks it against the block's timestamp. A failed
      * read of the committed state escapes, so the message stays in the pool for a later block.
      */
@@ -170,7 +177,7 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
             if (admission.tipTimestampMs() > authorized.envelope().notAfterMs()) {
                 return AdmissionResult.reject("EXPIRED");
             }
-            if (store.get(AssetPaymentsContract.usedKey(authorized.intentId())).isPresent()) {
+            if (store.get(window.markerKey(authorized.intentId().bytes())).isPresent()) {
                 return AdmissionResult.reject("REPLAYED");
             }
             return AdmissionResult.accept();
@@ -245,13 +252,13 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
 
     /** How an intent was decided, for the standalone driver and its diagnostics. */
     enum Disposition {
-        /** Approved: the plan holds every write, the marker and the {@code ACCEPTED} receipt outcome. */
+        /** Approved: the plan holds every write and the {@code ACCEPTED} receipt; in a composite, the window. */
         ACCEPTED,
         /** A business refusal of an authenticated, unused intent: standalone, it consumes and emits a receipt. */
         REFUSED,
-        /** Not authenticated, expired or malformed: nothing is written. */
+        /** Not authenticated, expired, past the TTL cap or malformed: nothing is written. */
         UNAUTHENTICATED,
-        /** Already used (its marker exists): nothing is written and no second receipt is emitted. */
+        /** Already used (its window marker exists): nothing is written and no second receipt is emitted. */
         REPLAYED,
         /** An unexpected failure while deciding: nothing is written. */
         FAILED
@@ -285,18 +292,16 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
 
     /**
      * Decides one authenticated intent at {@code context}'s height and block time against {@code state}; a
-     * {@link StagedStore.StoreFailure} escapes. An approved plan consumes only the intent's single-use marker
-     * ({@code used/<IntentId>}): in a composite the pruning queue's entry and metadata are ordinary mutations, so two
-     * intents in one cascade never conflict over the shared queue keys. The standalone driver's plan holds the marker
-     * alone: the driver appends the queue entry at merge, against the live queue ({@link #appendUsed}, ADR-067
-     * D13). The replay check reads only that marker (ADR-059 D14, r28): a marker is deleted only once every later
-     * block refuses the intent as expired.
+     * {@link StagedStore.StoreFailure} escapes. The replay check reads only the intent's replay-window marker (ADR-071
+     * D6): a marker is swept only once every later block refuses the intent as expired. The standalone plan holds no
+     * window write: the driver records the intent in the block's window when it merges the intent ({@link
+     * AssetPaymentsStateMachine#mergeIntent}). In a composite the plan carries the window ({@link #recordInWindow}).
      */
     private Decided decideIntent(TransitionContext context, WalletAuthorizer.Authorized authorized,
                                  AssetAccounts.Store state) {
         Optional<WalletAuthorizer.Authorized> verified = Optional.of(authorized);
         Hash32 intentId = authorized.intentId();
-        if (state.get(AssetPaymentsContract.usedKey(intentId)).isPresent()) {
+        if (state.get(window.markerKey(intentId.bytes())).isPresent()) {
             return Decided.nothing(Disposition.REPLAYED, "REPLAYED", verified);
         }
         IntentEnvelopeV1 envelope = authorized.envelope();
@@ -312,13 +317,11 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
                 return new Decided(TransitionDecision.reject(result.rejection(), ""), Disposition.REFUSED, verified,
                         result.asset(), result.amount(), Optional.empty());
             }
-            StagedStore marker = new StagedStore(action);
-            markUsed(marker, intentId, envelope.notAfterMs());
-            byte[] usedKey = AssetPaymentsContract.usedKey(intentId);
             List<StateMutation> mutations = new ArrayList<>(action.mutations());
             List<StateMutation> consumptions = new ArrayList<>();
-            for (StateMutation write : marker.mutations()) {
-                (Arrays.equals(write.key(), usedKey) ? consumptions : mutations).add(write);
+            if (componentMode) {
+                Optional<Decided> refused = recordInWindow(context, authorized, action, mutations, consumptions);
+                if (refused.isPresent()) return refused.get();
             }
             byte[] receipt = new ReceiptV1(intentId, envelope.accountId(), envelope.action(), result.asset(),
                     result.amount(), PaymentsRecords.Outcome.ACCEPTED, "", context.height()).encode();
@@ -337,16 +340,36 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
     }
 
     /**
-     * The standalone record of a business refusal (059-D14 "Receipts"): the single-use marker, as writes over
-     * {@code state}; the driver appends its queue entry at merge ({@link #appendUsed}). Its receipt is
-     * {@link #refusalReceipt}, emitted once these writes are final.
+     * ADR-071 D6, a plan-carried window (composite mode): once the intent's writes are final in {@code action}, opens
+     * the window at the block's timestamp over them, records the intent and closes it, so the window's writes commit
+     * only with this plan. The marker becomes the plan's one consumption; the bucket, the meta and the sweep's deletes
+     * join the mutations. The window refuses only what the authorizer already refused, so a refusal here maps to the
+     * same answers: {@code REPLAYED} for a marker, and {@code EXPIRED} or {@code TOO_FAR} to the intent-TTL refusal,
+     * {@code UNAUTHENTICATED}.
      */
-    List<StateMutation> refusal(Decided decided, AssetAccounts.Store state) {
-        if (decided.disposition() != Disposition.REFUSED) throw new IllegalArgumentException("not a refusal");
-        WalletAuthorizer.Authorized authorized = decided.authorized().orElseThrow();
-        StagedStore staged = new StagedStore(state);
-        markUsed(staged, authorized.intentId(), authorized.envelope().notAfterMs());
-        return staged.mutations();
+    private Optional<Decided> recordInWindow(TransitionContext context, WalletAuthorizer.Authorized authorized,
+                                             StagedStore action, List<StateMutation> mutations,
+                                             List<StateMutation> consumptions) {
+        StagedStore recorded = new StagedStore(action);
+        ReplayWindow.BlockWork work = window.open(StagedStore.window(recorded), context.timestamp());
+        ReplayWindow.Admission admission = work.insert(authorized.intentId().bytes(),
+                authorized.envelope().notAfterMs());
+        switch (admission) {
+            case ADMITTED -> { }
+            case REPLAYED -> {
+                return Optional.of(Decided.nothing(Disposition.REPLAYED, "REPLAYED", Optional.of(authorized)));
+            }
+            case EXPIRED, TOO_FAR -> {
+                return Optional.of(Decided.nothing(Disposition.UNAUTHENTICATED, "UNAUTHENTICATED",
+                        Optional.of(authorized)));
+            }
+        }
+        work.close();
+        byte[] marker = window.markerKey(authorized.intentId().bytes());
+        for (StateMutation write : recorded.mutations()) {
+            (Arrays.equals(write.key(), marker) ? consumptions : mutations).add(write);
+        }
+        return Optional.empty();
     }
 
     /**
@@ -360,6 +383,11 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
         return new TransitionPlan.Outcome(authorized.intentId().bytes(), new ReceiptV1(authorized.intentId(),
                 envelope.accountId(), envelope.action(), decided.asset(), decided.amount(),
                 PaymentsRecords.Outcome.REJECTED, decided.code(), height).encode());
+    }
+
+    /** ADR-071 D6: the intents' replay window this kernel checks and records into. */
+    ReplayWindow window() {
+        return window;
     }
 
     // ------------------------------------------------------------------ the intents (D13, D14)
@@ -716,31 +744,6 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
         return ids;
     }
 
-    /**
-     * The intent's single-use marker; in a composite also its pruning-queue entry. The standalone driver appends the
-     * entry itself, at merge (ADR-067 D13): the marker and the entry together are the bytes this wrote before.
-     */
-    private void markUsed(AssetAccounts.Store state, Hash32 intentId, long notAfterMs) {
-        state.put(AssetPaymentsContract.usedKey(intentId), PaymentsRecords.encodeU64s(notAfterMs));
-        if (componentMode) {
-            appendUsed(state, intentId, notAfterMs);
-        }
-    }
-
-    /**
-     * ADR-067 D13 (P9): appends {@code intentId} to the used-intent pruning queue in {@code state}: the entry at the
-     * queue's tail and the advanced metadata. The standalone driver calls it when it merges an intent, against the
-     * live queue, in block order, so no intent's decision reads the queue. A tail that cannot advance (at
-     * {@link Long#MAX_VALUE}) throws, and the driver drops the intent whole, as a failing decision did before.
-     */
-    static void appendUsed(AssetAccounts.Store state, Hash32 intentId, long notAfterMs) {
-        long[] meta = state.get(AssetPaymentsContract.usedQueueMetaKey())
-                .map(bytes -> PaymentsRecords.decodeU64s(bytes, 2)).orElse(new long[] {0, 0});
-        state.put(AssetPaymentsContract.usedQueueKey(meta[1]),
-                new PaymentsRecords.QueuedIntent(intentId, notAfterMs).encode());
-        state.put(AssetPaymentsContract.usedQueueMetaKey(), PaymentsRecords.encodeU64s(meta[0], meta[1] + 1));
-    }
-
     private void deleteGrant(AssetAccounts.Store state, SessionGrantV1 grant) {
         state.delete(AssetPaymentsContract.grantKey(grant.grantId()));
         for (SessionGrantV1.Limit limit : grant.limits()) {
@@ -752,11 +755,11 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
 
     /**
      * ADR-067 D13: the keys {@code message} is predicted to read, from its unverified envelope: the sender's account
-     * record and the intent's used marker; for a session intent, the grant; and for a transfer, the recipient's account
-     * record, the asset's registry entries, both exit leaves and the controls, holds and freezes of the resolved vault,
-     * and a session's usage key. {@code vaults} resolves an asset's vault against the base state. A prediction only
-     * steers read-ahead: nothing is verified, and a wrong or missing key changes no outcome. Empty when the message
-     * does not decode.
+     * record and the intent's replay-window marker; for a session intent, the grant; and for a transfer, the
+     * recipient's account record, the asset's registry entries, both exit leaves and the controls, holds and freezes
+     * of the resolved vault, and a session's usage key. {@code vaults} resolves an asset's vault against the base
+     * state. A prediction only steers read-ahead: nothing is verified, and a wrong or missing key changes no outcome.
+     * Empty when the message does not decode.
      */
     List<byte[]> predictedKeys(PaymentsMessageV1 message, Function<AssetId, Optional<Hash32>> vaults) {
         List<byte[]> keys = new ArrayList<>(14);
@@ -765,7 +768,7 @@ final class AssetPaymentsKernel implements TransitionKernel<PaymentsMessageV1, A
             IntentEnvelopeV1 envelope = IntentEnvelopeV1.decode(envelopeBytes);
             byte[] from = envelope.accountId();
             keys.add(AssetPaymentsContract.accountKey(from));
-            keys.add(AssetPaymentsContract.usedKey(GatewayIds.intentId(envelopeBytes)));
+            keys.add(window.markerKey(GatewayIds.intentId(envelopeBytes).bytes()));
             Optional<Hash32> grant = envelope.authorizer() instanceof IntentEnvelopeV1.Session session
                     ? Optional.of(session.grantId()) : Optional.empty();
             grant.ifPresent(id -> keys.add(AssetPaymentsContract.grantKey(id)));

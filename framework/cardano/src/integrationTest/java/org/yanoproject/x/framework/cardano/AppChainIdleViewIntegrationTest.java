@@ -102,6 +102,39 @@ class AppChainIdleViewIntegrationTest {
         }
     }
 
+    /**
+     * ADR-071 D5 on a short-TTL chain (max-ttl-seconds 10, forward skew 5 s): every envelope a node stamps, its
+     * consensus votes and its local submissions alike, expires at most 10 - 5 seconds after its own clock, so peers
+     * and blocks within the skew accept it. Consensus reaches quorum and submissions from the proposer and from a
+     * member are carried, each within E1's bound at its block's time.
+     */
+    @Test
+    void shortTtlChainReachesQuorumAndCarriesLocalSubmissions() throws Exception {
+        startCluster(100, 10);
+        AppChainSubsystem a = nodes.get("a");
+        AppChainSubsystem b = nodes.get("b");
+        List<String> submitted = new ArrayList<>();
+        for (int round = 0; round < 3; round++) {
+            submitted.add(b.submit("orders", bytes("member " + round)));
+            submitted.add(a.submit("orders", bytes("proposer " + round)));
+            long target = round + 1;
+            awaitTrue("block " + target + " everywhere", () -> allAtLeast(target));
+        }
+        awaitTrue("every submission finalized everywhere", () -> nodes.values().stream().allMatch(node ->
+                submitted.stream().allMatch(id -> node.messageHeight(HexUtil.decodeHexString(id)).isPresent())));
+        for (AppChainSubsystem node : nodes.values()) {
+            assertThat(node.stateRoot()).isEqualTo(a.stateRoot());
+            for (long height = 1; height <= node.tipHeight(); height++) {
+                AppBlock block = node.block(height).orElseThrow();
+                long ts = block.timestamp() / 1_000;
+                for (AppMessage message : block.messages()) {
+                    assertThat(message.getExpiresAt() - ts).as("stamped within max-ttl less the skew")
+                            .isBetween(0L, 10L - 5L);
+                }
+            }
+        }
+    }
+
     @Test
     void deadLeaderWithPendingWorkIsReplacedWithinThreeTimeouts() throws Exception {
         startCluster(100);
@@ -213,6 +246,10 @@ class AppChainIdleViewIntegrationTest {
     }
 
     private void startCluster(int maxBlockMessages) throws Exception {
+        startCluster(maxBlockMessages, AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
+    }
+
+    private void startCluster(int maxBlockMessages, long maxTtlSeconds) throws Exception {
         Set<String> members = Set.of(pubHex(KEY_A), pubHex(KEY_B), pubHex(KEY_C));
         Map<String, byte[]> keys = new LinkedHashMap<>();
         keys.put("a", KEY_A);
@@ -238,6 +275,7 @@ class AppChainIdleViewIntegrationTest {
                     .threshold(2)
                     .blockIntervalMs(300)
                     .maxBlockMessages(maxBlockMessages)
+                    .maxTtlSeconds(maxTtlSeconds)
                     .pluginSettings(Map.of("consensus.round-timeout-ms", Long.toString(ROUND_TIMEOUT_MS)))
                     .stateCommitmentIdentity(AppChainIntegrationFixtures.MPF)
                     .build();

@@ -51,6 +51,7 @@ public final class AppChainPropertyRegistry {
             dynamic("consensus.", OWNER_CORE, "Consensus fault bounds and view changes"),
             dynamicFull("block-time.", OWNER_CORE, "Certified block-time bounds (consensus profile)"),
             dynamicFull("topics.", OWNER_CORE, "Topic registry genesis seed (ADR app-layer/039)"),
+            dynamicFull("storage.", OWNER_CORE, "This node's storage tier: node-local, never consensus (ADR-071 D9)"),
             dynamicFull(AppChainConfigParser.ANCHOR_PROFILE_PREFIX, OWNER_CORE,
                     "Chain-wide script-anchor profile: v2 and pinned identity (ADR-059)"),
             dynamicFull(AppChainConfigParser.ANCHOR_PUBLICATION_PREFIX, OWNER_CORE,
@@ -243,14 +244,16 @@ public final class AppChainPropertyRegistry {
                 null, (long) AppChainConfig.MAX_MESSAGE_BYTES,
                 PropertyScope.CONSENSUS_SHARED, ChangePolicy.NEW_CHAIN_REQUIRED,
                 "Maximum opaque application-message body size"));
-        definitions.add(plain(AppChainPropertyKeys.MAX_TTL_SECONDS, PropertyType.LONG,
-                Long.toString(AppChainConfig.DEFAULT_MAX_TTL_SECONDS),
-                PropertyScope.CONSENSUS_SHARED, ChangePolicy.NEW_CHAIN_REQUIRED, true,
-                "Maximum accepted message time-to-live"));
+        definitions.add(bounded(AppChainPropertyKeys.MAX_TTL_SECONDS, PropertyType.LONG,
+                Long.toString(AppChainConfig.DEFAULT_MAX_TTL_SECONDS), 1L, null,
+                PropertyScope.CONSENSUS_SHARED, ChangePolicy.NEW_CHAIN_REQUIRED,
+                "Maximum message time-to-live in seconds; a block may carry an envelope only if it expires no "
+                        + "earlier than the block's time and at most this long after it (consensus profile)"));
         definitions.add(plain(AppChainPropertyKeys.DEFAULT_TTL_SECONDS, PropertyType.LONG,
                 Long.toString(AppChainConfig.DEFAULT_DEFAULT_TTL_SECONDS),
                 PropertyScope.CONSENSUS_SHARED, ChangePolicy.NEW_CHAIN_REQUIRED, true,
-                "Default locally submitted message time-to-live"));
+                "Default locally submitted message time-to-live in seconds; at most max-ttl-seconds (unset: "
+                        + "600, capped at max-ttl-seconds)"));
         definitions.add(plain(AppChainPropertyKeys.SEQUENCER_PROPOSER, PropertyType.STRING,
                 null, PropertyScope.CONSENSUS_SHARED, ChangePolicy.GOVERNED_ACTIVATION, true,
                 "Fixed sequencer member public key"));
@@ -312,10 +315,13 @@ public final class AppChainPropertyRegistry {
                 PropertyType.BOOLEAN, "false", PropertyScope.CONSENSUS_SHARED,
                 ChangePolicy.NEW_CHAIN_REQUIRED, true,
                 "Require an MPF commitment profile consumable by L1 validators"));
-        definitions.add(plain(AppChainPropertyKeys.STATE_PROOF_PRUNING_ENABLED,
-                PropertyType.BOOLEAN, "false", PropertyScope.NODE_LOCAL,
-                ChangePolicy.RESTART_REQUIRED, true,
-                "Opt in to experimental MPF reachability pruning"));
+        definitions.add(enumerated(AppChainPropertyKeys.STORAGE_TIER, "archive",
+                Set.of("archive", "prune-proofs", "prune-history"), PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
+                "Storage tier: what this node keeps of trie versions, block bodies, message ids and outcome records"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_ARCHIVE_PEERS, PropertyType.STRING_LIST, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Archive nodes holding this chain's full history"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
                 PropertyType.LONG, "10000", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
@@ -323,11 +329,7 @@ public final class AppChainPropertyRegistry {
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_INTERVAL_SECONDS,
                 PropertyType.LONG, "3600", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
-                "Interval between experimental MPF pruning passes"));
-        definitions.add(plain(AppChainPropertyKeys.STATE_PROOF_PRUNING_L1_STABLE_ANCHOR_FLOOR,
-                PropertyType.BOOLEAN, "false", PropertyScope.NODE_LOCAL,
-                ChangePolicy.RESTART_REQUIRED, true,
-                "Keep proofs from the latest L1-stable anchor height (ADR-059 framework addition 2)"));
+                "Interval between MPF trie-version pruning passes"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_MPF_NODE_CACHE_MAX_BYTES,
                 PropertyType.LONG, "268435456", 0L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
@@ -382,13 +384,10 @@ public final class AppChainPropertyRegistry {
         definitions.add(plain(AppChainPropertyKeys.WEBHOOKS, PropertyType.STRING_LIST, null,
                 PropertyScope.INFRASTRUCTURE, ChangePolicy.RESTART_REQUIRED, true,
                 "Finalized-block webhook sink URLs"));
-        definitions.add(plain(AppChainPropertyKeys.RETENTION_ENABLED, PropertyType.BOOLEAN,
-                "false", PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
-                "Prune eligible finalized message bodies"));
         definitions.add(plain(AppChainPropertyKeys.RETENTION_KEEP_BLOCKS,
-                PropertyType.INTEGER, "0", PropertyScope.NODE_LOCAL,
+                PropertyType.INTEGER, "10000", PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED, true,
-                "Recent block bodies retained regardless of anchor horizon"));
+                "Block bodies a pruning storage tier keeps below the last anchored height"));
         definitions.add(plain(AppChainPropertyKeys.POOL_MAX_MESSAGES, PropertyType.INTEGER,
                 Integer.toString(AppChainConfig.DEFAULT_POOL_MAX_MESSAGES),
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,

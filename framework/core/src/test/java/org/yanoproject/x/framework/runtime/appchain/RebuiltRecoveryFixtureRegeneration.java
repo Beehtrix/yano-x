@@ -100,7 +100,8 @@ class RebuiltRecoveryFixtureRegeneration extends ThreeMemberEngineHarness {
         AppBlock rebuilt = unsigned.withCert(new FinalityCert(recorded.cert().scheme(), certificate));
 
         fixture.put("origin", "f6d8850b8 (#148), view-1 rebuild of a view-0 prepared value; state root and"
-                + " signatures recomputed under ADR-071 M1 by RebuiltRecoveryFixtureRegeneration");
+                + " signatures recomputed under ADR-071 M1 and M3a (max-ttl-seconds in the consensus profile) by "
+                + "RebuiltRecoveryFixtureRegeneration");
         fixture.put("viewZeroBlockHash", HEX.formatHex(originHash));
         fixture.put("blockHash", HEX.formatHex(AppBlockCodec.blockHash(rebuilt)));
         fixture.put("stateRoot", HEX.formatHex(root));

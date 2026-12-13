@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.bindings.DeclarativeCompositeProvider;
-import org.yanoproject.x.composite.bindings.EventBindingWorkflow;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Call;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Field;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Literal;
@@ -154,7 +153,7 @@ class AdmissionRuleClusterTest {
         try (var cluster = new DeclarativeBindingsClusterTest.Cluster(configs, ports, directory)) {
             submit(cluster, 0, BalancesContract.mint(account, BigInteger.valueOf(100_000)));
             earlier = submit(cluster, 0, BalancesContract.transfer(recipient, BigInteger.valueOf(8_000)));
-            earlierReceipt = cluster.node(0).query("composite/binding-receipt-v1/" + earlier, new byte[0]).payload();
+            earlierReceipt = receiptOf(cluster.node(0), earlier);
             assertThat(BindingReceiptV1.decode(earlierReceipt).accepted()).isTrue();
             govern(cluster, 0, begin);
             govern(cluster, 0, new CompositeProfileGovernanceV1.Chunk(proposalId, 0, nextProfile.canonicalBytes()));
@@ -170,25 +169,23 @@ class AdmissionRuleClusterTest {
                 stillAllowed = submit(cluster, 0, BalancesContract.transfer(recipient, BigInteger.valueOf(8_000)));
             }
             assertThat(stillAllowed).isNotNull();
-            assertThat(BindingReceiptV1.decode(cluster.node(0).query("composite/binding-receipt-v1/" + stillAllowed,
-                    new byte[0]).payload()).accepted()).isTrue();
+            assertThat(BindingReceiptV1.decode(receiptOf(cluster.node(0), stillAllowed)).accepted()).isTrue();
             assertThat(cluster.node(0).messageHeight(HexFormat.of().parseHex(stillAllowed))).contains(ACTIVATION - 1);
             refusedId = submit(cluster, 0, BalancesContract.transfer(recipient, BigInteger.valueOf(8_000)));
             String refused = refusedId;
             assertThat(cluster.node(0).messageHeight(HexFormat.of().parseHex(refused))).contains(ACTIVATION);
             assertThat(status(cluster).currentEpoch()).isEqualTo(1);
             for (var node : cluster.liveNodes()) {
-                var receipt = BindingReceiptV1.decode(node.query("composite/binding-receipt-v1/" + refused,
-                        new byte[0]).payload());
+                var receipt = BindingReceiptV1.decode(receiptOf(node, refused));
                 assertThat(receipt.accepted()).isFalse();
                 assertThat(receipt.steps().getFirst().rules().failure())
                         .isEqualTo(new BindingReceiptV1.RuleFailure("transfer-limit", 0, "TRANSFER_LIMIT_EXCEEDED"));
                 assertEarlierReceipt(node, earlier, earlierReceipt, new LinkedHashSet<>(members));
                 assertThat(node.stateRoot()).isEqualTo(cluster.node(0).stateRoot());
             }
-            assertThat(BindingReceiptV1.decode(cluster.node(0).query("composite/binding-receipt-v1/"
-                    + submit(cluster, 0, BalancesContract.transfer(recipient, BigInteger.valueOf(5_000))),
-                    new byte[0]).payload()).accepted()).isTrue();
+            assertThat(BindingReceiptV1.decode(receiptOf(cluster.node(0),
+                    submit(cluster, 0, BalancesContract.transfer(recipient, BigInteger.valueOf(5_000)))))
+                    .accepted()).isTrue();
             root = cluster.node(0).stateRoot();
             height = cluster.node(0).tipHeight();
         }
@@ -200,8 +197,7 @@ class AdmissionRuleClusterTest {
             }
             // Replay from genesis across the rule-changing epoch: a member on a new, empty store catches up by
             // re-executing every block with the profile each height selected, and reaches the same receipts and root.
-            byte[] refusedReceipt = restarted.node(0).query("composite/binding-receipt-v1/" + refusedId,
-                    new byte[0]).payload();
+            byte[] refusedReceipt = receiptOf(restarted.node(0), refusedId);
             restarted.stop(2);
             restarted.start(2, directory.resolve("replayed"));
             await(() -> restarted.node(2).tipHeight() == height);
@@ -209,7 +205,7 @@ class AdmissionRuleClusterTest {
             assertThat(replayed.stateRoot()).isEqualTo(root);
             assertThat(replayed.status().get("capabilityManifest"))
                     .isEqualTo(restarted.node(0).status().get("capabilityManifest"));
-            assertThat(replayed.query("composite/binding-receipt-v1/" + refusedId, new byte[0]).payload())
+            assertThat(receiptOf(replayed, refusedId))
                     .isEqualTo(refusedReceipt);
             assertEarlierReceipt(replayed, earlier, earlierReceipt, new LinkedHashSet<>(members));
         }
@@ -325,8 +321,11 @@ class AdmissionRuleClusterTest {
     }
 
     private static Optional<byte[]> receipt(AppChainSubsystem node, String id) {
-        return node.stateValue(CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID,
-                HexFormat.of().parseHex(id)));
+        return DeclarativeBindingsClusterTest.receiptBytes(node, id);
+    }
+
+    private static byte[] receiptOf(AppChainSubsystem node, String id) {
+        return receipt(node, id).orElseThrow();
     }
 
     private static void govern(DeclarativeBindingsClusterTest.Cluster cluster, int sender,
@@ -342,11 +341,10 @@ class AdmissionRuleClusterTest {
                 .query("composite/governance-v1", new byte[0]).payload());
     }
 
-    /** The pre-activation receipt stays queryable and certified under the newly active profile's root. */
+    /** The pre-activation receipt stays provable under the newly active profile's certified root. */
     private static void assertEarlierReceipt(AppChainSubsystem node, String id, byte[] expected, Set<String> members) {
-        byte[] key = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, HexFormat.of().parseHex(id));
-        assertThat(node.query("composite/binding-receipt-v1/" + id, new byte[0]).payload()).isEqualTo(expected);
-        DeclarativeBindingsClusterTest.verifyCertifiedProof(node, key, members, CHAIN);
+        assertThat(DeclarativeBindingsClusterTest.verifyCertifiedReceipt(node, id, members, CHAIN))
+                .isEqualTo(expected);
     }
 
     private static String hex(byte[] value) { return HexFormat.of().formatHex(value); }

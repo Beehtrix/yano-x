@@ -10,7 +10,10 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.api.appchain.effects.EffectProofSide;
+import org.yanoproject.x.framework.api.appchain.effects.EffectProofStep;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationHashes;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
 import org.yanoproject.x.framework.api.appchain.proof.MessageProofPackageV1;
@@ -312,6 +315,47 @@ public final class AppChainClient {
     public Optional<Block> block(long height) {
         JsonNode response = getJsonOrNull(chainPath("/blocks/" + height));
         return response == null ? Optional.empty() : Optional.of(Block.from(response));
+    }
+
+    /**
+     * ADR-071 D2: the composed proof of the outcome record of {@code source} with {@code lookupKey}, under the state
+     * root at {@code rootHeight} (the latest committed one when null), as the node's outcome route serves it. Empty
+     * when the node has no index row for it, which is not an authenticated absence. A response naming another chain
+     * than the configured one, or a root height other than an explicit {@code rootHeight}, is refused. Verify the
+     * result with {@code OutcomeProofVerifier.verifyFor} against a root you trust.
+     */
+    public Optional<OutcomeProofResult> outcomeProof(String source, byte[] lookupKey, Long rootHeight) {
+        Objects.requireNonNull(source, "source");
+        byte[] key = Objects.requireNonNull(lookupKey, "lookupKey").clone();
+        JsonNode response = getJsonOrNull(chainPath("/outcomes/"
+                + URLEncoder.encode(source, StandardCharsets.UTF_8) + "/" + Hex.encode(key) + "/proof")
+                + (rootHeight != null ? "?rootHeight=" + rootHeight : ""));
+        if (response == null) return Optional.empty();
+        String resultChainId = requiredQueryIdentifier(response, "chainId");
+        if (chainId != null && !chainId.equals(resultChainId)) {
+            throw new AppChainClientException("Outcome proof response names another chain");
+        }
+        if (rootHeight != null && response.path("stateHeight").asLong() != rootHeight) {
+            throw new AppChainClientException("Outcome proof response is under another root height");
+        }
+        List<EffectProofStep> path = new ArrayList<>();
+        for (JsonNode step : response.path("merklePath")) {
+            path.add(new EffectProofStep(EffectProofSide.valueOf(step.path("side").asText()),
+                    Hex.decode(step.path("siblingHashHex").asText())));
+        }
+        OutcomeProof proof = new OutcomeProof(Hex.decode(response.path("recordCborHex").asText()),
+                response.path("count").asInt(), path, Hex.decode(response.path("blockEntryCborHex").asText()),
+                response.path("stateHeight").asLong(), Hex.decode(response.path("stateRootHex").asText()),
+                Hex.decode(response.path("stateProofWireHex").asText()));
+        return Optional.of(new OutcomeProofResult(proof, response.path("stateCommitmentProfile").asText()));
+    }
+
+    /** An outcome proof as the node served it, with the chain's state-commitment profile; untrusted until verified. */
+    public record OutcomeProofResult(OutcomeProof proof, String stateProfile) {
+        public OutcomeProofResult {
+            Objects.requireNonNull(proof, "proof");
+            Objects.requireNonNull(stateProfile, "stateProfile");
+        }
     }
 
     /** Compact proof that one message id occupies an exact position in a finalized block. */

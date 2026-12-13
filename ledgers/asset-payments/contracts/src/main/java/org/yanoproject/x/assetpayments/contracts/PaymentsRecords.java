@@ -866,19 +866,4 @@ public final class PaymentsRecords {
     public static BigInteger decodeAmount(byte[] bytes) {
         return AssetCbor.uint(AssetCbor.decodeArray(bytes, 1).getDataItems().getFirst(), Quantities.MAX_U64);
     }
-
-    /** A pruning-queue entry: {@code [intent_id, not_after_ms]}. */
-    public record QueuedIntent(Hash32 intentId, long notAfterMs) {
-        public byte[] encode() {
-            Array array = new Array();
-            array.add(AssetCbor.bstr(intentId.bytes()));
-            array.add(AssetCbor.uint(notAfterMs));
-            return AssetCbor.encode(array);
-        }
-
-        public static QueuedIntent decode(byte[] bytes) {
-            List<DataItem> items = AssetCbor.decodeArray(bytes, 2).getDataItems();
-            return new QueuedIntent(Hash32.of(AssetCbor.bytes(items.get(0), 32, 32)), AssetCbor.uintLong(items.get(1)));
-        }
-    }
 }

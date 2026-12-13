@@ -572,10 +572,12 @@ final class AssetPaymentsDomainApi implements DomainApi {
      *       when the chain has no anchor yet, or the receipt is newer than the latest anchor, against the committed
      *       root of this response, labelled {@code committed, not anchored};</li>
      *   <li>no index row: {@code found=false}, {@code status=NOT_INDEXED}, which is not an authenticated absence
-     *       (outcome roots cannot prove that a receipt never existed), and whether the intent's single-use marker is
-     *       still in state ({@code used}), read at the same committed point;</li>
-     *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 409 {@code NO_ROOT} when this node has
-     *       no block at the root;</li>
+     *       (outcome roots cannot prove that a receipt never existed), and whether the intent's replay-window marker
+     *       is still in state ({@code used}, ADR-071 D6), read at the same committed point; the sweep removes it
+     *       once the intent has expired, so {@code false} does not mean the intent was never decided;</li>
+     *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 410 {@code PRUNED} when the receipt
+     *       is older than this node's {@code prune-history} window (ADR-071 D9), 409 {@code NO_ROOT} when this
+     *       node has no block at the root;</li>
      *   <li>a block entry whose side-store rows are missing, or a record that is not this intent's receipt: the
      *       {@code INTEGRITY} failure, which the host maps to 500.</li>
      * </ul>
@@ -623,6 +625,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
             }
             case STATE_PRUNED -> error(410, "STATE_PRUNED", "the proofs of the requested root were pruned on this"
                     + " node");
+            case PRUNED -> error(410, "PRUNED", "this node's storage tier dropped receipts older than its window;"
+                    + " ask an archive or a full node");
             case NOT_IN_ROOT -> error(409, "NOT_IN_ROOT", "the requested root precedes this receipt");
             case NO_ROOT -> error(409, "NO_ROOT", "this node has no committed block at the requested root");
         };
@@ -1235,8 +1239,11 @@ final class AssetPaymentsDomainApi implements DomainApi {
 
     /**
      * Wraps a CIP-30 {@code signData} result (or a session signature) as the exact {@link PaymentsMessageV1} body and
-     * pre-checks it the way the ledger's admission will, against the committed state this node holds now and its
-     * own clock. It never submits; the verdict is advisory and the ledger decides again at block time.
+     * pre-checks it the way the ledger's admission will, against the committed state this node holds now. Expiry and
+     * the TTL cap are judged at the later of this node's clock and the committed block's time, read at the same
+     * committed point as the replay-window marker: admission refuses an intent once the tip is past its
+     * {@code notAfterMs}, and the window sweeps its marker then, so a clock behind the tip must not call such an
+     * intent unused. It never submits; the verdict is advisory and the ledger decides again at block time.
      */
     private DomainApiResponse intentMessage(Chain chain, JsonNode body) {
         PaymentsMessageV1 message = switch (PaymentsIntentJson.text(body, "kind")) {
@@ -1262,7 +1269,7 @@ final class AssetPaymentsDomainApi implements DomainApi {
         WalletAuthorizer.GrantLookup grants = grantId -> accounts.values().stream()
                 .flatMap(Optional::stream).flatMap(account -> account.grants().stream())
                 .map(PaymentsViewQueries.Grant::grant).filter(grant -> grant.grantId().equals(grantId)).findFirst();
-        long now = System.currentTimeMillis();
+        long now = Math.max(System.currentTimeMillis(), blockTime(chain).orElse(0));
         WalletAuthorizer.Authorized authorized;
         try {
             authorized = switch (message) {
@@ -1284,8 +1291,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
         if (!actions(chain).contains(action)) {
             return error(422, "UNSUPPORTED_ACTION", "this ledger does not execute " + action);
         }
-        // ADR-059 D14 (r28): the single-use marker refuses a replay until the intent has expired anyway.
-        AppQueryResult used = query(chain, PaymentsViewQueries.INTENT_USED, authorized.intentId().bytes());
+        // ADR-071 D6: the replay-window marker refuses a replay until the intent has expired anyway.
+        AppQueryResult used = at(chain, PaymentsViewQueries.INTENT_USED, authorized.intentId().bytes());
         if (PaymentsViewQueries.decodeSingle(used.payload()).isPresent()) {
             return error(409, "ALREADY_USED", "this intent was already used");
         }

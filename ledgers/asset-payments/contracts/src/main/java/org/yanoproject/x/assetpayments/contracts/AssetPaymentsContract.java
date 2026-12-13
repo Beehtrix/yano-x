@@ -1,6 +1,7 @@
 package org.yanoproject.x.assetpayments.contracts;
 
 import org.yanoproject.x.assets.contracts.Hash32;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
@@ -22,9 +23,10 @@ import java.util.Set;
  * ap/account/&lt;AccountId&gt;         AccountRecordV1     owner credential and active grant ids
  * ap/grant/&lt;GrantId&gt;             SessionGrantV1      registered, unrevoked grants
  * ap/usage/&lt;GrantId&gt;&lt;VaultId&gt;    u64                 cumulative session spend
- * ap/used/&lt;IntentId&gt;             [not_after_ms]      single-use marker, pruned after expiry
- * ap/used-queue/&lt;u64 be&gt;         [intent_id, not_after_ms]
- * ap/used-queue-meta             [head, tail]
+ * ap/rw/intents/m/&lt;IntentId&gt;     [not_after_ms]      ADR-071 D6: the intent's replay-window marker, swept after
+ *                                                    expiry ({@link #intentWindow})
+ * ap/rw/intents/b/&lt;u64 be&gt;       [max_not_after_ms, [* IntentId]]   one bucket per block that recorded intents
+ * ap/rw/intents/meta             [head_seq, head_offset, tail_seq]
  * ap/receipt/&lt;IntentId&gt;          (none)              ADR-059 r28: never written; a receipt is an outcome record
  *                                                    (framework addition 15), keyed by its IntentId
  * ap/claim-seq                   [next]              the next claim sequence (M4)
@@ -82,11 +84,12 @@ import java.util.Set;
  * ap/issuer-receipt-index/&lt;VaultId&gt;/&lt;u64 be&gt; command_id(32) the vault's issuer receipts in decision order
  * </pre>
  *
- * <p>The used-intent queue is FIFO by insertion. Because every accepted intent expires within
- * {@code max-intent-ttl-ms} of its block, a marker becomes prunable at most
- * {@code max-intent-ttl-ms} plus the forward clock skew after the block that wrote it, even when an
- * older marker that expires later sits ahead of it. Expired session grants are dropped from an
- * account (with their usage counters) when the owner authorizes a new session, so they never hold
+ * <p>Intents are single-use through the replay window ({@link #intentWindow}, ADR-071 D6): the replay id is the
+ * intent's {@code IntentId}, a tagged hash of the whole signed envelope, which covers {@code notAfterMs}; a marker is
+ * swept once its bucket's latest {@code notAfterMs} is before the block's timestamp, so every later block refuses the
+ * intent as expired. Every recorded intent expires within {@code max-intent-ttl-ms} of its block, the window's
+ * {@code maxSpan}, so a marker lives at most that long plus the sweep's backlog. Expired session grants are dropped
+ * from an account (with their usage counters) when the owner authorizes a new session, so they never hold
  * one of the {@link #MAX_GRANTS_PER_ACCOUNT} slots.
  */
 public final class AssetPaymentsContract {
@@ -119,15 +122,18 @@ public final class AssetPaymentsContract {
     /** ADR-065 D7: the bound of one account's held index. */
     public static final int MAX_HELD = 32;
     public static final int MAX_GRANTS_PER_ACCOUNT = 16;
+    /** ADR-071 D6: the intents' replay window, under {@link #PREFIX}. */
+    public static final String INTENT_WINDOW_ID = "intents";
+
     /**
-     * The floor of the per-block sweep of expired single-use markers (D14). The budget is
+     * The floor of the per-block sweep of expired issuer-command markers (ADR-066 D3). The budget is
      * {@code max(MAX_PRUNE_PER_BLOCK, 2 x the block's total message count)} ({@link #pruneBudget}).
      */
     public static final int MAX_PRUNE_PER_BLOCK = 64;
 
     /**
-     * ADR-059 D14 (r28): how many expired single-use markers (intents', and ADR-066 issuer commands') one block may
-     * delete: {@code max(64, 2 x the block's total message count)}. Each block can then remove at least twice the
+     * ADR-059 D14 (r28): how many expired ADR-066 issuer-command markers one block may delete:
+     * {@code max(64, 2 x the block's total message count)}. Each block can then remove at least twice the
      * markers it writes, so at the supported rate the expired backlog does not grow; a burst above it only delays
      * removals, which never weakens replay safety.
      */
@@ -179,16 +185,24 @@ public final class AssetPaymentsContract {
         return concat(PREFIX, ascii("usage/"), grantId.bytes(), vaultId.bytes());
     }
 
-    public static byte[] usedKey(Hash32 intentId) {
-        return concat(PREFIX, ascii("used/"), intentId.bytes());
+    /**
+     * ADR-071 D6: the intents' replay window, {@code TIME_MS} against the block timestamp, keyed by {@code IntentId}
+     * with {@code notAfterMs} as the expiry. Its {@code maxSpan} is {@code max-intent-ttl-ms}, the same bound the
+     * wallet authorizer applies, so the window's {@code TOO_FAR} is the intent-TTL refusal.
+     *
+     * <p>{@link ReplayWindow} is the framework library ({@code framework:api}), a {@code compileOnly} dependency of
+     * this module: the node provides it at run time, and a caller outside a node needs it on its own classpath.
+     */
+    public static ReplayWindow intentWindow(long maxIntentTtlMs) {
+        return ReplayWindow.of(PREFIX, INTENT_WINDOW_ID, ReplayWindow.ExpiryDomain.TIME_MS, maxIntentTtlMs);
     }
 
-    public static byte[] usedQueueKey(long sequence) {
-        return concat(PREFIX, ascii("used-queue/"), u64(sequence));
-    }
-
-    public static byte[] usedQueueMetaKey() {
-        return concat(PREFIX, ascii("used-queue-meta"));
+    /**
+     * The intent's replay-window marker ({@code rw/intents/m/<IntentId>}); its key does not depend on the span. Like
+     * {@link #intentWindow}, it needs {@code framework:api} on the classpath ({@code compileOnly} here).
+     */
+    public static byte[] intentMarkerKey(Hash32 intentId) {
+        return intentWindow(1).markerKey(intentId.bytes());
     }
 
     /** The domain status leaf (D8a): the vault script's pinned status key, written ACTIVE at genesis. */

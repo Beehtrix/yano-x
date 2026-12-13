@@ -2,7 +2,7 @@
   "profile" : "mpf-blake2b256-v1",
   "chainId" : "payments-1",
   "source" : "asset-payments",
-  "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+  "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
   "rootHeight" : 3,
   "anchorTx" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
   "receipts" : [ {
@@ -16,18 +16,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/8404a04e98dd8ec2dc803bbce4c593a9f2c08d883e3b6fd126127b7b06d9b2e0/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -56,8 +56,8 @@
         } ],
         "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
       }
     },
     "receipt" : {
@@ -82,18 +82,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/d08693a8219c49586778498c4fe5f8f7b5139a2af2df3493ac1ef19b563e942e/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -122,8 +122,8 @@
         } ],
         "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
       }
     },
     "receipt" : {
@@ -148,18 +148,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/fd3aea1d9231f8b75879bf811de172aa8eb677f6e5613c06aede1be438b80c98/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -188,8 +188,8 @@
         } ],
         "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
       }
     },
     "receipt" : {
@@ -214,18 +214,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/d0d8b487df3bb2514e41ff5f15b8be590b55dfbe332fd07c754d146076f6eeb4/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -254,8 +254,8 @@
         } ],
         "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
       }
     },
     "receipt" : {
@@ -280,18 +280,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -320,8 +320,8 @@
         } ],
         "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
       }
     },
     "receipt" : {
@@ -346,18 +346,18 @@
       "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/aee1bb8a7e47c5097b49b19f461f12deb43f37deee33a7baecdf6c52605a6ac4/proof?anchored=true",
       "committed" : {
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
       },
       "root" : {
         "kind" : "anchored",
         "label" : "anchored on L1",
         "height" : 3,
-        "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+        "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
         "anchor" : {
           "anchoredHeight" : 3,
           "transactionHash" : "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
           "l1Slot" : 91234,
-          "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+          "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
         }
       },
       "receipt" : {
@@ -382,8 +382,8 @@
         "merklePath" : [ ],
         "blockEntryCborHex" : "87015820cfff26140d7f731cebb027eb63f57e4f7383956bb4c6314f6c848f3a91939edf015820aa32fe995313471150f224ea406d69b0b811d367e98e8890fe9785ea81be4771011b0000019ab697ebe858203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
         "stateHeight" : 3,
-        "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-        "stateProofWireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87b8300582023336045acd9e2f83d9bb2b15314f4e448c6879f16fa5e18e737cbac1a97c94c5820e8d33cd22a0d71902e4f31e9dd4ed629fe7f2391e6706ca9f6dfcf06330451fb"
+        "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+        "stateProofWireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87b8300582023336045acd9e2f83d9bb2b15314f4e448c6879f16fa5e18e737cbac1a97c94c5820e8d33cd22a0d71902e4f31e9dd4ed629fe7f2391e6706ca9f6dfcf06330451fb"
       }
     },
     "receipt" : {
@@ -407,7 +407,7 @@
     "proofPath" : "app-chain/chains/payments-1/outcomes/asset-payments/abababababababababababababababababababababababababababababababab/proof?anchored=true",
     "committed" : {
       "height" : 3,
-      "stateRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897"
+      "stateRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4"
     },
     "used" : false,
     "message" : "no receipt of this intent is indexed on this node; this is not an authenticated absence"
@@ -431,14 +431,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "record source differs from the expected source"
   }, {
@@ -460,14 +460,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "d0d8b487df3bb2514e41ff5f15b8be590b55dfbe332fd07c754d146076f6eeb4"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "record lookup key differs from the expected key"
   }, {
@@ -489,8 +489,8 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
@@ -498,7 +498,7 @@
       "height" : 2,
       "ordinal" : 4
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "record height differs from the expected height"
   }, {
@@ -520,8 +520,8 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
@@ -529,7 +529,7 @@
       "height" : 1,
       "ordinal" : 3
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "record ordinal differs from the expected ordinal"
   }, {
@@ -551,14 +551,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "proof is for a different state root than the trusted one"
   }, {
@@ -580,14 +580,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -609,14 +609,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -638,14 +638,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -667,14 +667,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "malformed record or block entry: Non-canonical or malformed CBOR: non-minimal argument encoding"
   }, {
@@ -696,14 +696,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "malformed record or block entry: Non-canonical or malformed CBOR: trailing bytes after the last item"
   }, {
@@ -725,14 +725,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "ordinal or count does not match the block entry"
   }, {
@@ -754,14 +754,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -783,14 +783,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -815,14 +815,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -841,14 +841,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -870,14 +870,14 @@
       } ],
       "blockEntryCborHex" : "87015821bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "malformed record or block entry: invalid finalized block-message record"
   }, {
@@ -899,14 +899,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d207bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "Merkle path does not fold to the block entry's outcome root"
   }, {
@@ -928,14 +928,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3c",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "state proof of the block entry does not verify"
   }, {
@@ -957,14 +957,14 @@
       } ],
       "blockEntryCborHex" : "87015820cfff26140d7f731cebb027eb63f57e4f7383956bb4c6314f6c848f3a91939edf015820aa32fe995313471150f224ea406d69b0b811d367e98e8890fe9785ea81be4771011b0000019ab697ebe858203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "ordinal or count does not match the block entry"
   }, {
@@ -986,14 +986,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6338"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959a"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "state proof of the block entry does not verify"
   }, {
@@ -1015,14 +1015,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb63"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad95"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "state proof of the block entry does not verify"
   }, {
@@ -1044,14 +1044,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746896",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de5",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "proof is for a different state root than the trusted one"
   }, {
@@ -1073,14 +1073,14 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 0,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
       "lookupKeyHex" : "806f9367f7a3ac9c82937342b3116067fb2ad7d293d3436d6f0f699af8861586"
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : false,
     "reason" : "state root precedes the record's block"
   }, {
@@ -1102,8 +1102,8 @@
       } ],
       "blockEntryCborHex" : "87015820bf1dc7e56fb105f6808148b09a8c6b3840b9640a5ae3b57be1a3284c9bc517050558200d217bd84422dc015ab6256078ae03ee8afd20b96383bc3c141006b6f30a699a051b0000019ab697e80058203d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d",
       "stateHeight" : 3,
-      "stateRootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
-      "stateProofWireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339"
+      "stateRootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
+      "stateProofWireHex" : "81d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959b"
     },
     "expected" : {
       "source" : "asset-payments",
@@ -1111,7 +1111,7 @@
       "height" : 1,
       "ordinal" : 4
     },
-    "trustedRoot" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "trustedRoot" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "valid" : true,
     "reason" : ""
   } ],
@@ -1133,552 +1133,552 @@
     "bodyIntentId" : "8404a04e98dd8ec2dc803bbce4c593a9f2c08d883e3b6fd126127b7b06d9b2e0"
   },
   "mpf" : {
-    "root" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+    "root" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
     "cases" : [ {
       "name" : "present 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f31925882ec15a06b02a7dc0ca599c2132b5281d0a75d31d381107cdb",
       "valueHex" : "860100581cb89520cd956f7b0adbba16df0d26bd015a427955e3bf8faae069118d010080",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd87b83005820a6df588d71013109cd0a2fc30c1ddc5e0e0605f784dca2a013a77fc0814e09fd58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
+      "wireHex" : "81d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "present as absent 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f31925882ec15a06b02a7dc0ca599c2132b5281d0a75d31d381107cdb",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd87b83005820a6df588d71013109cd0a2fc30c1ddc5e0e0605f784dca2a013a77fc0814e09fd58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
+      "wireHex" : "81d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f31925882ec15a06b02a7dc0ca599c2132b5281d0a75d31d381107cdb",
       "valueHex" : "010203",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd87b83005820a6df588d71013109cd0a2fc30c1ddc5e0e0605f784dca2a013a77fc0814e09fd58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
+      "wireHex" : "81d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
       "valueHex" : "860100581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06010080",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "present as absent 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
       "valueHex" : "010203",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f835901ef57d1e49753544cad2e7eb79654083ba09d785afbd31c23b9",
       "valueHex" : "860100581cfd5939fb5601e5b41eee666dba14c0a7d151d4cd9b0e16691ce3a9a4010080",
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9ccae955fcaab7d26842b6af7bac88cadf518a56a64cd6b586b459d247503e012fdaf4b842e877da93e921aa881bc4acc704f7f719c7e711de21148d7d30e12ce9",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc4118ffbeec7a78b6ef41eba520b5428bb0341d8d7d2c83ba1042bbd84e43a5c13f536a16ca6336e953e47af2753eead6872f1324b1846cd3c808e136b09d1883d14d87b8300582081b37b34b3fbef2eefcf4f2da59228ccbd4c35d1d4837437627adc644163c04458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : true
     }, {
       "name" : "present as absent 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f835901ef57d1e49753544cad2e7eb79654083ba09d785afbd31c23b9",
       "valueHex" : null,
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9ccae955fcaab7d26842b6af7bac88cadf518a56a64cd6b586b459d247503e012fdaf4b842e877da93e921aa881bc4acc704f7f719c7e711de21148d7d30e12ce9",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc4118ffbeec7a78b6ef41eba520b5428bb0341d8d7d2c83ba1042bbd84e43a5c13f536a16ca6336e953e47af2753eead6872f1324b1846cd3c808e136b09d1883d14d87b8300582081b37b34b3fbef2eefcf4f2da59228ccbd4c35d1d4837437627adc644163c04458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742f835901ef57d1e49753544cad2e7eb79654083ba09d785afbd31c23b9",
       "valueHex" : "010203",
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9ccae955fcaab7d26842b6af7bac88cadf518a56a64cd6b586b459d247503e012fdaf4b842e877da93e921aa881bc4acc704f7f719c7e711de21148d7d30e12ce9",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc4118ffbeec7a78b6ef41eba520b5428bb0341d8d7d2c83ba1042bbd84e43a5c13f536a16ca6336e953e47af2753eead6872f1324b1846cd3c808e136b09d1883d14d87b8300582081b37b34b3fbef2eefcf4f2da59228ccbd4c35d1d4837437627adc644163c04458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "present 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fd0746b9e0a690f3d20a90a39efecd19977a7d3848624fa7acd147220",
       "valueHex" : "860100581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799010080",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a5938c515e8550406e3411948be7b9fa580390e34abf93a51b8f4ae3df7784969c1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a610e9626bce1496e101b0fd6d5ec7b80f3806a5e87dc59cae84db56542dc831cc1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "present as absent 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fd0746b9e0a690f3d20a90a39efecd19977a7d3848624fa7acd147220",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a5938c515e8550406e3411948be7b9fa580390e34abf93a51b8f4ae3df7784969c1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a610e9626bce1496e101b0fd6d5ec7b80f3806a5e87dc59cae84db56542dc831cc1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fd0746b9e0a690f3d20a90a39efecd19977a7d3848624fa7acd147220",
       "valueHex" : "010203",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a5938c515e8550406e3411948be7b9fa580390e34abf93a51b8f4ae3df7784969c1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a610e9626bce1496e101b0fd6d5ec7b80f3806a5e87dc59cae84db56542dc831cc1951b8ea952ee16549339c614d1d075c43e0faeacd3ad1b02f2c7b94e766dae0000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "present 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
       "valueHex" : "860100581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079010080",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
       "valid" : true
     }, {
       "name" : "present as absent 61702f616363",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f6163636f756e742fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
       "valueHex" : "010203",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87b8300582020d25fb26eb3761e879322fdd9b9109681ee0bfcc1ccbbdb1f69fc2cb602e0d458209049560cc3e32d7388941c0c1653fbca2872475bd517cd896380ee95bfb126bf",
       "valid" : false
     }, {
       "name" : "present 61702f646f6d",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f646f6d61696e",
       "valueHex" : "8a0158204b07f7930fd48186063f7df7aa946ccd2401a989b522f33bcc6385e89420de2a00182a6a7061796d656e74732d3158206c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6e61737365742d7061796d656e747377616e63686f7265642d636c61696d2d7661756c742d7631015820dda63da9c80e9777d4237c8473c0362027d25c129c12eb709c517a717cd5f0ed",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87a8200d87983064058206fa027b7f422fdc95102c4a8f14d874ab84e7c3a250b54d7e16c04c1ade57fc6",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87b8300582034c41d153f2c978ad84233157a80ce3bf15564c9d3dbe7643d14257da6f5c82358203c96f2b595fbd77defb01f26d81565a863b85ef47fc19fa7751c96075146cac6",
       "valid" : true
     }, {
       "name" : "present as absent 61702f646f6d",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f646f6d61696e",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87a8200d87983064058206fa027b7f422fdc95102c4a8f14d874ab84e7c3a250b54d7e16c04c1ade57fc6",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87b8300582034c41d153f2c978ad84233157a80ce3bf15564c9d3dbe7643d14257da6f5c82358203c96f2b595fbd77defb01f26d81565a863b85ef47fc19fa7751c96075146cac6",
       "valid" : false
     }, {
       "name" : "present, other value",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "61702f646f6d61696e",
       "valueHex" : "010203",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87a8200d87983064058206fa027b7f422fdc95102c4a8f14d874ab84e7c3a250b54d7e16c04c1ade57fc6",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d87b8300582034c41d153f2c978ad84233157a80ce3bf15564c9d3dbe7643d14257da6f5c82358203c96f2b595fbd77defb01f26d81565a863b85ef47fc19fa7751c96075146cac6",
       "valid" : false
     }, {
       "name" : "absent 0",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f30",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : true
     }, {
       "name" : "absent as present 0",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f30",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : false
     }, {
       "name" : "absent, flipped 0",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f30",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f3",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f3",
       "valid" : false
     }, {
       "name" : "absent, other root 0",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f30",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : false
     }, {
       "name" : "absent 1",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f31",
       "valueHex" : null,
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6ed87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
       "valid" : true
     }, {
       "name" : "absent as present 1",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f31",
       "valueHex" : "09",
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6ed87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
       "valid" : false
     }, {
       "name" : "absent, flipped 1",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f31",
       "valueHex" : null,
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6ed87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304578d",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304578d",
       "valid" : false
     }, {
       "name" : "absent, other root 1",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f31",
       "valueHex" : null,
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6ed87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d8798200588019f035f60f3cd0c5549617d07c14d352b7d95e47b7d2f39d48345ba8f1a2703985c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568d",
       "valid" : false
     }, {
       "name" : "absent 2",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f32",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : true
     }, {
       "name" : "absent as present 2",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f32",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : false
     }, {
       "name" : "absent, flipped 2",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f32",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ac28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1d7fcf",
       "valid" : false
     }, {
       "name" : "absent, other root 2",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f32",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : false
     }, {
       "name" : "absent 3",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f33",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b8300582063b3aca7ab02b43665266c4ac5fa9241e1dd8f80613b3d7f081f60881aab864458201f40c0bf429feae7ee4a4b75d7176fda068f0b38f4a9580a53f3fa79d0a3a9ba",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b830058206b65b0e7b6ff5d4f784c1effe645aea4b8b9e2c245f0f4c1b351dec67bbf7a6d58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : true
     }, {
       "name" : "absent as present 3",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f33",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b8300582063b3aca7ab02b43665266c4ac5fa9241e1dd8f80613b3d7f081f60881aab864458201f40c0bf429feae7ee4a4b75d7176fda068f0b38f4a9580a53f3fa79d0a3a9ba",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b830058206b65b0e7b6ff5d4f784c1effe645aea4b8b9e2c245f0f4c1b351dec67bbf7a6d58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent, flipped 3",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f33",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b8300582063b3aca7ab02b43665266c4ac5fa9241e1dd8f80613b3d7f081f60881aab864458201f40c0bf429feae7ee4a4b75d7176fda068f0b38f4a9580a53f3fa79d1a3a9ba",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b830058206b65b0e7b6ff5d4f784c1effe645aea4b8b9e2c245f0f4c1b351dec67bbf7a6d58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2681b1bc29",
       "valid" : false
     }, {
       "name" : "absent, other root 3",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f33",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b8300582063b3aca7ab02b43665266c4ac5fa9241e1dd8f80613b3d7f081f60881aab864458201f40c0bf429feae7ee4a4b75d7176fda068f0b38f4a9580a53f3fa79d0a3a9ba",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9bee8e045c11fd6fbbc3df05dcaed3fa604d20171177b8dd0ca0719217f10e3d84d87b830058206b65b0e7b6ff5d4f784c1effe645aea4b8b9e2c245f0f4c1b351dec67bbf7a6d58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent 4",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f34",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b14986131b275be4d3a5ed1245319043195e21f8832295f755980871e1adbba95d0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f976111bff491c0cd63134a9982e2691a532b9417c734d9474d9b6707c409ccf79751",
       "valid" : true
     }, {
       "name" : "absent as present 4",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f34",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b14986131b275be4d3a5ed1245319043195e21f8832295f755980871e1adbba95d0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f976111bff491c0cd63134a9982e2691a532b9417c734d9474d9b6707c409ccf79751",
       "valid" : false
     }, {
       "name" : "absent, flipped 4",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f34",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b14986131b275be4d3a5ed1245319043195e21f8832295f755980871e1adbba95d0000000000000000000000000000000000000000000000000000000100000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f976111bff491c0cd63134a9982e2691a532b9417c734d9474d9b6707c408ccf79751",
       "valid" : false
     }, {
       "name" : "absent, other root 4",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f34",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e637b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b14986131b275be4d3a5ed1245319043195e21f8832295f755980871e1adbba95d0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428b7b6b9e9d4c8acb107445c25851a98004bb83a78df44a56b21911894e17bf0fe8d879820058803173c3ba5eb3309befb5bfd77c6b1849651c8f589003a9b6392c8265ee408eea85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f976111bff491c0cd63134a9982e2691a532b9417c734d9474d9b6707c409ccf79751",
       "valid" : false
     }, {
       "name" : "absent 5",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f35",
       "valueHex" : null,
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c13794f74ece1c84fcde4e31341618e6a442af87272f0d9aef5e72f837ea7098dfb18f",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8ab73aee82d3129f6c0d5398ad6b03c1f24f8a480b90d401f9f812e38d46b3ed0d87b83005820cb957249ffe67a5c0d5074b86fe8ee59bde168d2c10c52116b857194422d3af458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : true
     }, {
       "name" : "absent as present 5",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f35",
       "valueHex" : "09",
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c13794f74ece1c84fcde4e31341618e6a442af87272f0d9aef5e72f837ea7098dfb18f",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8ab73aee82d3129f6c0d5398ad6b03c1f24f8a480b90d401f9f812e38d46b3ed0d87b83005820cb957249ffe67a5c0d5074b86fe8ee59bde168d2c10c52116b857194422d3af458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent, flipped 5",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f35",
       "valueHex" : null,
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c13794f74ece1c84fcde4e31341618e6a442af87272f0d9aef5e72f837eb7098dfb18f",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8ab73aee82d3129f6c0d5398ad6b03c1f24f8a480b90d401f9f812e38d46b3ed0d87b83005820cb957249ffe67a5c0d5074b86fe8ee59bde168d2c10c52116b857194422d3af458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892a2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent, other root 5",
-      "rootHex" : "c549e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e9888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f35",
       "valueHex" : null,
-      "wireHex" : "81d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c13794f74ece1c84fcde4e31341618e6a442af87272f0d9aef5e72f837ea7098dfb18f",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8ab73aee82d3129f6c0d5398ad6b03c1f24f8a480b90d401f9f812e38d46b3ed0d87b83005820cb957249ffe67a5c0d5074b86fe8ee59bde168d2c10c52116b857194422d3af458200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent 6",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f36",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35820000000000000000000000000000000000000000000000000000000000000000d87b83015820492b5e9d42f92c25786f6cc54f714f8f4a5bb8eae025d4d0e330c32325327c89582023d84ab76f39ace9147bcce8e36a90f80696047007fdd681bb721cf24f1d8a3d",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bdd76a67e250f490085ca4f40108a776a7ac5fff89ec5d729cbe8b128d02ba71dcd87b830058204a5cc96235b7f4a186361f5301dfd2fd7d02a2fc540f602fb87f3aeafd72b71e58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : true
     }, {
       "name" : "absent as present 6",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f36",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35820000000000000000000000000000000000000000000000000000000000000000d87b83015820492b5e9d42f92c25786f6cc54f714f8f4a5bb8eae025d4d0e330c32325327c89582023d84ab76f39ace9147bcce8e36a90f80696047007fdd681bb721cf24f1d8a3d",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bdd76a67e250f490085ca4f40108a776a7ac5fff89ec5d729cbe8b128d02ba71dcd87b830058204a5cc96235b7f4a186361f5301dfd2fd7d02a2fc540f602fb87f3aeafd72b71e58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
       "valid" : false
     }, {
       "name" : "absent 7",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f37",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd8798200588066a0a6f06f0b577caae04a8845f175dc166c092a98553f61af43dd4f1f06de5fc0eabc4ae00829b1611e0fcbf26a2ab831c3be43fd850b011d34231a9cb57948263ce1178d7c18bc62dc3361fbc563dd5fe65199edb0d7b5c57258dfca4530ac0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : true
     }, {
       "name" : "absent as present 7",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f37",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd8798200588066a0a6f06f0b577caae04a8845f175dc166c092a98553f61af43dd4f1f06de5fc0eabc4ae00829b1611e0fcbf26a2ab831c3be43fd850b011d34231a9cb57948263ce1178d7c18bc62dc3361fbc563dd5fe65199edb0d7b5c57258dfca4530ac0000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : false
     }, {
       "name" : "absent 8",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f38",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : true
     }, {
       "name" : "absent as present 8",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f38",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : false
     }, {
       "name" : "absent 9",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f39",
       "valueHex" : null,
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568dd87b830158200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d87982005880f3383c64f2d26d2776a213e625138e55b8613d467107ae322b2635554f5545233cd0ddaa95a5868aed5221959944c2bb6788c14411d8080433d64447a088aead0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830158200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
       "valid" : true
     }, {
       "name" : "absent as present 9",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f39",
       "valueHex" : "09",
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755b7444e559b35d0aaf1c9089b8fd851bdfc57e712da2c27d21c719ff7571eeaa6d87b830058200cf5c3e225bcf6be486beee38b9a866d681c064b32bd7bab6ec491ea0e9f20b158209e3e10774578595c0331fd78f4b739dd2131c5db80d79f3b1a89c1c5c304568dd87b830158200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
+      "wireHex" : "83d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde3259ad5f36984ae93eefd63a41c33779add7e9e742d03c99055b8f4083cb4901d87982005880f3383c64f2d26d2776a213e625138e55b8613d467107ae322b2635554f5545233cd0ddaa95a5868aed5221959944c2bb6788c14411d8080433d64447a088aead0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b830158200034ba85d9577c889d698a4c7d4d09eaa10cc10e03f5c474ad50059f77ebf1bb582029b6bc45bdbf5a8e6b313ed751bf21805e8259c3722ee9a2bd0c9d10e329fb6e",
       "valid" : false
     }, {
       "name" : "absent 10",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3130",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : true
     }, {
       "name" : "absent as present 10",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3130",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44676c2c5b2a014ffa7498eccfa3bdfdc2d487949be1b6905ff1b71f861e9c137940000000000000000000000000000000000000000000000000000000000000000d87a8200d87983064058207a185fa435828fcf95e74558dc98667b6cbb298c7d40cbf9f0f9d089a1ad28e3",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f7ac695b35ded5ea0a757065df47eff0935d38ba7cc6b4942738aa0c021d4d4bd8c871c331d764db61d0a3160b1ae476bab902b0005832bc328677b32702240b55d87b83005820d61549a3bc1648dedbb506610ce4de8b74250910d8afef14f55fbff03c67c94d5820b7862257540c09b78af7cb51010a2148de0ad658d7b9366e01c6beb15f1c7fcf",
       "valid" : false
     }, {
       "name" : "absent 11",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3131",
       "valueHex" : null,
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd8798200588066a0a6f06f0b577caae04a8845f175dc166c092a98553f61af43dd4f1f06de5fc0eabc4ae00829b1611e0fcbf26a2ab831c3be43fd850b011d34231a9cb579480eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b83005820181d919457c6ac4811109c4a18e2cd1c09d832ac9888fc2a752f4eabc78e3ea758200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : true
     }, {
       "name" : "absent as present 11",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3131",
       "valueHex" : "09",
-      "wireHex" : "83d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd8798200588066a0a6f06f0b577caae04a8845f175dc166c092a98553f61af43dd4f1f06de5fc0eabc4ae00829b1611e0fcbf26a2ab831c3be43fd850b011d34231a9cb579480eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000d87b83005820181d919457c6ac4811109c4a18e2cd1c09d832ac9888fc2a752f4eabc78e3ea758200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : false
     }, {
       "name" : "absent 12",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3132",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d879820058802432110ae7cbf1b5f01b4f4ef8b4e5090ef9ccddc815012b41693d2bfdd5642385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880fb700214d822891df3dacbb8520c43abeb8727155793cc9588bc27e0fb03ad3785c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "absent as present 12",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3132",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d879820058802432110ae7cbf1b5f01b4f4ef8b4e5090ef9ccddc815012b41693d2bfdd5642385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880fb700214d822891df3dacbb8520c43abeb8727155793cc9588bc27e0fb03ad3785c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "absent 13",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3133",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd87982005880cef545cafa206088e2170336e31ab14dbdee90f06424c4eeff47602e72d372fa85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b1c71c3767b86a336d5d171951d1b7f06bc2c91c1acabe1abd068bd4264383ee160000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : true
     }, {
       "name" : "absent as present 13",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3133",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96a99aa0657663b3cdf7b634983575f8cd2ebc0437313213ba2530bed6c8db0c755dd38bb708b463a917847c74b8808d4360d202a4d3d03ba593cf9ef6e77f2feabd87982005880cef545cafa206088e2170336e31ab14dbdee90f06424c4eeff47602e72d372fa85c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b1c71c3767b86a336d5d171951d1b7f06bc2c91c1acabe1abd068bd4264383ee160000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c5261de8b2a52ce339a0c033e906d74f5c75e516124c6a13d1341a11ef7b27bde5c4c56023861b5e10f0fd615b6b0148504c04523b71e40e91c5fb1a16c3b09ead87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc5820047450311970904a21e733ca4f5ffe0264ea92990694e0444846d6c835b73f2f",
       "valid" : false
     }, {
       "name" : "absent 14",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3134",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd8798200588028ee8e17ef03ab384427c828ea2d824bca17af2c95204ef965bdd6206b96283385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : true
     }, {
       "name" : "absent as present 14",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3134",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd8798200588028ee8e17ef03ab384427c828ea2d824bca17af2c95204ef965bdd6206b96283385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : false
     }, {
       "name" : "absent 15",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3135",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : true
     }, {
       "name" : "absent as present 15",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3135",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : false
     }, {
       "name" : "absent 16",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3136",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : true
     }, {
       "name" : "absent as present 16",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3136",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc1275e55c56624cacede56e4a1244d1fb832766332c221ed3e33abe267978363345bded49da758f5f820549092e98c27c3f70a3b8289759ed6cdfbeaf975d9eb6339d87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c6693752df434ff4eb08f225a45c22dc24c80838353a2ad8d8f9816876a5fb2c9cf0b9b1b97088fdf58e4d35993c1f5fdfbc2c45acf70645121ef8ccf3c5e787cad959bd87b830058207d22d783a899f8c738fd96b0a0f86bef72026b0691f9879226718d7b8d24e8fc582066388711b39cd7f36b5920013d4c197d55747133989b4bae10088f4461e4a5f2",
       "valid" : false
     }, {
       "name" : "absent 17",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3137",
       "valueHex" : null,
-      "wireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35826d029ed8a46be059e1e07fe44bde9b4528d8eb2dd2f33484fccd7887e56afef5",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bd04a0ad10ddedc248ff0fe76d75b016b4d3cadd5953702fd32a8f2933ea4d58c1d87b8300582057139092a2ac52bbc8bb6a00a7314f3f4a4031bbc4b2a786366da610a043d5ee58209325c70775461717779eb0dcfc7182758435da5a58a3f6ef33a9f267a65fe2c4",
       "valid" : true
     }, {
       "name" : "absent as present 17",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3137",
       "valueHex" : "09",
-      "wireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35826d029ed8a46be059e1e07fe44bde9b4528d8eb2dd2f33484fccd7887e56afef5",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bd04a0ad10ddedc248ff0fe76d75b016b4d3cadd5953702fd32a8f2933ea4d58c1d87b8300582057139092a2ac52bbc8bb6a00a7314f3f4a4031bbc4b2a786366da610a043d5ee58209325c70775461717779eb0dcfc7182758435da5a58a3f6ef33a9f267a65fe2c4",
       "valid" : false
     }, {
       "name" : "absent 18",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3138",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d879820058802432110ae7cbf1b5f01b4f4ef8b4e5090ef9ccddc815012b41693d2bfdd5642385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880fb700214d822891df3dacbb8520c43abeb8727155793cc9588bc27e0fb03ad3785c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "absent as present 18",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3138",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53ce473e86737099afe928298f89a2e2789cbd434194cd222b31d3f861c6d4ff44648cb806b800d2f6888aaff812771612358fba5b99cbd27596306c43b8a06e3550000000000000000000000000000000000000000000000000000000000000000d879820058802432110ae7cbf1b5f01b4f4ef8b4e5090ef9ccddc815012b41693d2bfdd5642385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623eab1c2a1a82d60ece15f5e2e373526379f2358612a7da967e29814c71323059f785b43f7b95a4d9973dbf6a8631d4cbe6af3df1af28edb527265da1181b3d6eeb0000000000000000000000000000000000000000000000000000000000000000d87982005880fb700214d822891df3dacbb8520c43abeb8727155793cc9588bc27e0fb03ad3785c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "absent 19",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3139",
       "valueHex" : null,
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a09fdc8df0a9ab7f74818958b2824eea6161a037cb8bd03e22283400d61d143490eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a09fdc8df0a9ab7f74818958b2824eea6161a037cb8bd03e22283400d61d143490eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "absent as present 19",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3139",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc85e561537e5a087c19ac4d0f1c2c422e429cd75566b28546e9e9761b93dd94f96aa11ee4d5abea0208dec20f6661952956ae07ca17cf3b320390e023b0f0573e632e18cf88df2036c902e6661a1d044a37b6e2525f386603da226a4ac87d63cd15d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a09fdc8df0a9ab7f74818958b2824eea6161a037cb8bd03e22283400d61d143490eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f42a062cec83d6519690b335127321584a6cceaee00115a100fd236a39e3f96b7c3b6b90eae2d851c1477b051a375346cada3246a86ca3efbb0dea2cd32219428bdaa074537bb0862999db806d0c30b01e7025bf42777fa850045951238d8166c3d87982005880b22df1a126b5ba4e33c16fd6157507610e55ffce20dae7ac44cae168a463612a09fdc8df0a9ab7f74818958b2824eea6161a037cb8bd03e22283400d61d143490eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     }, {
       "name" : "absent 20",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3230",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd8798200588028ee8e17ef03ab384427c828ea2d824bca17af2c95204ef965bdd6206b96283385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : true
     }, {
       "name" : "absent as present 20",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3230",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd8798200588028ee8e17ef03ab384427c828ea2d824bca17af2c95204ef965bdd6206b96283385c09af929492a871e4fae32d9d5c36e352471cd659bcdb61de08f1722acc3b10eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : false
     }, {
       "name" : "absent 21",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3231",
       "valueHex" : null,
-      "wireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35826d029ed8a46be059e1e07fe44bde9b4528d8eb2dd2f33484fccd7887e56afef5",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bd04a0ad10ddedc248ff0fe76d75b016b4d3cadd5953702fd32a8f2933ea4d58c1d87b8300582057139092a2ac52bbc8bb6a00a7314f3f4a4031bbc4b2a786366da610a043d5ee58209325c70775461717779eb0dcfc7182758435da5a58a3f6ef33a9f267a65fe2c4",
       "valid" : true
     }, {
       "name" : "absent as present 21",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3231",
       "valueHex" : "09",
-      "wireHex" : "81d87982005880e76b0911a7269ece8b267c1fbdb5da43ba8ad2bf83a5740e4b15cd2eb4a4fc858b35de5313de00135d5ce2aed39855d9a0eec4396364b11a8c84c945682dc12734f25be73233ea159cf5785428d0248b0b8093b99f8fe19456bcff51c84c35826d029ed8a46be059e1e07fe44bde9b4528d8eb2dd2f33484fccd7887e56afef5",
+      "wireHex" : "82d87982005880031760d2c07e2d281c51f16ddb3c8ef814c25d8a905c61cd01cdd2b86016a0f4b95eb016d7bc74e2ea1d07ac3cd4e206fa42159ff15412f5730e871b6c669375c7aecb2026190f9731d054f00b425ae4e93a29c989d4832ba678a253a15979bd04a0ad10ddedc248ff0fe76d75b016b4d3cadd5953702fd32a8f2933ea4d58c1d87b8300582057139092a2ac52bbc8bb6a00a7314f3f4a4031bbc4b2a786366da610a043d5ee58209325c70775461717779eb0dcfc7182758435da5a58a3f6ef33a9f267a65fe2c4",
       "valid" : false
     }, {
       "name" : "absent 22",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3232",
       "valueHex" : null,
-      "wireHex" : "83d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd87b83005820a6df588d71013109cd0a2fc30c1ddc5e0e0605f784dca2a013a77fc0814e09fd58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83015820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : true
     }, {
       "name" : "absent as present 22",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3232",
       "valueHex" : "09",
-      "wireHex" : "83d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9cbe1c33ee9f3976a568bf0717f877df3744a90c452d91fa9c5ebe638905b3ddf39fc2700df6a2ae80da52eb8d6d860e71a23ca38f88ff65338f65e166938bd39fd87b83005820a6df588d71013109cd0a2fc30c1ddc5e0e0605f784dca2a013a77fc0814e09fd58200cb9061a1da2db90c057da3f795d14d88cd281f7dae41af7bc892b2680b1bc29d87b83005820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc411221be7a1c898d03ce0b19186f3c5d561f78729da49567e1e571f806d997a67060000000000000000000000000000000000000000000000000000000000000000d87b83015820a3e675b04e9fad34d1fa5628855fdebdb61ddff6e7b560539d7764c6c7f3dd755820f3e3cc3620f18333ab8417b87149ad7204cac016d65764ccc910bcfab2020717",
       "valid" : false
     }, {
       "name" : "absent 23",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3233",
       "valueHex" : null,
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9ccae955fcaab7d26842b6af7bac88cadf518a56a64cd6b586b459d247503e012fdaf4b842e877da93e921aa881bc4acc704f7f719c7e711de21148d7d30e12ce9d87b8300582089ce3de83d4a036205db51c579b30bafd80434d4affefdeeb0beb7a77771afcc5820c13454fb1fef1534fa914f2d90e692df22fa4347f017af952c1e005d34e4e807",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc4118ffbeec7a78b6ef41eba520b5428bb0341d8d7d2c83ba1042bbd84e43a5c13f536a16ca6336e953e47af2753eead6872f1324b1846cd3c808e136b09d1883d14d879820058809569a021d8286a0e894a5eba1c0da6f81f0d83c020bd0db934a5a69be91b969bbc27c8a1e5df3804f6a72cdab7f49266e949a8b8af3a57de0b7b63578fd445630eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : true
     }, {
       "name" : "absent as present 23",
-      "rootHex" : "c449e72dee91967c82915a55f38be6b37ab6c119463124bfd09d9ff834746897",
+      "rootHex" : "e8888746670afdedc2cec9b69acbf5569e028f2039d4fbf1e332b1c7168c5de4",
       "keyHex" : "616273656e742f3233",
       "valueHex" : "09",
-      "wireHex" : "82d87982005880d70c0ef776b2b1b893461332ef9bc6912eff1a6bace47495a82c1473f739e53c4419d681073be5072aba72e8bd77c236fbb6dcc9621cbaa24636adc6dc681e9ccae955fcaab7d26842b6af7bac88cadf518a56a64cd6b586b459d247503e012fdaf4b842e877da93e921aa881bc4acc704f7f719c7e711de21148d7d30e12ce9d87b8300582089ce3de83d4a036205db51c579b30bafd80434d4affefdeeb0beb7a77771afcc5820c13454fb1fef1534fa914f2d90e692df22fa4347f017af952c1e005d34e4e807",
+      "wireHex" : "82d8798200588099af54c9cf079ca6150a0f68a93297660ef40c74115620a0dd7dbfea97f8623e871dcfda296765ba466bd109593d2279b9983673876a7f8dd3fbed58c0fbc4118ffbeec7a78b6ef41eba520b5428bb0341d8d7d2c83ba1042bbd84e43a5c13f536a16ca6336e953e47af2753eead6872f1324b1846cd3c808e136b09d1883d14d879820058809569a021d8286a0e894a5eba1c0da6f81f0d83c020bd0db934a5a69be91b969bbc27c8a1e5df3804f6a72cdab7f49266e949a8b8af3a57de0b7b63578fd445630eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000",
       "valid" : false
     } ]
   },

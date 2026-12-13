@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.bindings.DeclarativeCompositeProvider;
-import org.yanoproject.x.composite.bindings.EventBindingWorkflow;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Call;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Field;
 import org.yanoproject.x.composite.contracts.BindingExpressionV1.Literal;
@@ -323,8 +322,7 @@ class TypedViewsRecipesClusterTest {
                 assertThat(node.stateValue(CompositeStateKeys.profileMarkerKey())).hasValueSatisfying(value ->
                         assertThat(value).isEqualTo(marker));
                 assertThat(node.stateValue(CompositeStateKeys.currentProfileEpochKey())).isEmpty();
-                DeclarativeBindingsClusterTest.verifyCertifiedProof(node, CompositeStateKeys.workflowStateKey(
-                        EventBindingWorkflow.ID, HexFormat.of().parseHex(refused)), members, chain);
+                DeclarativeBindingsClusterTest.verifyCertifiedReceipt(node, refused, members, chain);
             }
             DeclarativeBindingsClusterTest.assertConvergence(cluster, members);
         }
@@ -530,13 +528,13 @@ class TypedViewsRecipesClusterTest {
         return id;
     }
 
-    /** The receipt every member stores for the message, which must be byte-identical. */
+    /** The receipt every member committed for the message, which must be byte-identical. */
     private static BindingReceiptV1 agreedReceipt(DeclarativeBindingsClusterTest.Cluster cluster, String id) {
-        byte[] key = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, HexFormat.of().parseHex(id));
-        byte[] first = cluster.node(0).stateValue(key).orElseThrow();
-        for (AppChainSubsystem node : cluster.liveNodes()) assertThat(node.stateValue(key)).hasValue(first);
-        return BindingReceiptV1.decode(cluster.node(0).query("composite/binding-receipt-v1/" + id, new byte[0])
-                .payload());
+        byte[] first = DeclarativeBindingsClusterTest.receiptBytes(cluster.node(0), id).orElseThrow();
+        for (AppChainSubsystem node : cluster.liveNodes()) {
+            assertThat(DeclarativeBindingsClusterTest.receiptBytes(node, id)).hasValue(first);
+        }
+        return BindingReceiptV1.decode(first);
     }
 
     /** The declarative bindings entry of the agreed capability manifest. */

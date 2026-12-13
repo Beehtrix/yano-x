@@ -164,7 +164,7 @@ chains:
   `message.resequence.*`, `block.propose-on-commit`, `block.min-interval-ms`,
   `block.proposer-max-messages`, `block.compact.gossip-wait-percent`,
   `state.mpf-node-cache.max-bytes`, `transport.mode`, `retention.*`,
-  `state.proof-pruning.*`, `anchor.fallback-fee-lovelace`,
+  `storage.*`, `state.proof-pruning.*`, `anchor.fallback-fee-lovelace`,
   `effects.executor.*`, `effects.external.enabled` and
   `effects.retention.keep-blocks`. Those are not in the genesis id, every node
   starts with them in `config/node.yaml`, and each operator may change them in

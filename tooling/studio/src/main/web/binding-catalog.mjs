@@ -28,7 +28,7 @@ const TYPES = ['integer', 'text', 'bytes', 'boolean'];
 const SELECTOR = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,256}$/;
 const STATUSES = ['available', 'requires-configuration', 'construction-failed', 'descriptor-failed', 'not-composable'];
 export const RECEIPT_CATEGORIES = Object.freeze(['target-rejection', 'resource-exhaustion', 'evaluation-error',
-  'replay-or-conflict', 'contract-violation', 'admission-rule']);
+  'conflict', 'contract-violation', 'admission-rule']);
 export const RECEIPT_ORIGINS = Object.freeze(['engine', 'kernel', 'either']);
 export const RECEIPT_LEVELS = Object.freeze(['source', 'step', 'condition', 'mapping', 'effect']);
 export const LOCATION_CERTAINTY = Object.freeze(['always', 'never', 'ambiguous']);

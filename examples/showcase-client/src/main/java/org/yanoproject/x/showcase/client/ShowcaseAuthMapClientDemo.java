@@ -130,8 +130,8 @@ public final class ShowcaseAuthMapClientDemo {
                         action, List.of(evidence)));
         System.out.println("accepted for sequencing: " + accepted.messageId());
         awaitApplied(stdlib, HEX.parseHex(accepted.messageId()));
-        var consumption = stdlib.authenticatedMapDirectConsumption(actorId, authorizationId)
-                .orElseThrow(() -> new IllegalStateException("consumption record missing"));
+        var consumption = stdlib.authenticatedMapDirectConsumption(evidence.statementDigest())
+                .orElseThrow(() -> new IllegalStateException("consumption record missing")).value();
         System.out.println("direct authorization consumed once at height "
                 + consumption.appliedHeight() + " under policy "
                 + consumption.policyId() + " r" + consumption.policyRevision());
@@ -221,10 +221,9 @@ public final class ShowcaseAuthMapClientDemo {
         for (String messageId : accepted) {
             byte[] id = HEX.parseHex(messageId);
             while (true) {
-                AuthenticatedMapContract.ReceiptResult receipt =
-                        stdlib.authenticatedMapReceipt(id);
-                if (receipt.receipt() != null) {
-                    if (receipt.receipt().status()
+                var receipt = stdlib.authenticatedMapReceipt(id);
+                if (receipt.isPresent()) {
+                    if (receipt.get().value().status()
                             == AuthenticatedMapContract.RECEIPT_APPLIED) {
                         applied++;
                     } else {
@@ -241,8 +240,8 @@ public final class ShowcaseAuthMapClientDemo {
             }
         }
         long totalMillis = (System.nanoTime() - started) / 1_000_000;
-        long height = stdlib.authenticatedMapReceipt(
-                HEX.parseHex(accepted.peek())).committedHeight();
+        long height = stdlib.authenticatedMapReceipt(HEX.parseHex(accepted.peek()))
+                .orElseThrow().proof().stateHeight();
         System.out.printf(
                 "finalized: %d applied, %d rejected in %d ms end to end "
                         + "(%.1f applied/s), committed height now %d%n",
@@ -306,10 +305,9 @@ public final class ShowcaseAuthMapClientDemo {
     private static void awaitApplied(StdlibAppChainClient stdlib, byte[] messageId)
             throws InterruptedException {
         for (int attempt = 0; attempt < 60; attempt++) {
-            AuthenticatedMapContract.ReceiptResult receipt =
-                    stdlib.authenticatedMapReceipt(messageId);
-            if (receipt.receipt() != null) {
-                var value = receipt.receipt();
+            var receipt = stdlib.authenticatedMapReceipt(messageId);
+            if (receipt.isPresent()) {
+                var value = receipt.get().value();
                 System.out.println("state machine "
                         + (value.status() == AuthenticatedMapContract.RECEIPT_APPLIED
                         ? "APPLIED" : "REJECTED (error " + value.errorCode() + ")")

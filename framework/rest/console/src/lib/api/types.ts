@@ -721,7 +721,25 @@ export interface AuthMapEnvelope<T> {
   currentPointerValue?: string;
   sourceIndexProofKey?: string;
   queryValue?: string;
+  // ADR-071 outcome-record routes (receipts, direct consumptions):
+  // verificationLevel "outcome-record" with the record's source, lookup key
+  // and composed proof instead of a state proof key.
+  source?: string;
+  lookupKey?: string;
+  outcomeProof?: AuthMapOutcomeProof;
   record: T;
+}
+
+export interface AuthMapOutcomeProof {
+  height: number;
+  ordinal: number;
+  recordCborHex: string;
+  count: number;
+  merklePath: { side: string; siblingHashHex: string }[];
+  blockEntryCborHex: string;
+  stateHeight: number;
+  stateRootHex: string;
+  stateProofWireHex: string;
 }
 
 export interface AuthMapCollection {
@@ -757,16 +775,18 @@ export interface AuthMapEntryRecord {
 export interface AuthMapReceiptRecord {
   type: 'receipt';
   messageId: string;
-  presence: number;
-  status?: number;
-  errorCode?: number;
-  actionCommitment?: string;
+  height: number;
+  status: number;
+  errorCode: number;
+  actionCommitment: string;
 }
 
 export interface AuthMapDirectConsumptionRecord {
   type: 'direct-consumption';
   actorId: string;
   authorizationId: string;
+  statementDigest: string;
+  messageId: string;
   actionCommitment: string;
   appliedHeight: number;
   policyId: string;

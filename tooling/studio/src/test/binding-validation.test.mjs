@@ -236,14 +236,14 @@ test('a report whose receipt-code table differs from the catalog is not trusted 
   assert.match(assessment.entries[0].match.reasons.join(),/receipt-code table differs/);
 });
 
-test('reports contradicting their own heights or duplicates are rejected, and duplicates are not imported twice (M2 review)',()=>{
-  const text=fixture('report-dry-run-replay.json');
+test('reports contradicting their own heights or repeating a message id are rejected, and a report is not imported twice (M2 review)',()=>{
+  const text=fixture('report-dry-run-continuation.json');
   const mutate=change=>{ const value=parseJson(text.toString('utf8')); change(value); return stringifyJson(value); };
   const messages=value=>value.result.rehearsal.messages;
   assert.throws(()=>importReport(mutate(value=>{value.result.rehearsal.assumptions.height='7';})),{code:'REPORT_CONTRADICTION'});
-  assert.throws(()=>importReport(mutate(value=>{messages(value)[0].disposition='executed';})),{code:'REPORT_CONTRADICTION'});
-  assert.throws(()=>importReport(mutate(value=>{messages(value)[2].receiptHex=messages(value)[0].receiptHex;
-    messages(value)[2].receipt=messages(value)[0].receipt;})),{code:'REPORT_CONTRADICTION'});
+  assert.throws(()=>importReport(mutate(value=>{messages(value)[1].messageIdHex=messages(value)[0].messageIdHex;
+    messages(value)[1].receiptHex=messages(value)[0].receiptHex;
+    messages(value)[1].receipt=messages(value)[0].receipt;})),{code:'REPORT_CONTRADICTION'});
   const session=new BindingSession();
   session.importReportFile(new Uint8Array(text),'a.json');
   assert.throws(()=>session.importReportFile(new Uint8Array(text),'b.json'),{code:'DUPLICATE_REPORT'});

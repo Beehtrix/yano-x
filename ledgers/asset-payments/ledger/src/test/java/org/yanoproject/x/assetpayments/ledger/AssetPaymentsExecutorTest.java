@@ -48,7 +48,11 @@ class AssetPaymentsExecutorTest {
     private static final TestWallet BOB = TestWallet.of(2);
 
     private static ControlsFixture.Ledger funded(int threads, TestWallet... wallets) {
-        ControlsFixture.Ledger ledger = new ControlsFixture.Ledger(ControlsFixture.uncontrolled(), false);
+        return funded(ControlsFixture.uncontrolled(), threads, wallets);
+    }
+
+    private static ControlsFixture.Ledger funded(Map<String, String> settings, int threads, TestWallet... wallets) {
+        ControlsFixture.Ledger ledger = new ControlsFixture.Ledger(settings, false);
         ledger.ledger.executorThreads = threads;
         ledger.ledger.executorMinRun = 1;
         ledger.register(wallets);
@@ -68,16 +72,18 @@ class AssetPaymentsExecutorTest {
         return (AssetPaymentsStateMachine) harness.machine;
     }
 
+    /** ADR-071 D6: only the replay window's buckets and meta are commit-only; its markers stay ordinary. */
     @Test
-    void theStandaloneLedgerOptsInWithOnlyTheQueueKeysCommitOnly() {
+    void theStandaloneLedgerOptsInWithOnlyTheWindowBucketsAndMetaCommitOnly() {
         ParallelExecutionSupport support = new PaymentsHarness().machine.parallelExecution();
         assertThat(support.parallel()).isTrue();
-        assertThat(support.commitOnly(AssetPaymentsContract.usedQueueKey(0))).isTrue();
-        assertThat(support.commitOnly(AssetPaymentsContract.usedQueueKey(Long.MAX_VALUE))).isTrue();
-        assertThat(support.commitOnly(AssetPaymentsContract.usedQueueMetaKey())).isTrue();
-        // D3.6: a task's writes depend on these, so none may be commit-only.
+        assertThat(support.commitOnly(PaymentsHarness.INTENT_WINDOW.bucketKey(0))).isTrue();
+        assertThat(support.commitOnly(PaymentsHarness.INTENT_WINDOW.bucketKey(Long.MAX_VALUE))).isTrue();
+        assertThat(support.commitOnly(PaymentsHarness.INTENT_WINDOW.metaKey())).isTrue();
+        // D3.6: a task's writes depend on these, so none may be commit-only; a task reads the marker.
         Hash32 id = Hash32.of(PaymentsHarness.filled(32, 7));
-        for (byte[] ordinary : List.of(AssetPaymentsContract.usedKey(id), AssetPaymentsContract.claimSequenceKey(),
+        for (byte[] ordinary : List.of(AssetPaymentsContract.intentMarkerKey(id),
+                AssetPaymentsContract.claimSequenceKey(),
                 AssetPaymentsContract.accountKey(ALICE.accountId()),
                 PaymentsHarness.KEYS.exitLeafKey(USDM_VAULT, ALICE.accountId()), AssetPaymentsContract.grantKey(id),
                 AssetPaymentsContract.usageKey(id, USDM_VAULT), AssetPaymentsContract.issuerUsedQueueMetaKey(),
@@ -173,47 +179,60 @@ class AssetPaymentsExecutorTest {
     }
 
     /**
-     * D13: a queue tail at {@code Long.MAX_VALUE} cannot advance, so every intent that would be recorded is dropped
-     * whole, with no write and no receipt, exactly as before, on the serial path and under the executor.
+     * ADR-071 D6: a window whose bucket sequence cannot advance (at {@code Long.MAX_VALUE}) fails the block at its
+     * close, after every intent merged, in both modes alike: nothing of the block is kept, no receipt is published, and
+     * the block can be applied again once the cause is gone. The serial retry of a failed executor attempt fails the
+     * same way.
      */
     @Test
-    void aQueueTailAtLongMaxDropsTheIntentWithNoWriteAndNoReceiptInBothModes() {
+    void anExhaustedWindowSequenceFailsTheBlockInBothModes() {
         for (int threads : new int[] {0, 4}) {
             ControlsFixture.Ledger ledger = funded(threads, ALICE, BOB);
-            byte[] meta = PaymentsRecords.encodeU64s(Long.MAX_VALUE, Long.MAX_VALUE);
-            ledger.ledger.state.put(HexFormat.of().formatHex(AssetPaymentsContract.usedQueueMetaKey()), meta);
+            byte[] meta = org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter.encode(w ->
+                    w.writeArrayHeader(3).writeUint(Long.MAX_VALUE).writeUint(0).writeUint(Long.MAX_VALUE));
+            ledger.ledger.state.put(HexFormat.of().formatHex(PaymentsHarness.INTENT_WINDOW.metaKey()), meta);
             BigInteger before = ledger.usdmBalance(ALICE);
             var accepted = ledger.transfer(ALICE, USDM, BOB, 5);
-            var refused = ledger.transfer(ALICE, USDM, BOB, 1_000_000); // a business refusal records a marker too
+            var refused = ledger.transfer(ALICE, USDM, BOB, 1_000_000);
             byte[] digest = ledger.ledger.digest();
-            ledger.block(ledger.chain.owner(ALICE, accepted), ledger.chain.owner(ALICE, refused));
+            long height = ledger.ledger.height;
+            Throwable failure = catchThrowable(() -> ledger.block(ledger.chain.owner(ALICE, accepted),
+                    ledger.chain.owner(ALICE, refused)));
+            assertThat(failure).as("threads " + threads).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("bucket sequence is exhausted");
             assertThat(ledger.ledger.digest()).as("threads " + threads).isEqualTo(digest);
-            assertThat(ledger.ledger.blockOutcomes).as("threads " + threads).isEmpty();
-            assertThat(ledger.ledger.get(AssetPaymentsContract.usedKey(intentId(accepted)))).isEmpty();
-            assertThat(ledger.ledger.get(AssetPaymentsContract.usedKey(intentId(refused)))).isEmpty();
+            assertThat(ledger.ledger.height).isEqualTo(height);
+            assertThat(ledger.ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(accepted)))).isEmpty();
             assertThat(ledger.usdmBalance(ALICE)).isEqualTo(before);
-            assertThat(ledger.ledger.get(AssetPaymentsContract.usedQueueMetaKey())).contains(meta);
-            assertThat(counters(ledger.ledger)).containsEntry("dropped.intent", 2L);
-            assertThat(ledger.ledger.executorRetries).isZero();
-            assertThat(ledger.ledger.parityBlocks).isEqualTo(ledger.ledger.height);
+            assertThat(ledger.ledger.get(PaymentsHarness.INTENT_WINDOW.metaKey())).contains(meta);
         }
     }
 
     /**
+     * An issuer command whose marker cannot be queued (the issuer queue's tail at {@code Long.MAX_VALUE}) is dropped
+     * whole, with a WARN: the diagnostics the next two tests publish or suppress.
+     */
+    private static Message droppedIssuerCommand(ControlsFixture.Ledger ledger) {
+        ledger.ledger.state.put(HexFormat.of().formatHex(AssetPaymentsContract.issuerUsedQueueMetaKey()),
+                PaymentsRecords.encodeU64s(Long.MAX_VALUE, Long.MAX_VALUE));
+        return ledger.issuer(new org.yanoproject.x.assetpayments.contracts.IssuerCommandV1.FreezeAccount(
+                BOB.accountId(), ControlsFixture.REASON), ledger.nextCommand(), ControlsFixture.FREEZER);
+    }
+
+    /**
      * P1: {@code shadow} applies each block under the executor and then serially, and publishes the serial attempt
-     * only: the dropped intent's WARN is logged once and counted once.
+     * only: the dropped issuer command's WARN is logged once and counted once.
      */
     @Test
     void shadowPublishesOnlyTheSerialAttemptWarnIncluded() {
-        ControlsFixture.Ledger ledger = funded(4, ALICE, BOB);
+        ControlsFixture.Ledger ledger = funded(ControlsFixture.settings(), 4, ALICE, BOB);
         ledger.ledger.executorShadow = true;
-        ledger.ledger.state.put(HexFormat.of().formatHex(AssetPaymentsContract.usedQueueMetaKey()),
-                PaymentsRecords.encodeU64s(Long.MAX_VALUE, Long.MAX_VALUE));
+        Message dropped = droppedIssuerCommand(ledger);
         long before = machine(ledger.ledger).diagnosticEventsRun();
-        ledger.block(ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 5)));
+        ledger.block(ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 5)), dropped);
         assertThat(machine(ledger.ledger).parallelRuns()).isPositive();
         assertThat(machine(ledger.ledger).diagnosticEventsRun() - before).isEqualTo(1);
-        assertThat(counters(ledger.ledger)).containsEntry("dropped.intent", 1L);
+        assertThat(counters(ledger.ledger)).containsEntry("dropped.issuer", 1L);
         assertThat(ledger.ledger.parityBlocks).isEqualTo(ledger.ledger.height);
     }
 
@@ -224,9 +243,10 @@ class AssetPaymentsExecutorTest {
     @Test
     void anAbortedAttemptAndItsSerialRetryAreCountedOnce() {
         ControlsFixture.Ledger ledger = funded(4, ALICE, BOB);
-        byte[] meta = AssetPaymentsContract.usedQueueMetaKey();
+        // Bob's exit leaf is written by each of the three merges; the second write fails once.
+        byte[] leaf = PaymentsHarness.KEYS.exitLeafKey(USDM_VAULT, BOB.accountId());
         AtomicInteger writes = new AtomicInteger();
-        ledger.ledger.failWrite = key -> java.util.Arrays.equals(key, meta) && writes.incrementAndGet() == 2;
+        ledger.ledger.failWrite = key -> java.util.Arrays.equals(key, leaf) && writes.incrementAndGet() == 2;
         ledger.block(ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 1)),
                 ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 2)),
                 ledger.chain.owner(BOB, ledger.transfer(BOB, USDM, ALICE, 3)));
@@ -284,17 +304,17 @@ class AssetPaymentsExecutorTest {
      */
     @Test
     void aVerificationReplayPublishesNoDiagnostics() {
-        ControlsFixture.Ledger ledger = funded(0, ALICE, BOB);
-        ledger.ledger.state.put(HexFormat.of().formatHex(AssetPaymentsContract.usedQueueMetaKey()),
-                PaymentsRecords.encodeU64s(Long.MAX_VALUE, Long.MAX_VALUE)); // the intent is dropped, with a WARN
-        List<Message> intent = List.of(ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 1)));
+        ControlsFixture.Ledger ledger = funded(ControlsFixture.settings(), 0, ALICE, BOB);
+        // The issuer command is dropped, with a WARN.
+        List<Message> intent = List.of(ledger.chain.owner(ALICE, ledger.transfer(ALICE, USDM, BOB, 1)),
+                droppedIssuerCommand(ledger));
         Map<String, Long> before = Map.copyOf(counters(ledger.ledger));
         long events = machine(ledger.ledger).diagnosticEventsRun();
         apply(ledger, intent, null, -1, true);
         assertThat(counters(ledger.ledger)).isEqualTo(before);
         assertThat(machine(ledger.ledger).diagnosticEventsRun()).isEqualTo(events);
         apply(ledger, intent, null, -1, false);
-        assertThat(counters(ledger.ledger)).containsEntry("dropped.intent", 1L);
+        assertThat(counters(ledger.ledger)).containsEntry("dropped.issuer", 1L);
         assertThat(machine(ledger.ledger).diagnosticEventsRun()).isEqualTo(events + 1);
     }
 

@@ -417,7 +417,7 @@ class AssetPaymentsLifecycleTest {
 
     boolean receiptOrUsedKey(String hexKey) {
         String text = new String(HexFormat.of().parseHex(hexKey), java.nio.charset.StandardCharsets.ISO_8859_1);
-        return text.startsWith("ap/receipt/") || text.startsWith("ap/used");
+        return text.startsWith("ap/receipt/") || text.startsWith("ap/rw/intents/");
     }
 
     boolean depositKey(String hexKey) {

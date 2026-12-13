@@ -1,6 +1,7 @@
 package org.yanoproject.x.client;
 
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
+import org.yanoproject.x.roles.contracts.ActorGovernanceCommandV1;
 import org.yanoproject.x.roles.contracts.AdministratorAuthorityV1;
 import org.yanoproject.x.roles.contracts.ActorRecordV1;
 import org.yanoproject.x.roles.contracts.ActorStatementV1;
@@ -18,6 +19,10 @@ import org.yanoproject.x.roles.contracts.SignedActorCommandV1;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapAuthorizationContract;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.proof.OutcomeProofVerifier;
+
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -27,7 +32,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Bounded same-root proof assembly for basic, direct-role, approval, and governance facts. */
+/**
+ * Bounded same-root proof assembly for basic, direct-role, approval, and governance facts.
+ *
+ * <p>State facts are MPF proofs of keys. Outcome facts (ADR-071 D2) are the map's receipt and, for a direct-role
+ * bundle, the direct authorization's consumption: outcome records proved through the per-block entry under the same
+ * root as the state facts. State holds neither.</p>
+ */
 public final class AuthenticatedMapProofBundle {
     public static final String ENTRY = "entry";
     public static final String RECEIPT = "receipt";
@@ -47,16 +58,22 @@ public final class AuthenticatedMapProofBundle {
     public static final String AUTHORITY_CURRENT = "authority-current";
 
     private static final int MAX_FACTS = 32;
+    private static final int MAX_OUTCOME_FACTS = 2;
     private static final Map<Kind, Set<String>> REQUIRED = Map.of(
-            Kind.BASIC, Set.of(ENTRY, RECEIPT),
-            Kind.DIRECT_ROLE, Set.of(ENTRY, RECEIPT, DIRECT_CONSUMPTION,
+            Kind.BASIC, Set.of(ENTRY),
+            Kind.DIRECT_ROLE, Set.of(ENTRY,
                     DIRECT_POLICY, DIRECT_POLICY_CURRENT, ACTOR, ACTOR_CURRENT,
                     ORGANIZATION),
-            Kind.APPROVAL, Set.of(ENTRY, RECEIPT, APPROVAL_CONSUMPTION,
+            Kind.APPROVAL, Set.of(ENTRY, APPROVAL_CONSUMPTION,
                     PROPOSAL, APPROVAL_POLICY),
-            Kind.ADMINISTRATOR_GOVERNANCE, Set.of(GOVERNANCE_RESULT,
+            Kind.ADMINISTRATOR_GOVERNANCE, Set.of(
                     GOVERNANCE_MUTATION, AUTHORITY, AUTHORITY_CURRENT, ACTOR,
                     ACTOR_CURRENT, ORGANIZATION));
+    private static final Map<Kind, Set<String>> REQUIRED_OUTCOMES = Map.of(
+            Kind.BASIC, Set.of(RECEIPT),
+            Kind.DIRECT_ROLE, Set.of(RECEIPT, DIRECT_CONSUMPTION),
+            Kind.APPROVAL, Set.of(RECEIPT),
+            Kind.ADMINISTRATOR_GOVERNANCE, Set.of(GOVERNANCE_RESULT));
 
     private final Kind kind;
     private final String chainId;
@@ -67,6 +84,7 @@ public final class AuthenticatedMapProofBundle {
     private final byte[] actionCommitment;
     private final byte[] authorizationEvidence;
     private final Map<String, Fact> facts;
+    private final Map<String, OutcomeFact> outcomes;
 
     public AuthenticatedMapProofBundle(
             Kind kind,
@@ -77,7 +95,8 @@ public final class AuthenticatedMapProofBundle {
             String stateRootHex,
             byte[] actionCommitment,
             byte[] authorizationEvidence,
-            List<Fact> facts
+            List<Fact> facts,
+            List<OutcomeFact> outcomes
     ) {
         this.kind = Objects.requireNonNull(kind, "kind");
         this.chainId = nonBlank(chainId, "chainId");
@@ -112,6 +131,21 @@ public final class AuthenticatedMapProofBundle {
                     "direct-role proof bundle requires exactly one actor authorization");
         }
         this.facts = Map.copyOf(indexed);
+        if (outcomes == null || outcomes.size() > MAX_OUTCOME_FACTS) {
+            throw new IllegalArgumentException("proof bundle outcome fact count is invalid");
+        }
+        Map<String, OutcomeFact> indexedOutcomes = new LinkedHashMap<>();
+        for (OutcomeFact outcome : outcomes) {
+            Objects.requireNonNull(outcome, "outcome");
+            if (indexed.containsKey(outcome.name())
+                    || indexedOutcomes.putIfAbsent(outcome.name(), outcome) != null) {
+                throw new IllegalArgumentException("proof bundle fact names must be unique");
+            }
+        }
+        if (!indexedOutcomes.keySet().equals(REQUIRED_OUTCOMES.get(kind))) {
+            throw new IllegalArgumentException("proof bundle has the wrong " + kind + " outcome facts");
+        }
+        this.outcomes = Map.copyOf(indexedOutcomes);
     }
 
     public boolean verify(ProofVerifier.TrustedStateRoot trustedRoot) {
@@ -120,7 +154,7 @@ public final class AuthenticatedMapProofBundle {
             for (Fact fact : facts.values()) {
                 if (!fact.verify(trustedRoot)) return false;
             }
-            return verifySemanticBinding();
+            return outcomesVerify(trustedRoot.profile()) && verifySemanticBinding();
         } catch (RuntimeException | StackOverflowError malformed) {
             return false;
         }
@@ -139,29 +173,45 @@ public final class AuthenticatedMapProofBundle {
                         || !fact.matchesExpectedRecord()
                         || !ProofVerifier.verifyCertified(proof, trustContext)) return false;
             }
-            return verifySemanticBinding();
+            // Every state fact is certified at this bundle's root; the outcome facts are proved under that root.
+            return outcomesVerify(facts.values().iterator().next().proof().profile()) && verifySemanticBinding();
         } catch (RuntimeException | StackOverflowError malformed) {
             return false;
         }
     }
 
+    /**
+     * Each outcome fact verifies, with {@code OutcomeProofVerifier}, as a record of its source and lookup key under
+     * this bundle's state root and height.
+     */
+    private boolean outcomesVerify(String stateProfile) {
+        byte[] root = Hex.decode(stateRootHex);
+        for (OutcomeFact outcome : outcomes.values()) {
+            OutcomeProof proof = outcome.proof();
+            if (proof.stateHeight() != height || !MessageDigest.isEqual(proof.stateRoot(), root)
+                    || !OutcomeProofVerifier.verifyFor(proof, OutcomeProofVerifier.Expected.of(
+                    outcome.source(), outcome.lookupKey()), root, stateProfile).valid()) return false;
+        }
+        return true;
+    }
+
     private boolean verifySemanticBinding() {
         AuthenticatedMapContract.Receipt receipt = null;
         if (kind != Kind.ADMINISTRATOR_GOVERNANCE) {
-            receipt = AuthenticatedMapContract.decodeReceipt(
-                    facts.get(RECEIPT).expectedValue());
+            OutcomeRecordV1 record = outcomes.get(RECEIPT).record();
+            receipt = AuthenticatedMapContract.decodeReceipt(record.body());
             if (receipt.status() != AuthenticatedMapContract.RECEIPT_APPLIED
-                    || receipt.height() > height
+                    || receipt.height() > height || record.height() != receipt.height()
                     || !MessageDigest.isEqual(receipt.batchCommitment(), actionCommitment)
-                    || !factKey(RECEIPT, AuthenticatedMapContract.STATE_MACHINE_ID,
-                    AuthenticatedMapContract.receiptKey(receipt.messageId()))
+                    || !outcomeKey(RECEIPT, AuthenticatedMapContract.receiptOutcomeKey(receipt.messageId()))
                     || !receiptBindsEntry(receipt)) return false;
         }
         if (kind == Kind.DIRECT_ROLE) {
             var authorization = AuthenticatedMapAuthorizationContract.MapActorAuthorizationV1
                     .decode(authorizationEvidence);
+            OutcomeRecordV1 consumed = outcomes.get(DIRECT_CONSUMPTION).record();
             var consumption = AuthenticatedMapAuthorizationContract.DirectConsumptionV1
-                    .decode(facts.get(DIRECT_CONSUMPTION).expectedValue());
+                    .decode(consumed.body());
             DirectRolePolicyV1 policy = DirectRolePolicyV1.decode(
                     facts.get(DIRECT_POLICY).expectedValue());
             ActorRecordV1 actor = ActorRecordV1.decode(facts.get(ACTOR).expectedValue());
@@ -177,6 +227,7 @@ public final class AuthenticatedMapProofBundle {
                     && MessageDigest.isEqual(consumption.actionCommitment(), actionCommitment)
                     && MessageDigest.isEqual(receipt.messageId(), consumption.messageId())
                     && receipt.height() == consumption.appliedHeight()
+                    && consumed.height() == consumption.appliedHeight()
                     && authorization.actorId().equals(consumption.actorId())
                     && MessageDigest.isEqual(
                     authorization.authorizationId(), consumption.authorizationId())
@@ -199,10 +250,8 @@ public final class AuthenticatedMapProofBundle {
                     && policy.status() == RecordStatus.ACTIVE
                     && policy.requiredRole().equals(consumption.role())
                     && pointerRevision(facts.get(DIRECT_POLICY_CURRENT)) == policy.revision()
-                    && factKey(DIRECT_CONSUMPTION,
-                    AuthenticatedMapContract.STATE_MACHINE_ID,
-                    AuthenticatedMapContract.directConsumptionKey(
-                            consumption.actorId(), consumption.authorizationId()))
+                    && outcomeKey(DIRECT_CONSUMPTION,
+                    AuthenticatedMapContract.directConsumptionOutcomeKey(consumption.statementDigest()))
                     && factKey(DIRECT_POLICY,
                     RoleWorkflowIdentifiers.ROLE_APPROVALS_COMPONENT_ID,
                     RoleWorkflowKeys.directPolicyRevision(
@@ -344,9 +393,21 @@ public final class AuthenticatedMapProofBundle {
         return true;
     }
 
+    /**
+     * The command digest of the ACTIVATE command for {@code mutationId}. Components decode governance commands
+     * canonically, and an ACTIVATE carries only the mutation id, so its bytes, and their digest, identify the
+     * activation of that mutation; a result binds to it through {@link RoleCommandResultV1#commandDigest()}.
+     */
+    static byte[] activationDigest(String mutationId) {
+        return RoleCommandResultV1.commandDigest(new ActorGovernanceCommandV1(
+                ActorGovernanceCommandV1.Operation.ACTIVATE, mutationId, new byte[0], List.of()).encode());
+    }
+
     private boolean verifyGovernance() {
-        RoleCommandResultV1 result = RoleCommandResultV1.decode(
-                facts.get(GOVERNANCE_RESULT).expectedValue());
+        // ADR-071 D2: the governance command's result is an outcome record of its component, keyed by message id.
+        OutcomeFact resultFact = outcomes.get(GOVERNANCE_RESULT);
+        OutcomeRecordV1 resultRecord = resultFact.record();
+        RoleCommandResultV1 result = RoleCommandResultV1.decode(resultRecord.body());
         GovernedMutationRecordV1 mutation = GovernedMutationRecordV1.decode(
                 facts.get(GOVERNANCE_MUTATION).expectedValue());
         AdministratorAuthorityV1 authority = AdministratorAuthorityV1.decode(
@@ -363,12 +424,14 @@ public final class AuthenticatedMapProofBundle {
                 || mutation.status() != GovernedMutationRecordV1.Status.ACTIVATED
                 || result.appliedHeight() != mutation.terminalHeight()
                 || result.appliedHeight() > height
+                || resultRecord.height() != result.appliedHeight()
                 || !authority.authorityId().equals(mutation.authorityId())
                 || authority.revision() != mutation.authorityRevision()
                 || !MessageDigest.isEqual(authority.digest(), mutation.authorityDigest())
                 || mutation.approvals().size() < authority.distinctActorThreshold()
-                || !factKey(GOVERNANCE_RESULT, component,
-                RoleWorkflowKeys.commandResult(result.messageId()))
+                || !component.equals(resultFact.source())
+                || !Arrays.equals(resultFact.lookupKey(), result.messageId())
+                || !MessageDigest.isEqual(result.commandDigest(), activationDigest(mutation.mutationId()))
                 || !factKey(GOVERNANCE_MUTATION, component,
                 RoleWorkflowKeys.governedMutation(mutation.mutationId()))
                 || !factKey(AUTHORITY,
@@ -501,6 +564,13 @@ public final class AuthenticatedMapProofBundle {
         return java.nio.ByteBuffer.wrap(value).getLong();
     }
 
+    /** The outcome fact is a record of the map component under exactly {@code lookupKey}. */
+    private boolean outcomeKey(String name, byte[] lookupKey) {
+        OutcomeFact outcome = outcomes.get(name);
+        return outcome != null && AuthenticatedMapContract.STATE_MACHINE_ID.equals(outcome.source())
+                && Arrays.equals(outcome.lookupKey(), lookupKey);
+    }
+
     private boolean factKey(String name, String component, byte[] localKey) {
         return factKey(facts.get(name), component, localKey);
     }
@@ -536,6 +606,7 @@ public final class AuthenticatedMapProofBundle {
     public byte[] actionCommitment() { return actionCommitment.clone(); }
     public byte[] authorizationEvidence() { return authorizationEvidence.clone(); }
     public Map<String, Fact> facts() { return facts; }
+    public Map<String, OutcomeFact> outcomes() { return outcomes; }
 
     public enum Kind { BASIC, DIRECT_ROLE, APPROVAL, ADMINISTRATOR_GOVERNANCE }
 
@@ -573,6 +644,26 @@ public final class AuthenticatedMapProofBundle {
             return proof.presence() != AppChainClient.ProofPresence.ABSENT
                     && proof.valueHex() != null
                     && Arrays.equals(expectedValue, Hex.decode(proof.valueHex()));
+        }
+    }
+
+    /**
+     * An outcome record the bundle relies on (ADR-071 D2): the expected source and lookup key, and the composed proof
+     * the node served. Untrusted until the bundle verifies it under its root.
+     */
+    public record OutcomeFact(String name, String source, byte[] lookupKey, OutcomeProof proof) {
+        public OutcomeFact {
+            name = nonBlank(name, "name");
+            source = nonBlank(source, "source");
+            lookupKey = Objects.requireNonNull(lookupKey, "lookupKey").clone();
+            proof = Objects.requireNonNull(proof, "proof");
+        }
+
+        @Override public byte[] lookupKey() { return lookupKey.clone(); }
+
+        /** The proof's record, decoded; the bundle reads it only after the proof verified. */
+        OutcomeRecordV1 record() {
+            return OutcomeRecordV1.decode(proof.record());
         }
     }
 

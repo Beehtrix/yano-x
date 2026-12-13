@@ -128,10 +128,11 @@ node-local tuning overrides; changing them changes the profile.
 
 Documents additionally cap components at 16, bindings at 256, clauses per
 binding at 8, assignments per mapping at 16, admission rules at 64, clauses per
-rule at 8, and parameters per rule at 16. IR and receipts each cap
-encoded bytes at 65,536. A profile's enclosing encoding can impose a tighter
+rule at 8, and parameters per rule at 16. IR caps encoded bytes at 65,536; a
+receipt is an outcome record body and caps at 16,384 bytes, with at most 100
+condition records per step. A profile's enclosing encoding can impose a tighter
 effective IR size. Work counters charge attempted work even when a cascade
-rejects; receipt replay does not repeat the work.
+rejects.
 
 Size and work are separate bounds. The defaults accommodate a near-64-KiB
 baseline raw-body tee, not arbitrary maximum-size fan-out. For a synthetic
@@ -346,9 +347,9 @@ added to level 12 without a new level. Use the host that ships in the Yano X
 distribution the bundles came from.
 
 A finalized rejection rolls back all business changes and effects for that source,
-not the whole block. The receipt remains terminal for its message ID. Replaying
-the identical ID returns the original result; a new ID does not bypass business
-idempotency, authorization, or one-use approval rules. Ordinary REST resubmission
+not the whole block. The receipt remains terminal for its message ID: a message
+ID finalizes once. A new ID does not bypass business idempotency,
+authorization, or one-use approval rules. Ordinary REST resubmission
 creates a newly signed envelope/ID.
 
 Command preparation is reserved before kernel facts/decisions. Fixed source work
@@ -408,7 +409,7 @@ answer to the code that explains it, use
 | `LOOKUP_KEY_TYPE`, `LOOKUP_KEY_INVALID`, `MAPPING_MISSING_FIELD`, `MAPPING_TYPE_ERROR`, `INVALID_UNICODE` | Mapping or logical-key decoding failed |
 | `MALFORMED_DERIVED_COMMAND`, `ADMISSION` | Target codec or admission rejected the command |
 | `ADMISSION_RULE_DENIED`, `ADMISSION_RULE_ERROR`, `ADMISSION_RULE_INPUT` | An admission rule refused a step; the step's `rules` trace names the rule, clause, deny code and deciding write |
-| `CONSUMPTION_CONFLICT`, `REPLAY_OR_CONFLICT` | One-use consumption or workflow claim conflicted |
+| `CONSUMPTION_CONFLICT` | One-use consumption conflicted |
 | `RESERVED_ACCOUNTING_KEY`, `RESERVED_EVENT_ID`, `UNDECLARED_WORK_REFERENCE` | Kernel attempted a reserved operation; check the plugin contract |
 
 Targets can also return their existing domain rejection codes, such as an
@@ -444,22 +445,20 @@ do not represent this assembly as full standalone-preset feature parity.
 
 ## Receipts, proofs, and product boundaries
 
-Query `composite/binding-receipt-v1/<source-message-id-hex>` for the canonical
-receipt. It records source identity, acceptance/rejection, step ordinals,
-events, condition results and rule traces;
+A binding receipt is an outcome record (ADR-071): source
+`composite.event-bindings`, lookup key the 32-byte source message ID, body the
+canonical receipt. It records source identity, acceptance/rejection, step
+ordinals, events, condition results and rule traces;
 [Read the receipt](bindings/01-first-workflow.md#read-the-receipt) explains each
-position. Retrieve a state proof of its authenticated
-workflow key and verify against caller-pinned chain identity and finality.
+position. Read it with its proof from
+`GET app-chain/chains/<chain>/outcomes/composite.event-bindings/<source-message-id-hex>/proof`
+(`bindings outcome-route <source-message-id-hex>` prints this route offline). The
+response carries the record, its Merkle path to the block's outcome root, the
+block entry and that entry's state proof; verify it with
+`OutcomeProofVerifier` against caller-pinned chain identity and finality. A 404
+`NOT_INDEXED` is not an authenticated absence. No workflow state key holds the
+receipt, and the bindings workflow claims nothing per source message.
 A dry-run receipt is an explanation, not a finality certificate or an L1 anchor.
-
-Find the exact physical proof key with `bindings receipt-key <source-message-id-hex>`
-or query `composite/binding-receipt-key-v1/<source-message-id-hex>` with empty
-parameters. The query returns raw key bytes: the generic query response's
-`payloadHex` is the key to pass to the state-proof endpoint. The workflow ID is
-`event-bindings`; key derivation uses `CompositeStateKeys.workflowStateKey` with
-that ID and the 32-byte source message ID. The key does not include a workflow
-version or generation height. Discovering a key does not establish receipt
-presence, authenticate its value, or prove finality.
 
 Capability metadata exposes `declarative-event-bindings` with the
 `yano-x-binding-graph-v1` schema. Studio can preview a locally imported manifest

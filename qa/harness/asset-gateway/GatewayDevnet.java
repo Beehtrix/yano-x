@@ -4554,6 +4554,10 @@ public final class GatewayDevnet {
      * "anchored"}). Otherwise the root the node names, and the output says so: {@code root: "committed"}, with
      * {@code nodeSaysAnchored: true} when the node called it anchored but L1 did not confirm that height.
      *
+     * <p>A receipt that is not indexed prints the route's {@code status} and {@code used}: whether the intent's
+     * replay-window marker (ADR-071 D6, {@code ap/rw/intents/m/<intentId>}) is in state; it is swept once a block's
+     * time is past the intent's {@code notAfterMs}.
+     *
      * <p>Two fields, never conflated: {@code proofValid} is the proof's consistency under the root used (which may be
      * the node's), and {@code verified} is true only when the root was also matched on L1 ({@code verified ==
      * rootL1Matched}). Prints the top-level {@code outcome} from the verified record whenever {@code proofValid};

@@ -96,9 +96,11 @@ public final class GovernedRoleApprovalWorkflow implements CompositeWorkflow {
         governance.prepareHeight(block.height(), actorState, approvalState);
         actorApprovals.prepareHeight(block.height(), approvalState);
         ActorGovernanceProcessor.MutationHandler handler = policyGovernanceHandler();
+        // ADR-071 D2/D10: each command's result is an outcome record of the role-approvals component, keyed by the
+        // message id; a message id finalizes once (D5), so the result needs no state key and no replay guard.
+        var outcomes = execution.withOutcomeSource(
+                approvals.componentId()).outcomes();
         for (AppMessage message : execution.messages()) {
-            byte[] resultKey = RoleWorkflowKeys.commandResult(message.getMessageId());
-            if (approvalState.get(resultKey).isPresent()) continue;
             try {
                 Object command = decode(message.getBody());
                 RoleWorkflowResultCode result;
@@ -116,7 +118,8 @@ public final class GovernedRoleApprovalWorkflow implements CompositeWorkflow {
                     subjectId = actor.statement().proposalId();
                     commandKind = RoleCommandResultV1.KIND_APPROVAL;
                 }
-                approvalState.put(resultKey, new RoleCommandResultV1(
+                // The processors wrote directly to the block's state, so the result's writes are final here.
+                outcomes.emit(message.getMessageId(), new RoleCommandResultV1(
                         commandKind, subjectId, result, block.height(),
                         message.getMessageId(), RoleCommandResultV1.commandDigest(
                         message.getBody())).encode());

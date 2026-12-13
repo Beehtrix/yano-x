@@ -69,9 +69,8 @@ the whole cascade.
    `COMMAND_PAYLOAD_TOO_LARGE`), the body decodes (`MALFORMED_SOURCE_COMMAND`),
    the kernel's stateless admission accepts it, and static admission rules
    hold. Then it answers 202. A failed check is a 400 and nothing is pooled.
-3. **Replay check.** At block time, every member first looks for a receipt
-   already stored under the source message id. If one exists, nothing runs
-   again.
+3. **Once per id.** A message id finalizes at most once, so a source message
+   runs its cascade exactly once; there is no receipt lookup first.
 4. **Decide step 0.** The engine decodes the put, runs the kernel's admission
    hooks and admission-slot rules, reserves any work the kernel requests, and
    the kernel decides. The approved plan goes into the cascade's overlay,
@@ -84,10 +83,11 @@ the whole cascade.
    first.
 7. **Decide step 1.** The `audit` component decides the derived append the same
    way it would decide a submitted one.
-8. **Preflight and claim.** Planned effects must fit the block's capacity, the
-   source id is claimed once, and the receipt must fit its 65,536-byte cap.
+8. **Preflight.** Planned effects must fit the block's capacity, and the
+   receipt must fit its 16,384-byte cap.
 9. **Commit all.** Every planned write commits together, and the receipt is
-   stored as `ACCEPTED`. A rejected cascade commits nothing but its receipt.
+   emitted as an `ACCEPTED` outcome record. A rejected cascade commits nothing
+   but its receipt record.
 <!-- /illustration -->
 
 [Operations and upgrades](05-operations-and-upgrades.md#where-did-my-command-stop)

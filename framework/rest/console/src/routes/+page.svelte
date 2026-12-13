@@ -314,6 +314,7 @@
         if (!signal.aborted) throw new Error('Stream ended');
       } catch (cause) {
         if (signal.aborted || generation !== streamGeneration) return;
+        cursor.failed(cause);
         streamState = 'RETRYING';
         streamError = cause instanceof Error ? cause.message : 'Stream disconnected';
         await new Promise<void>((resolve) => {

@@ -28,8 +28,8 @@ public final class AssetPaymentsStateMachineProvider implements AppStateMachineP
     }
 
     /**
-     * ADR-059 D8g §7 (r28): the data-availability startup checks against this node's publication and proof-pruning
-     * settings (node-local, never consensus), read when the machine's {@code init} runs: the context reports whether
+     * ADR-059 D8g §7 (r28): the data-availability startup checks against this node's publication settings
+     * (node-local, never consensus), read when the machine's {@code init} runs: the context reports whether
      * this node co-signs only from then on. A refusal names the exact setting to change.
      */
     static DataAvailability.Startup dataAvailability(AssetPaymentsSettings settings, AppStateMachineContext context) {

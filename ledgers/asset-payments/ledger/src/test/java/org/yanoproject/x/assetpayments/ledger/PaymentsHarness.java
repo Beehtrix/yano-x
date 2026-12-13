@@ -72,6 +72,9 @@ final class PaymentsHarness {
     static final Hash32 EURC_VAULT = GatewayIds.vaultId(DOMAIN, EURC, 0);
     static final IntentEnvelopeV1.Domain INTENT_DOMAIN = new IntentEnvelopeV1.Domain(NETWORK_MAGIC, 0, CHAIN,
             Hash32.ofHex(GENESIS), "asset-payments");
+    /** ADR-071 D6: the intents' replay window, for its key layout (no key depends on the span). */
+    static final org.yanoproject.x.framework.api.appchain.replay.ReplayWindow INTENT_WINDOW =
+            AssetPaymentsContract.intentWindow(Long.MAX_VALUE);
     static final AssetAccounts KEYS = new AssetAccounts(AssetPaymentsContract.PREFIX, new AssetAccounts.Store() {
         @Override public Optional<byte[]> get(byte[] key) { return Optional.empty(); }
         @Override public void put(byte[] key, byte[] value) { }
@@ -431,21 +434,11 @@ final class PaymentsHarness {
                 expected = thrown;
             }
             parityBlocks++;
-            // ADR-059 r28: the machine's marker sweep budget is max(64, 2 x the block's messages); the frozen
-            // reference keeps 64. Only in a block of more than 32 messages can the machine delete more expired markers
-            // at block start; there the comparison sets the marker writes aside and checks the difference explicitly.
-            boolean widerSweep = AssetPaymentsContract.pruneBudget(context.block().messages().size())
-                    > AssetPaymentsContract.MAX_PRUNE_PER_BLOCK;
             Parity.sameOutcome(height, failure, expected);
-            Parity.sameWrites(height, widerSweep ? Parity.withoutMarkers(trace) : trace,
-                    widerSweep ? Parity.withoutMarkers(referenceTrace) : referenceTrace);
+            Parity.sameWrites(height, trace, referenceTrace);
             if (failure == null) {
                 Parity.sameReceipts(height, buffer.records(), referenceReceipts);
-                if (widerSweep) {
-                    Parity.sameStateAfterWiderSweep(height, context.block().timestamp(), state, referenceState);
-                } else {
-                    Parity.sameState(height, state, referenceState);
-                }
+                Parity.sameState(height, state, referenceState);
                 Parity.sameEffects(height, emitted.subList(emittedBefore, emitted.size()), referenceEmitted);
                 if (!machine.operationalStatus().equals(reference.operationalStatus())) {
                     throw new AssertionError("I63: diagnostics differ at height " + height + ": "

@@ -31,9 +31,13 @@ import org.yanoproject.x.framework.api.appchain.AppSubmissionRejectedException;
 import org.yanoproject.x.framework.api.appchain.effects.EffectView;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionScalars;
 import org.yanoproject.x.framework.cardano.AppChainSubsystem;
 import org.yanoproject.x.framework.config.AppChainEffectsConfig;
+import org.yanoproject.x.framework.proof.OutcomeProofVerifier;
 import org.yanoproject.x.roles.contracts.ActorStatementV1;
 import org.yanoproject.x.roles.contracts.RoleWorkflowKeys;
 import org.yanoproject.x.roles.contracts.SignedActorCommandV1;
@@ -59,6 +63,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
@@ -181,7 +188,7 @@ class BindingRecipesIT {
             Map<String, String> retainedReceipts = new LinkedHashMap<>();
             byte[] retainedRoot;
             long retainedHeight;
-            byte[] receiptProofKey;
+            String last;
             byte[] pinnedFinalizedContext;
             StateCommitmentIdentity pinnedIdentity;
             Object pinnedManifest;
@@ -239,8 +246,7 @@ class BindingRecipesIT {
                     }
                     for (var receipt : rehearsal.receipts()) {
                         String id = (String) receipt.get("messageIdHex");
-                        byte[] actual = cluster.nodes[0].query("composite/binding-receipt-v1/" + id,
-                                new byte[0]).payload();
+                        byte[] actual = receiptBytes(cluster.nodes[0], id).orElseThrow();
                         assertThat((String) receipt.get("receiptHex")).isEqualTo(hex(actual));
                         var decoded = BindingReceiptV1.decode(actual);
                         var denial = denials.get(id);
@@ -251,15 +257,12 @@ class BindingRecipesIT {
                                     .filter(step -> step.ordinal() == decoded.failedStepOrdinal()).findFirst()
                                     .orElseThrow();
                             assertThat(failed.rules()).isEqualTo(denial.rules());
-                            // A refusal is one per-source-message no-op: besides its receipt and framework keys
-                            // ("~" namespace), its block changes no business value (physical keys starting with
-                            // "yano-composite-state-v1\0") except the refusal's kept keys. A component's per-height
-                            // lifecycle may rewrite a value unchanged. submit() waits for each receipt before the
-                            // next submission, so this block holds only the refused message.
-                            String receiptKey = hex(cluster.nodes[0].query("composite/binding-receipt-key-v1/"
-                                    + id, new byte[0]).payload());
-                            assertThat(rehearsal.stateChanges()).extracting(BindingDryRun.Entry::keyHex)
-                                    .contains(receiptKey);
+                            // A refusal is one per-source-message no-op: besides framework keys ("~" namespace),
+                            // its block changes no business value (physical keys starting with
+                            // "yano-composite-state-v1\0") except the refusal's kept keys. Its receipt is an outcome
+                            // record, not state (ADR-071 D2). A component's per-height lifecycle may rewrite a value
+                            // unchanged. submit() waits for each receipt before the next submission, so this block
+                            // holds only the refused message.
                             for (var change : rehearsal.stateChanges()) {
                                 if (change.keyHex().startsWith("7e") || denial.keptKeys().contains(change.keyHex())) {
                                     continue;
@@ -278,29 +281,21 @@ class BindingRecipesIT {
                 assertThat(compared).isEqualTo(sourceIds.size());
                 assertThat(comparedEffects).isEqualTo(recipe.equals("procurement") ? 1 : 0);
                 retainedOutbox = cluster.nodes[0].effects(1, 100);
-                String last = sourceIds.getLast();
-                receiptProofKey = cluster.nodes[0].query(
-                        "composite/binding-receipt-key-v1/" + last, new byte[0]).payload();
-                assertThat(state.get(hex(receiptProofKey))).isEqualTo(retainedReceipts.get(last));
+                last = sourceIds.getLast();
                 for (var node : cluster.nodes) {
-                    assertThat(node.query("composite/binding-receipt-key-v1/" + last, new byte[0]).payload())
-                            .containsExactly(receiptProofKey);
-                    verifyReceiptProof(node, receiptProofKey, new LinkedHashSet<>(members), chain,
-                            pinnedIdentity, pinnedFinalizedContext);
+                    assertThat(hex(verifyReceiptProof(node, last, new LinkedHashSet<>(members), chain,
+                            pinnedIdentity, pinnedFinalizedContext))).isEqualTo(retainedReceipts.get(last));
                 }
                 // A denial is a finalized, provable receipt like any other outcome (ADR-031.3 §7).
                 for (String denied : denials.keySet()) {
-                    byte[] deniedKey = cluster.nodes[0].query("composite/binding-receipt-key-v1/" + denied,
-                            new byte[0]).payload();
                     for (var node : cluster.nodes) {
-                        verifyReceiptProof(node, deniedKey, new LinkedHashSet<>(members), chain,
-                                pinnedIdentity, pinnedFinalizedContext);
+                        assertThat(hex(verifyReceiptProof(node, denied, new LinkedHashSet<>(members), chain,
+                                pinnedIdentity, pinnedFinalizedContext))).isEqualTo(retainedReceipts.get(denied));
                     }
                 }
                 retainedRoot = cluster.nodes[0].stateRoot();
                 retainedHeight = cluster.nodes[0].tipHeight();
-                assertThat(BindingReceiptV1.decode(cluster.nodes[0]
-                        .query("composite/binding-receipt-v1/" + last, new byte[0]).payload()).steps().size())
+                assertThat(BindingReceiptV1.decode(receiptBytes(cluster.nodes[0], last).orElseThrow()).steps().size())
                         .isGreaterThanOrEqualTo(Set.of("balances-transfer-limit", "dpp-role-gated").contains(recipe)
                                 || TYPED_VIEW_RECIPES.contains(recipe) ? 1 : 2);
             }
@@ -313,9 +308,9 @@ class BindingRecipesIT {
                     assertThat(node.stateCommitmentIdentity()).contains(pinnedIdentity);
                     assertThat(node.status().get("capabilityManifest")).isEqualTo(pinnedManifest);
                     assertThat(node.status().get("consensusProfile")).isEqualTo(pinnedConsensus);
-                    retainedReceipts.forEach((id, receipt) -> assertThat(hex(node
-                            .query("composite/binding-receipt-v1/" + id, new byte[0]).payload())).isEqualTo(receipt));
-                    verifyReceiptProof(node, receiptProofKey, new LinkedHashSet<>(members), chain,
+                    retainedReceipts.forEach((id, receipt) ->
+                            assertThat(hex(receiptBytes(node, id).orElseThrow())).isEqualTo(receipt));
+                    verifyReceiptProof(node, last, new LinkedHashSet<>(members), chain,
                             pinnedIdentity, pinnedFinalizedContext);
                 }
                 // Start one member with no ledger or authenticated state. N2N replay now starts at genesis,
@@ -332,9 +327,9 @@ class BindingRecipesIT {
                 assertThat(replayed.status().get("consensusProfile")).isEqualTo(pinnedConsensus);
                 assertThat(replayed.status().get("capabilityManifest")).isEqualTo(pinnedManifest);
                 assertThat(replayed.effects(1, 100)).isEqualTo(retainedOutbox);
-                retainedReceipts.forEach((id, receipt) -> assertThat(hex(replayed
-                        .query("composite/binding-receipt-v1/" + id, new byte[0]).payload())).isEqualTo(receipt));
-                verifyReceiptProof(replayed, receiptProofKey, new LinkedHashSet<>(members), chain,
+                retainedReceipts.forEach((id, receipt) ->
+                        assertThat(hex(receiptBytes(replayed, id).orElseThrow())).isEqualTo(receipt));
+                verifyReceiptProof(replayed, last, new LinkedHashSet<>(members), chain,
                         pinnedIdentity, pinnedFinalizedContext);
             }
         }
@@ -662,8 +657,7 @@ class BindingRecipesIT {
         // again, so its facts exist and allowed-organization holds (ADR-031.3 §5.5).
         String replayed = submit(cluster, 1, "reviews.v1", commands.approve());
         ids.add(replayed);
-        var replayReceipt = BindingReceiptV1.decode(cluster.nodes[0].query("composite/binding-receipt-v1/"
-                + replayed, new byte[0]).payload());
+        var replayReceipt = BindingReceiptV1.decode(receiptBytes(cluster.nodes[0], replayed).orElseThrow());
         assertThat(replayReceipt.accepted()).isTrue();
         assertThat(replayReceipt.steps().getFirst().rules()).isEqualTo(new BindingReceiptV1.RuleTrace(1, null));
         // §7.6: an auditor from audit-guild-b is verified, then refused by allowed-organization.
@@ -736,10 +730,8 @@ class BindingRecipesIT {
 
     private static String submit(Cluster cluster, int node, String topic, byte[] body) throws Exception {
         String id = cluster.nodes[node].submit(topic, body);
-        await(() -> Arrays.stream(cluster.nodes).filter(java.util.Objects::nonNull).allMatch(peer -> {
-            try { return peer.query("composite/binding-receipt-v1/" + id, new byte[0]).payload().length > 0; }
-            catch (RuntimeException notFinalized) { return false; }
-        }));
+        await(() -> Arrays.stream(cluster.nodes).filter(java.util.Objects::nonNull)
+                .allMatch(peer -> receiptBytes(peer, id).isPresent()));
         return id;
     }
 
@@ -761,17 +753,58 @@ class BindingRecipesIT {
         cluster.finalizedContextPin = cluster.nodes[sender].block(target).orElseThrow().consensusContextDigest();
         cluster.start(follower);
         await(() -> Arrays.stream(cluster.nodes).allMatch(node -> node.tipHeight() == target));
-        byte[] expected = cluster.nodes[sender].query("composite/binding-receipt-v1/" + id, new byte[0]).payload();
+        byte[] expected = receiptBytes(cluster.nodes[sender], id).orElseThrow();
         for (var node : cluster.nodes) {
             assertThat(node.stateRoot()).isEqualTo(cluster.nodes[sender].stateRoot());
-            assertThat(node.query("composite/binding-receipt-v1/" + id, new byte[0]).payload()).isEqualTo(expected);
+            assertThat(receiptBytes(node, id).orElseThrow()).isEqualTo(expected);
         }
         return id;
     }
 
-    /** Verifies the receipt's certified membership proof against fixture-owned membership and initial identity pins. */
-    private static void verifyReceiptProof(AppChainSubsystem node, byte[] key, Set<String> members, String chain,
-                                           StateCommitmentIdentity pinnedIdentity, byte[] pinnedContext) {
+    /**
+     * A binding receipt is the outcome record of source {@code composite.event-bindings} keyed by the source message
+     * id (ADR-071 D2), read through the node's outcome index under its latest committed root.
+     */
+    private static Optional<byte[]> receiptBytes(AppChainSubsystem node, String id) {
+        var lookup = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, HexFormat.of().parseHex(id),
+                OptionalLong.empty(), OptionalInt.empty(), node.tipHeight());
+        return lookup.status() == OutcomeProofLookup.Status.AVAILABLE
+                ? Optional.of(OutcomeRecordV1.decode(lookup.proof().record()).body()) : Optional.empty();
+    }
+
+    /**
+     * Proves a receipt to a client that trusts only the fixture-owned membership and identity pins: the block entry
+     * holding the receipt's outcome root is proved under a certified state root, and the outcome proof verifies under
+     * that same root. Returns the verified receipt bytes.
+     */
+    private static byte[] verifyReceiptProof(AppChainSubsystem node, String id, Set<String> members, String chain,
+                                             StateCommitmentIdentity pinnedIdentity, byte[] pinnedContext) {
+        byte[] lookupKey = HexFormat.of().parseHex(id);
+        var located = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, lookupKey, OptionalLong.empty(),
+                OptionalInt.empty(), node.tipHeight());
+        assertThat(located.status()).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
+        byte[] entryKey = FinalizedBlockMessageRootIndex.blockKey(OutcomeRecordV1.decode(located.proof().record())
+                .height());
+        VerifiedRoot root = verifyCertifiedProof(node, entryKey, members, chain, pinnedIdentity, pinnedContext);
+        var lookup = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, lookupKey, OptionalLong.empty(),
+                OptionalInt.empty(), root.height());
+        assertThat(lookup.status()).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
+        var verified = OutcomeProofVerifier.verifyFor(lookup.proof(),
+                OutcomeProofVerifier.Expected.of(BindingReceiptV1.OUTCOME_SOURCE, lookupKey), root.stateRoot(),
+                pinnedIdentity.profile().id());
+        assertThat(verified.valid()).as(verified.reason()).isTrue();
+        return verified.record().orElseThrow().body();
+    }
+
+    /** A certified state root: the height and root a certified proof verified under. */
+    private record VerifiedRoot(long height, byte[] stateRoot) { }
+
+    /**
+     * Verifies a key's certified membership proof against fixture-owned membership and initial identity pins, and
+     * returns the height and root it verified under.
+     */
+    private static VerifiedRoot verifyCertifiedProof(AppChainSubsystem node, byte[] key, Set<String> members, String chain,
+                                             StateCommitmentIdentity pinnedIdentity, byte[] pinnedContext) {
         var envelope = node.stateProofEnvelope(key).orElseThrow();
         var nativeProof = envelope.proof();
         var snapshot = nativeProof.snapshot();
@@ -794,6 +827,7 @@ class BindingRecipesIT {
         var trust = new ProofVerifier.FinalityTrustContext(chain, metadata.id(), hex(pinnedIdentity.genesisId()),
                 members, 2, hex(pinnedContext));
         assertThat(ProofVerifier.verifyCertified(proof, trust)).isTrue();
+        return new VerifiedRoot(proof.committedHeight(), HexFormat.of().parseHex(proof.stateRootHex()));
     }
 
     /**

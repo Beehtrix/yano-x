@@ -18,7 +18,7 @@ drills (ADR-059 §8, M4a criteria 12 and 13) have not been run yet.
 | Mode | What a handover involves |
 |---|---|
 | `published` | Everything below, including the store steps, the override, backfill and cleanup. |
-| `member-retention` | Anchoring only. Also check that the standby either does not prune proofs or prunes with `state.proof-pruning.l1-stable-anchor-floor=true` (it refuses to start otherwise). |
+| `member-retention` | Anchoring only. Every storage tier keeps the anchored versions the standby needs (ADR-071 D9). |
 | `none` | Anchoring only. |
 
 ## Standby prerequisites

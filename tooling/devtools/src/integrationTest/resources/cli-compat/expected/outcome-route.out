@@ -1,0 +1,6 @@
+{
+  "lookupKeyHex" : "abababababababababababababababababababababababababababababababab",
+  "outcomeProofPath" : "app-chain/outcomes/composite.event-bindings/abababababababababababababababababababababababababababababababab/proof",
+  "outcomeSource" : "composite.event-bindings",
+  "workflowId" : "event-bindings"
+}

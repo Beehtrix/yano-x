@@ -203,6 +203,17 @@ public final class AppChainCutover {
             this.blocks = handles.get(1);
             this.meta = handles.get(2);
             this.observations = withObservations ? handles.get(3) : null;
+            // ADR-071 §7: a source store written before the current ledger format is refused before anything is
+            // copied, verified or exported, as the node's own open refuses it. A store with no block is new.
+            byte[] format = meta(new String(AppLedgerStore.KEY_LEDGER_FORMAT, StandardCharsets.UTF_8));
+            if (format != null || tipHeight() != 0) {
+                try {
+                    AppLedgerStore.requireLedgerFormat(format, storeDir.toString());
+                } catch (RuntimeException refused) {
+                    close();
+                    throw refused;
+                }
+            }
         }
 
         private static final String OBSERVATION_JOURNAL = "app_observation_runtime_v1";

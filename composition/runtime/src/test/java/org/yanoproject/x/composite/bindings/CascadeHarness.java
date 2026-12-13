@@ -93,10 +93,15 @@ final class CascadeHarness implements CompositeWorkflowContext {
     }
 
     void apply(long height, List<AppMessage> messages) {
+        apply(height, messages, new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(height));
+    }
+
+    /** Applies one block with a caller-held outcome buffer, which stays inspectable when the block throws. */
+    void apply(long height, List<AppMessage> messages,
+               org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer buffer) {
         AppBlock block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], height,
                 new byte[32], new byte[32], messages, new byte[32], FinalityCert.empty());
         // ADR-059 addition 15: the block's outcome buffer, as the runtime attaches it with the composite's id.
-        var buffer = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(height);
         engine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), this);
         outcomes.addAll(buffer.records());
     }
@@ -105,7 +110,26 @@ final class CascadeHarness implements CompositeWorkflowContext {
     final List<org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1> outcomes = new ArrayList<>();
 
     BindingReceiptV1 receipt(AppMessage message) {
-        return BindingReceiptV1.decode(workflow.get(message.getMessageId()).orElseThrow());
+        return BindingReceiptV1.decode(receiptBytes(message.getMessageId()).orElseThrow());
+    }
+
+    /** The encoded receipt of a source, from its outcome record (ADR-071 D2); empty when none was emitted. */
+    Optional<byte[]> receiptBytes(byte[] sourceMessageId) {
+        return receiptBytes(outcomes, sourceMessageId);
+    }
+
+    /**
+     * The body of the binding-receipt outcome record for a source in {@code records}: source
+     * {@link BindingReceiptV1#OUTCOME_SOURCE}, lookup key the source message id. A source has at most one.
+     */
+    static Optional<byte[]> receiptBytes(List<org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1> records,
+                                         byte[] sourceMessageId) {
+        var matches = records.stream()
+                .filter(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)
+                        && Arrays.equals(record.lookupKey(), sourceMessageId))
+                .toList();
+        if (matches.size() > 1) throw new AssertionError("a source emitted more than one receipt");
+        return matches.stream().findFirst().map(record -> record.body());
     }
 
     long evaluationWork() { return (Long) engine.operationalStatus().get("evaluationWork"); }
@@ -128,7 +152,9 @@ final class CascadeHarness implements CompositeWorkflowContext {
     }
     @Override public AppStateWriter workflowState() { return workflow; }
     @Override public int remainingEffectCapacity() { return effectCapacity - emitted.size(); }
-    @Override public ClaimResult claim(String id, byte[] hash) { return ClaimResult.CLAIMED; }
+    @Override public ClaimResult claim(String id, byte[] hash) {
+        throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+    }
 
     /** Encodes a {@code record} command: {@code [1, value, note / null, proof / null]}. */
     static byte[] record(byte[] value, String note) {

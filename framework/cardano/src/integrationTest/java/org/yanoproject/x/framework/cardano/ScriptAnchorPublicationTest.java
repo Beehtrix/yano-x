@@ -389,8 +389,8 @@ class ScriptAnchorPublicationTest {
     private AnchorPublicationGate gate(PublishedStateChain chain, String name) throws Exception {
         AnchorPublicationSettings settings = new AnchorPublicationSettings(true, false, true, 2, List.of(
                 new AnchorPublicationSettings.Store("a", "file", "file/a", false),
-                new AnchorPublicationSettings.Store("b", "file", "file/b", false)), true, 600_000, 600_000, false,
-                false, OptionalLong.empty());
+                new AnchorPublicationSettings.Store("b", "file", "file/b", false)), true, 600_000, 600_000,
+                OptionalLong.empty());
         FilePublicationStoreFactory files = new FilePublicationStoreFactory();
         PublicationStores stores = new PublicationStores(settings.stores().stream()
                 .map(store -> new PublicationStores.Target(store, files.create(new StoreTarget(CHAIN_ID, "file",

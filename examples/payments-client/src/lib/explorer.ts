@@ -767,7 +767,7 @@ export interface Outcome {
   text: string;
   /** The state fact a Verify check proves: the record's key and value at the view's height and root. */
   fact?: Fact;
-  /** NOT_INDEXED: whether the intent's single-use marker is in state (it was decided). */
+  /** NOT_INDEXED: whether the intent's single-use (replay-window) marker is in state (it was decided). */
   used?: boolean;
   /** An intent's receipt (ADR-059 D14): an outcome record whose proof verified in this browser. */
   receipt?: { intentId: string; source: string; view: ReceiptView; check: VerifiedCheck };

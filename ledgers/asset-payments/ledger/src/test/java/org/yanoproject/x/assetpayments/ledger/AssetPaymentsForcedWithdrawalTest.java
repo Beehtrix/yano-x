@@ -171,14 +171,15 @@ class AssetPaymentsForcedWithdrawalTest {
         Map<String, byte[]> withoutIntent = new TreeMap<>(voluntary.ledger.state);
         Map<String, byte[]> withoutRequest = new TreeMap<>(forced.ledger.state);
         withoutRequest.remove(HexFormat.of().formatHex(AssetPaymentsContract.forcedKey(requestId)));
-        // The voluntary chain additionally holds the intent's receipt, used marker and intent-claim link.
+        // The voluntary chain additionally holds the intent's window marker and intent-claim link.
         for (String key : List.copyOf(withoutIntent.keySet())) {
             if (!withoutRequest.containsKey(key)) withoutIntent.remove(key);
         }
         assertThat(withoutRequest.keySet()).isEqualTo(withoutIntent.keySet());
-        String usedQueue = HexFormat.of().formatHex(AssetPaymentsContract.usedQueueMetaKey());
+        String window = HexFormat.of().formatHex("ap/rw/intents/".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         for (String key : withoutRequest.keySet()) {
-            if (key.equals(usedQueue)) continue; // counts the voluntary chain's extra intent
+            // The window's bucket and meta hold the voluntary chain's extra intent.
+            if (key.startsWith(window)) continue;
             assertThat(withoutRequest.get(key)).as(key).isEqualTo(withoutIntent.get(key));
         }
         assertThat(AssetPaymentsWithdrawalTest.status(forced.ledger, claimId).orElseThrow().status())

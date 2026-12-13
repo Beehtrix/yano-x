@@ -62,6 +62,7 @@ import org.yanoproject.x.framework.api.appchain.effects.EffectLimitExceededExcep
 import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
 import org.yanoproject.x.framework.api.appchain.effects.FinalityGate;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.walletauth.CardanoCredential;
 import org.yanoproject.x.walletauth.CoseSign1Verifier;
@@ -126,7 +127,12 @@ import java.util.Set;
  * {@link StagedStore} that is committed only on success, so a rejection leaves no partial writes,
  * and nothing that a user or L1 sends can make {@code apply} throw (I2). An intent that does not
  * authenticate, has expired, or was already used writes nothing; an authenticated, unused intent
- * writes {@code used/<IntentId>} and exactly one receipt, accepted or rejected (D14).
+ * is recorded in the intents' replay window and writes exactly one receipt, accepted or rejected (D14).
+ *
+ * <p>ADR-071 M5: the one change to this frozen reference. The used-intent marker and its FIFO queue are replaced by
+ * the intents' replay window ({@link AssetPaymentsContract#intentWindow}), opened at block start, recorded into once
+ * each intent's writes are committed, and closed after the block's messages, as the machine does, so the parity
+ * comparison stays exact. The window's own behaviour is checked by the replay-window tests, not by this reference.
  *
  * <p><b>Open vault</b> (ADR-065). With an open vault in the genesis, the ledger also admits
  * {@code OpenDepositClaimV1} observations ({@link DepositAdmission#admitOpen}), lists lanes by the governed
@@ -376,7 +382,7 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
             // Advisory only: the clock check happens again, against the block timestamp, in apply().
             WalletAuthorizer.Authorized authorized = authorize(PaymentsMessageV1.decode(message.getBody()), store,
                     Long.MAX_VALUE / 4, false);
-            if (store.get(AssetPaymentsContract.usedKey(authorized.intentId())).isPresent()
+            if (store.get(AssetPaymentsContract.intentMarkerKey(authorized.intentId())).isPresent()
                     || store.get(AssetPaymentsContract.receiptKey(authorized.intentId())).isPresent()) {
                 return AdmissionResult.reject("REPLAYED");
             }
@@ -433,8 +439,9 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
         diagnostics.begin(block.height());
         AssetAccounts.Store state = StagedStore.over(writer);
         ensureGenesis(state, block);
-        pruneUsedIntents(state, block.timestamp());
         pruneUsedIssuerCommands(state, block.timestamp());
+        ReplayWindow.BlockWork window = AssetPaymentsContract.intentWindow(settings.maxIntentTtlMs())
+                .open(StagedStore.window(state), block.timestamp());
         List<AppMessage> messages = context.messages();
         for (int visible = 0; visible < messages.size(); visible++) {
             AppMessage message = messages.get(visible);
@@ -461,7 +468,7 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
                         .map(SequencedL1Observation::observation)
                         .ifPresent(observation -> recordGateFact(state, topic, observation, block));
             } else if (AssetPaymentsContract.INTENT_TOPIC.equals(topic)) {
-                processIntent(state, message.getBody(), block);
+                processIntent(state, message.getBody(), block, window);
             } else if (PaymentsGovernanceV1.TOPIC.equals(topic)) {
                 processGovernance(state, message, block);
             } else if (IssuerCommandV1.TOPIC.equals(topic)) {
@@ -471,6 +478,7 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
             }
             // Every other topic (framework '~' topics included) is not this ledger's.
         }
+        window.close();
         flushSettlementBatches(state, block, effects);
         recordBacklog(state);
     }
@@ -586,43 +594,7 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
     }
 
     /**
-     * Deletes up to {@link AssetPaymentsContract#MAX_PRUNE_PER_BLOCK} expired single-use markers,
-     * oldest first.
-     *
-     * <p>The queue is FIFO by insertion, not ordered by expiry: the state offers only point reads, so
-     * an expiry-ordered queue would need its own persisted index. A marker with a short
-     * {@code notAfterMs} can therefore wait behind an older one that expires later, but only for a
-     * bounded time. Every intent is accepted only with {@code notAfterMs <= blockTime + maxIntentTtlMs}
-     * ({@link WalletAuthorizer}) and block timestamps never decrease, so every entry ahead of a marker
-     * written at block time {@code t} expires by {@code t + maxIntentTtlMs + maxForwardSkewMs}. A marker
-     * is thus prunable no later than that (at {@code MAX_PRUNE_PER_BLOCK} per block): at most
-     * {@code maxIntentTtlMs} longer than an expiry-ordered queue would keep it. Keeping a marker longer
-     * is safe, since it only rejects replays of an intent that has expired anyway.
-     */
-    private void pruneUsedIntents(AssetAccounts.Store state, long blockTimeMs) {
-        long[] meta = state.get(AssetPaymentsContract.usedQueueMetaKey())
-                .map(bytes -> PaymentsRecords.decodeU64s(bytes, 2)).orElse(new long[] {0, 0});
-        long head = meta[0];
-        int pruned = 0;
-        while (head < meta[1] && pruned < AssetPaymentsContract.MAX_PRUNE_PER_BLOCK) {
-            byte[] queueKey = AssetPaymentsContract.usedQueueKey(head);
-            PaymentsRecords.QueuedIntent queued = state.get(queueKey).map(PaymentsRecords.QueuedIntent::decode)
-                    .orElseThrow(() -> new IllegalStateException("used-intent queue entry missing"));
-            long expiry = queued.notAfterMs() > Long.MAX_VALUE - maxForwardSkewMs
-                    ? Long.MAX_VALUE : queued.notAfterMs() + maxForwardSkewMs;
-            if (blockTimeMs <= expiry) break;
-            state.delete(AssetPaymentsContract.usedKey(queued.intentId()));
-            state.delete(queueKey);
-            head++;
-            pruned++;
-        }
-        if (pruned > 0) {
-            state.put(AssetPaymentsContract.usedQueueMetaKey(), PaymentsRecords.encodeU64s(head, meta[1]));
-        }
-    }
-
-    /**
-     * ADR-066 D3: the issuer commands' single-use markers, pruned exactly as the intents' ({@link #pruneUsedIntents}):
+     * ADR-066 D3: the issuer commands' single-use markers, pruned
      * FIFO, after {@code notAfterMs} plus the forward skew, at most {@link AssetPaymentsContract#MAX_PRUNE_PER_BLOCK}
      * per block. Their receipts are kept, so a replay stays refused after its marker is gone.
      */
@@ -1199,10 +1171,11 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
         }
     }
 
-    private void processIntent(AssetAccounts.Store state, byte[] body, AppBlock block) {
+    private void processIntent(AssetAccounts.Store state, byte[] body, AppBlock block, ReplayWindow.BlockWork window) {
         // A store failure escapes (the block is retried): no node drops or half-writes an intent another applies.
         StagedStore staged = new StagedStore(StagedStore.guarded(state));
         String counted;
+        WalletAuthorizer.Authorized recorded;
         try {
             WalletAuthorizer.Authorized authorized;
             try {
@@ -1214,7 +1187,7 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
                 return; // unauthenticated, expired or malformed: nothing is written (D14)
             }
             Hash32 intentId = authorized.intentId();
-            if (staged.get(AssetPaymentsContract.usedKey(intentId)).isPresent()
+            if (staged.get(AssetPaymentsContract.intentMarkerKey(intentId)).isPresent()
                     || staged.get(AssetPaymentsContract.receiptKey(intentId)).isPresent()) {
                 diagnostics.count("intents.replayed");
                 return; // replayed: skipped, so a receipt is never overwritten
@@ -1228,12 +1201,12 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
                 result = Result.rejected("INVALID_COMMAND");
             }
             if (result.rejection().isEmpty()) action.commit();
-            markUsed(staged, intentId, envelope.notAfterMs());
             staged.put(AssetPaymentsContract.receiptKey(intentId), new ReceiptV1(intentId, envelope.accountId(),
                     envelope.action(), result.asset(), result.amount(),
                     result.rejection().isEmpty() ? PaymentsRecords.Outcome.ACCEPTED : PaymentsRecords.Outcome.REJECTED,
                     result.rejection(), block.height()).encode());
             staged.commit();
+            recorded = authorized;
             counted = result.rejection().isEmpty() ? "intents.accepted." + envelope.action()
                     : "intents.rejected." + result.rejection();
         } catch (StagedStore.StoreFailure failure) {
@@ -1242,6 +1215,10 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
             // Deterministic on every member; nothing of this intent is written and the chain continues.
             dropped("intent", block.height(), unexpected);
             return;
+        }
+        if (window.insert(recorded.intentId().bytes(), recorded.envelope().notAfterMs())
+                != ReplayWindow.Admission.ADMITTED) {
+            throw new IllegalStateException("the intents' replay window refused a decided intent");
         }
         observe("intent", () -> diagnostics.count(counted));
     }
@@ -2197,15 +2174,6 @@ final class LegacyAssetPaymentsStateMachine implements AppStateMachine {
     private byte[] depositRecordKey(Hash32 depositId) {
         return new DepositAdmission(AssetPaymentsContract.PREFIX, settings.depositObserverId(),
                 vaultId -> Optional.empty()).recordKey(depositId);
-    }
-
-    private void markUsed(AssetAccounts.Store state, Hash32 intentId, long notAfterMs) {
-        state.put(AssetPaymentsContract.usedKey(intentId), PaymentsRecords.encodeU64s(notAfterMs));
-        long[] meta = state.get(AssetPaymentsContract.usedQueueMetaKey())
-                .map(bytes -> PaymentsRecords.decodeU64s(bytes, 2)).orElse(new long[] {0, 0});
-        state.put(AssetPaymentsContract.usedQueueKey(meta[1]),
-                new PaymentsRecords.QueuedIntent(intentId, notAfterMs).encode());
-        state.put(AssetPaymentsContract.usedQueueMetaKey(), PaymentsRecords.encodeU64s(meta[0], meta[1] + 1));
     }
 
     private void deleteGrant(AssetAccounts.Store state, SessionGrantV1 grant) {

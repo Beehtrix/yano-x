@@ -41,32 +41,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DeclarativeCompositeProviderTest {
     @Test
-    void receiptKeyQueryExposesExactStablePhysicalKeyWithoutClaimingPresence() {
+    void bindingReceiptsAreNotServedByQueries() {
+        // ADR-071 D2: receipts are outcome records, served by the framework outcome route, not read from state.
         var machine = new DeclarativeCompositeProvider().create(new Context(document(1, "records.v1")));
-        byte[] id = new byte[32];
-        id[0] = 42;
-        String suffix = HexFormat.of().formatHex(id);
-        byte[] expected = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, id);
-        Map<String, byte[]> values = new LinkedHashMap<>();
         AppQueryContext state = new AppQueryContext() {
             @Override public long committedHeight() { return 1; }
             @Override public byte[] stateRoot() { return new byte[32]; }
-            @Override public Optional<byte[]> get(byte[] key) {
-                return Optional.ofNullable(values.get(HexFormat.of().formatHex(key)));
-            }
+            @Override public Optional<byte[]> get(byte[] key) { return Optional.empty(); }
         };
-        String keyPath = "composite/binding-receipt-key-v1/" + suffix;
-        assertThat(machine.query(keyPath, new byte[0], state)).containsExactly(expected);
-        assertThat(machine.query("composite/binding-receipt-v1/" + suffix, new byte[0], state)).isEmpty();
-        values.put(HexFormat.of().formatHex(expected), new byte[]{1, 2, 3});
-        assertThat(machine.query(keyPath, new byte[0], state)).containsExactly(expected);
-        assertThat(machine.query("composite/binding-receipt-v1/" + suffix, new byte[0], state))
-                .containsExactly(1, 2, 3);
-        assertThatThrownBy(() -> machine.query(keyPath, new byte[]{1}, state))
-                .isInstanceOf(AppQueryException.class);
-        for (String invalid : List.of("", "00", "z".repeat(64), "00".repeat(33))) {
-            assertThatThrownBy(() -> machine.query("composite/binding-receipt-key-v1/" + invalid,
-                    new byte[0], state)).isInstanceOf(AppQueryException.class);
+        String suffix = "2a" + "00".repeat(31);
+        for (String path : List.of("composite/binding-receipt-v1/" + suffix,
+                "composite/binding-receipt-key-v1/" + suffix)) {
+            assertThatThrownBy(() -> machine.query(path, new byte[0], state))
+                    .isInstanceOfSatisfying(AppQueryException.class,
+                            failure -> assertThat(failure.code()).isEqualTo(AppQueryException.Code.UNSUPPORTED));
         }
     }
 

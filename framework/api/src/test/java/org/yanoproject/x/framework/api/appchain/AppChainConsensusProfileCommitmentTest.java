@@ -16,13 +16,16 @@ class AppChainConsensusProfileCommitmentTest {
     private static final String SIGNER_1 = "11".repeat(32);
     private static final String SIGNER_2 = "22".repeat(32);
     // Derived outside the code under test (a one-off Python encoder of the field layout + SHA-256 over the
-    // v2 domain; not kept as a script), ADR app-layer/039 D12.
+    // v2 domain; not kept as a script), ADR app-layer/039 D12; ADR-071 D5 adds max-ttl-seconds (u64, 3,600 here)
+    // after the outcome-commitment code.
     private static final String GOLDEN_BYTES = "0000000200010000000000400000000000400000"
             + "0000000500000005" + "0000000000001388"
-            + "07000000800000400000000000000186a000000000000186a001000002"
+            + "07000000800000400000000000000186a000000000000186a00100" + "0000000000000e10" + "0002"
             + SIGNER_1 + SIGNER_2;
     private static final String GOLDEN_DIGEST =
-            "23f28f835fde84322f122ac49debacd5bea9d22cf2c03c1f6068a82be6620c05";
+            "8c63ed66e23733159663776b12de296cfe628fdc67e51fe324cd0e95f6e68731";
+    /** Offset of the signer list: the fixed part with max-ttl-seconds. */
+    private static final int SIGNERS = 73;
 
     @Test
     void freezesCanonicalKeyBytesAndDigest() {
@@ -52,8 +55,8 @@ class AppChainConsensusProfileCommitmentTest {
                 .hasMessageContaining("unknown flag");
 
         byte[] reversedSigners = encoded.clone();
-        System.arraycopy(encoded, 65 + 32, reversedSigners, 65, 32);
-        System.arraycopy(encoded, 65, reversedSigners, 65 + 32, 32);
+        System.arraycopy(encoded, SIGNERS + 32, reversedSigners, SIGNERS, 32);
+        System.arraycopy(encoded, SIGNERS, reversedSigners, SIGNERS + 32, 32);
         assertThatThrownBy(() -> AppChainConsensusProfileCommitment.decode(reversedSigners))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("canonically encoded");
@@ -104,6 +107,32 @@ class AppChainConsensusProfileCommitmentTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("blockMaxForwardSkewMs");
         }
+    }
+
+    /** ADR-071 D5: max-ttl-seconds is a fixed field of every profile, positive, and changes the digest. */
+    @Test
+    void maxTtlSecondsIsAPositiveFixedField() {
+        AppChainConsensusProfile profile = enabledProfile(List.of(SIGNER_1, SIGNER_2));
+        assertThat(profile.maxTtlSeconds()).isEqualTo(AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
+
+        AppChainConsensusProfile sixty = profile.withMaxTtlSeconds(60);
+        byte[] encoded = AppChainConsensusProfileCommitment.encode(sixty);
+        assertThat(HexUtil.encodeHexString(encoded)).isEqualTo(GOLDEN_BYTES.replace(
+                "00000000000186a00100" + "0000000000000e10", "00000000000186a00100" + "000000000000003c"));
+        assertThat(AppChainConsensusProfileCommitment.decode(encoded)).isEqualTo(sixty);
+        assertThat(AppChainConsensusProfileCommitment.digest(sixty))
+                .isNotEqualTo(AppChainConsensusProfileCommitment.digest(profile));
+
+        for (long invalid : new long[] {0, -1, Long.MIN_VALUE}) {
+            assertThatThrownBy(() -> profile.withMaxTtlSeconds(invalid))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("maxTtlSeconds");
+        }
+        byte[] zero = encoded.clone();
+        java.util.Arrays.fill(zero, SIGNERS - 10, SIGNERS - 2, (byte) 0);
+        assertThatThrownBy(() -> AppChainConsensusProfileCommitment.decode(zero))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("maxTtlSeconds");
     }
 
     /** ADR-059 framework addition 8: an opt-in, flag-gated tail; unset profiles keep their bytes. */

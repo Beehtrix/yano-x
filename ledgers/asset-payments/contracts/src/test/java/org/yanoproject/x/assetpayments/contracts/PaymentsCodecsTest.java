@@ -165,9 +165,9 @@ class PaymentsCodecsTest {
     @Test
     void stateKeysDoNotOverlap() {
         Hash32 id = Hash32.of(filled(32, 9));
-        List<byte[]> keys = List.of(AssetPaymentsContract.usedKey(id), AssetPaymentsContract.receiptKey(id),
+        List<byte[]> keys = List.of(AssetPaymentsContract.intentMarkerKey(id), AssetPaymentsContract.receiptKey(id),
                 AssetPaymentsContract.grantKey(id), AssetPaymentsContract.registryKey(id),
-                AssetPaymentsContract.usedQueueKey(0), AssetPaymentsContract.usedQueueMetaKey(),
+                AssetPaymentsContract.intentWindow(1).bucketKey(0), AssetPaymentsContract.intentWindow(1).metaKey(),
                 AssetPaymentsContract.domainKey(), AssetPaymentsContract.accountKey(BOB),
                 AssetPaymentsContract.usageKey(id, id));
         for (byte[] a : keys) {
@@ -177,6 +177,29 @@ class PaymentsCodecsTest {
                 }
             }
         }
+    }
+
+    /** ADR-071 D6: the intents' window lives under {@code ap/rw/intents/}, keyed by the 32-byte IntentId. */
+    @Test
+    void theIntentWindowKeysAreTheLibraryLayoutUnderThePaymentsPrefix() {
+        Hash32 id = Hash32.of(filled(32, 9));
+        var window = AssetPaymentsContract.intentWindow(600_000);
+        assertThat(window.windowId()).isEqualTo("intents");
+        assertThat(window.domain()).isEqualTo(
+                org.yanoproject.x.framework.api.appchain.replay.ReplayWindow.ExpiryDomain.TIME_MS);
+        assertThat(window.maxSpan()).isEqualTo(600_000);
+        assertThat(AssetPaymentsContract.intentMarkerKey(id)).isEqualTo(concat("ap/rw/intents/m/", id.bytes()));
+        assertThat(window.markerKey(id.bytes())).isEqualTo(AssetPaymentsContract.intentMarkerKey(id));
+        assertThat(window.bucketKey(1)).isEqualTo(concat("ap/rw/intents/b/", new byte[] {0, 0, 0, 0, 0, 0, 0, 1}));
+        assertThat(window.metaKey()).isEqualTo("ap/rw/intents/meta".getBytes(java.nio.charset.StandardCharsets
+                .US_ASCII));
+    }
+
+    private static byte[] concat(String prefix, byte[] tail) {
+        byte[] head = prefix.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] out = Arrays.copyOf(head, head.length + tail.length);
+        System.arraycopy(tail, 0, out, head.length, tail.length);
+        return out;
     }
 
     private static boolean startsWith(byte[] value, byte[] prefix) {

@@ -1,7 +1,11 @@
 dependencies {
     api project(':capabilities:asset-gateway-contracts')
     api project(':capabilities:cardano-wallet-auth')
+    // ADR-071 D6: the intents' replay window is the framework library's; the host provides it at run time.
+    compileOnly project(':framework:api')
     implementation libs.cbor
+
+    testImplementation project(':framework:api')
 
     testImplementation libs.cardano.client.crypto
     testImplementation libs.junit.jupiter.api

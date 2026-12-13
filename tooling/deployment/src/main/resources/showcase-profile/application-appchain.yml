@@ -275,6 +275,9 @@ yano:
       l1:
         stability-depth: "2"
         epoch-stability-depth: "2"
+      # Epoch observers replay retained observation bodies from genesis (ADR-071 D9).
+      storage:
+        tier: "archive"
       machines:
         cardano-history:
           preset: "params-only-v1"

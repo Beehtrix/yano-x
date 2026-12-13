@@ -1,0 +1,390 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import com.bloxbean.cardano.client.crypto.KeyGenUtil;
+import com.bloxbean.cardano.yaci.events.impl.SimpleEventBus;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.AppLedgerOperatingProfile;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * ADR-071 T21 (D9, I14), scaled down: with a trie-version window smaller than the distance to the anchors, pruning
+ * keeps the version of every anchored height from the latest L1-stable anchor on (the stable anchor and every pending
+ * one) and prunes the versions between them and the window. With a stable anchor at 3 and a pending anchor at 6
+ * (the ADR's 100 and 200): a proof at 6 is served before 6 is stable; after an L1 rollback of 6, a proof at 3 is
+ * served; when 6 is promoted to stable after it left the window, its version is still there, and 3 is released.
+ */
+@Timeout(60)
+class AnchoredVersionRetentionRuntimeTest {
+    private static final int BLOCKS = 12;
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void aPendingAnchorIsServedBeforeItIsStableAndKeptWhenPromotedAfterLeavingTheWindow() throws Exception {
+        AtomicLong stable = new AtomicLong(3);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{1, 3, 6});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("promotion", stable, anchored, events);
+        try {
+            fill(runtime);
+
+            // Window [11, 12]; anchors 3 (stable) and 6 (pending) pinned; 1 is older than the stable anchor.
+            assertThat(runtime.pruneStateProofsBefore(11)).isPositive();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+            assertThat(pruningStatus(runtime).get("pinnedHeights")).isEqualTo(List.of(3L, 6L));
+            assertThat(storageStatus(runtime).get("pinnedHeights")).isEqualTo(List.of(3L, 6L));
+
+            // A state proof at the pending anchor, against its own root, before it is stable.
+            var atPending = runtime.stateProofEnvelopeAtHeight(6, FinalizedBlockMessageRootIndex.blockKey(6));
+            assertThat(atPending).isPresent();
+            assertThat(atPending.orElseThrow().proof().snapshot().stateRoot())
+                    .isEqualTo(runtime.block(6).orElseThrow().stateRoot());
+            assertThat(runtime.stateProofEnvelopeAtHeight(5, FinalizedBlockMessageRootIndex.blockKey(5)))
+                    .isEmpty();
+
+            // 6 becomes L1-stable after it left the window: its version is still there; 3 is no longer needed.
+            stable.set(6);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 6, 11, 12);
+            assertThat(runtime.stateRetained(3)).isFalse();
+            assertThat(runtime.stateProofEnvelopeAtHeight(6, FinalizedBlockMessageRootIndex.blockKey(6)))
+                    .isPresent();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+
+        // The pins are durable: after a restart the pinned version is still served and nothing else came back.
+        SimpleEventBus restartEvents = new SimpleEventBus();
+        AppLedgerRuntime restarted = runtime("promotion", stable, anchored, restartEvents);
+        try {
+            restarted.start();
+            assertRetained(restarted, 6, 11, 12);
+            assertThat(storageStatus(restarted).get("pinnedHeights")).isEqualTo(List.of(6L));
+            assertThat(restarted.stateProofEnvelopeAtHeight(6, FinalizedBlockMessageRootIndex.blockKey(6)))
+                    .isPresent();
+        } finally {
+            restarted.close();
+            restartEvents.close();
+        }
+    }
+
+    @Test
+    void anL1RollbackOfThePendingAnchorStillFindsTheStableAnchorsRoot() throws Exception {
+        AtomicLong stable = new AtomicLong(3);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3, 6});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("rollback", stable, anchored, events);
+        try {
+            fill(runtime);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+
+            // L1 rolls back the anchor at 6: the journal no longer names it, and the next prune releases it.
+            anchored.set(new long[]{3});
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 11, 12);
+            assertThat(runtime.stateRetained(6)).isFalse();
+            assertThat(runtime.stateProofEnvelopeAtHeight(3, FinalizedBlockMessageRootIndex.blockKey(3)))
+                    .isPresent();
+
+            // A pin cannot bring back a version that was pruned: 6 is anchored again, but its version is gone.
+            anchored.set(new long[]{3, 6});
+            runtime.pruneStateProofsBefore(11);
+            assertThat(runtime.stateRetained(6)).isFalse();
+            assertThat(storageStatus(runtime).get("pinnedHeights")).isEqualTo(List.of(3L));
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * I14: the scheduled pass reads its window before its pins. An anchor that starts between the two reads targets
+     * the tip the window was read at, so the pass keeps it even though the pins it read do not name it and a block
+     * was finalized meanwhile.
+     */
+    @Test
+    void anAnchorStartingDuringAPassKeepsItsTarget() throws Exception {
+        AtomicLong stable = new AtomicLong(0);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[0]);
+        java.util.concurrent.atomic.AtomicBoolean startAnchorDuringPinRead =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicLong target = new java.util.concurrent.atomic.AtomicLong();
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime[] self = new AppLedgerRuntime[1];
+        AppLedgerRuntime runtime = new AppLedgerRuntime(config(Map.of(StorageTierSettings.RETAIN_HEIGHTS, "1")),
+                424242, events, null, directory.resolve("mid-pass").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass())) {
+            @Override
+            protected long stableAnchoredHeight() {
+                return stable.get();
+            }
+
+            @Override
+            protected long[] anchoredHeights() {
+                long[] readNow = anchored.get().clone();
+                if (startAnchorDuringPinRead.compareAndSet(true, false)) {
+                    // After this read, an anchor starts at the current tip and one more block is finalized.
+                    long tip = self[0].tipHeight();
+                    target.set(tip);
+                    anchored.set(new long[]{tip});
+                    self[0].submit("history", "during-the-pass".getBytes(StandardCharsets.UTF_8));
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                    while (self[0].tipHeight() <= tip && System.nanoTime() < deadline) {
+                        Thread.onSpinWait();
+                    }
+                    assertThat(self[0].tipHeight()).isGreaterThan(tip);
+                }
+                return readNow;
+            }
+        };
+        self[0] = runtime;
+        try {
+            fill(runtime);
+            startAnchorDuringPinRead.set(true);
+            runtime.proofPruningTickForTesting();
+
+            assertThat(target.get()).isEqualTo(BLOCKS);
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(runtime.stateRetained(target.get())).as("the anchor target of a pass already under way")
+                    .isTrue();
+            assertThat(runtime.stateRetained(target.get() - 1)).isFalse();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /** The scheduled pass applies the same rule: window plus pins, never every version since the stable anchor. */
+    @Test
+    void theScheduledPassPinsAnchoredVersionsOnly() throws Exception {
+        AtomicLong stable = new AtomicLong(3);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3, 6});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("scheduled", stable, anchored, events, Map.of(
+                StorageTierSettings.RETAIN_HEIGHTS, "2",
+                StorageTierSettings.INTERVAL_SECONDS, "1"));
+        try {
+            fill(runtime);
+            // A pass during the fill can see a lower tip; wait for one after it, whose window starts above 7.
+            await(() -> !runtime.stateRetained(7));
+            assertThat(runtime.stateRetained(3)).isTrue();
+            assertThat(runtime.stateRetained(6)).isTrue();
+            assertThat(runtime.stateRetained(4)).isFalse();
+            assertThat(runtime.stateRetained(5)).isFalse();
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(((Number) pruningStatus(runtime).get("stableAnchorHeight")).longValue()).isEqualTo(3);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * I14: while the stable anchored height is unknown (0: the 256-entry journal may hold only newer confirmations),
+     * a prune retires no pin it already holds; a known stable anchor retires the older ones again.
+     */
+    @Test
+    void anUnknownStableAnchorRetiresNoHeldPin() throws Exception {
+        AtomicLong stable = new AtomicLong(0);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3, 6});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("unknown-stable", stable, anchored, events);
+        try {
+            fill(runtime);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+
+            // The journal moved on (3 and 6 left it) and no stable anchor is known: both pins stay.
+            anchored.set(new long[]{11, 12});
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+            assertThat(storageStatus(runtime).get("pinnedHeights")).isEqualTo(List.of(3L, 6L));
+
+            stable.set(11);
+            runtime.pruneStateProofsBefore(11);
+            assertRetained(runtime, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /** D9: a store that pruned does not restart as an archive: the tier would promise versions it no longer holds. */
+    @Test
+    void aStoreThatPrunedDoesNotRestartAsAnArchive() throws Exception {
+        AtomicLong stable = new AtomicLong(3);
+        AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3});
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("promote", stable, anchored, events);
+        try {
+            fill(runtime);
+            runtime.pruneStateProofsBefore(11);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+
+        SimpleEventBus archiveEvents = new SimpleEventBus();
+        AppLedgerRuntime archive = runtime("promote", stable, anchored, archiveEvents,
+                Map.of(StorageTierSettings.TIER, "archive"));
+        try {
+            assertThatThrownBy(archive::start)
+                    .hasStackTraceContaining("restore from an archive or keep the lower tier");
+        } finally {
+            archive.close();
+            archiveEvents.close();
+        }
+    }
+
+    /** A backend that keeps every trie version (classic JMT) cannot keep pins through a prune, so it refuses one. */
+    @Test
+    void aBackendWithoutPrunableVersionsRefusesAnOperatorPrune() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = new AppLedgerRuntime(config(Map.of(StorageTierSettings.RETAIN_HEIGHTS, "2"),
+                StateCommitmentIdentity.explicit(StateCommitmentProfiles.CLASSIC_JMT, new byte[32])), 424242,
+                events, null, directory.resolve("classic").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+        try {
+            fill(runtime);
+            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("keeps every trie version");
+            for (long height = 1; height <= BLOCKS; height++) {
+                assertThat(runtime.stateRetained(height)).isTrue();
+            }
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /** The archive tier keeps every version and refuses an operator prune. */
+    @Test
+    void theArchiveTierKeepsEveryVersion() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("archive", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events, Map.of(StorageTierSettings.TIER, "archive", StorageTierSettings.RETAIN_HEIGHTS, "1",
+                        StorageTierSettings.INTERVAL_SECONDS, "1"));
+        try {
+            fill(runtime);
+            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("archive");
+            for (long height = 1; height <= BLOCKS; height++) {
+                assertThat(runtime.stateRetained(height)).isTrue();
+            }
+            assertThat(storageStatus(runtime).get("tier")).isEqualTo("archive");
+            assertThat((List<?>) storageStatus(runtime).get("warnings")).isEmpty();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    private static void assertRetained(AppLedgerRuntime runtime, long... heights) {
+        for (long height = 1; height <= BLOCKS; height++) {
+            long at = height;
+            boolean expected = Arrays.stream(heights).anyMatch(retained -> retained == at);
+            assertThat(runtime.stateRetained(height)).as("height %d retained", height).isEqualTo(expected);
+        }
+    }
+
+    private void fill(AppLedgerRuntime runtime) throws InterruptedException {
+        runtime.start();
+        for (int index = 0; index < BLOCKS; index++) {
+            runtime.submit("history", ("message-" + index).getBytes(StandardCharsets.UTF_8));
+            int expected = index + 1;
+            await(() -> runtime.tipHeight() >= expected);
+        }
+    }
+
+    private AppLedgerRuntime runtime(String name, AtomicLong stable, AtomicReference<long[]> anchored,
+                                     SimpleEventBus events) {
+        // A long interval: only the operator path prunes.
+        return runtime(name, stable, anchored, events, Map.of(StorageTierSettings.RETAIN_HEIGHTS, "2"));
+    }
+
+    private AppLedgerRuntime runtime(String name, AtomicLong stable, AtomicReference<long[]> anchored,
+                                     SimpleEventBus events, Map<String, String> storage) {
+        return new AppLedgerRuntime(config(storage), 424242, events, null,
+                directory.resolve(name).toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass())) {
+            @Override
+            protected long stableAnchoredHeight() {
+                return stable.get();
+            }
+
+            @Override
+            protected long[] anchoredHeights() {
+                return anchored.get().clone();
+            }
+        };
+    }
+
+    static Map<?, ?> pruningStatus(AppLedgerRuntime runtime) {
+        Map<?, ?> commitment = (Map<?, ?>) runtime.status().get("stateCommitment");
+        return (Map<?, ?>) commitment.get("proofPruning");
+    }
+
+    static Map<?, ?> storageStatus(AppLedgerRuntime runtime) {
+        return (Map<?, ?>) runtime.status().get("storage");
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
+
+    private static AppChainConfig config(Map<String, String> storage) {
+        return config(storage, TestStateCommitments.MPF);
+    }
+
+    private static AppChainConfig config(Map<String, String> storage, StateCommitmentIdentity identity) {
+        Map<String, String> settings = new java.util.HashMap<>(storage);
+        // These cases prune trie versions, which needs an opt-in tier; the archive cases set theirs.
+        settings.putIfAbsent(StorageTierSettings.TIER, "prune-proofs");
+        settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
+        byte[] seed = new byte[32];
+        Arrays.fill(seed, (byte) 74);
+        String member = HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
+        return AppChainConfig.builder("anchored-versions")
+                .signingKeyHex(HexFormat.of().formatHex(seed))
+                .memberKeysHex(Set.of(member))
+                .proposerKeyHex(member)
+                .threshold(1)
+                .blockIntervalMs(50)
+                .stateMachineId(OrderedLogStateMachine.ID)
+                .stateCommitmentIdentity(identity)
+                .pluginSettings(settings)
+                .build();
+    }
+}

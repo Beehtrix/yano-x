@@ -2167,7 +2167,9 @@ Every executed field must come from the verified envelope.
 
 **Replay protection**
 - Replay protection is **single-use** and follows the topic registry's pattern. `IntentId` is
-  written under `used/<IntentId>` and retained until `notAfter`.
+  written under `used/<IntentId>` and retained until `notAfter`. *(superseded by ADR-071 M5: the marker is the
+  intents' replay-window marker `rw/intents/m/<IntentId>`, swept once a block's time is past its bucket's latest
+  `notAfter`; the window's span is `maxIntentTtl`)*
 - `notAfter` must be no later than block time plus `maxIntentTtl`.
 - There is no shared counter, so a session cannot lock out the owner, and parallel devices do
   not collide.
@@ -2278,7 +2280,7 @@ follow-up work, because it requires the machine to expose a `TransitionKernel`.
 
 **Receipts (revised in r5, R3-F8).**
 - Only an **authenticated, not-yet-used** intent writes anything. It writes both of these:
-  - `used/<IntentId>`;
+  - `used/<IntentId>` *(ADR-071 M5: the replay-window marker `rw/intents/m/<IntentId>`)*;
   - `receipt/<IntentId>` once, whether its outcome is `ACCEPTED` or a business `REJECTED`. *(superseded
     in r28: the receipt is an outcome record, not a state write)*
 - An intent that is unauthenticated, expired or replayed writes nothing. It is dropped at

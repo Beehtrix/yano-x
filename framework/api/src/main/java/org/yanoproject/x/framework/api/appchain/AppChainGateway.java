@@ -251,6 +251,32 @@ public interface AppChainGateway {
         return 0;
     }
 
+    /**
+     * Whether this node holds the trie version of {@code height} (ADR-071 D9): inside its window, or an anchored
+     * height it keeps below the window. A history route answers {@code STATE_PRUNED} for a height it does not hold.
+     */
+    default boolean stateRetained(long height) {
+        return height >= Math.max(1, oldestProvableHeight());
+    }
+
+    /**
+     * The first height whose message ids and outcome records this node holds (ADR-071 D9); {@code 1} unless its
+     * storage tier ({@code prune-history}) has dropped older history. A miss below it is answered {@code PRUNED}.
+     */
+    default long historyRetainedFrom() {
+        return 1;
+    }
+
+    /**
+     * The first height whose block still carries its message bodies on this node (ADR-071 D9): above both the body
+     * and the history prune cursors; {@code 1} unless the node is in the {@code prune-history} tier. Below it a
+     * finalized message's content is gone. The {@code prune-history} pass strips bodies just before it drops ids,
+     * so for a moment a message's id and position may still be known without its content.
+     */
+    default long bodiesRetainedFrom() {
+        return 1;
+    }
+
     /** Operationally prune authenticated-state proof history below a retained height. */
     default int pruneStateProofsBefore(long retainFromHeight) {
         throw new UnsupportedOperationException("Authenticated-state pruning is unavailable");
@@ -381,6 +407,30 @@ public interface AppChainGateway {
      */
     long snapshot(String snapshotPath);
 
+    /**
+     * Replay finalized blocks from an archive ledger (ADR-071 D9): a node restored from a snapshot applies the
+     * archive's blocks above its tip through the catch-up path, which verifies each block's chain, certificate and
+     * re-executed state root, so the replay reproduces the same roots, entries and outcome records (I13). The source
+     * is opened read-only: an archive node's snapshot or a stopped archive store.
+     *
+     * @param sourcePath the archive ledger directory
+     * @param toHeight   the last height to replay; 0 replays to the archive's tip
+     * @return what was replayed
+     * @throws IllegalStateException when the archive has no replayable block at the next height or a block is
+     *                               rejected
+     */
+    default ArchiveReplay replayFromArchive(String sourcePath, long toHeight) {
+        throw new UnsupportedOperationException("Archive replay is not available on this node");
+    }
+
+    /**
+     * The result of {@link #replayFromArchive}: this node holds the archive's blocks through {@code toHeight}, the
+     * target, checked by hash; {@code blocks} counts heights {@code fromHeight..toHeight} ({@code 0} when the node
+     * already held the target).
+     */
+    record ArchiveReplay(long fromHeight, long toHeight, long blocks, long elapsedMillis) {
+    }
+
     // ------------------------------------------------------------------
     // Query surface (ADR app-layer/006 E3.3)
     // ------------------------------------------------------------------
@@ -440,7 +490,7 @@ public interface AppChainGateway {
     }
 
     /**
-     * ADR-059 §7 framework addition 12: this node's publication and proof-pruning settings for the chain, as its
+     * ADR-059 §7 framework addition 12: this node's publication settings for the chain, as its
      * state machine sees them from {@code init} on (whether it co-signs is known once L1 access is wired). Node-local,
      * never consensus. Empty by default.
      */

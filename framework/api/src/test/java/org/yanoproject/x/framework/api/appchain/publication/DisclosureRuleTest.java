@@ -34,7 +34,7 @@ class DisclosureRuleTest {
     void publicationSettingsSummarizeTargets() {
         var settings = new AnchorPublicationSettings(true, false, true, 2, List.of(
                 new AnchorPublicationSettings.Store("a", "file", "file/a", false),
-                new AnchorPublicationSettings.Store("b", "file", "file/b", false)), true, 1, 1, true, true,
+                new AnchorPublicationSettings.Store("b", "file", "file/b", false)), true, 1, 1,
                 OptionalLong.empty());
         assertThat(settings.fileOnly()).isTrue();
         assertThat(settings.anyIndependent()).isFalse();

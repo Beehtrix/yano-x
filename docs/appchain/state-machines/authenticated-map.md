@@ -21,7 +21,7 @@ entries.
 | Authorization | per collection: `open`, `owner`, `member`, `governed-role` or `approval` |
 | State | one record per collection and key: status, revision, controller, value, logical value hash, heights |
 | Proof subject | `authenticated-map-entry-v1`: coordinates `collection`, `key` (hex); claims `status`, `revision-exact`, `value-digest` |
-| Result codes | receipt codes 3 to 27; see [the code table](authenticated-map-validation.md#result-and-receipt-codes) |
+| Result codes | receipt codes 3 to 28; see [the code table](authenticated-map-validation.md#result-and-receipt-codes) |
 | Events | `authenticated-map.entry-updated.v1`, `authenticated-map.batch-applied.v1`, in composites only |
 
 ## How it works
@@ -58,7 +58,12 @@ A batch is all or nothing. It cannot touch the same collection and key twice,
 and if any mutation fails, none of its entries change. Every command that
 reaches apply leaves a **receipt** under its message id: APPLIED with the
 results, or REJECTED with one code. A command refused at admission has no
-receipt.
+receipt. The receipt is an outcome record of the block, not a state key: it is
+proved through the block entry under any later state root, and it costs no live
+state. One receipt fits one outcome record (16,384 bytes), so a batch whose
+applied receipt would be larger is refused at admission with
+`RECEIPT_CAPACITY_EXCEEDED`, and rejected with code 28 if it reaches apply.
+With the widest collection ids and keys that is about 67 mutations.
 
 <!-- illustration: authmap-presence -->
 
@@ -302,7 +307,7 @@ var submitted = map.authenticatedMapGovernedCommand(
 
 var point = map.authenticatedMapEntry("products", key);
 var proof = map.authenticatedMapProof("products", key);
-var receipt = map.authenticatedMapReceipt(HexFormat.of().parseHex(submitted.messageId()));
+var receipt = map.authenticatedMapReceipt(HexFormat.of().parseHex(submitted.messageId())); // outcome proof
 ```
 
 `authenticatedMapProof` targets the composite physical key, the same key the
@@ -464,9 +469,22 @@ GOVERNED_COMMAND_HEX="$(./yano.sh appchain authenticated-map command \
 ```
 
 `direct-complete` verifies the signature against the claimed public key before
-emitting evidence. A successful action consumes `(actorId, authorizationId)`
-once; reusing it is rejected with `DIRECT_AUTHORIZATION_REPLAY` (19), even
-through another member.
+emitting evidence. A successful action consumes the signed statement once: the
+map keeps its digest in a replay window until the statement's deadline height,
+and records the consumption as an outcome record keyed by that digest
+(`direct-statement-digest --authorization-hex` prints it). Reusing the statement
+is rejected with `DIRECT_AUTHORIZATION_REPLAY` (19), even through another
+member; after its deadline it is rejected with `AUTHORIZATION_DEADLINE` (18).
+The digest covers every field, the deadline included, so a statement re-signed
+with another deadline is a new authorization.
+
+The replay identity is the statement digest, not the actor and authorization
+id: two statements that share an authorization id but differ in any field
+(coverage, deadline, action) are distinct, and each is consumed once. The
+window's writes commit with the direct command that uses it, so the window is
+swept only when a direct command commits: expired markers stay in state until
+the next committing direct command removes them. They never admit a replay,
+because an expired statement is refused by its own deadline.
 
 For an `approval` collection, derive the proposal payload with
 `authenticated-map approval-payload --action-hex ... --genesis-id ...`. Actors
@@ -505,8 +523,8 @@ more than one app ledger.
 |---|---|
 | `authenticated-map` | Genesis identity, profile, collections, authorization capabilities |
 | `authenticated-map/entries/{collection}/{keyHex}` | Exact entry, absence or tombstone, with `proofKey` |
-| `authenticated-map/receipts/{messageIdHex}` | Receipt and complete action commitment |
-| `authenticated-map/direct-consumptions/{actor}/{authorizationIdHex}` | One-use actor claim |
+| `authenticated-map/receipts/{messageIdHex}` | Receipt and complete action commitment, with its outcome proof |
+| `authenticated-map/direct-consumptions/{statementDigestHex}` | Consumed direct authorization, with its outcome proof |
 | `authenticated-map/approval-consumptions/{proposal}` | One-use proposal claim |
 | `authenticated-map/direct-policies/{id}` | Current or `?revision=` direct policy |
 | `authenticated-map/administrator-authorities/{id}` | Current or historical authority |
@@ -518,12 +536,19 @@ The bundle also serves the organization, actor, approval-policy, proposal and
 statistics routes of the role workflow. An exact-record response names the
 chain, state machine, height and root, the physical proof key, the canonical
 leaf value and, when it claims currency, the current-pointer key and value.
+Receipts and direct consumptions are outcome records instead: the response
+carries `verificationLevel` `outcome-record`, the source and lookup key, and
+`outcomeProof` (the record, its Merkle path, the block entry and the state
+proof of that entry). A route answers 404 when the node has no index row for
+the record, which is not a proof of absence.
 Pending pages instead return `sourceIndexProofKey` and a canonical
 `queryValue`, labelled as an index-derived view. JSON is presentation only;
 verify canonical values and native proofs.
 
 `AuthenticatedMapProofBundle` verifies a bounded same-root assembly for
-`BASIC`, `DIRECT_ROLE`, `APPROVAL` or `ADMINISTRATOR_GOVERNANCE`. It rejects
+`BASIC`, `DIRECT_ROLE`, `APPROVAL` or `ADMINISTRATOR_GOVERNANCE`. State facts
+are state proofs; the receipt and the direct consumption are outcome facts,
+each verified with `OutcomeProofVerifier` under the bundle's root. It rejects
 mixed chain, profile, genesis, root or height facts, wrong namespaces,
 receipt-to-entry substitution, missing current pointers, wrong revisions,
 invalid signatures, unsatisfied clauses and consumption mismatches. Use

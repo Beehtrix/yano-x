@@ -10,6 +10,8 @@ import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine.AdmissionResult;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
@@ -56,7 +58,7 @@ class AdmissionCharacterizationTest {
         AppMessage message = message(1);
         fixture.apply(List.of(message));
 
-        byte[] stored = fixture.workflow.get(message.getMessageId()).orElseThrow();
+        byte[] stored = fixture.receiptBytes(message.getMessageId()).orElseThrow();
         var receipt = BindingReceiptV1.decode(stored);
         assertThat(receipt.accepted()).isFalse();
         assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
@@ -85,7 +87,7 @@ class AdmissionCharacterizationTest {
         AppMessage message = message(1);
         fixture.apply(List.of(message));
 
-        byte[] stored = fixture.workflow.get(message.getMessageId()).orElseThrow();
+        byte[] stored = fixture.receiptBytes(message.getMessageId()).orElseThrow();
         var receipt = BindingReceiptV1.decode(stored);
         assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(1);
@@ -114,9 +116,9 @@ class AdmissionCharacterizationTest {
         AppMessage rejected = message(1, new byte[]{7});
         AppMessage legitimate = message(2);
         mixed.apply(List.of(rejected, legitimate));
-        assertThat(BindingReceiptV1.decode(mixed.workflow.get(rejected.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(mixed.receiptBytes(rejected.getMessageId()).orElseThrow()).code())
                 .isEqualTo("TARGET_REJECTED");
-        assertThat(BindingReceiptV1.decode(mixed.workflow.get(legitimate.getMessageId()).orElseThrow()).accepted())
+        assertThat(BindingReceiptV1.decode(mixed.receiptBytes(legitimate.getMessageId()).orElseThrow()).accepted())
                 .isTrue();
         assertThat(mixed.evaluationWork()).isEqualTo(TARGET_REJECTED_WORK + ACCEPTED_WORK);
         assertThat(mixed.targetState.values).hasSize(1);
@@ -147,7 +149,7 @@ class AdmissionCharacterizationTest {
         assertThat(fixture.engine.validate(message).isAccepted()).isTrue();
         assertThat(fixture.source.contextualCalls).isZero();
         fixture.apply(List.of(message));
-        var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
+        var receipt = BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow());
         assertThat(receipt.code()).isEqualTo("CONTEXT_BOUND");
         assertThat(receipt.failedStepOrdinal()).isZero();
         assertThat(fixture.source.contextualCalls).isEqualTo(1);
@@ -175,7 +177,7 @@ class AdmissionCharacterizationTest {
         fixture.target.statelessRejection = "CONFIGURED_BOUND";
         AppMessage message = message(1);
         fixture.apply(List.of(message));
-        assertThat(BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow()).code())
+        assertThat(BindingReceiptV1.decode(fixture.receiptBytes(message.getMessageId()).orElseThrow()).code())
                 .isEqualTo("CONFIGURED_BOUND");
         assertThat(fixture.target.workRequests).isZero();
         assertThat(fixture.targetState.get(TARGET_WORK_KEY)).isEmpty();
@@ -188,7 +190,7 @@ class AdmissionCharacterizationTest {
         String longName = "a".repeat(127);
         var failed = new BindingReceiptV1.Step(17, 3, longName, "target", new byte[32],
                 Collections.nCopies(257, longName),
-                Collections.nCopies(256, new BindingReceiptV1.Condition(longName, 7)),
+                Collections.nCopies(BindingReceiptV1.MAX_CONDITION_RECORDS, new BindingReceiptV1.Condition(longName, 7)),
                 "REJECTED", "EXPRESSION_DIVISION_BY_ZERO", true);
         var trace = new java.util.ArrayList<>(List.of(failed));
         EventBindingWorkflow.compactFailureTrace(trace, 17);
@@ -219,7 +221,8 @@ class AdmissionCharacterizationTest {
     private static final long DERIVED_ADMISSION_WORK = 170;
     private static final long ACCEPTED_WORK = 170;
     private static final long TARGET_REJECTED_WORK = 170;
-    private static final int COMPACTED_FAILURE_BYTES = 33830;
+    // ADR-071 M4b: 100 condition records (was 256) of 131 bytes each, and a two-byte array header (was three).
+    private static final int COMPACTED_FAILURE_BYTES = 13393;
 
     private static AppMessage message(int identity) {
         return message(identity, BODY);
@@ -271,7 +274,15 @@ class AdmissionCharacterizationTest {
         void apply(List<AppMessage> messages) {
             AppBlock block = new AppBlock(1, "chain", 1, new byte[32], 0, new byte[0], 1,
                     new byte[32], new byte[32], messages, new byte[32], FinalityCert.empty());
-            engine.apply(AppBlockExecutionContext.fromValidatedBlock(block), this);
+            OutcomeBuffer buffer = new OutcomeBuffer(block.height());
+            engine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), this);
+            outcomes.addAll(buffer.records());
+        }
+
+        final List<OutcomeRecordV1> outcomes = new java.util.ArrayList<>();
+
+        Optional<byte[]> receiptBytes(byte[] sourceMessageId) {
+            return CascadeHarness.receiptBytes(outcomes, sourceMessageId);
         }
 
         long evaluationWork() { return (Long) engine.operationalStatus().get("evaluationWork"); }
@@ -288,7 +299,9 @@ class AdmissionCharacterizationTest {
         }
         @Override public AppStateWriter workflowState() { return workflow; }
         @Override public int remainingEffectCapacity() { return 0; }
-        @Override public ClaimResult claim(String id, byte[] hash) { return ClaimResult.CLAIMED; }
+        @Override public ClaimResult claim(String id, byte[] hash) {
+            throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+        }
     }
 
     /** Raw-bytes kernel that records which callbacks ran; a charging kernel owns and requests a crypto budget. */

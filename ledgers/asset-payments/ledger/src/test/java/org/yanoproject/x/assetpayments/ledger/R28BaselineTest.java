@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
 import org.yanoproject.x.composite.CompositeStateKeys;
+import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 
 import java.nio.file.Path;
@@ -22,7 +23,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * r28 ({@code ae0a399f0}, receipts at {@code ap/receipt/}). Running the same scenario now must give:
  * <ul>
  *   <li>the same payment state, apart from the removed {@code ap/receipt/} keys and the domain record's settings
- *       digest, which r28 extends with the data-availability settings (every other field of the record equal);</li>
+ *       digest, which r28 extends with the data-availability settings (every other field of the record equal); and
+ *       apart from the intents' replay record, which ADR-071 M5 moves to the replay window: each baseline
+ *       {@code ap/used/<IntentId>} is now {@code ap/rw/intents/m/<IntentId>} with the same value, the baseline's
+ *       {@code ap/used-queue} keys are gone and the window's buckets and meta are not compared. In a composite the
+ *       payment state is the {@code payments} component's namespace, compared by component-local key, and must not
+ *       be empty;</li>
  *   <li>the same effects;</li>
  *   <li>receipts as outcome records whose bodies are the baseline's {@code ap/receipt/} values byte for byte, keyed
  *       by the intent id; in a composite, under the component id, only for accepted intents.</li>
@@ -34,6 +40,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class R28BaselineTest {
     static final JsonNode BASELINE = load();
     static final String RECEIPT = HexFormat.of().formatHex("ap/receipt/".getBytes());
+    static final String USED = HexFormat.of().formatHex("ap/used/".getBytes());
+    static final String USED_QUEUE = HexFormat.of().formatHex("ap/used-queue".getBytes());
+    static final String MARKER = HexFormat.of().formatHex("ap/rw/intents/m/".getBytes());
+    static final String WINDOW = HexFormat.of().formatHex("ap/rw/intents/".getBytes());
 
     static JsonNode load() {
         try {
@@ -56,15 +66,40 @@ class R28BaselineTest {
     void compositeStateAndReceiptsMatchThePreR28Baseline() {
         AssetPaymentsCompositeTest.Composite chain = R28Scenario.compositeChain();
         List<R28Scenario.Block> blocks = new R28Scenario().composite(chain);
-        String payments = HexFormat.of().formatHex(CompositeStateKeys.componentKey("payments",
-                "ap/".getBytes()));
-        String domain = HexFormat.of().formatHex(CompositeStateKeys.componentKey("payments",
-                AssetPaymentsContract.domainKey()));
-        compare(BASELINE.path("composite"), blocks, key -> key.startsWith(payments) ? key : null, domain,
+        String domain = HexFormat.of().formatHex(AssetPaymentsContract.domainKey());
+        compare(BASELINE.path("composite"), blocks, key -> paymentsLocalKey(key, "payments"), domain,
                 chain.outcomes, "payments");
     }
 
-    static void compare(JsonNode baseline, List<R28Scenario.Block> blocks, UnaryOperator<String> payment,
+    /**
+     * The component-local key (hex) of a composite physical key in {@code componentId}'s namespace, else null. The
+     * physical key is {@code "yano-composite-state-v1\0" ‖ u8 idLength ‖ id ‖ u16 localLength ‖ local}
+     * ({@code CompositeCommitmentV1.componentKey}); a prefix match on the component key of {@code "ap/"} would match
+     * only local keys of length 3.
+     */
+    static String paymentsLocalKey(String physicalHex, String componentId) {
+        byte[] key = HexFormat.of().parseHex(physicalHex);
+        byte[] domain = "yano-composite-state-v1\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        if (key.length < domain.length + 1 || !java.util.Arrays.equals(domain, 0, domain.length, key, 0,
+                domain.length)) {
+            return null;
+        }
+        java.nio.ByteBuffer buffer = java.nio.ByteBuffer.wrap(key, domain.length, key.length - domain.length);
+        byte[] id = new byte[Byte.toUnsignedInt(buffer.get())];
+        buffer.get(id);
+        byte[] local = new byte[Short.toUnsignedInt(buffer.getShort())];
+        buffer.get(local);
+        if (buffer.hasRemaining()) throw new IllegalStateException("trailing bytes in a component key");
+        if (!componentId.equals(new String(id, java.nio.charset.StandardCharsets.US_ASCII))) return null;
+        assertThat(CompositeStateKeys.componentKey(componentId, local)).isEqualTo(key);
+        return HexFormat.of().formatHex(local);
+    }
+
+    /**
+     * Compares per block the payment state, keyed by the local key {@code local} maps a physical key to (null: not a
+     * payment key), the effects and the receipts. {@code domainKey} is the local domain-record key.
+     */
+    static void compare(JsonNode baseline, List<R28Scenario.Block> blocks, UnaryOperator<String> local,
                         String domainKey, List<OutcomeRecordV1> outcomes, String source) {
         assertThat(blocks).hasSize(baseline.size());
         for (int index = 0; index < blocks.size(); index++) {
@@ -72,14 +107,18 @@ class R28BaselineTest {
             JsonNode expected = baseline.get(index);
             TreeMap<String, String> before = new TreeMap<>();
             expected.path("state").fields().forEachRemaining(entry -> {
-                if (payment.apply(entry.getKey()) != null && !entry.getKey().contains(RECEIPT)) {
-                    before.put(entry.getKey(), entry.getValue().asText());
+                String key = local.apply(entry.getKey());
+                if (key != null && !key.startsWith(RECEIPT) && !key.startsWith(USED_QUEUE)) {
+                    before.put(key.startsWith(USED) ? MARKER + key.substring(USED.length()) : key,
+                            entry.getValue().asText());
                 }
             });
             TreeMap<String, String> now = new TreeMap<>();
-            blocks.get(index).state().forEach((key, value) -> {
-                if (payment.apply(key) != null) now.put(key, value);
+            blocks.get(index).state().forEach((physical, value) -> {
+                String key = local.apply(physical);
+                if (key != null && (!key.startsWith(WINDOW) || key.startsWith(MARKER))) now.put(key, value);
             });
+            assertThat(before).as("baseline payment state at height %d", height).isNotEmpty();
             assertThat(now.keySet()).as("payment state keys at height %d", height).isEqualTo(before.keySet());
             now.forEach((key, value) -> {
                 if (key.equals(domainKey)) {
@@ -95,7 +134,9 @@ class R28BaselineTest {
             expected.path("receipts").fields().forEachRemaining(entry -> receipts.put(entry.getKey(),
                     entry.getValue().asText()));
             TreeMap<String, String> emitted = new TreeMap<>();
-            outcomes.stream().filter(record -> record.height() <= height).forEach(record -> {
+            // Binding receipts are outcome records too (ADR-071 D2); the baseline holds the payments receipts.
+            outcomes.stream().filter(record -> record.height() <= height
+                    && !record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)).forEach(record -> {
                 assertThat(record.source()).isEqualTo(source);
                 emitted.put(HexFormat.of().formatHex(record.lookupKey()), HexFormat.of().formatHex(record.body()));
             });

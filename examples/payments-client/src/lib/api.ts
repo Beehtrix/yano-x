@@ -427,7 +427,10 @@ export interface ReceiptView {
   found: boolean;
   proofPath?: string;
   committed: Committed;
-  /** NOT_INDEXED only: whether the single-use marker is in state at {@code committed}. */
+  /**
+   * NOT_INDEXED only: whether the intent's single-use marker (its replay-window marker, ADR-071 D6) is in state at
+   * {@code committed}. The marker is swept once a block's time is past the intent's notAfterMs.
+   */
   used?: boolean;
   message?: string;
   root?: { kind: 'anchored' | 'committed'; label: string; height: number; stateRoot: string;

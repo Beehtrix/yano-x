@@ -366,7 +366,6 @@ governance-pending-page = [
 ; x/g/{16-hex-height}/{mutation-id}, x/q/{16-hex-height}/{proposal-id}
 ; i/g/a/{actor-id}/{mutation-id}, i/g/h/{authority-id}/{mutation-id}
 ; i/q/a/{actor-id}/{proposal-id}, i/q/p/{policy-id}/{proposal-id}
-; r/c/{32-byte-message-id-as-lowercase-hex}
 ; w/crypto/v1
 ; A */current value is exactly one positive uint64 revision in big-endian
 ; binary form. It is not CBOR.

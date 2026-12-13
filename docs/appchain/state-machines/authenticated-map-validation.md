@@ -198,7 +198,7 @@ that rejected a command that reached apply.
 | 16 | `ACTOR_INELIGIBLE` | Actor or organization not current and active, role missing, or key not active at this height | receipt |
 | 17 | `ACTOR_SIGNATURE` | The actor's signature does not verify | receipt; normally refused at admission with `INVALID_SIGNATURE` |
 | 18 | `AUTHORIZATION_DEADLINE` | Issued in the future, past its deadline height, or longer-lived than the policy allows | receipt |
-| 19 | `DIRECT_AUTHORIZATION_REPLAY` | The actor's authorization id was already consumed | receipt |
+| 19 | `DIRECT_AUTHORIZATION_REPLAY` | The signed direct statement was already consumed and is still in the replay window | receipt |
 | 20 | `APPROVAL_NOT_APPROVED` | The referenced proposal is missing, not approved, or past its deadline height | receipt |
 | 21 | `APPROVAL_MISMATCH` | The approved proposal is for another action, payload or policy revision | receipt |
 | 22 | `APPROVAL_REPLAY` | The proposal was already consumed | receipt |
@@ -207,6 +207,7 @@ that rejected a command that reached apply.
 | 25 | `GOVERNED_ROUTE_UNSUPPORTED` | A governed mutation on a chain whose genesis has no governed configuration | receipt |
 | 26 | `WRONG_GENESIS` | The evidence was signed for another chain, genesis or action | receipt |
 | 27 | `WRONG_REVISION` | The evidence names a policy revision that is not current | receipt |
+| 28 | `RECEIPT_CAPACITY_EXCEEDED` | The applied receipt would exceed one outcome record (16,384 bytes) | receipt; normally refused at admission |
 
 Only a command that reached apply has a receipt. A preflight rejection, or a
 command refused at admission or in candidate-block validation, has none and

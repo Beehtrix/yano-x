@@ -10,6 +10,8 @@ import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import org.yanoproject.x.framework.api.appchain.transition.CommandDescriptor;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionContext;
@@ -75,7 +77,9 @@ class AuthenticatedMapTransitionKernelTest {
         assertThat(decision.plan().events().subList(0, 128)).allSatisfy(event ->
                 assertThat(event.eventId()).isEqualTo("authenticated-map.entry-updated.v1"));
         assertThat(decision.plan().events().getLast().eventId()).isEqualTo("authenticated-map.batch-applied.v1");
-        TransitionPlans.commit(decision.plan(), plannedState, AppEffectEmitter.rejecting("no effects"));
+        var plannedOutcomes = new OutcomeBuffer(2);
+        TransitionPlans.commit(decision.plan(), plannedState, AppEffectEmitter.rejecting("no effects"),
+                plannedOutcomes.emitter(map.id()));
         var message = AppMessage.builder().chainId(CHAIN).messageId(CONTEXT.messageId()).sender(SENDER)
                 .senderSeq(1).expiresAt(0).topic(AuthenticatedMapContract.DEFAULT_TOPIC)
                 .body(AuthenticatedMapAuthorizationContract.encodeCommand(
@@ -83,10 +87,12 @@ class AuthenticatedMapTransitionKernelTest {
                 .authScheme(0).authProof(new byte[0]).build();
         // Compare the same final-v1 action contract. Its receipt commits the authorization assignments too;
         // legacy mutation-only commands intentionally have a different batch commitment domain.
-        map.applyFinal(block(2, List.of(message)), standaloneState);
+        var standaloneOutcomes = new OutcomeBuffer(2);
+        map.applyFinal(block(2, List.of(message)).withOutcomes(standaloneOutcomes, map.id()), standaloneState);
         assertThat(plannedState.values.keySet()).containsExactlyInAnyOrderElementsOf(standaloneState.values.keySet());
         standaloneState.values.forEach((key, value) -> assertThat(plannedState.values.get(key)).containsExactly(value));
-        assertThat(plannedState.values).hasSize(130); // Genesis marker, 128 entries, unchanged final-v1 receipt.
+        assertThat(plannedState.values).hasSize(129); // Genesis marker and 128 entries; no receipt key (ADR-071).
+        assertSameOutcomes(plannedOutcomes, standaloneOutcomes, 1); // The final-v1 receipt, as an outcome record.
 
         // Independently prove the frozen legacy plan/apply path at the same maximum batch size, including
         // its original mutation-only commitment and receipt bytes. Do not normalize or omit either receipt.
@@ -94,20 +100,31 @@ class AuthenticatedMapTransitionKernelTest {
         var legacyStandaloneState = new State();
         map.apply(block(1, List.of()), legacyPlanState, AppEffectEmitter.rejecting("no effects"));
         map.apply(block(1, List.of()), legacyStandaloneState, AppEffectEmitter.rejecting("no effects"));
-        var legacyFacts = map.commandFacts(2, SENDER, legacy, List.of(), legacyPlanState);
+        var legacyFacts = map.commandFacts(2, SENDER, legacy, List.of(), List.of(), legacyPlanState);
         var legacyDecision = map.decideCommand(2, SENDER, CONTEXT.messageId(), legacy,
                 AuthenticatedMapContract.batchCommitment(legacy), Set.of(), List.of(), legacyFacts);
         assertThat(legacyPlanState.values).hasSize(1);
-        TransitionPlans.commit(legacyDecision.plan(), legacyPlanState, AppEffectEmitter.rejecting("no effects"));
+        var legacyPlanOutcomes = new OutcomeBuffer(2);
+        TransitionPlans.commit(legacyDecision.plan(), legacyPlanState, AppEffectEmitter.rejecting("no effects"),
+                legacyPlanOutcomes.emitter(map.id()));
         var legacyMessage = AppMessage.builder().chainId(CHAIN).messageId(CONTEXT.messageId()).sender(SENDER)
                 .senderSeq(1).expiresAt(0).topic(AuthenticatedMapContract.DEFAULT_TOPIC)
                 .body(AuthenticatedMapContract.encodeCommand(legacy)).authScheme(0).authProof(new byte[0]).build();
-        map.apply(block(2, List.of(legacyMessage)), legacyStandaloneState, AppEffectEmitter.rejecting("no effects"));
-        assertThat(legacyPlanState.values).hasSize(130);
+        var legacyStandaloneOutcomes = new OutcomeBuffer(2);
+        map.apply(block(2, List.of(legacyMessage)).withOutcomes(legacyStandaloneOutcomes, map.id()),
+                legacyStandaloneState, AppEffectEmitter.rejecting("no effects"));
+        assertThat(legacyPlanState.values).hasSize(129);
+        assertSameOutcomes(legacyPlanOutcomes, legacyStandaloneOutcomes, 1);
         assertThat(legacyPlanState.values.keySet())
                 .containsExactlyInAnyOrderElementsOf(legacyStandaloneState.values.keySet());
         legacyStandaloneState.values.forEach((key, value) ->
                 assertThat(legacyPlanState.values.get(key)).containsExactly(value));
+    }
+
+    private static void assertSameOutcomes(OutcomeBuffer planned, OutcomeBuffer standalone, int count) {
+        assertThat(planned.records()).hasSize(count);
+        assertThat(planned.records().stream().map(OutcomeRecordV1::encode).toList())
+                .containsExactlyElementsOf(standalone.records().stream().map(OutcomeRecordV1::encode).toList());
     }
 
     private static AppBlockExecutionContext block(long height, List<AppMessage> messages) {
@@ -133,7 +150,8 @@ class AuthenticatedMapTransitionKernelTest {
         assertThat(state.values).isEmpty();
         assertThat(result.plan().events()).extracting(event -> event.eventId())
                 .containsExactly("authenticated-map.entry-updated.v1", "authenticated-map.batch-applied.v1");
-        TransitionPlans.commit(result.plan(), state, AppEffectEmitter.rejecting("no effects"));
+        TransitionPlans.commit(result.plan(), state, AppEffectEmitter.rejecting("no effects"),
+                new OutcomeBuffer(2).emitter(map.id()));
         assertThat(state.get(AuthenticatedMapContract.canonicalKey("records", bytes("key"))).orElseThrow())
                 .isEqualTo(AuthenticatedMapContract.encodeEntry(AuthenticatedMapContract.Entry.active(
                         1, SENDER, bytes("value"), 2, 2)));
@@ -184,7 +202,8 @@ class AuthenticatedMapTransitionKernelTest {
         assertThat(decision.plan().consumptions().getFirst().key())
                 .isEqualTo(AuthenticatedMapContract.approvalConsumptionKey("proposal-1"));
         assertThat(mapState.values).isEmpty();
-        TransitionPlans.commit(decision.plan(), mapState, AppEffectEmitter.rejecting("no effects"));
+        TransitionPlans.commit(decision.plan(), mapState, AppEffectEmitter.rejecting("no effects"),
+                new OutcomeBuffer(2).emitter(AuthenticatedMapStateMachine.ID));
         byte[] secondId = new byte[32];
         secondId[0] = 2;
         var second = new TransitionContext(2, 1000, 1, secondId, "registry", SENDER);

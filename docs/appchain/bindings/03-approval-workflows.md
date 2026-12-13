@@ -74,7 +74,8 @@ Save the complete offline context as `approval-context.json`:
     "effectsDefaultGate": "APP_FINAL",
     "effectsOutcomeCommitment": "PER_EFFECT",
     "effectsStrictReservedPrefix": true,
-    "effectResultSigners": []
+    "effectResultSigners": [],
+    "maxTtlSeconds": 3600
   },
   "membership": {
     "fromHeight": 0,

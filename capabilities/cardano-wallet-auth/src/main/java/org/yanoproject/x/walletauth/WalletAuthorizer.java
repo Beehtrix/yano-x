@@ -12,7 +12,7 @@ import java.util.Optional;
 /**
  * Deterministic authorization of user intents (ADR-059 D13, I10, I11). Everything here is a pure
  * function of its inputs, so every member reaches the same decision. Single-use enforcement
- * ({@code used/<IntentId>}), cumulative usage and receipts are the consuming state machine's job;
+ * (a replay window keyed by {@code IntentId}), cumulative usage and receipts are the consuming state machine's job;
  * this class returns the {@link Hash32 IntentId} it must record.
  */
 public final class WalletAuthorizer {

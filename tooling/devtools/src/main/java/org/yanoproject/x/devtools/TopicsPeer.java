@@ -100,7 +100,7 @@ final class TopicsPeer {
                 }
             }
             JsonNode after = get("/status");
-            if (identity.equals(after.path("stateCommitment"))) {
+            if (samePosition(identity, after.path("stateCommitment"))) {
                 if (!chain.equals(before.path("chainId").asText())) throw new IOException("peer chain mismatch");
                 JsonNode maximum = before.path("consensusProfile").path("maxMessageBytes");
                 if (!maximum.isIntegralNumber() || !maximum.canConvertToLong() || maximum.longValue() < 1) {
@@ -111,6 +111,18 @@ final class TopicsPeer {
             }
         }
         throw new IOException("chain advanced during topic snapshot; retry planning");
+    }
+
+    /**
+     * Whether two status reads name the same chain position. Only the generation, version and root count: the same
+     * section also carries node-local counters (MPF node cache, cost) that this snapshot's own reads advance.
+     */
+    static boolean samePosition(JsonNode before, JsonNode after) {
+        for (String field : new String[]{"generationId", "version", "stateRoot"}) {
+            JsonNode value = before.get(field);
+            if (value == null || value.isNull() || !value.equals(after.get(field))) return false;
+        }
+        return true;
     }
 
     JsonNode get(String path) throws IOException {

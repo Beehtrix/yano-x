@@ -4,6 +4,7 @@ import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AuthScheme;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
@@ -52,6 +53,8 @@ public final class LargeStateHarness implements AutoCloseable {
     private final ParallelExecution parallel;
     private final AppLedgerStore store;
     private long senderSeq;
+    private long entriesCounted;
+    private long entriesCountedThrough;
 
     private LargeStateHarness(Path dir, String chainId, Map<String, String> settings, int threads,
                               int maxBlockMessages) {
@@ -151,6 +154,61 @@ public final class LargeStateHarness implements AutoCloseable {
                 null, topics);
         return FxBlockApplier.applyAndCommit(store, kernel, machine, block, ParallelBlockExecution.OFF)
                 .block().stateRoot();
+    }
+
+    /**
+     * ADR-071 D9: prunes trie versions below {@code retainFrom}, keeping the versions of {@code pinned} anchored
+     * heights; returns the deleted node count.
+     */
+    public int pruneTrieVersions(long retainFrom, long[] pinned) {
+        return store.pruneStateProofsBefore(retainFrom, null, pinned);
+    }
+
+    /** ADR-071 D9: strips message bodies through {@code height} (the {@code prune-history} tier). */
+    public int pruneBodies(long height) {
+        return store.pruneBodiesBelow(height);
+    }
+
+    /** ADR-071 D9: drops message ids and outcome records through {@code height} (the {@code prune-history} tier). */
+    public int pruneHistory(long height) {
+        return store.pruneHistoryBelow(height);
+    }
+
+    /** The oldest height whose trie version is in the window. */
+    public long oldestProvableHeight() {
+        return store.stateBackend().oldestProvableHeight();
+    }
+
+    /**
+     * The live keys of the tip's trie (ADR-071 I7): the per-block entries, which grow by one per block, and every
+     * other key, which should plateau. Walks the whole trie, so it costs a pass over the live state. Entries are never
+     * deleted, so each call reads only the entries of the blocks applied since the previous one.
+     */
+    public LiveKeys liveKeys() {
+        long total = store.liveMpfKeyCount();
+        long tip = store.tipHeight();
+        for (long height = entriesCountedThrough + 1; height <= tip; height++) {
+            if (store.stateGet(FinalizedBlockMessageRootIndex.blockKey(height)).isPresent()) {
+                entriesCounted++;
+            }
+        }
+        entriesCountedThrough = tip;
+        return new LiveKeys(entriesCounted, total - entriesCounted);
+    }
+
+    /** Live MPF keys at the tip: per-block entries and the rest. */
+    public record LiveKeys(long entries, long others) {
+    }
+
+    /**
+     * Bytes per column family (SST files plus memtables), by family name: where retained history lives (blocks,
+     * message ids, outcome records, trie nodes).
+     */
+    public Map<String, Long> columnFamilyBytes() {
+        Map<String, Long> bytes = new java.util.TreeMap<>(store.rocksLongProperty("rocksdb.total-sst-files-size"));
+        store.rocksLongProperty("rocksdb.cur-size-all-mem-tables").forEach((family, memtable) ->
+                bytes.merge(family, memtable, Long::sum));
+        return bytes;
     }
 
     /** What the store has cost so far. */

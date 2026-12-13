@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { RECEIPT_VECTORS as V } from '../test/receiptVectors';
 import { encode } from './cbor';
 import { fromHex, toHex } from './hex';
-import { claimReserved, decodeClaimLeaf, depositShaped, envelopeMismatch, holds, loadSavedProofs, namesKey, paysKey,
-  storeSavedProofs, supersedes, type ProofEnvelope, type SavedProofs } from './proofsave';
+import { claimReserved, decodeClaimLeaf, depositShaped, envelopeMismatch, holds, loadSavedProofs, MAX_SAVED_BYTES,
+  namesKey, paysKey, storeSavedProofs, supersedes, type ProofEnvelope, type SavedProofs } from './proofsave';
 
 const present = V.mpf.cases.filter((c) => c.valid && c.valueHex !== null);
 const absent = V.mpf.cases.filter((c) => c.valid && c.valueHex === null);
@@ -112,6 +112,8 @@ describe('exit proof saving: which set is kept (E9, E10, P5-7)', () => {
   });
 
   it('refuses a set larger than the browser keeps (the caller keeps it in memory and offers Export)', () => {
-    expect(() => storeSavedProofs(saved(12, A, true, false, 6_000), 'a')).toThrow(/more than this browser keeps/);
+    // Enough copies of one proof to pass the limit, whatever the vectors' proof size.
+    const keys = Math.ceil(MAX_SAVED_BYTES / JSON.stringify(envelope(present[0])).length) + 1;
+    expect(() => storeSavedProofs(saved(12, A, true, false, keys), 'a')).toThrow(/more than this browser keeps/);
   });
 });

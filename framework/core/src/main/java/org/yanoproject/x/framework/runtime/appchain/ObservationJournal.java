@@ -116,7 +116,7 @@ final class ObservationJournal {
             }
             if (Arrays.equals(body, retained.getBody())
                     && retained.getSenderSeq() > ledger.senderSeq(retained) // the tick replay domain
-                    && ledger.messageHeight(retained.getMessageId()).isEmpty()) return retained;
+                    && !ledger.finalizedId(retained.getMessageId())) return retained;
         }
         AppMessage message = factory.get();
         if (!ObservationTopics.TICK.equals(message.getTopic()) || !Arrays.equals(body, message.getBody())

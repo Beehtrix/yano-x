@@ -3,6 +3,7 @@ package org.yanoproject.x.assetpayments.ledger;
 import org.yanoproject.x.assets.contracts.AssetAccounts;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 
 import org.yanoproject.x.framework.api.appchain.transition.StateMutation;
 
@@ -32,6 +33,15 @@ final class StagedStore implements AssetAccounts.Store {
             @Override public Optional<byte[]> get(byte[] key) { return writer.get(key); }
             @Override public void put(byte[] key, byte[] value) { writer.put(key, value); }
             @Override public void delete(byte[] key) { writer.delete(key); }
+        };
+    }
+
+    /** {@code store} as a replay window's store (ADR-071 D6): reads, puts and deletes pass straight through. */
+    static ReplayWindow.Store window(AssetAccounts.Store store) {
+        return new ReplayWindow.Store() {
+            @Override public Optional<byte[]> get(byte[] key) { return store.get(key); }
+            @Override public void put(byte[] key, byte[] value) { store.put(key, value); }
+            @Override public void delete(byte[] key) { store.delete(key); }
         };
     }
 

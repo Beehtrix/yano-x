@@ -47,8 +47,6 @@ final class AnchorPublicationConfig {
         }
         return new AnchorPublicationSettings(coSigning, config.anchoringEnabled(), enabled, minRetrievable, stores,
                 mirror, publishTimeout, verifyTimeout,
-                bool(settings, AnchorPublicationSettings.PROOF_PRUNING, false),
-                bool(settings, AnchorPublicationSettings.ANCHOR_FLOOR, false),
                 protocolMagic > 0 ? OptionalLong.of(protocolMagic) : OptionalLong.empty());
     }
 

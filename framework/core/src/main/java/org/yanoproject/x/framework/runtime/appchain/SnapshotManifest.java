@@ -70,7 +70,8 @@ final class SnapshotManifest {
             // this field turns that into an operator-readable diagnostic
             // instead of a bare RocksDB error.
             // 4 (ADR-059 addition 15): adds app_outcomes, the outcome records and their lookup index.
-            manifest.put("ledgerFormat", 4);
+            // 5 (ADR-071 D5): adds app_envelope_dedupe_v1, the E2 dedupe set a restored node checks replays against.
+            manifest.put("ledgerFormat", 5);
             manifest.put("columnFamilies", List.copyOf(columnFamilies));
             manifest.put("chainId", chainId);
             manifest.put("height", height);

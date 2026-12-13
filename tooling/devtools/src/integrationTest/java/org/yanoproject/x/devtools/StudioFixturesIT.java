@@ -108,7 +108,7 @@ class StudioFixturesIT {
         Files.writeString(invalid, blocks.get(0).replace("{field: valueHash}", "{fn: hex, args: [{field: key}]}"));
         outputs.put(fixtures + "report-validate-failed.json", report(work, "validate", invalid, plugins, context,
                 List.of(), 2));
-        // A second block replays the first message and repeats a fresh one: dispositions must say so.
+        // A second block continues the first with two fresh messages; a message id finalizes once (ADR-071 D5).
         Path prior = work.resolve("prior.json");
         Files.writeString(prior, cli(List.of("bindings", "dry-run", document.toString(), "--plugins-directory",
                 plugins.toString(), "--context", context.toString(), "--fixture", fixture.toString()), 0).out());
@@ -119,12 +119,15 @@ class StudioFixturesIT {
         ObjectNode fresh = (ObjectNode) first.path("messages").get(0).deepCopy();
         fresh.put("messageIdHex", "33".repeat(32));
         fresh.put("senderSeq", 2);
-        ArrayNode messages = JSON.createArrayNode().add(first.path("messages").get(0)).add(fresh).add(fresh);
+        ObjectNode another = fresh.deepCopy();
+        another.put("messageIdHex", "34".repeat(32));
+        another.put("senderSeq", 3);
+        ArrayNode messages = JSON.createArrayNode().add(fresh).add(another);
         next.set("messages", messages);
         Path second = work.resolve("fixture-2.json");
         Files.writeString(second, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(next));
         outputs.put(fixtures + "tutorial-fixture-2.json", Files.readString(second));
-        outputs.put(fixtures + "report-dry-run-replay.json", report(work, "dry-run", document, plugins, context,
+        outputs.put(fixtures + "report-dry-run-continuation.json", report(work, "dry-run", document, plugins, context,
                 List.of("--fixture", second.toString(), "--prior-result", prior.toString()), 0));
         scenarios(repository, work, plugins, context, outputs, fixtures + "scenarios/");
         return outputs;

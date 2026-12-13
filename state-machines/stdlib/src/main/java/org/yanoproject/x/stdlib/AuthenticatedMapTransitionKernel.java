@@ -140,7 +140,7 @@ final class AuthenticatedMapTransitionKernel implements
 
     /** Snapshot of domain facts plus an authorization result; no reader or writer escapes facts collection. */
     record Facts(AuthenticatedMapStateMachine.MapFacts mapFacts,
-                 AuthenticatedMapDirectAuthorizer.AuthorizationResult authorization, boolean replay) { }
+                 AuthenticatedMapDirectAuthorizer.AuthorizationResult authorization) { }
 
     @Override public MessageCodec<Command> codec() {
         return new MessageCodec<>() {
@@ -185,7 +185,7 @@ final class AuthenticatedMapTransitionKernel implements
             if (codec().encode(command).length > map.genesis().maxBatchBytes()) {
                 return AdmissionResult.reject("MAP_COMMAND_BYTES");
             }
-            return AdmissionResult.accept();
+            return AuthenticatedMapStateMachine.receiptCapacity(legacy);
         } catch (IllegalArgumentException malformed) {
             return AdmissionResult.reject("MAP_COMMAND_INVALID");
         }
@@ -240,9 +240,6 @@ final class AuthenticatedMapTransitionKernel implements
         }
         var authorization = AuthenticatedMapDirectAuthorizer.AuthorizationResult.accepted(Set.of(), List.of(),
                 List.of(), 0);
-        if (state.get(AuthenticatedMapContract.receiptKey(context.messageId())).isPresent()) {
-            return new Facts(null, authorization, true);
-        }
         var legacy = new AuthenticatedMapContract.Command(command.action().batch(), command.action().mutations());
         var evidence = new ArrayList<AuthenticatedMapAuthorizationContract.AuthorizationEvidenceV1>();
         if (!command.approvalReference().isEmpty()) {
@@ -277,18 +274,17 @@ final class AuthenticatedMapTransitionKernel implements
                     participants.get(actors), participants.get(approvals), state);
         }
         return new Facts(map.commandFacts(context.height(), context.sender(), legacy,
-                authorization.consumptions(), state), authorization, false);
+                authorization.consumptions(), authorization.directUses(), state), authorization);
     }
 
     private static Facts rejectedFacts(int error) {
-        return new Facts(null, AuthenticatedMapDirectAuthorizer.AuthorizationResult.rejected(error), false);
+        return new Facts(null, AuthenticatedMapDirectAuthorizer.AuthorizationResult.rejected(error));
     }
 
     @Override public TransitionDecision decide(Command command, TransitionContext context, Facts facts) {
         if (!facts.authorization().accepted()) {
             return TransitionDecision.reject("MAP_" + facts.authorization().errorCode(), "map authorization rejected");
         }
-        if (facts.replay()) return TransitionDecision.approve(TransitionPlan.empty());
         var legacy = new AuthenticatedMapContract.Command(command.action().batch(), command.action().mutations());
         var result = map.decideCommand(context.height(), context.sender(), context.messageId(), legacy,
                 AuthenticatedMapAuthorizationContract.actionCommitment(command.action()),
@@ -341,10 +337,9 @@ final class AuthenticatedMapTransitionKernel implements
 
     /**
      * Values read only from the facts that produced the approval, so every value was verified by {@link #facts}.
-     * A replay recognized by its receipt key approves an empty plan without facts; a fact rule then fails closed.
      */
     @Override public Map<String, Object> ruleFactValues(Command command, TransitionContext context, Facts facts) {
-        if (facts.replay() || facts.mapFacts() == null) return Map.of();
+        if (facts.mapFacts() == null) return Map.of();
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("senderMember", facts.mapFacts().senderMember());
         values.put("collections", sortedText(command.action().mutations().stream()
@@ -494,14 +489,13 @@ final class AuthenticatedMapTransitionKernel implements
      * Coverage of each write, from the facts that produced the approval only. After approval each governed write is
      * covered by exactly one evidence item of its collection's policy: {@code direct} with that actor's verified
      * identity, organization and roles, or {@code approval}; a write in an open, owner or member collection reports
-     * {@code none}. A replay recognized by its receipt key approves without facts and establishes no coverage, and
-     * facts whose authorization was rejected establish none either.
+     * {@code none}. Facts whose authorization was rejected establish no coverage.
      */
     @Override public List<Map<String, Object>> ruleWriteCoverage(Command command, TransitionContext context,
                                                                  Facts facts) {
         int writes = command.action().mutations().size();
         List<Map<String, Object>> coverage = new ArrayList<>();
-        if (facts.replay() || facts.mapFacts() == null || !facts.authorization().accepted()) {
+        if (facts.mapFacts() == null || !facts.authorization().accepted()) {
             for (int index = 0; index < writes; index++) coverage.add(Map.of());
             return coverage;
         }

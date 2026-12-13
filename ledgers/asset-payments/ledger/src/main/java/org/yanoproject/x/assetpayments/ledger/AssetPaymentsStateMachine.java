@@ -64,6 +64,7 @@ import org.yanoproject.x.framework.api.appchain.effects.FinalityGate;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.framework.api.appchain.outcomes.AppOutcomeEmitter;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutor;
 import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
@@ -143,8 +144,11 @@ import java.util.function.Function;
  * {@link StagedStore} that is committed only on success, so a rejection leaves no partial writes,
  * and nothing that a user or L1 sends can make {@code apply} throw (I2). An intent that does not
  * authenticate, has expired, or was already used writes nothing; an authenticated, unused intent
- * writes {@code used/<IntentId>} and emits exactly one receipt, accepted or rejected, as an outcome record once its
- * writes are final (D14, r28: receipts are outcomes, not state).
+ * is recorded in the intents' replay window ({@code rw/intents/m/<IntentId>}, ADR-071 D6) and emits exactly one
+ * receipt, accepted or rejected, as an outcome record once its writes are final (D14, r28: receipts are outcomes, not
+ * state). The window is opened at the start of a block, records each intent in block order once its writes are
+ * merged, and is closed once at the end of the block's messages: the close sweeps expired markers and writes the
+ * block's one bucket, its ids sorted, so the window's writes do not depend on the order of parallel execution.
  *
  * <p><b>Open vault</b> (ADR-065). With an open vault in the genesis, the ledger also admits
  * {@code OpenDepositClaimV1} observations ({@link DepositAdmission#admitOpen}), lists lanes by the governed
@@ -260,8 +264,8 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     }
 
     /**
-     * ADR-067 D13: the standalone ledger opts in to the parallel executor, with the used-intent queue keys
-     * commit-only; a composite component stays serial (D15). Node-local: in no manifest or digest.
+     * ADR-067 D13: the standalone ledger opts in to the parallel executor, with the replay window's bucket and meta
+     * keys commit-only; a composite component stays serial (D15). Node-local: in no manifest or digest.
      */
     @Override
     public ParallelExecutionSupport parallelExecution() {
@@ -567,9 +571,10 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         ensureGenesis(state, block);
         // ADR-059 D14 (r28): the sweep budget comes from the full block, which a component's routed view keeps, so
         // markers that workflows create later in this block are covered too.
-        int pruneBudget = AssetPaymentsContract.pruneBudget(block.messages().size());
-        pruneUsedIntents(state, block.timestamp(), pruneBudget);
-        pruneUsedIssuerCommands(state, block.timestamp(), pruneBudget);
+        pruneUsedIssuerCommands(state, block.timestamp(), AssetPaymentsContract.pruneBudget(block.messages().size()));
+        // ADR-071 D6: the standalone ledger's intents' window, once per block; a component's plans carry their own.
+        ReplayWindow.BlockWork window = settings.componentId().isEmpty()
+                ? intents.window().open(StagedStore.window(state), block.timestamp()) : null;
         List<AppMessage> messages = context.messages();
         // ADR-067 D6, D13: the intents' predicted keys are read ahead while the loop below runs. Advisory: the
         // outcome is the same with or without it, and a node at threads = 0 skips the prediction. Under the parallel
@@ -586,25 +591,33 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         // message in order, with the same outcome (WalletSignatureBatch).
         walletSignatures(state, messages, block.timestamp()).verifyThenRun(() -> {
             if (executor.isPresent()) {
-                parallel.applyMessages(context, executor.get(), writer, state, block, messages, after); // ADR-067 D13
+                parallel.applyMessages(context, executor.get(), writer, state, block, messages, after, window);
             } else {
-                applyMessages(context, state, block, messages, after);
+                applyMessages(context, state, block, messages, after, window);
             }
         });
+        if (window != null) {
+            window.close(); // ADR-071 D6: sweeps, then writes this block's bucket (ids sorted) and the meta
+        }
         flushSettlementBatches(state, block, effects);
         recordBacklog(state);
     }
 
     private void applyMessages(AppBlockExecutionContext context, AssetAccounts.Store state, AppBlock block,
-                               List<AppMessage> messages, AfterCommitEvents.Subscription after) {
+                               List<AppMessage> messages, AfterCommitEvents.Subscription after,
+                               ReplayWindow.BlockWork window) {
         for (int visible = 0; visible < messages.size(); visible++) {
-            applyMessage(context, state, block, messages, visible, after);
+            applyMessage(context, state, block, messages, visible, after, window);
         }
     }
 
-    /** Applies the block's message at {@code visible}, in block order, on the live state. */
+    /**
+     * Applies the block's message at {@code visible}, in block order, on the live state. {@code window} is the block's
+     * intents' window: present for a standalone ledger, which takes intents here, and null for a component.
+     */
     void applyMessage(AppBlockExecutionContext context, AssetAccounts.Store state, AppBlock block,
-                      List<AppMessage> messages, int visible, AfterCommitEvents.Subscription after) {
+                      List<AppMessage> messages, int visible, AfterCommitEvents.Subscription after,
+                      ReplayWindow.BlockWork window) {
         AppMessage message = messages.get(visible);
         String topic = message.getTopic();
         Emit emit = after == null ? null : new Emit(after, new AfterCommitEvents.Origin(message.getSender(),
@@ -632,7 +645,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
                     .ifPresent(observation -> recordGateFact(state, topic, observation, block));
         } else if (AssetPaymentsContract.INTENT_TOPIC.equals(topic) && settings.componentId().isEmpty()) {
             // Codex N5: a composite component takes intents only through its ingress and the kernel.
-            processIntent(state, message, context.originalMessageIndex(visible), block, context.outcomes());
+            processIntent(state, message, context.originalMessageIndex(visible), block, context.outcomes(), window);
         } else if (PaymentsGovernanceV1.TOPIC.equals(topic)) {
             processGovernance(state, message, block);
         } else if (IssuerCommandV1.TOPIC.equals(topic)) {
@@ -656,7 +669,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
 
     /**
      * ADR-067 D13: the predicted keys of the block's intents ({@link AssetPaymentsKernel#predictedKeys}), each once,
-     * with the exit-mode flag and the used-intent queue metadata that every intent reads; empty for a block without
+     * with the exit-mode flag and the replay window's meta, which the block's close reads; empty for a block without
      * intents. Each asset's vault is resolved once, against the state after the prologue. Reads only; a store failure
      * here only shortens the list.
      */
@@ -678,7 +691,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
             if (!AssetPaymentsContract.INTENT_TOPIC.equals(message.getTopic())) continue;
             if (keys.isEmpty()) {
                 add.accept(AssetPaymentsContract.exitModeKey());
-                add.accept(AssetPaymentsContract.usedQueueMetaKey());
+                add.accept(intents.window().metaKey());
             }
             try {
                 intents.predictedKeys(PaymentsMessageV1.decode(message.getBody()), resolve).forEach(add);
@@ -843,50 +856,11 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     }
 
     /**
-     * Deletes up to {@code budget} ({@link AssetPaymentsContract#pruneBudget}) expired single-use markers, oldest
-     * first.
-     *
-     * <p>The queue is FIFO by insertion, not ordered by expiry: the state offers only point reads, so
-     * an expiry-ordered queue would need its own persisted index. A marker with a short
-     * {@code notAfterMs} can therefore wait behind an older one that expires later, but only for a
-     * bounded time. Every intent is accepted only with {@code notAfterMs <= blockTime + maxIntentTtlMs}
-     * ({@link WalletAuthorizer}) and block timestamps never decrease, so every entry ahead of a marker
-     * written at block time {@code t} expires by {@code t + maxIntentTtlMs + maxForwardSkewMs}. A marker
-     * is thus prunable no later than that: at most {@code maxIntentTtlMs} longer than an expiry-ordered
-     * queue would keep it. Keeping a marker longer is safe, since it only rejects replays of an intent
-     * that has expired anyway.
-     *
-     * <p>The marker alone makes an intent single-use (ADR-059 D14, r28): an intent is accepted only in a block
-     * whose timestamp is at most its {@code notAfterMs}; its marker is deleted only in a block whose timestamp is
-     * past {@code notAfterMs + maxForwardSkewMs}; block timestamps never decrease, so every later block refuses the
-     * intent as expired.
-     */
-    private void pruneUsedIntents(AssetAccounts.Store state, long blockTimeMs, int budget) {
-        long[] meta = state.get(AssetPaymentsContract.usedQueueMetaKey())
-                .map(bytes -> PaymentsRecords.decodeU64s(bytes, 2)).orElse(new long[] {0, 0});
-        long head = meta[0];
-        int pruned = 0;
-        while (head < meta[1] && pruned < budget) {
-            byte[] queueKey = AssetPaymentsContract.usedQueueKey(head);
-            PaymentsRecords.QueuedIntent queued = state.get(queueKey).map(PaymentsRecords.QueuedIntent::decode)
-                    .orElseThrow(() -> new IllegalStateException("used-intent queue entry missing"));
-            long expiry = queued.notAfterMs() > Long.MAX_VALUE - maxForwardSkewMs
-                    ? Long.MAX_VALUE : queued.notAfterMs() + maxForwardSkewMs;
-            if (blockTimeMs <= expiry) break;
-            state.delete(AssetPaymentsContract.usedKey(queued.intentId()));
-            state.delete(queueKey);
-            head++;
-            pruned++;
-        }
-        if (pruned > 0) {
-            state.put(AssetPaymentsContract.usedQueueMetaKey(), PaymentsRecords.encodeU64s(head, meta[1]));
-        }
-    }
-
-    /**
-     * ADR-066 D3: the issuer commands' single-use markers, pruned exactly as the intents' ({@link #pruneUsedIntents}):
-     * FIFO, after {@code notAfterMs} plus the forward skew, at most {@code budget} per block (the same
-     * {@link AssetPaymentsContract#pruneBudget}). Their receipts are kept, so a replay stays refused after its
+     * ADR-066 D3: deletes up to {@code budget} ({@link AssetPaymentsContract#pruneBudget}) expired issuer-command
+     * markers, oldest first. The queue is FIFO by insertion, so a marker with a short {@code notAfterMs} can wait
+     * behind an older one that expires later, but only for a bounded time: every command is accepted only with
+     * {@code notAfterMs <= blockTime + issuerMaxTtlMs} and block timestamps never decrease. A marker is deleted only
+     * past {@code notAfterMs} plus the forward skew. Their receipts are kept, so a replay stays refused after its
      * marker is gone.
      */
     private void pruneUsedIssuerCommands(AssetAccounts.Store state, long blockTimeMs, int budget) {
@@ -1494,7 +1468,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     /**
      * ADR-066 D7: the standalone driver of {@link AssetPaymentsKernel}. Every intent runs through the kernel's
      * decision, as before D7: an approved plan is committed whole; a business refusal of an authenticated, unused
-     * intent writes its single-use marker; an intent that does not authenticate, has expired, is malformed or was
+     * intent consumes it in the replay window; an intent that does not authenticate, has expired, is malformed or was
      * already used writes nothing (D14). All of one intent's writes are committed together in key order. A store
      * failure escapes (the block is retried): no node drops or half-writes an intent another applies.
      *
@@ -1504,13 +1478,13 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
      * per-block outcome cap) is not the intent's: it fails the block.
      */
     private void processIntent(AssetAccounts.Store state, AppMessage message, int originalIndex, AppBlock block,
-                               AppOutcomeEmitter outcomes) {
-        mergeIntent(decideIntent(state, message, originalIndex, block), state, block.height(), outcomes);
+                               AppOutcomeEmitter outcomes, ReplayWindow.BlockWork window) {
+        mergeIntent(decideIntent(state, message, originalIndex, block), state, block.height(), outcomes, window);
     }
 
     /**
      * ADR-067 D13: one intent's decision, which its merge carries out: what to count, what to drop, or the writes,
-     * the used-intent queue entry and the receipts to record. Making it reads only, writes nothing and counts nothing.
+     * the replay-window entry and the receipts to record. Making it reads only, writes nothing and counts nothing.
      */
     sealed interface IntentDecision {
         /** Malformed, unauthenticated, expired or replayed: nothing is written, the counter is counted. */
@@ -1522,8 +1496,9 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         }
 
         /**
-         * An authenticated, unused intent: its writes (the marker included), its queue entry, appended at merge
-         * against the live queue, and its receipts, emitted once the writes are merged.
+         * An authenticated, unused intent: its writes, its replay-window entry ({@code intentId}, expiring at
+         * {@code notAfterMs}), recorded at merge in the block's window, and its receipts, emitted once both are
+         * merged.
          */
         record Recorded(List<StateMutation> writes, Hash32 intentId, long notAfterMs,
                         List<TransitionPlan.Outcome> receipts, String counter) implements IntentDecision {
@@ -1563,7 +1538,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
                     receipts = plan.outcomes();
                 }
                 case REFUSED -> {
-                    writes = intents.refusal(decided, view);
+                    writes = List.of(); // a refusal writes only its replay-window entry, at merge
                     // P3-3: the receipt is built before anything merges, so a failure building it drops the intent.
                     receipts = List.of(intents.refusalReceipt(decided, block.height()));
                 }
@@ -1593,35 +1568,38 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     }
 
     /**
-     * Carries out one intent's decision on {@code state}, in block order: an intent to record has its writes staged,
-     * its used-intent queue entry appended against the live queue ({@link AssetPaymentsKernel#appendUsed}), and is
-     * committed whole, all in key order; only then is its receipt emitted. A failure while appending (a queue tail
-     * that cannot advance) drops the intent with no write and no receipt. A store failure escapes. An emission failure
-     * (past the per-block outcome cap) is not the intent's: it fails the block.
+     * Carries out one intent's decision on {@code state}, in block order: an intent to record has its writes staged
+     * and committed whole, in key order; then it is recorded in the block's replay window ({@code window}, ADR-071 D6),
+     * once its writes are final; only then is its receipt emitted. A store failure escapes, and the block is applied
+     * again. The decision read the window's marker as absent, through a view
+     * the parallel executor validated against every earlier merge, and the authorizer applied the window's expiry and
+     * span bounds, so the window admits the intent; any other answer fails the block, never the intent. An emission
+     * failure (past the per-block outcome cap) is not the intent's: it fails the block.
      */
-    void mergeIntent(IntentDecision decision, AssetAccounts.Store state, long height, AppOutcomeEmitter outcomes) {
+    void mergeIntent(IntentDecision decision, AssetAccounts.Store state, long height, AppOutcomeEmitter outcomes,
+                     ReplayWindow.BlockWork window) {
         switch (decision) {
             case IntentDecision.Counted counted -> diagnostics.count(counted.counter());
             case IntentDecision.Dropped failed -> dropped("intent", height, failed.failure());
             case IntentDecision.Overflowed overflowed -> throw overflowed.error();
             case IntentDecision.Recorded recorded -> {
-                try {
-                    StagedStore staged = new StagedStore(StagedStore.guarded(state));
-                    for (StateMutation write : recorded.writes()) {
-                        if (write.kind() == StateMutation.Kind.PUT) {
-                            staged.put(write.key(), write.value());
-                        } else {
-                            staged.delete(write.key());
-                        }
+                StagedStore staged = new StagedStore(StagedStore.guarded(state));
+                for (StateMutation write : recorded.writes()) {
+                    if (write.kind() == StateMutation.Kind.PUT) {
+                        staged.put(write.key(), write.value());
+                    } else {
+                        staged.delete(write.key());
                     }
-                    AssetPaymentsKernel.appendUsed(staged, recorded.intentId(), recorded.notAfterMs());
+                }
+                try {
                     staged.commit();
                 } catch (StagedStore.StoreFailure failure) {
                     throw failure.original();
-                } catch (RuntimeException unexpected) {
-                    // Deterministic on every member; nothing of this intent is written and the chain continues.
-                    dropped("intent", height, unexpected);
-                    return;
+                }
+                ReplayWindow.Admission admission = window.insert(recorded.intentId().bytes(), recorded.notAfterMs());
+                if (admission != ReplayWindow.Admission.ADMITTED) {
+                    throw new IllegalStateException("the intents' replay window refused a decided intent: "
+                            + admission);
                 }
                 for (TransitionPlan.Outcome receipt : recorded.receipts()) {
                     outcomes.emit(receipt.lookupKey(), receipt.body());

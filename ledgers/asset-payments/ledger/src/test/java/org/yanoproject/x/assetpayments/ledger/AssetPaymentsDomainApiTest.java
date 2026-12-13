@@ -569,6 +569,32 @@ class AssetPaymentsDomainApiTest {
                 .path("reserved").asText()).isEqualTo("0");
     }
 
+    /**
+     * ADR-071 D6: the committed tip ahead of this node's clock. An intent the clock calls live but the tip has passed is
+     * refused (admission refuses it as EXPIRED, and its window marker may be swept already), and the TTL cap counts
+     * from the tip too.
+     */
+    @Test
+    void intentsMessageJudgesExpiryAtTheLaterOfTheClockAndTheCommittedBlockTime() throws Exception {
+        long tip = System.currentTimeMillis() + 3_600_000;
+        ledger.block(tip);
+        for (long notAfter : new long[] {tip - 1, tip + 60_000}) {
+            IntentEnvelopeV1 envelope = new IntentEnvelopeV1(INTENT_DOMAIN, WalletAuthorizer.REGISTER_ACCOUNT,
+                    alice.accountId(), new IntentEnvelopeV1.Owner(), filled(16, notAfter < tip ? 0xb1 : 0xb2),
+                    notAfter, PaymentsBodies.REGISTER_ACCOUNT);
+            byte[][] cose = alice.signData(envelope.encode());
+            Map<String, Object> owner = Map.of("kind", "OWNER", "coseSign1Hex", HEX.formatHex(cose[0]),
+                    "coseKeyHex", HEX.formatHex(cose[1]));
+            if (notAfter < tip) {
+                assertThat(call(AssetPaymentsDomainApi.INTENT_MESSAGE, DomainHttpMethod.POST, "intents/message",
+                        Map.of(), Map.of(), owner, 422).path("error").asText()).isEqualTo("NOT_AUTHORIZED");
+            } else {
+                call(AssetPaymentsDomainApi.INTENT_MESSAGE, DomainHttpMethod.POST, "intents/message", Map.of(),
+                        Map.of(), owner, 200);
+            }
+        }
+    }
+
     @Test
     void intentsEncodeExactBytesAndMessagesArePreparedOnlyWhenTheLedgerWouldAuthorizeThem() throws Exception {
         long notAfter = System.currentTimeMillis() + 120_000;
@@ -1539,7 +1565,7 @@ class AssetPaymentsDomainApiTest {
         useLedger(published);
         publication = new org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings(true, false,
                 true, 2, List.of(new org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings
-                .Store("a", "file", "file/a", false)), true, 600_000, 600_000, false, false,
+                .Store("a", "file", "file/a", false)), true, 600_000, 600_000,
                 java.util.OptionalLong.empty());
         JsonNode field = get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("trust").path("dataAvailability");
         assertThat(field.path("label").asText()).isEqualTo("PUBLISHED");

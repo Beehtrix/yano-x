@@ -135,6 +135,71 @@ class AppChainConfigParserTest {
                 .isEqualTo(FinalityGate.L1_ANCHORED);
     }
 
+    /** ADR-071 D5 (T7): max-ttl-seconds is in the consensus profile, and zero or less is a configuration error. */
+    @Test
+    void maxTtlSecondsIsPositiveAndInTheConsensusProfile() {
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "60");
+        AppChainConfig sixty = AppChainConfigParser.parse(values);
+        assertThat(AppChainEffectsConfig.from(sixty).consensusProfile(sixty).maxTtlSeconds()).isEqualTo(60);
+        AppChainConfig unset = AppChainConfigParser.parse(base());
+        assertThat(AppChainEffectsConfig.from(unset).consensusProfile(unset).maxTtlSeconds())
+                .isEqualTo(AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
+
+        for (String invalid : new String[] {"0", "-1"}) {
+            values.put("max-ttl-seconds", invalid);
+            assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("max-ttl-seconds must be > 0");
+        }
+    }
+
+    /**
+     * ADR-071 D5: a locally submitted message expires default-ttl-seconds after submission, and no block may carry
+     * one that expires more than max-ttl-seconds after it, so the default may not exceed the bound.
+     */
+    @Test
+    void defaultTtlSecondsNeverExceedsMaxTtlSeconds() {
+        assertThat(AppChainConfigParser.parse(base()).defaultTtlSeconds()).isEqualTo(600);
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "60");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(60);
+        values.put("default-ttl-seconds", "30");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(30);
+        values.put("default-ttl-seconds", "60");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(60);
+        values.put("default-ttl-seconds", "61");
+        assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("default-ttl-seconds (61) must be <= max-ttl-seconds (60)");
+    }
+
+    /**
+     * ADR-071 D5: a node stamps its own messages at most max-ttl-seconds less the forward skew (in whole seconds)
+     * ahead, so a max-ttl-seconds at or below the skew leaves no TTL and the node refuses to start.
+     */
+    @Test
+    void maxTtlSecondsMustExceedTheForwardSkew() {
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "6");
+        assertThat(AppChainConfigParser.parse(values).maxTtlSeconds()).isEqualTo(6);
+        for (String invalid : new String[] {"5", "1"}) {
+            values.put("max-ttl-seconds", invalid);
+            assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("max-ttl-seconds (" + invalid
+                            + ") must exceed block-time.max-forward-skew-ms (5000 ms)");
+        }
+
+        values.put("block-time.max-forward-skew-ms", "2001");
+        values.put("max-ttl-seconds", "3");
+        assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("max-ttl-seconds (3) must exceed block-time.max-forward-skew-ms (2001 ms)");
+        values.put("max-ttl-seconds", "4");
+        assertThat(AppChainConfigParser.parse(values).maxTtlSeconds()).isEqualTo(4);
+    }
+
     @Test
     void semanticFailuresIdentifyTheOffendingPublicProposer() {
         Map<String, Object> values = base();
@@ -162,7 +227,7 @@ class AppChainConfigParserTest {
                 .hasMessageContaining("effects.result.signerz");
         assertThat(AppChainConfigParser.strictOwnershipDomains())
                 .containsExactlyInAnyOrder("effects.result.", "state.", "block-time.", "topics.",
-                        "anchor-profile.", "anchor.publication.");
+                        "anchor-profile.", "anchor.publication.", "storage.");
 
         settings.remove("effects.result.signerz");
         // membership. stays open for plugin strategies, but the consensus-committed handoff
@@ -210,7 +275,7 @@ class AppChainConfigParserTest {
                         StateCommitmentProfiles.MPF.formatFingerprint()));
         values.put(StateCommitmentIdentity.GENESIS_ID_SETTING, "ab".repeat(32));
         values.put(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
-        values.put("state.proof-pruning.enabled", "true");
+        values.put("storage.tier", "prune-history");
         values.put("state.proof-pruning.retain-heights", "10000");
         values.put("state.proof-pruning.interval-seconds", "3600");
 
@@ -224,7 +289,7 @@ class AppChainConfigParserTest {
         assertThat(config.pluginSettings())
                 .containsEntry(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
         assertThat(config.pluginSettings())
-                .containsEntry("state.proof-pruning.enabled", "true")
+                .containsEntry("storage.tier", "prune-history")
                 .containsEntry("state.proof-pruning.retain-heights", "10000")
                 .containsEntry("state.proof-pruning.interval-seconds", "3600");
     }

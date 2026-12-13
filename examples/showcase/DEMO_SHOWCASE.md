@@ -569,8 +569,13 @@ SIG=$(python3 tools/showcase_signer.py sign "$SEED" "$PRE")           # the "wal
 EV=$(../../yano.sh appchain authenticated-map direct-complete "${ARGS[@]}" --signature "$SIG")
 ID=$(submit "$(../../yano.sh appchain authenticated-map command --action-hex "$ACTION" --evidence-hex "$EV")")
 finalized $ID
-curl -fsS "$DOMAIN/authenticated-map/direct-consumptions/issuer-a/$AUTHZ?chain=$CHAIN" | jq .record
+DIGEST=$(../../yano.sh appchain authenticated-map direct-statement-digest --authorization-hex "$EV")
+curl -fsS "$DOMAIN/authenticated-map/direct-consumptions/$DIGEST?chain=$CHAIN" | jq .record
 ```
+
+The receipt and the direct consumption are outcome records of the map, served with their composed proof
+(`outcomeProof`) under the committed root. The consumption is keyed by the authorization's statement digest;
+until its deadline the same statement is refused by the map's replay window.
 
 **Approval flow** (`released-products` — PROPOSE + two auditor APPROVEs from
 distinct organizations, then execute): run it scripted and inspect:

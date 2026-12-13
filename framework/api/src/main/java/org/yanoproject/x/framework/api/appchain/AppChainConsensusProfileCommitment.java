@@ -16,7 +16,8 @@ import java.util.Objects;
 
 /** Canonical ADR-016 key, binary codec and domain-separated digest. */
 public final class AppChainConsensusProfileCommitment {
-    public static final int FIXED_BYTES = 65;
+    /** The fixed part, ending with the envelope time-to-live bound (ADR-071 D5) before the signer count. */
+    public static final int FIXED_BYTES = 73;
     /** Optional tail present only when {@link #FLAG_BACKWARD_SKEW} is set. */
     public static final int BACKWARD_SKEW_TAIL_BYTES = 8;
     /** Largest optional tail present only when {@link #FLAG_MEMBERSHIP_ANCHOR_HANDOFF} is set. */
@@ -110,6 +111,7 @@ public final class AppChainConsensusProfileCommitment {
         out.putLong(profile.effectsResultWindowBlocks());
         out.put(gateCode(profile.effectsDefaultGate()));
         out.put(outcomeCode(profile.effectsOutcomeCommitment()));
+        out.putLong(profile.maxTtlSeconds());
         out.putShort((short) signers.size());
         for (String signer : signers) {
             byte[] key = HexUtil.decodeHexString(signer);
@@ -158,6 +160,7 @@ public final class AppChainConsensusProfileCommitment {
             long effectsResultWindowBlocks = in.getLong();
             FinalityGate defaultGate = decodeGate(in.get());
             EffectOutcomeCommitment outcome = decodeOutcome(in.get());
+            long maxTtlSeconds = in.getLong();
             int signerCount = Short.toUnsignedInt(in.getShort());
             boolean backwardBounded = (flags & FLAG_BACKWARD_SKEW) != 0;
             boolean handoff = (flags & FLAG_MEMBERSHIP_ANCHOR_HANDOFF) != 0;
@@ -206,7 +209,8 @@ public final class AppChainConsensusProfileCommitment {
                     (flags & FLAG_EFFECTS_STRICT_PREFIX) != 0,
                     signers,
                     blockMaxBackwardSkewMs,
-                    handoffGate);
+                    handoffGate,
+                    maxTtlSeconds);
             if (!Arrays.equals(bytes, encode(profile))) {
                 throw new IllegalArgumentException("consensus profile is not canonically encoded");
             }

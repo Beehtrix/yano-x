@@ -5,13 +5,13 @@
  * and cross-checked, from the receipt-code table carried in the same report and, optionally, from the current
  * draft (only to name bindings the receipt does not mention). Nothing here executes a binding, recomputes a
  * state root or treats a report as authenticated. A step is described as committed only when its whole receipt
- * was accepted and the message was executed in the reported block; a rehearsal describes assumed inputs only.
+ * was accepted; a rehearsal describes assumed inputs only.
  */
 import {clauseLocation} from './binding-catalog.mjs';
 
 const CATEGORY_LABELS = Object.freeze({
   'target-rejection': 'target rejection', 'resource-exhaustion': 'resource exhaustion',
-  'evaluation-error': 'evaluation error', 'replay-or-conflict': 'replay or conflict',
+  'evaluation-error': 'evaluation error', 'conflict': 'conflict',
   'contract-violation': 'contract violation', 'admission-rule': 'admission rule'});
 
 /**
@@ -63,22 +63,16 @@ function conditionView(condition, last, step, info) {
       label: `Condition ${condition.failedClause + 1} was false; the binding was skipped`};
 }
 
-function stepStatus(step, receipt, disposition, table) {
+function stepStatus(step, receipt, table) {
   const accepted = receipt.status === 'ACCEPTED';
   if (step.status === 'REJECTED') {
     const levels = table.find(value => value.code === step.code)?.levels ?? [];
-    // The engine records source-level outcomes (for example a replay conflict) on the last step processed, but a
-    // target component may return the same code for its own step, so neither reading is asserted.
+    // The engine records source-level outcomes on the last step processed, but a target component may return the
+    // same code for its own step, so neither reading is asserted.
     return levels.length === 1 && levels[0] === 'source' && step.depth > 0
       ? {status: 'rejected', label: `Rejected: ${visibleText(step.code)} (a source-level engine code that a target `
         + 'component can also use, so it may concern the whole source message rather than this step)'}
       : {status: 'rejected', label: `Rejected: ${visibleText(step.code)}`};
-  }
-  if (disposition !== 'executed') {
-    // A replay or duplicate shows a stored receipt: its steps belong to the block that first executed the message.
-    const stored = `from the stored receipt of height ${receipt.height}, not executed again`;
-    return accepted ? {status: 'earlier', label: `${step.status === 'EFFECT_PLANNED' ? 'Effect intent recorded' : 'Committed'} earlier (${stored})`}
-      : {status: 'earlier', label: `Planned, not committed (${stored})`};
   }
   if (step.status === 'EFFECT_PLANNED') {
     return accepted ? {status: 'effect-intent', label: 'Effect intent recorded in the outbox (not delivered)'}
@@ -123,29 +117,25 @@ function ruleView(step) {
  * @returns {object} frozen view model; labels are plain text for textual rendering
  */
 export function explainMessage(message, {receiptCodes, effects = [], draft = null}) {
+  if (message.disposition === 'not-routed') {
+    // ADR-066 D8: an owned-topic message reaches its component directly; no cascade ran and no receipt exists.
+    return Object.freeze({messageIndex: message.messageIndex, messageIdHex: message.messageIdHex, topic: message.topic,
+      disposition: message.disposition, outcome: 'not-routed', headline: 'Not routed to the bindings workflow: the '
+        + 'topic is owned by its component, which received the message directly. No binding ran and there is no '
+        + 'binding receipt.', height: null, code: null, truncated: false, notes: Object.freeze([]),
+      steps: Object.freeze([]), notVisited: Object.freeze([])});
+  }
   const receipt = message.receipt;
   const accepted = receipt.status === 'ACCEPTED';
-  const executed = message.disposition === 'executed';
   const info = accepted ? null : codeInfo(receipt.code, receiptCodes);
   const failedStep = accepted ? null : receipt.steps.find(step => step.ordinal === receipt.failedStepOrdinal) ?? null;
   const truncated = !accepted && (failedStep === null || failedStep.code !== receipt.code);
   const notes = [];
   let outcome;
   let headline;
-  if (message.disposition === 'replay-existing-receipt') {
-    outcome = 'replayed';
-    headline = 'Replay: this receipt was already stored before this block. It is not this block’s outcome and nothing ran again.';
-  } else if (message.disposition === 'duplicate-in-fixture') {
-    outcome = 'duplicate';
-    headline = 'Duplicate: the same message id appeared earlier in this fixture; the receipt shown is from its first occurrence.';
-  } else if (accepted) {
+  if (accepted) {
     outcome = 'committed';
     headline = `Accepted: all ${receipt.steps.length} recorded step${receipt.steps.length === 1 ? '' : 's'} committed together in this rehearsal.`;
-  } else if (receipt.code === 'REPLAY_OR_CONFLICT') {
-    outcome = 'rolled-back';
-    headline = 'Rejected with REPLAY_OR_CONFLICT: nothing from this cascade committed.';
-    notes.push('The engine uses this code when the source message id cannot be claimed (already claimed, or claimed '
-      + 'with different content); a target component can also return it, so the receipt alone does not say which.');
   } else if (failedStep?.rules?.failure) {
     // ADR-031.3 §5.8: a refused step rejects its source message, so the whole cascade rolls back.
     const failure = failedStep.rules.failure;
@@ -184,7 +174,7 @@ export function explainMessage(message, {receiptCodes, effects = [], draft = nul
   }
   const effectByScope = new Map(effects.map(effect => [effect.scope, effect]));
   const steps = [...receipt.steps].sort((a, b) => a.ordinal - b.ordinal).map(step => {
-    const status = stepStatus(step, receipt, message.disposition, receiptCodes);
+    const status = stepStatus(step, receipt, receiptCodes);
     const stepInfo = step.status === 'REJECTED' ? codeInfo(step.code, receiptCodes) : null;
     const derived = new Set(receipt.steps.map(value => value.bindingId).filter(Boolean));
     const conditions = step.conditions.map((condition, index) => {
@@ -215,7 +205,7 @@ export function explainMessage(message, {receiptCodes, effects = [], draft = nul
         expiryBlocks: effect.expiryBlocks, payloadHex: effect.payloadHex}) : null});
   });
   let notVisited = [];
-  if (accepted && executed && draft && receipt.steps.length) {
+  if (accepted && draft && receipt.steps.length) {
     const recorded = new Set(receipt.steps.flatMap(step => step.conditions.map(condition => condition.bindingId)));
     notVisited = draft.bindings.map(binding => binding.id).filter(id => !recorded.has(id));
   }
@@ -269,7 +259,7 @@ export function rehearsalSequences(reports) {
         height: run.assumptions.height, timestamp: run.assumptions.timestamp,
         stateRootHex: run.assumptions.stateRootHex, pendingEffects: run.assumptions.pendingEffects,
         continuationOnly: run.continuationOnly, empty: run.messages.length === 0, chain,
-        messages: run.messages});
+        messages: run.messages, afterCommit: run.afterCommit});
     });
     return Object.freeze({executionIdentity, blocks: Object.freeze(blocks), complete: completeReports.size === runs.length});
   }));

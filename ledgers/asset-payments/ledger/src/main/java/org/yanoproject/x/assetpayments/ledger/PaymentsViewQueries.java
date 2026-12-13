@@ -41,7 +41,8 @@ import java.util.Set;
  *              (ADR-065 D13; present only with an open vault, so a dedicated-only INFO payload is unchanged)
  * asset-payments/account    account_id(28)            -> [account_record / h'', [* [vault_id, exit_leaf / h'']],
  *                                                           [* [grant, [* [vault_id, used_u64]]]]]
- * asset-payments/intent-used intent_id(32)            -> [used_marker / h'']   (until the marker is pruned)
+ * asset-payments/intent-used intent_id(32)            -> [window_marker / h'']   (ADR-071 D6: the replay window's
+ *                                                           marker, [not_after_ms], until the sweep removes it)
  * asset-payments/data-availability h''               -> [mode, label, checkpoint_interval_blocks]
  *                                                           (ADR-059 D8g §9: genesis-derived only, so every member
  *                                                           answers alike; node-local notices are the domain API's)
@@ -65,8 +66,9 @@ final class PaymentsViewQueries {
     static final String INFO = "asset-payments/info";
     static final String ACCOUNT = "asset-payments/account";
     /**
-     * ADR-059 D14 (r28): the intent's single-use marker. Receipts are outcome records, which the domain API reads
-     * through the node's outcome index, never from state.
+     * ADR-071 D6: the intent's replay-window marker ({@code rw/intents/m/<IntentId>}), present while the window
+     * refuses the intent as a replay; once the sweep removes it, the intent's own expiry refuses it. Receipts are
+     * outcome records, which the domain API reads through the node's outcome index, never from state.
      */
     static final String INTENT_USED = "asset-payments/intent-used";
     /** ADR-059 D8g §9, D18 (r28): the trust label's data-availability field and the genesis settings behind it. */
@@ -99,7 +101,8 @@ final class PaymentsViewQueries {
         return switch (path) {
             case INFO -> Optional.of(info(state));
             case ACCOUNT -> Optional.of(account(state, account(request)));
-            case INTENT_USED -> Optional.of(single(state.get(AssetPaymentsContract.usedKey(Hash32.of(request)))));
+            case INTENT_USED -> Optional.of(single(state.get(AssetPaymentsContract.intentMarkerKey(
+                    Hash32.of(request)))));
             case DATA_AVAILABILITY -> Optional.of(dataAvailability());
             case CLAIM -> Optional.of(claim(state, Hash32.of(request)));
             case CLAIMS_OF -> Optional.of(claimsOf(state, request));

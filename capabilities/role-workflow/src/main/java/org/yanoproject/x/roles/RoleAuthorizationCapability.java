@@ -177,15 +177,6 @@ public final class RoleAuthorizationCapability {
         return Decision.accepted(new ApprovalFacts(proposal, policy));
     }
 
-    /** Binds an accepted direct decision to an application-owned replay key and receipt. */
-    public ConsumptionPlan planDirectConsumption(
-            Decision<DirectFacts> decision,
-            byte[] replayKey,
-            byte[] applicationReceipt
-    ) {
-        return plan(decision, replayKey, applicationReceipt, Failure.DIRECT_REPLAY);
-    }
-
     /** Binds an accepted approval decision to an application-owned replay key and receipt. */
     public ConsumptionPlan planApprovalConsumption(
             Decision<ApprovalFacts> decision,

@@ -69,11 +69,10 @@ public interface AppChainEffectContext {
     /**
      * ADR-059 D8b, D9: the profile-tagged state proof of {@code key} against
      * the committed root of finalized height {@code height}, while this node
-     * still retains it; empty otherwise. With the L1-stable anchor proof
-     * floor ({@code state.proof-pruning.l1-stable-anchor-floor}) every height
-     * from the latest L1-stable anchor's onward is retained, so an exit
-     * relayer that references the live anchor, which is never older, can
-     * prove claims against its root.
+     * still retains it; empty otherwise. Every storage tier keeps the trie
+     * version of each anchored height from the latest L1-stable anchor on
+     * (ADR-071 D9, I14), so an exit relayer that references the live anchor,
+     * which is never older, can prove claims against its root.
      */
     default Optional<StateProofEnvelope> stateProofAtHeight(long height, byte[] key) {
         return Optional.empty();

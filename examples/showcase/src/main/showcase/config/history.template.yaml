@@ -18,6 +18,7 @@ chains:
       state.l1-proof-consumption-required: "true"
       l1.stability-depth: "2"
       l1.epoch-stability-depth: "2"
+      storage.tier: "archive"
       machines.cardano-history.preset: "params-only-v1"
       observers.epoch-params.type: "l1-epoch-params-v1"
       observers.epoch-params.chain-id: "cardano-history-chain"

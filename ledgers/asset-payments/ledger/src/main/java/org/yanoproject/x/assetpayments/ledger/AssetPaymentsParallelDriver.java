@@ -13,6 +13,7 @@ import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutor;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelTask;
 import org.yanoproject.x.framework.api.appchain.parallel.TaskOutput;
 import org.yanoproject.x.framework.api.appchain.parallel.TaskView;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.transition.AfterCommitEvents;
 import org.yanoproject.x.walletauth.VerifierFailures;
 
@@ -27,9 +28,9 @@ import java.util.Optional;
  * and a block's outputs are the serial driver's, byte for byte. Everything the opt-in adds lives here; removing this
  * class and its three call sites in {@link AssetPaymentsStateMachine} leaves the serial ledger.
  *
- * <p><b>The block.</b> The serial prologue (genesis, the marker prunes, the wallet signature pass; no read-ahead, which
- * would hold the pool's workers) and
- * the serial epilogue (the settlement flush, the backlog) are the machine's own. Between them, the messages run in
+ * <p><b>The block.</b> The serial prologue (genesis, the issuer-marker prune, opening the intents' replay window, the
+ * wallet signature pass; no read-ahead, which would hold the pool's workers) and the serial epilogue (closing the
+ * replay window, the settlement flush, the backlog) are the machine's own. Between them, the messages run in
  * block order: a maximal sequence of consecutive {@code asset-intent} messages is one executor run (the executor runs a
  * run shorter than {@code min-run} in order); every other message of this ledger (an L1 observation, a governance,
  * issuer or KYC command) is a barrier, applied serially on the live state, since it writes what every intent reads;
@@ -38,11 +39,14 @@ import java.util.Optional;
  * <p><b>Tasks and merges.</b> An intent's task is the serial driver's decision ({@link
  * AssetPaymentsStateMachine#decideIntent}) against the task's view: it reads only through the view and writes, emits
  * and counts nothing. Its commit hook is the serial driver's merge ({@link AssetPaymentsStateMachine#mergeIntent})
- * through the hook's writer: it appends the used-intent queue entry against the live queue, commits the intent's
- * writes, emits its receipts and counts it. The serial driver runs the same two steps, so there is one code path.
- * The queue keys are commit-only (D3.6): only the merge reads and writes them, and their value decides only whether the
- * merge drops the intent. The claim sequence, balances, markers and every other key stay ordinary: a task's writes
- * depend on them.</p>
+ * through the hook's writer: it commits the intent's writes, records the intent in the block's replay window (its
+ * marker, written through the machine's writer, so the executor sees it), emits its receipts and counts it. The serial
+ * driver runs the same two steps, so there is one code path. Merges run in block order, and the window sorts a
+ * bucket's ids when it closes, so the window's writes are the serial driver's byte for byte (ADR-071 D6). The
+ * window's bucket and meta keys are commit-only (D3.6): no task reads them, and only the close at the end of the
+ * block writes them. A marker stays ordinary: a task reads it to refuse a replay, and a merge that writes it makes a
+ * later task that read it run again in order. The claim sequence, balances and every other key stay ordinary too: a
+ * task's writes depend on them.</p>
  *
  * <p><b>No predicted keys.</b> A task predicts nothing, so every task of a run is speculated, and one that conflicts
  * with an earlier one (a merchant credited many times, a sender paying twice) fails validation and executes again in
@@ -55,10 +59,10 @@ import java.util.Optional;
  * overflows the stack is carried to the merge, which throws it where the serial driver would.</p>
  */
 final class AssetPaymentsParallelDriver {
-    /** The commit-only keys (ADR-067 D3.6): the used-intent pruning queue's entries and its metadata. */
+    /** The commit-only keys (ADR-067 D3.6): the intents' replay-window buckets and meta (ADR-071 D6). */
     static final List<byte[]> COMMIT_ONLY_PREFIXES = List.of(
-            concat(AssetPaymentsContract.PREFIX, "used-queue/"),
-            AssetPaymentsContract.usedQueueMetaKey());
+            concat(AssetPaymentsContract.PREFIX, "rw/" + AssetPaymentsContract.INTENT_WINDOW_ID + "/b/"),
+            concat(AssetPaymentsContract.PREFIX, "rw/" + AssetPaymentsContract.INTENT_WINDOW_ID + "/meta"));
 
     private final AssetPaymentsStateMachine machine;
     /** Executor runs this driver handed over, for tests and the benchmark; node-local. */
@@ -103,20 +107,20 @@ final class AssetPaymentsParallelDriver {
     /**
      * The block's messages, in order, with each run of consecutive intents handed to {@code executor}. {@code writer}
      * is the writer {@code apply} received, and {@code state} passes through to it unbuffered, so no write is held
-     * across a run.
+     * across a run. {@code window} is the block's intents' replay window, over {@code state}.
      */
     void applyMessages(AppBlockExecutionContext context, ParallelExecutor executor, AppStateWriter writer,
                        AssetAccounts.Store state, AppBlock block, List<AppMessage> messages,
-                       AfterCommitEvents.Subscription after) {
+                       AfterCommitEvents.Subscription after, ReplayWindow.BlockWork window) {
         AppOutcomeEmitter outcomes = context.outcomes();
         CommitHook<AssetPaymentsStateMachine.IntentDecision> hook = (index, writes, decision, hookWriter) ->
-                machine.mergeIntent(decision, StagedStore.over(hookWriter), block.height(), outcomes);
+                machine.mergeIntent(decision, StagedStore.over(hookWriter), block.height(), outcomes, window);
         int visible = 0;
         while (visible < messages.size()) {
             String topic = messages.get(visible).getTopic();
             if (!AssetPaymentsContract.INTENT_TOPIC.equals(topic)) {
                 if (machine.handles(topic)) {
-                    machine.applyMessage(context, state, block, messages, visible, after); // a barrier
+                    machine.applyMessage(context, state, block, messages, visible, after, window); // a barrier
                 }
                 visible++;
                 continue;

@@ -16,6 +16,8 @@ import org.yanoproject.x.framework.api.appchain.authmap.AuthenticatedMapValueVal
 import org.yanoproject.x.framework.api.appchain.authmap.ValidatorInitContext;
 import org.yanoproject.x.framework.api.appchain.authmap.ValidatorVerdict;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
+import org.yanoproject.x.framework.api.appchain.outcomes.AppOutcomeEmitter;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.schema.CborSchema;
 import org.yanoproject.x.framework.api.appchain.transition.StateMutation;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionPlan;
@@ -32,8 +34,6 @@ import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.MutationResul
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.PointQuery;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.PointResult;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.Receipt;
-import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.ReceiptQuery;
-import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract.ReceiptResult;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 
 import java.util.ArrayList;
@@ -166,7 +166,7 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
                         "governed collections require the final v1 authorization envelope");
             }
             validateCommandValues(command);
-            return AdmissionResult.accept();
+            return receiptCapacity(command);
         } catch (IllegalArgumentException malformed) {
             return AdmissionResult.reject("Malformed authenticated-map v1 command");
         }
@@ -188,7 +188,7 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
             validateCommandBounds(mutations);
             validateCommandValues(mutations);
             validateAuthorizationAssignments(command);
-            return AdmissionResult.accept();
+            return receiptCapacity(mutations);
         } catch (IllegalArgumentException malformed) {
             return AdmissionResult.reject("Malformed authenticated-map v1 command");
         }
@@ -234,11 +234,16 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         return AdmissionResult.accept();
     }
 
+    /**
+     * Applies basic commands. Each message's receipt is an outcome record (ADR-071 D2), never a state key; a message
+     * id finalizes at most once (ADR-071 D5), so no receipt is needed as a replay guard.
+     */
     @Override
     public void apply(AppBlockExecutionContext context, AppStateWriter writer,
                       AppEffectEmitter effects) {
         AppBlock block = context.block();
         initializeOrVerify(block.height(), writer);
+        AppOutcomeEmitter outcomes = context.outcomes();
         for (AppMessage message : context.messages()) {
             if (!AuthenticatedMapContract.DEFAULT_TOPIC.equals(message.getTopic())) {
                 continue;
@@ -250,18 +255,14 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
             } catch (IllegalArgumentException malformed) {
                 continue;
             }
-            byte[] receiptKey = AuthenticatedMapContract.receiptKey(message.getMessageId());
-            if (writer.get(receiptKey).isPresent()) {
-                continue;
-            }
             if (containsGovernedMutation(command)) {
-                Receipt receipt = Receipt.rejected(message.getMessageId(), block.height(),
+                emitReceipt(outcomes, Receipt.rejected(message.getMessageId(), block.height(),
                         AuthenticatedMapContract.batchCommitment(command),
-                        AuthenticatedMapContract.ERROR_GOVERNED_ROUTE_UNSUPPORTED);
-                writer.put(receiptKey, AuthenticatedMapContract.encodeReceipt(receipt));
+                        AuthenticatedMapContract.ERROR_GOVERNED_ROUTE_UNSUPPORTED));
                 continue;
             }
-            applyCommand(block.height(), message, command, receiptKey, writer);
+            applyCommand(block.height(), message, command, writer, outcomes,
+                    AuthenticatedMapContract.batchCommitment(command), FinalAuthorization.basic());
         }
     }
 
@@ -270,7 +271,10 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         applyFinal(context, writer, null);
     }
 
-    /** Applies final-v1 commands with an optional governed authorization evaluator. */
+    /**
+     * Applies final-v1 commands with an optional governed authorization evaluator. {@code context} is the view whose
+     * outcome source is the map's (its component id inside a composite).
+     */
     void applyFinal(
             AppBlockExecutionContext context,
             AppStateWriter writer,
@@ -278,6 +282,7 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
     ) {
         AppBlock block = context.block();
         initializeOrVerify(block.height(), writer);
+        AppOutcomeEmitter outcomes = context.outcomes();
         for (AppMessage message : context.messages()) {
             if (!AuthenticatedMapContract.DEFAULT_TOPIC.equals(message.getTopic())) {
                 continue;
@@ -291,19 +296,13 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
             } catch (IllegalArgumentException malformed) {
                 continue;
             }
-            byte[] receiptKey = AuthenticatedMapContract.receiptKey(message.getMessageId());
-            if (writer.get(receiptKey).isPresent()) {
-                continue;
-            }
             byte[] actionCommitment =
                     AuthenticatedMapAuthorizationContract.actionCommitment(command.action());
             try {
                 validateAuthorizationAssignments(command);
             } catch (IllegalArgumentException mismatched) {
-                Receipt receipt = Receipt.rejected(message.getMessageId(), block.height(),
-                        actionCommitment,
-                        AuthenticatedMapContract.ERROR_AUTHORIZATION_ASSIGNMENT);
-                writer.put(receiptKey, AuthenticatedMapContract.encodeReceipt(receipt));
+                emitReceipt(outcomes, Receipt.rejected(message.getMessageId(), block.height(),
+                        actionCommitment, AuthenticatedMapContract.ERROR_AUTHORIZATION_ASSIGNMENT));
                 continue;
             }
             boolean governed = command.action().authorizations().stream().anyMatch(assignment ->
@@ -320,16 +319,18 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
                         authorizer.authorize(message, command, writer),
                         "authenticated-map final authorizer returned null");
                 if (!authorization.accepted()) {
-                    Receipt receipt = Receipt.rejected(message.getMessageId(), block.height(),
-                            actionCommitment, authorization.errorCode());
-                    writer.put(receiptKey, AuthenticatedMapContract.encodeReceipt(receipt));
+                    emitReceipt(outcomes, Receipt.rejected(message.getMessageId(), block.height(),
+                            actionCommitment, authorization.errorCode()));
                     continue;
                 }
             }
-            applyCommand(block.height(), message, mutations, receiptKey, writer,
-                    actionCommitment, authorization.governedMutationIndexes(),
-                    authorization.consumptions());
+            applyCommand(block.height(), message, mutations, writer, outcomes, actionCommitment, authorization);
         }
+    }
+
+    private static void emitReceipt(AppOutcomeEmitter outcomes, Receipt receipt) {
+        outcomes.emit(AuthenticatedMapContract.receiptOutcomeKey(receipt.messageId()),
+                AuthenticatedMapContract.encodeReceipt(receipt));
     }
 
     @Override
@@ -337,7 +338,6 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         try {
             return switch (path) {
                 case AuthenticatedMapContract.POINT_QUERY_PATH -> queryPoint(params, state);
-                case AuthenticatedMapContract.RECEIPT_QUERY_PATH -> queryReceipt(params, state);
                 default -> throw new AppQueryException(AppQueryException.Code.UNSUPPORTED,
                         "unsupported authenticated-map query path");
             };
@@ -372,18 +372,6 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         return AuthenticatedMapContract.encodePointResult(new PointResult(
                 state.committedHeight(), state.stateRoot(), query.collectionId(),
                 query.applicationKey(), presence, entry));
-    }
-
-    private byte[] queryReceipt(byte[] params, AppQueryContext state) {
-        ReceiptQuery query = AuthenticatedMapContract.decodeReceiptQuery(params);
-        Receipt receipt = state.get(AuthenticatedMapContract.receiptKey(query.messageId()))
-                .map(AuthenticatedMapContract::decodeReceipt)
-                .orElse(null);
-        int presence = receipt == null
-                ? AuthenticatedMapContract.RECEIPT_ABSENT
-                : AuthenticatedMapContract.RECEIPT_PRESENT;
-        return AuthenticatedMapContract.encodeReceiptResult(new ReceiptResult(
-                state.committedHeight(), state.stateRoot(), query.messageId(), presence, receipt));
     }
 
     private void initializeOrVerify(long height, AppStateWriter writer) {
@@ -479,42 +467,39 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         return new Command(command.action().batch(), command.action().mutations());
     }
 
-    private void applyCommand(long height, AppMessage message, Command command,
-                              byte[] receiptKey, AppStateWriter writer) {
-        applyCommand(height, message, command, receiptKey, writer,
-                AuthenticatedMapContract.batchCommitment(command));
+    /**
+     * Refuses at admission a command whose applied receipt cannot fit one outcome body (ADR-071 D2), whatever the
+     * entries' revisions; the exact size is checked again when the receipt is built.
+     */
+    static AdmissionResult receiptCapacity(Command command) {
+        return AuthenticatedMapContract.minimumAppliedReceiptBytes(command)
+                > AuthenticatedMapContract.MAX_RECEIPT_BYTES
+                ? AdmissionResult.reject("RECEIPT_CAPACITY_EXCEEDED") : AdmissionResult.accept();
     }
 
-    private void applyCommand(long height, AppMessage message, Command command,
-                              byte[] receiptKey, AppStateWriter writer,
-                              byte[] batchCommitment) {
-        applyCommand(height, message, command, receiptKey, writer, batchCommitment,
-                Set.of(), List.of());
-    }
-
-    private void applyCommand(
-            long height,
-            AppMessage message,
-            Command command,
-            byte[] receiptKey,
-            AppStateWriter writer,
-            byte[] batchCommitment,
-            Set<Integer> governedMutationIndexes,
-            List<RoleAuthorizationCapability.ConsumptionPlan> consumptions
-    ) {
-        MapFacts facts = commandFacts(height, message.getSender(), command, consumptions, writer);
+    private void applyCommand(long height, AppMessage message, Command command, AppStateWriter writer,
+                              AppOutcomeEmitter outcomes, byte[] batchCommitment, FinalAuthorization authorization) {
+        MapFacts facts = commandFacts(height, message.getSender(), command, authorization.consumptions(),
+                authorization.directUses(), writer);
         MapDecision decision = decideCommand(height, message.getSender(), message.getMessageId(), command,
-                batchCommitment, governedMutationIndexes, consumptions, facts);
-        TransitionPlans.commit(decision.plan(), writer, AppEffectEmitter.rejecting("map plans have no effects"));
+                batchCommitment, authorization.governedMutationIndexes(), authorization.consumptions(), facts);
+        TransitionPlans.commit(decision.plan(), writer, AppEffectEmitter.rejecting("map plans have no effects"),
+                outcomes);
     }
 
     /**
      * Captures only keys named by this command and its authorization consumptions. Membership is sampled
      * at the candidate height, not from a node-local current-member cache. The returned snapshot is read-only
      * and can originate from committed state or a cascade overlay.
+     *
+     * <p>Direct authorizations go into the map's replay window (ADR-071 D6) against the same state, in evidence
+     * order: the window's writes (markers, this block's bucket, meta and the sweep) are recorded here, not written,
+     * and become part of the plan, so they commit only with the command (and, in a cascade, only when the cascade
+     * commits).
      */
     MapFacts commandFacts(long height, byte[] sender, Command command,
-                                   List<RoleAuthorizationCapability.ConsumptionPlan> consumptions, AppStateReader state) {
+                          List<RoleAuthorizationCapability.ConsumptionPlan> consumptions,
+                          List<AuthenticatedMapDirectAuthorizer.DirectUse> directUses, AppStateReader state) {
         Map<ByteKey, Entry> entries = new LinkedHashMap<>();
         for (Mutation mutation : command.mutations()) {
             byte[] key = AuthenticatedMapContract.canonicalKey(mutation.collectionId(), mutation.applicationKey());
@@ -525,7 +510,11 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         for (var consumption : consumptions) {
             if (state.get(consumption.replayKey()).isPresent()) used.add(new ByteKey(consumption.replayKey()));
         }
-        return new MapFacts(entries, used, isMember(sender, height));
+        DirectWindowWrites window = DirectWindowWrites.NONE;
+        if (!directUses.isEmpty()) {
+            window = DirectWindowWrites.record(height, directUses, state);
+        }
+        return new MapFacts(entries, used, isMember(sender, height), window);
     }
 
     /**
@@ -534,6 +523,11 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
      * its enclosing binding receipt. Validated one-use consumptions are separate from domain mutations so
      * the cascade can detect conflicts before either is committed. Validator callbacks are the existing
      * deterministic, catalog-selected value validators and are invoked in the same mutation order.
+     *
+     * <p>ADR-071: the receipt and every consumed direct authorization are outcome records of the plan, in that order:
+     * direct consumptions in evidence order, then the receipt. An applied receipt whose encoding exceeds
+     * {@link AuthenticatedMapContract#MAX_RECEIPT_BYTES} turns into a rejected receipt with
+     * {@code ERROR_RECEIPT_CAPACITY_EXCEEDED} and no writes.
      */
     MapDecision decideCommand(
             long height,
@@ -545,17 +539,16 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
             List<RoleAuthorizationCapability.ConsumptionPlan> consumptions,
             MapFacts facts
     ) {
+        if (facts.window().errorCode() != AuthenticatedMapContract.ERROR_NONE) {
+            return mapDecision(List.of(), List.of(), List.of(),
+                    Receipt.rejected(messageId, height, batchCommitment, facts.window().errorCode()));
+        }
         Set<ByteKey> consumptionKeys = new HashSet<>();
         for (RoleAuthorizationCapability.ConsumptionPlan consumption : consumptions) {
             byte[] key = consumption.replayKey();
             if (!consumptionKeys.add(new ByteKey(key)) || facts.usedConsumptions().contains(new ByteKey(key))) {
-                int errorCode = consumption.replayFailure()
-                        == RoleAuthorizationCapability.Failure.DIRECT_REPLAY
-                        ? AuthenticatedMapContract.ERROR_DIRECT_AUTHORIZATION_REPLAY
-                        : AuthenticatedMapContract.ERROR_APPROVAL_REPLAY;
-                Receipt receipt = Receipt.rejected(messageId, height,
-                        batchCommitment, errorCode);
-                return mapDecision(List.of(), List.of(), receipt);
+                return mapDecision(List.of(), List.of(), List.of(), Receipt.rejected(messageId, height,
+                        batchCommitment, AuthenticatedMapContract.ERROR_APPROVAL_REPLAY));
             }
         }
         List<PendingMutation> pending = new ArrayList<>(command.mutations().size());
@@ -573,10 +566,10 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
         } catch (TransitionFailure rejected) {
             Receipt receipt = Receipt.rejected(messageId, height,
                     batchCommitment, rejected.errorCode());
-            return mapDecision(List.of(), List.of(), receipt);
+            return mapDecision(List.of(), List.of(), List.of(), receipt);
         }
 
-        List<StateMutation> consumptionWrites = new ArrayList<>();
+        List<StateMutation> consumptionWrites = new ArrayList<>(facts.window().markers());
         for (RoleAuthorizationCapability.ConsumptionPlan consumption : consumptions) {
             consumptionWrites.add(StateMutation.put(consumption.replayKey(), consumption.applicationReceipt()));
         }
@@ -592,16 +585,23 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
                     mutation.entry().revision(),
                     mutation.entry().logicalValueHash()));
         }
+        mutations.addAll(facts.window().upkeep());
         Receipt receipt = Receipt.applied(messageId, height,
                 batchCommitment, results);
-        return mapDecision(mutations, consumptionWrites, receipt);
+        if (AuthenticatedMapContract.encodeReceipt(receipt).length > AuthenticatedMapContract.MAX_RECEIPT_BYTES) {
+            return mapDecision(List.of(), List.of(), List.of(), Receipt.rejected(messageId, height,
+                    batchCommitment, AuthenticatedMapContract.ERROR_RECEIPT_CAPACITY_EXCEEDED));
+        }
+        return mapDecision(mutations, consumptionWrites, facts.window().outcomes(), receipt);
     }
 
     private static MapDecision mapDecision(List<StateMutation> mutations, List<StateMutation> consumptions,
-                                            Receipt receipt) {
-        StateMutation receiptWrite = StateMutation.put(AuthenticatedMapContract.receiptKey(receipt.messageId()),
-                AuthenticatedMapContract.encodeReceipt(receipt));
-        return new MapDecision(new TransitionPlan(mutations, List.of(), consumptions, List.of(receiptWrite)), receipt);
+                                           List<TransitionPlan.Outcome> consumed, Receipt receipt) {
+        List<TransitionPlan.Outcome> outcomes = new ArrayList<>(consumed);
+        outcomes.add(new TransitionPlan.Outcome(AuthenticatedMapContract.receiptOutcomeKey(receipt.messageId()),
+                AuthenticatedMapContract.encodeReceipt(receipt)));
+        return new MapDecision(new TransitionPlan(mutations, List.of(), consumptions, List.of(), List.of(),
+                outcomes), receipt);
     }
 
     /** The declarative schema of a collection's values, or {@code null} when it has none (ADR-031.4 §5.4). */
@@ -611,10 +611,92 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
                 : schemas.get(descriptor.validatorId());
     }
 
-    record MapFacts(Map<ByteKey, Entry> entries, Set<ByteKey> usedConsumptions, boolean senderMember) {
+    record MapFacts(Map<ByteKey, Entry> entries, Set<ByteKey> usedConsumptions, boolean senderMember,
+                    DirectWindowWrites window) {
         MapFacts {
             entries = Map.copyOf(entries);
             usedConsumptions = Set.copyOf(usedConsumptions);
+            Objects.requireNonNull(window, "window");
+        }
+    }
+
+    /**
+     * The direct-authorization window's work for one command (ADR-071 D6), recorded against the facts state and not
+     * yet written: the new markers (one-use consumptions of the plan), the bucket, meta and sweep writes (plain
+     * mutations, which a later command of the same cascade may write again), and one {@code DirectConsumptionV1}
+     * outcome record per statement. A statement the window refuses sets {@code errorCode}: a replay, or a deadline
+     * the window cannot hold.
+     */
+    record DirectWindowWrites(int errorCode, List<StateMutation> markers, List<StateMutation> upkeep,
+                              List<TransitionPlan.Outcome> outcomes) {
+        static final DirectWindowWrites NONE = new DirectWindowWrites(
+                AuthenticatedMapContract.ERROR_NONE, List.of(), List.of(), List.of());
+        private static final ReplayWindow WINDOW = AuthenticatedMapContract.directAuthorizationWindow();
+
+        DirectWindowWrites {
+            markers = List.copyOf(markers);
+            upkeep = List.copyOf(upkeep);
+            outcomes = List.copyOf(outcomes);
+        }
+
+        static DirectWindowWrites record(long height, List<AuthenticatedMapDirectAuthorizer.DirectUse> uses,
+                                         AppStateReader state) {
+            RecordingStore store = new RecordingStore(state);
+            ReplayWindow.BlockWork work = WINDOW.open(store, height);
+            Set<ByteKey> markerKeys = new HashSet<>();
+            List<TransitionPlan.Outcome> outcomes = new ArrayList<>(uses.size());
+            for (var use : uses) {
+                ReplayWindow.Admission admission = work.insert(use.statementDigest(), use.deadlineHeight());
+                if (admission != ReplayWindow.Admission.ADMITTED) {
+                    return new DirectWindowWrites(admission == ReplayWindow.Admission.REPLAYED
+                            ? AuthenticatedMapContract.ERROR_DIRECT_AUTHORIZATION_REPLAY
+                            : AuthenticatedMapContract.ERROR_AUTHORIZATION_DEADLINE, List.of(), List.of(), List.of());
+                }
+                markerKeys.add(new ByteKey(WINDOW.markerKey(use.statementDigest())));
+                outcomes.add(new TransitionPlan.Outcome(
+                        AuthenticatedMapContract.directConsumptionOutcomeKey(use.statementDigest()),
+                        use.consumption()));
+            }
+            work.close();
+            List<StateMutation> markers = new ArrayList<>();
+            List<StateMutation> upkeep = new ArrayList<>();
+            for (StateMutation write : store.writes()) {
+                (markerKeys.contains(new ByteKey(write.key())) ? markers : upkeep).add(write);
+            }
+            return new DirectWindowWrites(AuthenticatedMapContract.ERROR_NONE, markers, upkeep, outcomes);
+        }
+    }
+
+    /** A window store over a read-only state that records writes, last write per key, in first-write order. */
+    private static final class RecordingStore implements ReplayWindow.Store {
+        private final AppStateReader state;
+        private final Map<ByteKey, Optional<byte[]>> writes = new LinkedHashMap<>();
+
+        private RecordingStore(AppStateReader state) {
+            this.state = state;
+        }
+
+        @Override
+        public Optional<byte[]> get(byte[] key) {
+            Optional<byte[]> written = writes.get(new ByteKey(key));
+            return written != null ? written.map(byte[]::clone) : state.get(key);
+        }
+
+        @Override
+        public void put(byte[] key, byte[] value) {
+            writes.put(new ByteKey(key), Optional.of(value.clone()));
+        }
+
+        @Override
+        public void delete(byte[] key) {
+            writes.put(new ByteKey(key), Optional.empty());
+        }
+
+        List<StateMutation> writes() {
+            List<StateMutation> out = new ArrayList<>(writes.size());
+            writes.forEach((key, value) -> out.add(value.isPresent()
+                    ? StateMutation.put(key.value(), value.get()) : StateMutation.delete(key.value())));
+            return out;
         }
     }
     record MapDecision(TransitionPlan plan, Receipt receipt) { }
@@ -806,20 +888,22 @@ public final class AuthenticatedMapStateMachine implements AppStateMachine {
     record FinalAuthorization(
             int errorCode,
             Set<Integer> governedMutationIndexes,
-            List<RoleAuthorizationCapability.ConsumptionPlan> consumptions
+            List<RoleAuthorizationCapability.ConsumptionPlan> consumptions,
+            List<AuthenticatedMapDirectAuthorizer.DirectUse> directUses
     ) {
         FinalAuthorization {
             governedMutationIndexes = Set.copyOf(governedMutationIndexes);
             consumptions = List.copyOf(consumptions);
+            directUses = List.copyOf(directUses);
         }
 
         static FinalAuthorization basic() {
             return new FinalAuthorization(AuthenticatedMapContract.ERROR_NONE,
-                    Set.of(), List.of());
+                    Set.of(), List.of(), List.of());
         }
 
         static FinalAuthorization rejected(int errorCode) {
-            return new FinalAuthorization(errorCode, Set.of(), List.of());
+            return new FinalAuthorization(errorCode, Set.of(), List.of(), List.of());
         }
 
         boolean accepted() {

@@ -61,9 +61,9 @@ class DeclarativeBindingsRuntimeTest {
                     .isEqualTo(ApprovalsStateMachine.STATUS_APPROVED);
             assertThat(DocTrailStateMachine.decodeEntry(node.stateValue(auditKey).orElseThrow()).count()).isEqualTo(1);
             assertThat(receipt(node, voteId).accepted()).isTrue();
-            byte[] receiptKey = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID,
-                    HexFormat.of().parseHex(voteId));
-            assertThat(node.stateProof(receiptKey)).isPresent();
+            // ADR-071 T10: the receipt is an outcome record; no workflow-state key holds it.
+            assertThat(node.stateValue(CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID,
+                    HexFormat.of().parseHex(voteId)))).isEmpty();
             root = node.stateRoot();
             height = node.tipHeight();
         }
@@ -83,7 +83,7 @@ class DeclarativeBindingsRuntimeTest {
     }
 
     private static BindingReceiptV1 receipt(AppChainSubsystem node, String id) {
-        return BindingReceiptV1.decode(node.query("composite/binding-receipt-v1/" + id, new byte[0]).payload());
+        return BindingReceiptV1.decode(DeclarativeBindingsClusterTest.receiptBytes(node, id).orElseThrow());
     }
 
     private static BindingIrV1 document() {

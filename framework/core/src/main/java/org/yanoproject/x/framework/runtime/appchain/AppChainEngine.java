@@ -100,6 +100,8 @@ public final class AppChainEngine implements AutoCloseable {
     private final long maxForwardSkewMs;
     /** ADR-059 framework addition 8: how far a fresh proposal's timestamp may trail the clock; 0 = off. */
     private final long maxBackwardSkewMs;
+    /** ADR-071 D5: the consensus profile's {@code max-ttl-seconds}, E1's upper bound. */
+    private final long maxTtlSeconds;
     /** Wall clock for block timestamps and the D12 forward bound (replaceable in tests). */
     private volatile LongSupplier wallClock = System::currentTimeMillis;
     /** Node-local: start the next block as soon as one commits while messages wait in the pool. */
@@ -766,6 +768,7 @@ public final class AppChainEngine implements AutoCloseable {
         this.effectsSettings = resolvedConsensus.settings();
         this.maxForwardSkewMs = resolvedConsensus.profile().blockMaxForwardSkewMs();
         this.maxBackwardSkewMs = resolvedConsensus.profile().blockMaxBackwardSkewMs();
+        this.maxTtlSeconds = resolvedConsensus.profile().maxTtlSeconds();
         this.consensusProfileGuard = new ConsensusProfileGuard(
                 resolvedConsensus.profile());
         this.consensusProfileGuard.verifyRetained(ledger, config.chainId());
@@ -990,33 +993,67 @@ public final class AppChainEngine implements AutoCloseable {
      * committing. Invalid blocks stop the batch (fail closed).
      */
     void onCertifiedBlocks(List<byte[]> blockCbors) {
+        executor.execute(() -> applyCertifiedBatch(blockCbors));
+    }
+
+    /**
+     * The catch-up path for an archive replay (ADR-071 D9): the same verification as {@link #onCertifiedBlocks}, on
+     * the engine thread, completing with the batch's outcome once it has run.
+     */
+    CompletableFuture<CertifiedBatch> replayCertifiedBlocks(List<byte[]> blockCbors) {
+        CompletableFuture<CertifiedBatch> outcome = new CompletableFuture<>();
         executor.execute(() -> {
-            taskLabel = "catch-up " + blockCbors.size() + " block(s)";
-            for (byte[] blockCbor : blockCbors) {
-                try {
-                    reconcileWithDurableTip();
-                    if (blockCbor == null || blockCbor.length == 0
-                            || blockCbor.length > config.blockMaxBytes()) {
-                        log.warn("Catch-up block exceeds the configured v3 byte profile — "
-                                + "stopping batch");
-                        return;
-                    }
-                    AppBlock block = AppBlockCodec.deserializeCanonical(
-                            blockCbor, config.blockMaxBytes());
-                    if (block.height() <= ledger.tipHeight()) {
-                        continue; // already have it
-                    }
-                    if (!applyCertifiedBlock(block)) {
-                        return;
-                    }
-                } catch (Throwable e) {
-                    log.warn("Catch-up block rejected (errorType={})",
-                            callbackFailureType(e));
-                    rethrowIfJvmFatal(e);
-                    return;
-                }
+            try {
+                outcome.complete(applyCertifiedBatch(blockCbors));
+            } catch (Throwable failure) {
+                outcome.completeExceptionally(failure);
+                rethrowIfJvmFatal(failure);
             }
         });
+        return outcome;
+    }
+
+    /**
+     * What a catch-up batch did: {@code applied} blocks committed, {@code held} blocks skipped because this node
+     * already holds their height, and the height whose block stopped the batch ({@code 0} when none did).
+     */
+    record CertifiedBatch(int applied, int held, long stoppedAt) {
+        boolean complete() {
+            return stoppedAt == 0;
+        }
+    }
+
+    private CertifiedBatch applyCertifiedBatch(List<byte[]> blockCbors) {
+        taskLabel = "catch-up " + blockCbors.size() + " block(s)";
+        int applied = 0;
+        int held = 0;
+        for (byte[] blockCbor : blockCbors) {
+            try {
+                reconcileWithDurableTip();
+                if (blockCbor == null || blockCbor.length == 0
+                        || blockCbor.length > config.blockMaxBytes()) {
+                    log.warn("Catch-up block exceeds the configured v3 byte profile — "
+                            + "stopping batch");
+                    return new CertifiedBatch(applied, held, ledger.tipHeight() + 1);
+                }
+                AppBlock block = AppBlockCodec.deserializeCanonical(
+                        blockCbor, config.blockMaxBytes());
+                if (block.height() <= ledger.tipHeight()) {
+                    held++;
+                    continue; // already have it
+                }
+                if (!applyCertifiedBlock(block)) {
+                    return new CertifiedBatch(applied, held, block.height());
+                }
+                applied++;
+            } catch (Throwable e) {
+                log.warn("Catch-up block rejected (errorType={})",
+                        callbackFailureType(e));
+                rethrowIfJvmFatal(e);
+                return new CertifiedBatch(applied, held, ledger.tipHeight() + 1);
+            }
+        }
+        return new CertifiedBatch(applied, held, 0);
     }
 
     private boolean applyCertifiedBlock(AppBlock block) {
@@ -1074,7 +1111,7 @@ public final class AppChainEngine implements AutoCloseable {
         }
         Set<AppMessage> signed = signedEnvelopes(block.messages());
         for (AppMessage message : block.messages()) {
-            // No TTL check here: these messages were finalized before expiry
+            // No wall-clock TTL check here: E1 (validBlockProfile) judged every envelope at the block's own time
             if (!validFinalizedMessageProfile(message)
                     || !message.hasValidMessageId()
                     || !verifyMemberSignature(message, block.height(), signed.contains(message))
@@ -1607,9 +1644,13 @@ public final class AppChainEngine implements AutoCloseable {
         selectionPrunes = 0;
         // A sender whose membership epoch is scheduled but not yet active at
         // this height stays pooled (and does not crowd out others) until it is.
+        // So does an envelope stamped further ahead than max-ttl-seconds at the
+        // candidate's time (E1, ADR-071 D5): it takes no count or bytes until a
+        // later block can carry it.
         List<AppMessage> candidates = pool.drainCandidates(
                 Math.max(0, proposerMaxMessages - mandatoryInputs.size() - observationResults.size()),
-                blockBytes, message -> !awaitsMembership(message, candidateHeight));
+                blockBytes, message -> !awaitsMembership(message, candidateHeight)
+                        && EnvelopeExpiry.judge(message, blockTime, maxTtlSeconds) != EnvelopeExpiry.Verdict.TOO_FAR);
         // L1 observations have one framework-owned durable ingress. Stale
         // preview-era copies in the ordinary pool may never compete with or
         // duplicate the mandatory prefix.
@@ -1631,18 +1672,26 @@ public final class AppChainEngine implements AutoCloseable {
             return true;
         });
         // Exclude anything already finalized (re-gossip after restart), and drop it from the pool: a seq-0 copy is
-        // never purged by a floor and would otherwise hold the head of the pool
-        candidates.removeIf(m -> ledger.messageHeight(m.getMessageId()).isPresent() && prunePooledFinalized(m));
+        // never purged by a floor and would otherwise hold the head of the pool. E2 (ADR-071 D5): the dedupe set the
+        // followers check; an id it no longer holds is expired at this block's time, which E1 below drops.
+        candidates.removeIf(m -> ledger.envelopeIdRetained(m.getMessageId()) && prunePooledFinalized(m));
         // Apply the follower's per-message checks (consensus guide §4.2 item 10)
         // at the candidate height, so an honest leader never proposes a block
         // every follower must reject. What can never pass is dropped.
-        long now = System.currentTimeMillis() / 1000;
         Set<AppMessage> signed = signedEnvelopes(candidates);
         candidates.removeIf(m -> {
             if (awaitsMembership(m, candidateHeight)) {
                 return true; // stays pooled until the sender's epoch is active
             }
-            if (validFinalizedMessageProfile(m) && m.hasValidMessageId() && !m.isExpired(now)
+            // E1 (ADR-071 D5) against the candidate's own timestamp, which may lead this node's clock (it is never
+            // below the parent's): an expired envelope can never be carried again and is dropped; one stamped further
+            // ahead than max-ttl-seconds stays pooled for a later block.
+            EnvelopeExpiry.Verdict expiry = EnvelopeExpiry.judge(m, blockTime, maxTtlSeconds);
+            if (expiry == EnvelopeExpiry.Verdict.TOO_FAR && validFinalizedMessageProfile(m)) {
+                return true;
+            }
+            if (validFinalizedMessageProfile(m) && m.hasValidMessageId()
+                    && expiry == EnvelopeExpiry.Verdict.ADMITTED
                     && verifyMemberSignature(m, candidateHeight, signed.contains(m))) {
                 return false;
             }
@@ -1918,6 +1967,10 @@ public final class AppChainEngine implements AutoCloseable {
             splitVotesObserved.incrementAndGet();
             log.warn("Not re-proposing at height {} view {}: durable lock at view {}", height, currentView,
                     lock.get().view());
+            return false;
+        }
+        // E1 and E2 as every follower judges the value (ADR-071 D5): its envelopes at its own timestamp.
+        if (!validBlockProfile(block, "Re-proposal", true)) {
             return false;
         }
         // The leader runs the exact-value L1 rules its followers run (ADR-068 D3) before it locks or signs:
@@ -2235,8 +2288,9 @@ public final class AppChainEngine implements AutoCloseable {
         // Every message inside the block must be a valid, member-signed envelope
         // whose body is within the per-message limit (the DoS guard now lives
         // here so the transport frame limit can be relaxed for whole-block
-        // proposals — block-bytes fix). A propose is a fresh value only (ADR-068 D3), so every message must be
-        // unexpired; a re-proposed prepared value is exempt from expiry on ~consensus/repropose.
+        // proposals — block-bytes fix). A propose is a fresh value only (ADR-068 D3), so every message must also be
+        // unexpired on this voter's clock, an extra vote filter; E1 (validBlockProfile) is the safety rule, and a
+        // re-proposed prepared value is judged by E1 alone on ~consensus/repropose.
         long now = System.currentTimeMillis() / 1000;
         Set<AppMessage> signed = signedEnvelopes(block.messages());
         for (AppMessage message : block.messages()) {
@@ -3045,7 +3099,8 @@ public final class AppChainEngine implements AutoCloseable {
         }
         Set<AppMessage> signed = signedEnvelopes(block.messages());
         for (AppMessage message : block.messages()) {
-            // No expiry check: the messages were live when the value was first voted, and a quorum certified it.
+            // No wall-clock expiry check: the value keeps its origin timestamp, and E1 (validBlockProfile) judged
+            // every envelope against it.
             if (!validFinalizedMessageProfile(message) || !message.hasValidMessageId()
                     || !verifyMemberSignature(message, height, signed.contains(message))
                     || !authorizedResultMessage(message)) {
@@ -4641,7 +4696,13 @@ public final class AppChainEngine implements AutoCloseable {
                 log.warn("{} has duplicate or malformed message identities — rejecting", source);
                 return false;
             }
-            if (ledger.messageHeight(message.getMessageId()).isPresent()) {
+            // E1 (ADR-071 D5): against this block's own timestamp, in every path that builds or accepts it.
+            if (!EnvelopeExpiry.admits(message, block.timestamp(), maxTtlSeconds)) {
+                log.warn("{} carries an envelope outside its expiry window at its own time — rejecting", source);
+                return false;
+            }
+            // E2: the bounded dedupe set, not the id → height index.
+            if (ledger.envelopeIdRetained(message.getMessageId())) {
                 log.warn("{} replays an already-finalized message identity — rejecting", source);
                 return false;
             }

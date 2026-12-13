@@ -238,12 +238,10 @@ def main(path):
             and administrator_value[7] == mutation_hash,
             "governance mutation commitment")
 
-    direct_a = decode_key(bytes.fromhex(vectors["consumption.direct.key.actor-a"]))
-    direct_b = decode_key(bytes.fromhex(vectors["consumption.direct.key.actor-b"]))
-    require(direct_a[0] == direct_b[0]
-            == "yano-authenticated-map-direct-consumption-v1"
-            and direct_a[1] != direct_b[1]
-            and direct_a[1][-32:] == direct_b[1][-32:], "actor-namespaced direct replay key")
+    statement_digest = hashlib.sha256(bytes.fromhex(vectors["actor.statement"])).digest()
+    require(statement_digest.hex() == vectors["actor.statement-digest"]
+            and bytes.fromhex(vectors["outcome.direct.lookup-key"]) == b"direct/" + statement_digest,
+            "direct consumption outcome lookup key is direct/ and the statement digest")
     approval_key = decode_key(bytes.fromhex(vectors["consumption.approval.key"]))
     require(approval_key == ("yano-authenticated-map-approval-consumption-v1",
                              b"release-001"), "single proposal replay key")

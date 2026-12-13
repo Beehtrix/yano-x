@@ -462,7 +462,7 @@ class AssetPaymentsKernelParityTest {
         assertThat(none.asset()).isEmpty();
         assertThat(none.amount()).isZero();
         for (IntentEnvelopeV1 refused : List.of(tooMuch, badBody)) {
-            assertThat(ledger.ledger.get(AssetPaymentsContract.usedKey(intentId(refused)))).isPresent();
+            assertThat(ledger.ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(refused)))).isPresent();
         }
         // Consumed: the same message again writes nothing.
         byte[] digest = ledger.ledger.digest();
@@ -485,9 +485,10 @@ class AssetPaymentsKernelParityTest {
         TestWallet bob = TestWallet.of(2);
         ledger.register(alice, bob);
         ledger.block(ledger.usdm(alice, 50));
-        byte[] meta = AssetPaymentsContract.usedQueueMetaKey();
+        // Alice pays twice in the block, so her exit leaf is written twice.
+        byte[] leaf = PaymentsHarness.KEYS.exitLeafKey(PaymentsHarness.USDM_VAULT, alice.accountId());
         int[] seen = {0};
-        ledger.ledger.failWrite = key -> java.util.Arrays.equals(key, meta) && ++seen[0] == 2;
+        ledger.ledger.failWrite = key -> java.util.Arrays.equals(key, leaf) && ++seen[0] == 2;
         byte[] before = ledger.ledger.digest();
         long height = ledger.ledger.height;
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> ledger.block(

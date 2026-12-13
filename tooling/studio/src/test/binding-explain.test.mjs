@@ -101,13 +101,22 @@ test('continuation candidates require both the preceding height and state digest
   assert.equal(missing.complete,false);
 });
 
-test('replays and duplicates are never presented as this block’s execution',()=>{
-  const replay=importReport(fixture('report-dry-run-replay.json'));
-  const views=[0,1,2].map(index=>explain(replay,index));
-  assert.deepEqual(views.map(view=>view.outcome),['replayed','committed','duplicate']);
-  assert.ok(views[0].steps.every(step=>step.status==='earlier'),'replayed steps are not this block’s commits');
-  assert.match(views[0].steps[0].label,/stored receipt of height 1, not executed again/);
-  assert.match(views[0].headline,/not this block’s outcome/);
+test('a message on an owned topic is explained as not routed, with no steps or receipt',()=>{
+  const codes=report('cascade-report.json').receiptCodes;
+  const view=explainMessage({messageIndex:1,messageIdHex:'22'.repeat(32),topic:'vault.deposits',
+    disposition:'not-routed',receipt:null},{receiptCodes:codes});
+  assert.equal(view.outcome,'not-routed');
+  assert.match(view.headline,/Not routed to the bindings workflow/);
+  assert.deepEqual(view.steps,[]);
+  assert.equal(view.code,null);
+});
+
+test('a continued block explains each of its messages as executed in that block',()=>{
+  const continuation=importReport(fixture('report-dry-run-continuation.json'));
+  const views=[0,1].map(index=>explain(continuation,index));
+  assert.deepEqual(views.map(view=>view.outcome),['committed','committed']);
+  assert.ok(views.every(view=>view.height===2n));
+  assert.ok(views[0].steps.every(step=>step.status==='committed'));
 });
 
 test('a refusal names the write that decided it, for a denial and an error (ADR-031.4)',()=>{
@@ -141,7 +150,7 @@ test('truncated history, kernel codes and hostile text are explained honestly',(
   assert.equal(visibleText('a\u0000b⁦c'),'a\\u{0000}b\\u{2066}c');
 });
 
-test('ambiguous records, replay conflicts and missing history are worded conservatively (M2 review)',()=>{
+test('ambiguous records and missing history are worded conservatively (M2 review)',()=>{
   const codes=report('cascade-report.json').receiptCodes;
   const id='ab'.repeat(32);
   const step=(ordinal,depth,bindingId,status,code,conditions,events=[])=>({ordinal,depth,bindingId,targetComponentId:'records',
@@ -156,10 +165,6 @@ test('ambiguous records, replay conflicts and missing history are worded conserv
     code:'MAPPING_MISSING_FIELD',steps:[step(0,0,null,'REJECTED','MAPPING_MISSING_FIELD',[{bindingId:'audit-record',failedClause:1}])]}),
   {receiptCodes:codes});
   assert.equal(lookup.steps[0].conditions[0].kind,'maybe-failed-here','a missing lookup source is not a false clause');
-  const replay=explainMessage(message({version:1,sourceMessageIdHex:id,height:1n,status:'REJECTED',failedStepOrdinal:1,
-    code:'REPLAY_OR_CONFLICT',steps:[step(0,0,null,'PLANNED','',[]),step(1,1,'audit-record','REJECTED','REPLAY_OR_CONFLICT',[])]}),
-  {receiptCodes:codes});
-  assert.doesNotMatch(replay.headline,/at the source|different content/);
   const empty=explainMessage(message({version:1,sourceMessageIdHex:id,height:1n,status:'ACCEPTED',failedStepOrdinal:null,code:'',steps:[]}),
     {receiptCodes:codes,draft:draftOf('cascade.yaml')});
   assert.deepEqual(empty.notVisited,[]);
@@ -172,7 +177,7 @@ test('ambiguous records, replay conflicts and missing history are worded conserv
   assert.deepEqual(view.steps[0].notEvaluated,['later-subscriber']);
 });
 
-test('truncated history never implies non-execution; replay conflicts and hidden characters stay neutral (M3 review)',async()=>{
+test('truncated history never implies non-execution; conflicts and hidden characters stay neutral (M3 review)',async()=>{
   const {isHidden}=await import('../main/web/binding-explain.mjs');
   const {displayText}=await import('../main/web/binding-dom.mjs');
   const codes=report('cascade-report.json').receiptCodes;
@@ -187,11 +192,11 @@ test('truncated history never implies non-execution; replay conflicts and hidden
   const a=truncated.steps[0].conditions.find(condition=>condition.bindingId==='a');
   assert.equal(a.kind,'fired-unknown');
   assert.doesNotMatch(a.label,/was not executed/);
-  const replay=explainMessage(message({version:1,sourceMessageIdHex:id,height:1n,status:'REJECTED',failedStepOrdinal:1,
-    code:'REPLAY_OR_CONFLICT',steps:[step(0,0,null,'PLANNED','',[]),step(1,1,'x','REJECTED','REPLAY_OR_CONFLICT',[])]}),{receiptCodes:codes});
-  assert.equal(replay.headline,'Rejected with REPLAY_OR_CONFLICT: nothing from this cascade committed.');
-  assert.match(replay.notes.join(' '),/a target component can also return it/);
-  assert.match(replay.steps[1].label,/may concern the whole source message/);
+  const conflict=explainMessage(message({version:1,sourceMessageIdHex:id,height:1n,status:'REJECTED',failedStepOrdinal:1,
+    code:'CONSUMPTION_CONFLICT',steps:[step(0,0,null,'PLANNED','',[]),step(1,1,'x','REJECTED','CONSUMPTION_CONFLICT',[])]}),
+  {receiptCodes:codes});
+  assert.equal(conflict.headline,
+    'Rejected with CONSUMPTION_CONFLICT: nothing from this cascade committed, including the source command.');
   for(const hidden of ['͏','ﾠ','ᅟ','‮','­','️','\u{e0041}']) assert.equal(isHidden(hidden),true,hidden.codePointAt(0).toString(16));
   for(const shown of ['a','é','漢','→','…',' ']) assert.equal(isHidden(shown),false,shown);
   assert.equal(displayText('line\nnext\tcell'),'line\nnext\tcell','display text keeps line breaks and tabs');

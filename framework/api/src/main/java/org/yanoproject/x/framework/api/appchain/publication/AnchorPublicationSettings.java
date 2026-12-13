@@ -7,7 +7,7 @@ import java.util.Objects;
 import java.util.OptionalLong;
 
 /**
- * This node's state-publication and proof-pruning settings for one chain (ADR-059 §7 framework addition 12),
+ * This node's state-publication settings for one chain (ADR-059 §7 framework addition 12),
  * handed to a state machine through
  * {@link AppStateMachineContext#anchorPublication()}.
  *
@@ -26,8 +26,6 @@ import java.util.OptionalLong;
  * @param mirror          {@value #MIRROR}: upload and pin this node's own exports
  * @param publishTimeoutMs {@value #PUBLISH_TIMEOUT_MS}
  * @param verifyTimeoutMs {@value #VERIFY_TIMEOUT_MS}
- * @param proofPruning    {@value #PROOF_PRUNING}: this node prunes MPF proofs
- * @param anchorFloor     {@value #ANCHOR_FLOOR}: pruning keeps proofs from the latest L1-stable anchor on
  * @param l1NetworkMagic  the protocol magic of the L1 network this node follows, when known
  */
 public record AnchorPublicationSettings(boolean coSigning,
@@ -38,8 +36,6 @@ public record AnchorPublicationSettings(boolean coSigning,
                                         boolean mirror,
                                         long publishTimeoutMs,
                                         long verifyTimeoutMs,
-                                        boolean proofPruning,
-                                        boolean anchorFloor,
                                         OptionalLong l1NetworkMagic) {
 
     /** Settings are relative to {@code yano.app-chain.} (or {@code yano.app-chain.chains[i].}). */
@@ -50,8 +46,6 @@ public record AnchorPublicationSettings(boolean coSigning,
     public static final String MIRROR = "anchor.publication.mirror";
     public static final String PUBLISH_TIMEOUT_MS = "anchor.publication.publish-timeout-ms";
     public static final String VERIFY_TIMEOUT_MS = "anchor.publication.verify-timeout-ms";
-    public static final String PROOF_PRUNING = "state.proof-pruning.enabled";
-    public static final String ANCHOR_FLOOR = "state.proof-pruning.l1-stable-anchor-floor";
     /** Store targets: {@code state-publication-stores.<type>.targets.<alias>.<field>}. */
     public static final String STORE_TARGETS = "state-publication-stores.";
 

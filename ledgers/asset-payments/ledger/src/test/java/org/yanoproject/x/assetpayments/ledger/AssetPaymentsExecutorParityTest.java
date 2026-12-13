@@ -298,7 +298,7 @@ class AssetPaymentsExecutorParityTest {
             builder.stateProbe("rotated.account", AssetPaymentsContract.accountKey(rotated.accountId()));
             builder.stateProbe("usage", AssetPaymentsContract.usageKey(grantId, USDM_VAULT));
             builder.stateProbe("grant", AssetPaymentsContract.grantKey(grantId));
-            builder.stateProbe("queue", AssetPaymentsContract.usedQueueMetaKey());
+            builder.stateProbe("window", PaymentsHarness.INTENT_WINDOW.metaKey());
             builder.stateProbe("claims", AssetPaymentsContract.claimSequenceKey());
             builder.stateProbe("hold", AssetPaymentsContract.accountHoldKey(wallets.get(19).accountId()));
             return builder;

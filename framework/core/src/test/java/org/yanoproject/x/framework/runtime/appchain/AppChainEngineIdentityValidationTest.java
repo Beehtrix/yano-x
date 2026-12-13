@@ -58,6 +58,11 @@ class AppChainEngineIdentityValidationTest {
 
     private static final String CHAIN = "identity-chain";
     private static final String FOREIGN_CHAIN = "foreign-chain";
+    /**
+     * A whole second near the run's clock: blocks carrying messages are stamped from it, so their envelopes (which
+     * expire 600 s after the run's clock) lie within E1's window at the block's time (ADR-071 D5).
+     */
+    private static final long T0 = System.currentTimeMillis() / 1_000 * 1_000;
 
     @Test
     void oversizedEarlierObservationEnvelopeNeverSkipsToSmallerLaterResult(
@@ -314,7 +319,7 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(first)));
             awaitTip(ledger, 1);
             AppBlock replayProposal = new AppBlock(AppBlock.BLOCK_VERSION, CHAIN, 2,
-                    AppBlockCodec.blockHash(first), 0, new byte[0], 2_000,
+                    AppBlockCodec.blockHash(first), 0, new byte[0], T0 + 2_000,
                     AppBlockCodec.messagesRoot(List.of(validMessage)), new byte[32],
                     List.of(validMessage), signer.publicKey(), FinalityCert.empty());
             engine.onConsensusMessage(proposal(signer, replayProposal, 30));
@@ -608,13 +613,13 @@ class AppChainEngineIdentityValidationTest {
                 }, logger);
         try {
             AppBlock first = certify(withConsensusProfileRoot(atTime(block(
-                    AppBlock.BLOCK_VERSION, CHAIN, List.of(), proposer.publicKey()), 50_000),
+                    AppBlock.BLOCK_VERSION, CHAIN, List.of(), proposer.publicKey()), T0 + 50_000),
                     config, ledger), proposer);
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(first)));
             awaitTip(ledger, 1);
 
             // 10 s behind the parent: past this proposer's own 5 s forward-skew bound, so it does not propose.
-            AtomicLong clock = new AtomicLong(40_000);
+            AtomicLong clock = new AtomicLong(T0 + 40_000);
             engine.setWallClock(clock::get);
             assertThat(pool.add(signedMessage(proposer, CHAIN, "payload", 1)))
                     .isEqualTo(AppMsgPool.AddResult.ADDED);
@@ -622,11 +627,11 @@ class AppChainEngineIdentityValidationTest {
             assertThat(published.await(300, TimeUnit.MILLISECONDS)).isFalse();
 
             // 4 s behind: within the bound, it proposes, stamped at the parent's time.
-            clock.set(46_000);
+            clock.set(T0 + 46_000);
             engine.proposeTick();
             assertThat(published.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(proposed.get().height()).isEqualTo(2);
-            assertThat(proposed.get().timestamp()).isEqualTo(50_000);
+            assertThat(proposed.get().timestamp()).isEqualTo(T0 + 50_000);
         } finally {
             engine.close();
             engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -795,7 +800,7 @@ class AppChainEngineIdentityValidationTest {
     private static AppBlock block(int version, String chainId,
                                   List<AppMessage> messages, byte[] proposer) {
         return new AppBlock(version, chainId, 1, AppBlock.GENESIS_PREV_HASH,
-                0, new byte[0], 1_000, AppBlockCodec.messagesRoot(messages),
+                0, new byte[0], T0 + 1_000, AppBlockCodec.messagesRoot(messages),
                 new byte[32], messages, proposer, FinalityCert.empty());
     }
 

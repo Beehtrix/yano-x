@@ -1103,7 +1103,7 @@ run_authmap_entry() {
 }
 
 run_authmap_receipt() {
-  authmap_domain "authenticated-map/receipts/$1" | jq '{record, committedHeight, stateRoot, proofKey}'
+  authmap_domain "authenticated-map/receipts/$1" | jq '{record, committedHeight, stateRoot, source, lookupKey}'
 }
 
 # End-to-end governed-role PUT that prints every offline-signing step so the
@@ -1186,7 +1186,8 @@ run_authmap_governed_put() {
   id="$(submit_hex "$AUTHMAP_CHAIN" authenticated-map.command.v1 "$final")"
   authmap_track "$id"
   note "direct authorization consumed exactly once:"
-  authmap_domain "authenticated-map/direct-consumptions/$actor/$authz_id" | jq -c .record
+  authmap_domain "authenticated-map/direct-consumptions/$("$yano" appchain authenticated-map \
+    direct-statement-digest --authorization-hex "$evidence")" | jq -c .record
   note "entry:"
   run_authmap_entry "$collection" "$key"
 }
@@ -1210,7 +1211,7 @@ expect_receipt_applied() {
   local id="$1" label="$2" deadline=$(( $(date +%s) + 60 )) receipt
   while :; do
     receipt="$(authmap_domain "authenticated-map/receipts/$id" 2>/dev/null || true)"
-    if printf '%s' "$receipt" | jq -e '.record.presence == 1' >/dev/null 2>&1; then
+    if printf '%s' "$receipt" | jq -e '.record.type == "receipt"' >/dev/null 2>&1; then
       printf '%s' "$receipt" | jq -e '.record.status == 0' >/dev/null \
         || die "$label was rejected: $(printf '%s' "$receipt" | jq -c .record)"
       return 0
@@ -1259,7 +1260,8 @@ print(hashlib.sha256(("yano-showcase-authz:"+sys.argv[1]).encode()).hexdigest())
   id="$(submit_hex authenticated-map-chain authenticated-map.command.v1 "$governed_cmd")"
   wait_message authenticated-map-chain "$id" >/dev/null
   expect_receipt_applied "$id" "direct-role governed-catalog write"
-  authmap_domain "authenticated-map/direct-consumptions/issuer-a/$authz_id" \
+  authmap_domain "authenticated-map/direct-consumptions/$("$yano" appchain authenticated-map \
+    direct-statement-digest --authorization-hex "$evidence")" \
     | jq -e '.record.policyId == "issuer-write" and .record.appliedHeight > 0' >/dev/null \
     || die "direct authorization consumption record is missing"
   note "DIRECT ROLE: issuer-a wrote governed-catalog/$key with externally signed evidence"

@@ -94,8 +94,8 @@ export default {
         state: item('PENDING', 1),
       }, {
         title: 'Vote again',
-        text: 'The rejected receipt stays under that message id; replaying the same id returns it. Correct the '
-          + 'cause, then Member B submits a new vote, which is a new message with a new id.',
+        text: 'The rejected receipt is that message id’s terminal outcome record: an id finalizes once. Correct '
+          + 'the cause, then Member B submits a new vote, which is a new message with a new id.',
         cards: { b: { title: 'New vote', detail: 'new message id' } },
       }],
     },
@@ -130,7 +130,7 @@ export default {
     { repo: 'yano-x', path: 'state-machines/stdlib/src/main/java/org/yanoproject/x/stdlib/StockTransitionKernels.java',
       anchors: ['approvals.item-proposed.v1', 'approvals.item-approved.v1'] },
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/EventBindingWorkflow.java',
-      anchors: ['cascade retains its receipt and work accounting, but does not commit its component plans'] },
+      anchors: ['cascade keeps its receipt and work accounting, but does not commit its component plans'] },
     { repo: 'yano-x', path: 'docs/appchain/DECLARATIVE_BINDINGS_CLI.md',
       anchors: ['"bodyHex": "8500616141010200"', 'The approval body `82016161` is', 'id: record-approved',
         'reference: {literal: approved}'] },

@@ -871,7 +871,7 @@ class AnchorPublicationGateTest {
 
     AnchorPublicationSettings timeouts(long publishTimeoutMs) {
         return new AnchorPublicationSettings(true, false, true, 2, List.of(), true, publishTimeoutMs, 600_000,
-                false, false, OptionalLong.empty());
+                OptionalLong.empty());
     }
 
     AnchorPublicationGate productionGate(PublishedStateChain chain, String name, AnchorPublicationSettings settings)
@@ -928,7 +928,7 @@ class AnchorPublicationGateTest {
 
     AnchorPublicationSettings settings(int minRetrievable) {
         return new AnchorPublicationSettings(true, false, true, minRetrievable, List.of(), true, 600_000, 600_000,
-                false, false, OptionalLong.empty());
+                OptionalLong.empty());
     }
 
     static PublicationIdentity identity(PublishedStateChain chain) {

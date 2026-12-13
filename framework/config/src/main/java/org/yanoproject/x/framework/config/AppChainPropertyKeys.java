@@ -56,9 +56,6 @@ public final class AppChainPropertyKeys {
     /** Require an MPF profile whose state proofs can be consumed by L1 validators. */
     public static final String STATE_L1_PROOF_CONSUMPTION_REQUIRED =
             "yano.app-chain.state.l1-proof-consumption-required";
-    /** Node-local opt-in reachability pruning for retained MPF proof roots. */
-    public static final String STATE_PROOF_PRUNING_ENABLED =
-            "yano.app-chain.state.proof-pruning.enabled";
     /** Number of contiguous finalized app heights kept available for new proofs. */
     public static final String STATE_PROOF_PRUNING_RETAIN_HEIGHTS =
             "yano.app-chain.state.proof-pruning.retain-heights";
@@ -66,11 +63,12 @@ public final class AppChainPropertyKeys {
     public static final String STATE_PROOF_PRUNING_INTERVAL_SECONDS =
             "yano.app-chain.state.proof-pruning.interval-seconds";
     /**
-     * Keep proofs from the latest L1-stable anchor height onward
-     * (ADR-059 framework addition 2): {@code retainFrom = min(tip retention, stable anchor)}.
+     * The node's storage tier (ADR-071 D9): {@code archive} (default), {@code prune-proofs} or
+     * {@code prune-history}. Node-local; never in consensus identity.
      */
-    public static final String STATE_PROOF_PRUNING_L1_STABLE_ANCHOR_FLOOR =
-            "yano.app-chain.state.proof-pruning.l1-stable-anchor-floor";
+    public static final String STORAGE_TIER = "yano.app-chain.storage.tier";
+    /** Comma-separated archive nodes for this chain; without one a pruning tier reports a status warning. */
+    public static final String STORAGE_ARCHIVE_PEERS = "yano.app-chain.storage.archive-peers";
     /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.
@@ -98,9 +96,10 @@ public final class AppChainPropertyKeys {
     public static final String L1_EPOCH_STABILITY_DEPTH = "yano.app-chain.l1.epoch-stability-depth";
     /** Comma-separated webhook URLs receiving finalized blocks (at-least-once, cursored). */
     public static final String WEBHOOKS = "yano.app-chain.webhooks";
-    /** Prune message bodies below the L1_FINAL anchor (proofs stay valid). */
-    public static final String RETENTION_ENABLED = "yano.app-chain.retention.enabled";
-    /** Keep bodies of at least this many most-recent blocks regardless of anchor. */
+    /**
+     * Blocks below the last anchored height whose bodies, message ids and outcome records the {@code prune-history}
+     * storage tier keeps.
+     */
     public static final String RETENTION_KEEP_BLOCKS = "yano.app-chain.retention.keep-blocks";
     /** Pending-pool capacity; full pool = 429 on submit, counted drops inbound. */
     public static final String POOL_MAX_MESSAGES = "yano.app-chain.pool.max-messages";

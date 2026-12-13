@@ -284,7 +284,7 @@ public class AppChainMetrics {
                 .description("Retired component generations still reserving effect-result quota")
                 .register(registry);
         for (String reason : new String[]{"pool_full", "pool_soft_limit", "stale_seq", "stale_purged",
-                "own_orphaned", "own_dropped_stale", "own_expired", "bad_auth", "not_member"}) {
+                "own_orphaned", "own_dropped_stale", "own_expired", "bad_auth", "bad_expiry", "not_member"}) {
             FunctionCounter
                     .builder("yano.appchain.messages.dropped", snapshot,
                             s -> s.drop(reason))

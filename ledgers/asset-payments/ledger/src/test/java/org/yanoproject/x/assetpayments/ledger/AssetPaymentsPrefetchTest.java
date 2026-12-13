@@ -75,13 +75,13 @@ class AssetPaymentsPrefetchTest {
         assertThat(distinct).as("each key once").hasSameSizeAs(keys);
         assertThat(distinct).contains(
                 wrap(AssetPaymentsContract.exitModeKey()),
-                wrap(AssetPaymentsContract.usedQueueMetaKey()),
+                wrap(PaymentsHarness.INTENT_WINDOW.metaKey()),
                 wrap(AssetPaymentsContract.accountKey(alice.accountId())),
                 wrap(AssetPaymentsContract.accountKey(bob.accountId())),
                 wrap(AssetPaymentsContract.accountKey(carol.accountId())),
-                wrap(AssetPaymentsContract.usedKey(intentId(pay))),
-                wrap(AssetPaymentsContract.usedKey(intentId(sessionPay))),
-                wrap(AssetPaymentsContract.usedKey(intentId(registerCarol))),
+                wrap(AssetPaymentsContract.intentMarkerKey(intentId(pay))),
+                wrap(AssetPaymentsContract.intentMarkerKey(intentId(sessionPay))),
+                wrap(AssetPaymentsContract.intentMarkerKey(intentId(registerCarol))),
                 wrap(AssetPaymentsContract.grantKey(grantId)),
                 wrap(AssetPaymentsContract.usageKey(grantId, USDM_VAULT)),
                 wrap(AssetPaymentsContract.registryKey(USDM_VAULT)),
@@ -122,16 +122,16 @@ class AssetPaymentsPrefetchTest {
         PaymentsMessageV1.Session garbage = new PaymentsMessageV1.Session(new byte[] {(byte) 0xa1, 1}, new byte[64]);
         ledger.block(T0 + 2_000, intent(garbage));
         assertThat(set(prefetched.getFirst())).containsExactlyInAnyOrder(
-                wrap(AssetPaymentsContract.exitModeKey()), wrap(AssetPaymentsContract.usedQueueMetaKey()));
+                wrap(AssetPaymentsContract.exitModeKey()), wrap(PaymentsHarness.INTENT_WINDOW.metaKey()));
 
         // A signed, well-formed envelope whose body (the CBOR array [1]) is no transfer: its account and marker only.
         prefetched.clear();
         IntentEnvelopeV1 badBody = chain.env(alice, AssetPaymentsContract.TRANSFER, new byte[] {(byte) 0x81, 1});
         ledger.block(T0 + 3_000, intent(owner(alice, badBody)));
         assertThat(set(prefetched.getFirst())).containsExactlyInAnyOrder(
-                wrap(AssetPaymentsContract.exitModeKey()), wrap(AssetPaymentsContract.usedQueueMetaKey()),
+                wrap(AssetPaymentsContract.exitModeKey()), wrap(PaymentsHarness.INTENT_WINDOW.metaKey()),
                 wrap(AssetPaymentsContract.accountKey(alice.accountId())),
-                wrap(AssetPaymentsContract.usedKey(intentId(badBody))));
+                wrap(AssetPaymentsContract.intentMarkerKey(intentId(badBody))));
         assertThat(ledger.receipt(badBody).orElseThrow().reason()).isEqualTo("BAD_BODY");
     }
 

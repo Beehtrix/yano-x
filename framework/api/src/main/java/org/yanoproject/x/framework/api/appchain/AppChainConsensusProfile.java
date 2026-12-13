@@ -41,6 +41,11 @@ import java.util.regex.Pattern;
  * gate reports. Both change which blocks change the member set, so both are
  * consensus-committed; the empty string (the default, handoff off) leaves the canonical
  * profile bytes and digest exactly as before the field existed.</p>
+ *
+ * <p>{@code maxTtlSeconds} is the chain's {@code max-ttl-seconds} (ADR-071 D5): a block is invalid if it carries an
+ * envelope on a non-durable topic whose {@code expiresAt} lies before the block's own time in whole seconds or more
+ * than this many seconds after it (rule E1). It is always positive. The two convenience constructors without it use
+ * {@link AppChainConfig#DEFAULT_MAX_TTL_SECONDS}.</p>
  */
 public record AppChainConsensusProfile(
         int schemaVersion,
@@ -61,7 +66,8 @@ public record AppChainConsensusProfile(
         boolean effectsStrictReservedPrefix,
         List<String> effectResultSigners,
         long blockMaxBackwardSkewMs,
-        String membershipHandoffGate
+        String membershipHandoffGate,
+        long maxTtlSeconds
 ) {
     public static final int SCHEMA_VERSION = 2;
     /** Chain setting for {@link #blockMaxForwardSkewMs()} (ADR app-layer/039 D12). */
@@ -98,7 +104,7 @@ public record AppChainConsensusProfile(
                 effectsMaxPerBlock, effectsMaxPayloadBytes, effectsMaxExpiryBlocks,
                 effectsResultWindowBlocks, effectsDefaultGate, effectsOutcomeCommitment,
                 effectsStrictReservedPrefix, effectResultSigners,
-                DISABLED_BLOCK_MAX_BACKWARD_SKEW_MS, "");
+                DISABLED_BLOCK_MAX_BACKWARD_SKEW_MS, "", AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
     }
 
     /** A profile with the backward block-time bound and without the membership handoff gate. */
@@ -115,7 +121,8 @@ public record AppChainConsensusProfile(
                 epochStabilityDepth, blockMaxForwardSkewMs, enforceSenderSeq, effectsEnabled,
                 effectsMaxPerBlock, effectsMaxPayloadBytes, effectsMaxExpiryBlocks,
                 effectsResultWindowBlocks, effectsDefaultGate, effectsOutcomeCommitment,
-                effectsStrictReservedPrefix, effectResultSigners, blockMaxBackwardSkewMs, "");
+                effectsStrictReservedPrefix, effectResultSigners, blockMaxBackwardSkewMs, "",
+                AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
     }
 
     /** This profile with the backward block-time bound set ({@code 0} disables it). */
@@ -125,7 +132,7 @@ public record AppChainConsensusProfile(
                 enforceSenderSeq, effectsEnabled, effectsMaxPerBlock, effectsMaxPayloadBytes,
                 effectsMaxExpiryBlocks, effectsResultWindowBlocks, effectsDefaultGate,
                 effectsOutcomeCommitment, effectsStrictReservedPrefix, effectResultSigners, value,
-                membershipHandoffGate);
+                membershipHandoffGate, maxTtlSeconds);
     }
 
     /**
@@ -138,7 +145,17 @@ public record AppChainConsensusProfile(
                 enforceSenderSeq, effectsEnabled, effectsMaxPerBlock, effectsMaxPayloadBytes,
                 effectsMaxExpiryBlocks, effectsResultWindowBlocks, effectsDefaultGate,
                 effectsOutcomeCommitment, effectsStrictReservedPrefix, effectResultSigners,
-                blockMaxBackwardSkewMs, gateId);
+                blockMaxBackwardSkewMs, gateId, maxTtlSeconds);
+    }
+
+    /** This profile with the envelope time-to-live bound set (ADR-071 D5; positive). */
+    public AppChainConsensusProfile withMaxTtlSeconds(long value) {
+        return new AppChainConsensusProfile(schemaVersion, maxMessageBytes, maxBlockMessages,
+                maxBlockBytes, l1StabilityDepth, epochStabilityDepth, blockMaxForwardSkewMs,
+                enforceSenderSeq, effectsEnabled, effectsMaxPerBlock, effectsMaxPayloadBytes,
+                effectsMaxExpiryBlocks, effectsResultWindowBlocks, effectsDefaultGate,
+                effectsOutcomeCommitment, effectsStrictReservedPrefix, effectResultSigners,
+                blockMaxBackwardSkewMs, membershipHandoffGate, value);
     }
 
     /** True when governed membership changes wait for an L1 anchor handoff (ADR-059 D8b). */
@@ -187,6 +204,9 @@ public record AppChainConsensusProfile(
                         || blockMaxBackwardSkewMs > MAX_BLOCK_MAX_BACKWARD_SKEW_MS)) {
             throw new IllegalArgumentException("blockMaxBackwardSkewMs must be 0 (disabled) or in ["
                     + MIN_BLOCK_MAX_BACKWARD_SKEW_MS + ", " + MAX_BLOCK_MAX_BACKWARD_SKEW_MS + "]");
+        }
+        if (maxTtlSeconds <= 0) {
+            throw new IllegalArgumentException("maxTtlSeconds must be positive");
         }
         membershipHandoffGate = membershipHandoffGate == null ? "" : membershipHandoffGate;
         if (!membershipHandoffGate.isEmpty() && !GATE_ID.matcher(membershipHandoffGate).matches()) {

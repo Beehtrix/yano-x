@@ -262,16 +262,22 @@ class AssetPaymentsStateMachineTest {
         ledger.checkInvariants();
     }
 
+    /**
+     * ADR-071 D6, I5: a marker is swept only in a block whose timestamp is past its bucket's latest {@code notAfterMs}
+     * (strictly), and from then on the intent's own expiry refuses it.
+     */
     @Test
-    void usedIntentsArePrunedAfterExpiryPlusSkewAndStayUnreplayable() {
+    void intentMarkersAreSweptOnceExpiredAndStayUnreplayable() {
         fund();
         IntentEnvelopeV1 pay = env(alice, AssetPaymentsContract.TRANSFER, transferBody(USDM, bob, 1));
         ledger.block(T0 + 2_000, intent(owner(alice, pay)));
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(pay)))).isPresent();
-        ledger.block(EXPIRY + 5_000); // notAfter + skew not yet passed
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(pay)))).isPresent();
-        ledger.block(EXPIRY + 5_001);
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(pay)))).isEmpty();
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(pay)))).isPresent();
+        ledger.block(EXPIRY); // notAfter == the block's timestamp: the intent is still live
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(pay)))).isPresent();
+        ledger.block(EXPIRY + 1);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(pay)))).isEmpty();
+        assertThat(PaymentsHarness.INTENT_WINDOW.meta(ledger::get)).isEqualTo(
+                new org.yanoproject.x.framework.api.appchain.replay.ReplayWindow.Meta(2, 0, 2));
         assertThat(ledger.receipt(pay)).isPresent();
         TreeMap<String, byte[]> before = new TreeMap<>(ledger.state);
         ledger.block(EXPIRY + 6_000, intent(owner(alice, pay)));
@@ -385,28 +391,44 @@ class AssetPaymentsStateMachineTest {
         assertThat(account(alice).grants()).isEmpty();
     }
 
+    /**
+     * ADR-071 D6: buckets are swept in order, so a short-lived marker waits behind an earlier bucket that expires
+     * later, or behind a longer-lived id of its own bucket; the bound is its own block's time plus
+     * {@code max-intent-ttl-ms} (the window's {@code maxSpan}), by which every bucket ahead of it has expired too.
+     */
     @Test
-    void usedIntentQueueIsFifoAndAMarkerWaitsAtMostTheMaxTtlBehindALongerOne() {
+    void windowBucketsAreSweptInOrderAndAMarkerWaitsAtMostTheMaxTtlBehindALongerOne() {
         fund();
-        long skew = 5_000;
         long maxTtl = 600_000;
         IntentEnvelopeV1 longLived = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER, OWNER, ++nonce,
                 T0 + 2_000 + maxTtl, transferBody(USDM, bob, 1));
         ledger.block(T0 + 2_000, intent(owner(alice, longLived)));
         IntentEnvelopeV1 shortLived = env(alice, AssetPaymentsContract.TRANSFER, transferBody(USDM, bob, 1));
         ledger.block(T0 + 3_000, intent(owner(alice, shortLived)));
-        // The short marker has expired but waits behind the head of the queue.
-        ledger.block(EXPIRY + skew + 1);
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(shortLived)))).isPresent();
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(longLived)))).isPresent();
-        // Still held while the head is unexpired; the documented bound is the short marker's own block
-        // time + max-intent-ttl-ms + skew, by which every entry ahead of it has expired too.
-        ledger.block(T0 + 2_000 + maxTtl + skew);
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(shortLived)))).isPresent();
-        ledger.block(T0 + 3_000 + maxTtl + skew + 1);
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(shortLived)))).isEmpty();
-        assertThat(ledger.get(AssetPaymentsContract.usedKey(intentId(longLived)))).isEmpty();
+        // The short marker has expired but waits behind the head bucket.
+        ledger.block(EXPIRY + 1);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(shortLived)))).isPresent();
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(longLived)))).isPresent();
+        // Still held while the head bucket's latest notAfterMs is not before the block's timestamp.
+        ledger.block(T0 + 2_000 + maxTtl);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(shortLived)))).isPresent();
+        ledger.block(T0 + 2_000 + maxTtl + 1);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(shortLived)))).isEmpty();
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(longLived)))).isEmpty();
         assertThat(ledger.receipt(shortLived)).isPresent();
+
+        // In one block, a short-lived id waits for the bucket's longest one.
+        long now = T0 + 2_000 + maxTtl + 2;
+        IntentEnvelopeV1 shortOne = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER, OWNER, ++nonce,
+                now + 1_000, transferBody(USDM, bob, 1));
+        IntentEnvelopeV1 longOne = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER, OWNER, ++nonce,
+                now + 50_000, transferBody(USDM, bob, 1));
+        ledger.block(now, intent(owner(alice, shortOne)), intent(owner(alice, longOne)));
+        ledger.block(now + 1_001);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(shortOne)))).isPresent();
+        ledger.block(now + 50_001);
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(shortOne)))).isEmpty();
+        assertThat(ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(longOne)))).isEmpty();
     }
 
     @Test

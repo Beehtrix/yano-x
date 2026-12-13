@@ -52,8 +52,13 @@ import java.util.Set;
  *
  * <p>Each command reads a component-scoped overlay containing earlier approved writes in the same cascade.
  * Plans, derived effects, and the bounded receipt are checked before component state is committed. A rejected
- * cascade retains its receipt and work accounting, but does not commit its component plans. Work already spent
+ * cascade keeps its receipt and work accounting, but does not commit its component plans. Work already spent
  * is deliberately not refunded: repeatedly failing commands must not bypass the per-block work limits.
+ *
+ * <p>Each cascade's receipt is an outcome record (ADR-071 D2), source {@link BindingReceiptV1#OUTCOME_SOURCE}, lookup
+ * key the source message id, emitted after the cascade's plans commit; no receipt is written to state. A source runs
+ * once: a message id finalizes at most once (ADR-071 D5), and an after-commit entry leaves its queue in the same
+ * transition as its cascade.
  *
  * <p>Every step, source or derived, also passes the admission rules attached to its target component (ADR-031.3):
  * rules that do not read facts after the kernel's admit hooks and before work is reserved, and fact rules only after
@@ -76,7 +81,7 @@ import java.util.Set;
  * most half of each block budget (derived commands, expression work, crypto work and effects); the other half stays
  * reserved for message sources. A completed or step-rejected cascade is final: its receipt and the dequeue commit
  * together. A cascade stopped by a block budget is decided by position: after an earlier cascade of the block it is
- * <em>deferred</em>, with no receipt and no claim, and stays at the head; as the block's first cascade, on fresh
+ * <em>deferred</em>, with no receipt, and stays at the head; as the block's first cascade, on fresh
  * budgets, it can never fit and is rejected with a receipt like any final outcome. An entry is drained by the bindings
  * of the workflow generation it was enqueued under ({@link CompositeWorkflowContext#generation}), against that
  * generation's half of its own derived and expression budgets (Codex P4). No step of a cascade
@@ -87,7 +92,7 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
     private static final byte[] WORK_KEY = "work".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] EXPRESSION_KEY = "expression-work".getBytes(StandardCharsets.US_ASCII);
     /** A source cascade's outcome; only an after-commit cascade can be {@code DEFERRED}. */
-    enum Outcome { ACCEPTED, REJECTED, REPLAYED, DEFERRED }
+    enum Outcome { ACCEPTED, REJECTED, DEFERRED }
     private final BindingProgram program;
     private final WorkflowDescriptor descriptor;
     private final Map<String, ComponentGeneration> generations;
@@ -205,7 +210,7 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
      * Transient authenticated work counters are removed before the successfully applied block is finalized.
      *
      * @param execution routed messages together with their original block positions
-     * @param context participant-scoped writers, effect emitters, claims, and workflow receipt storage
+     * @param context participant-scoped writers, effect emitters, and the transient workflow work counters
      */
     @Override public void apply(AppBlockExecutionContext execution, CompositeWorkflowContext context) {
         var limits = program.ir().limits();
@@ -222,10 +227,9 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         status.put("height", execution.block().height());
         status.put("accepted", work.accepted);
         status.put("rejected", work.rejected);
-        status.put("replayed", work.replayed);
         status.put("derived", work.derived);
         status.put("evaluationWork", work.expressions.used());
-        status.put("afterDrained", after.accepted + after.rejected + after.replayed);
+        status.put("afterDrained", after.accepted + after.rejected);
         status.put("afterDeferred", after.deferred);
         status.put("afterQueues", after.queues);
         diagnostics = Map.copyOf(status);
@@ -279,6 +283,8 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
                         generation -> owner.afterShare(effects));
                 Outcome outcome = owner.afterCascade(component, entry, execution, context, ownerShare, ran++ == 0);
                 if (outcome == Outcome.DEFERRED) break drain;
+                // ADR-071 I13: the entry leaves the queue in the transition that ran its cascade, so no restart,
+                // catch-up or replay can cascade it twice; this removal is its only idempotency guard.
                 AfterCommitEvents.remove(store, entry);
                 drained++;
             }
@@ -290,7 +296,6 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
             if (used == share) continue;
             share.accepted += used.accepted;
             share.rejected += used.rejected;
-            share.replayed += used.replayed;
             share.deferred += used.deferred;
         }
         share.queues = queueStatus(order, context);
@@ -397,10 +402,6 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         work.budgetStop = false;
         long refusedCharges = work.expressions.failures();
         try {
-            if (context.workflowState().get(source.getMessageId()).isPresent()) {
-                work.replayed++;
-                return Outcome.REPLAYED;
-            }
             // Codex P6: a queued after-commit event is checked only where a binding matches (below), so an event
             // whose conditions are all false completes with its receipt even when the derived allowance is spent.
             if (after == null && work.derived >= work.derivedCap
@@ -561,7 +562,7 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
                 trace.add(new BindingReceiptV1.Step(current.ordinal, current.depth, current.binding,
                         current.component, current.context.messageId(), currentEvents,
                         conditions, currentRules, "PLANNED", "", current.raw));
-                // Fail before any commit if the trace no longer fits its authenticated-state contract.
+                // Fail before any commit if the trace no longer fits its outcome-record cap.
                 try { receipt(source, origin, true, null, "", trace).encode(); }
                 catch (IllegalArgumentException capacity) { throw new BindingFailure("RECEIPT_CAPACITY_EXCEEDED"); }
             }
@@ -571,9 +572,6 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
                 BindingFailure stopped = new BindingFailure(effectFailure.code());
                 throw effectFailure.code().equals("EFFECT_CAPACITY_EXCEEDED") ? work.stop(stopped) : stopped;
             }
-            byte[] commandHash = Blake2bUtil.blake2bHash256(source.getBody());
-            if (context.claim(HexFormat.of().formatHex(source.getMessageId()), commandHash)
-                    != CompositeWorkflowContext.ClaimResult.CLAIMED) throw new BindingFailure("REPLAY_OR_CONFLICT");
         } catch (BindingFailure rejected) {
             failure = rejected.code();
             if (rejected.bindingId() != null && conditions.size() < BindingReceiptV1.MAX_CONDITION_RECORDS) {
@@ -583,7 +581,7 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         if (failure != null && after != null && !after.first
                 && (work.budgetStop || work.expressions.failures() > refusedCharges)) {
             // ADR-066 D8 step 3: stopped by the after-event share after an earlier cascade of this block. No
-            // receipt and no claim are written, so the event stays at the head and is retried next block.
+            // receipt is emitted and nothing is written, so the event stays at the head and is retried next block.
             work.deferred++;
             return Outcome.DEFERRED;
         }
@@ -616,7 +614,7 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         // No broad catch surrounds commit: remaining failures are infrastructure/invariant failures.
         // ADR-059 §7 framework addition 15, ADR-066 D7 (r16): only an approved cascade commits, plan by plan, and each
         // plan's outcome records are emitted with its writes, in plan order, under its component's id (the workflow's
-        // view is unscoped, so it is scoped once per plan). A rejected cascade commits and emits nothing.
+        // view is unscoped, so it is scoped once per plan). A rejected cascade commits no plan.
         if (failure == null) {
             for (Planned plan : plans) {
                 ComponentGeneration generation = generations.get(plan.step.component);
@@ -626,7 +624,8 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         }
         context.workflowState().put(WORK_KEY, ByteBuffer.allocate(4).putInt(work.derived).array());
         context.workflowState().put(EXPRESSION_KEY, ByteBuffer.allocate(8).putLong(work.expressions.used()).array());
-        context.workflowState().put(source.getMessageId(), encoded);
+        // ADR-071 D2: the receipt is the cascade's outcome record, emitted after its plans commit, accepted or not.
+        execution.withOutcomeSource(BindingReceiptV1.OUTCOME_SOURCE).outcomes().emit(source.getMessageId(), encoded);
         if (failure == null) work.accepted++; else work.rejected++;
         return failure == null ? Outcome.ACCEPTED : Outcome.REJECTED;
     }
@@ -637,10 +636,10 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
      * its event names are omitted, while every visited condition (including the exact failing clause), its
      * admission-rule trace, binding, target, message id, original code, and raw-body marker is retained.
      *
-     * <p>The remaining failed step necessarily fits: at most 256 conditions with 127-character ASCII
-     * binding names consume less than 35 KiB, a rule trace at most 134 bytes, plus bounded metadata. A missing
-     * failed step or an oversized event-free failed step is therefore an infrastructure invariant violation,
-     * not another truncation.
+     * <p>The remaining failed step necessarily fits: at most {@link BindingReceiptV1#MAX_CONDITION_RECORDS} conditions
+     * with 127-character binding names, a maximal rule trace, maximal names and code, and the envelope stay below
+     * {@link BindingReceiptV1#MAX_BYTES} (pinned by a test). A missing failed step or an oversized event-free failed
+     * step is therefore an infrastructure invariant violation, not another truncation.
      *
      * @param trace mutable trace sorted by derivation ordinal
      * @param failedOrdinal ordinal that must remain represented by its diagnostic step
@@ -869,7 +868,6 @@ public final class EventBindingWorkflow implements CompositeWorkflow {
         private int derived;
         private int accepted;
         private int rejected;
-        private int replayed;
         private int deferred;
         private final int derivedCap;
         private final BindingExpressionEvaluator.Budget expressions;

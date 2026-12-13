@@ -90,17 +90,10 @@ public final class AuthenticatedMapPreset {
                 new LegacyQueryAlias(AuthenticatedMapContract.POINT_QUERY_PATH,
                         AuthenticatedMapComponent.COMPONENT_ID,
                         AuthenticatedMapContract.POINT_QUERY_PATH),
-                new LegacyQueryAlias(AuthenticatedMapContract.RECEIPT_QUERY_PATH,
-                        AuthenticatedMapComponent.COMPONENT_ID,
-                        AuthenticatedMapContract.RECEIPT_QUERY_PATH),
                 new LegacyQueryAlias(AuthenticatedMapContract.CAPABILITIES_QUERY_PATH,
                         AuthenticatedMapComponent.COMPONENT_ID,
                         AuthenticatedMapContract.CAPABILITIES_QUERY_PATH)));
         if (governed) {
-            queryAliases.add(new LegacyQueryAlias(
-                    AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH,
-                    AuthenticatedMapComponent.COMPONENT_ID,
-                    AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH));
             queryAliases.add(new LegacyQueryAlias(
                     AuthenticatedMapContract.APPROVAL_CONSUMPTION_QUERY_PATH,
                     AuthenticatedMapComponent.COMPONENT_ID,
@@ -126,7 +119,6 @@ public final class AuthenticatedMapPreset {
                 DomainActorRegistryComponent.QUERY_AUTHORITY,
                 DomainActorRegistryComponent.QUERY_AUTHORITY_CURRENT,
                 DomainActorRegistryComponent.QUERY_GOVERNANCE_MUTATION,
-                DomainActorRegistryComponent.QUERY_COMMAND_RESULT,
                 DomainActorRegistryComponent.QUERY_PENDING_GOVERNANCE);
     }
 
@@ -139,7 +131,6 @@ public final class AuthenticatedMapPreset {
                 RoleAwareApprovalsComponent.QUERY_PROPOSAL,
                 RoleAwareApprovalsComponent.QUERY_GOVERNANCE_MUTATION,
                 RoleAwareApprovalsComponent.QUERY_STATS,
-                RoleAwareApprovalsComponent.QUERY_COMMAND_RESULT,
                 RoleAwareApprovalsComponent.QUERY_PENDING_APPROVALS,
                 RoleAwareApprovalsComponent.QUERY_PENDING_GOVERNANCE);
     }
@@ -147,10 +138,8 @@ public final class AuthenticatedMapPreset {
     private static List<String> mapQueries(boolean governed) {
         List<String> paths = new ArrayList<>(List.of(
                 AuthenticatedMapContract.POINT_QUERY_PATH,
-                AuthenticatedMapContract.RECEIPT_QUERY_PATH,
                 AuthenticatedMapContract.CAPABILITIES_QUERY_PATH));
         if (governed) {
-            paths.add(AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH);
             paths.add(AuthenticatedMapContract.APPROVAL_CONSUMPTION_QUERY_PATH);
         }
         return List.copyOf(paths);

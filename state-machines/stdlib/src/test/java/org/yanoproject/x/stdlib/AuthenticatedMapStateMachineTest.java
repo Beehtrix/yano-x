@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -156,15 +157,7 @@ class AuthenticatedMapStateMachineTest {
         assertThat(point.presence()).isEqualTo(AuthenticatedMapContract.PRESENCE_ACTIVE);
         assertThat(point.entry().revision()).isEqualTo(6);
 
-        AuthenticatedMapContract.ReceiptResult receipt =
-                AuthenticatedMapContract.decodeReceiptResult(machine.query(
-                        AuthenticatedMapContract.RECEIPT_QUERY_PATH,
-                        AuthenticatedMapContract.encodeReceiptQuery(
-                                new AuthenticatedMapContract.ReceiptQuery(
-                                        restore.getMessageId())),
-                        state));
-        assertThat(receipt.presence()).isEqualTo(AuthenticatedMapContract.RECEIPT_PRESENT);
-        assertThat(receipt.receipt().status()).isEqualTo(AuthenticatedMapContract.RECEIPT_APPLIED);
+        assertThat(receipt(state, restore).status()).isEqualTo(AuthenticatedMapContract.RECEIPT_APPLIED);
     }
 
     @Test
@@ -187,6 +180,97 @@ class AuthenticatedMapStateMachineTest {
         assertThat(state.get(AuthenticatedMapContract.canonicalKey(
                 "open", bytes("absent")))).isEmpty();
         assertRejected(state, rejected, AuthenticatedMapContract.ERROR_ABSENT);
+    }
+
+    /**
+     * ADR-071 T23 for the map: a receipt is one outcome record, so a batch whose applied receipt cannot fit
+     * {@code MAX_RECEIPT_BYTES} is refused at admission, and a node that applies it anyway writes nothing and records
+     * a rejected receipt with {@code ERROR_RECEIPT_CAPACITY_EXCEEDED}. The largest batch that fits is applied and its
+     * receipt is one outcome record.
+     */
+    @Test
+    void batchWhoseReceiptCannotFitOneOutcomeRecordIsRefusedBeforeAnyWrite() {
+        String collectionId = "c".repeat(AuthenticatedMapContract.MAX_COLLECTION_ID_BYTES);
+        AuthenticatedMapContract.Genesis genesis = new AuthenticatedMapContract.Genesis(
+                CHAIN_ID, StateCommitmentProfiles.MPF_BLAKE2B256_V1,
+                StateCommitmentProfiles.MPF.formatFingerprint(), repeated(1), repeated(2), repeated(3),
+                AuthenticatedMapContract.MAX_BATCH_ITEMS, 65_536,
+                List.of(new AuthenticatedMapContract.CollectionDescriptor(collectionId,
+                        AuthenticatedMapContract.AUTH_OPEN, false,
+                        AuthenticatedMapContract.MAX_APPLICATION_KEY_BYTES, 16)),
+                List.of(), List.of());
+        AuthenticatedMapStateMachine machine = new AuthenticatedMapStateMachine(genesis,
+                height -> new AppChainMembershipEpoch(0, List.of(hex(OWNER)), 1));
+        TestState state = new TestState();
+        machine.init(state, new AppChainInfo(CHAIN_ID, "", 1));
+        Set<Key> genesisKeys = Set.of(new Key(AuthenticatedMapContract.genesisMarkerKey()));
+
+        AuthenticatedMapContract.Command full = widestBatch(collectionId, 0,
+                AuthenticatedMapContract.MAX_BATCH_ITEMS);
+        assertThat(AuthenticatedMapContract.minimumAppliedReceiptBytes(full))
+                .isGreaterThan(AuthenticatedMapContract.MAX_RECEIPT_BYTES);
+        AppMessage oversized = message(OWNER, 1, full);
+        assertThat(machine.validate(oversized).reason()).isEqualTo("RECEIPT_CAPACITY_EXCEEDED");
+        apply(machine, state, 1, oversized);
+        assertRejected(state, oversized, AuthenticatedMapContract.ERROR_RECEIPT_CAPACITY_EXCEEDED);
+        assertThat(state.values.keySet()).containsExactlyInAnyOrderElementsOf(genesisKeys);
+
+        int largest = AuthenticatedMapContract.MAX_BATCH_ITEMS;
+        while (AuthenticatedMapContract.minimumAppliedReceiptBytes(widestBatch(collectionId, 0, largest))
+                > AuthenticatedMapContract.MAX_RECEIPT_BYTES) {
+            largest--;
+        }
+        assertThat(largest).isBetween(16, AuthenticatedMapContract.MAX_BATCH_ITEMS - 1);
+        AppMessage fits = message(OWNER, 2, widestBatch(collectionId, 1, largest));
+        assertThat(machine.validate(fits).isAccepted()).isTrue();
+        apply(machine, state, 2, fits);
+        assertApplied(state, fits, 2);
+        assertThat(receipt(state, fits).results()).hasSize(largest);
+        assertThat(state.outcome(AuthenticatedMapStateMachine.ID,
+                AuthenticatedMapContract.receiptOutcomeKey(fits.getMessageId())).orElseThrow())
+                .hasSizeLessThanOrEqualTo(AuthenticatedMapContract.MAX_RECEIPT_BYTES);
+        assertThat(state.values).hasSize(genesisKeys.size() + largest);
+        AppMessage oneMore = message(OWNER, 3, widestBatch(collectionId, 2, largest + 1));
+        assertThat(machine.validate(oneMore).reason()).isEqualTo("RECEIPT_CAPACITY_EXCEEDED");
+    }
+
+    /**
+     * ADR-071 T10 for the map: basic commands leave only entries in state; every receipt, applied or rejected, is an
+     * outcome record keyed by the message id.
+     */
+    @Test
+    void stateHoldsOnlyEntriesWhileEveryReceiptIsAnOutcomeRecord() {
+        AuthenticatedMapStateMachine machine = machine(List.of(
+                collection("open", AuthenticatedMapContract.AUTH_OPEN, false)));
+        TestState state = new TestState();
+        machine.init(state, new AppChainInfo(CHAIN_ID, "", 1));
+        Set<Key> genesisKeys = Set.of(new Key(AuthenticatedMapContract.genesisMarkerKey()));
+        AppMessage first = message(OWNER, 1, single(AuthenticatedMapContract.Mutation.put(
+                "open", bytes("a"), bytes("1"))));
+        AppMessage second = message(OWNER, 2, single(AuthenticatedMapContract.Mutation.put(
+                "open", bytes("b"), bytes("2"))));
+        AppMessage rejected = message(OWNER, 3, single(AuthenticatedMapContract.Mutation.compareAndSet(
+                "open", bytes("absent"), bytes("3"), 1, null)));
+        apply(machine, state, 1, first, second, rejected);
+
+        Set<Key> expected = new java.util.HashSet<>(genesisKeys);
+        expected.add(new Key(AuthenticatedMapContract.canonicalKey("open", bytes("a"))));
+        expected.add(new Key(AuthenticatedMapContract.canonicalKey("open", bytes("b"))));
+        assertThat(state.values.keySet()).containsExactlyInAnyOrderElementsOf(expected);
+        assertApplied(state, first, 1);
+        assertApplied(state, second, 1);
+        assertRejected(state, rejected, AuthenticatedMapContract.ERROR_ABSENT);
+        assertThat(state.outcomes).hasSize(3);
+    }
+
+    private static AuthenticatedMapContract.Command widestBatch(String collectionId, int salt, int size) {
+        return AuthenticatedMapContract.Command.batch(IntStream.range(0, size).mapToObj(index -> {
+            byte[] key = new byte[AuthenticatedMapContract.MAX_APPLICATION_KEY_BYTES];
+            Arrays.fill(key, (byte) 'k');
+            key[0] = (byte) salt;
+            key[1] = (byte) index;
+            return AuthenticatedMapContract.Mutation.put(collectionId, key, new byte[]{1});
+        }).toList());
     }
 
     @Test
@@ -335,8 +419,8 @@ class AuthenticatedMapStateMachineTest {
         assertThatThrownBy(() -> apply(machine, state, 1, message))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("authenticated-map validator execution failed");
-        assertThat(state.get(AuthenticatedMapContract.receiptKey(
-                message.getMessageId()))).isEmpty();
+        assertThat(state.outcome(AuthenticatedMapStateMachine.ID,
+                AuthenticatedMapContract.receiptOutcomeKey(message.getMessageId()))).isEmpty();
     }
 
     @Test
@@ -597,7 +681,7 @@ class AuthenticatedMapStateMachineTest {
         assertThat(leaf.id()).isEqualTo(AuthenticatedMapLeafStateMachine.ID);
         assertThat(leaf.transitionKernel()).isPresent();
         assertThat(leaf.capabilityManifest().components().getFirst().querySubjects())
-                .contains(AuthenticatedMapContract.POINT_QUERY_PATH, AuthenticatedMapContract.RECEIPT_QUERY_PATH);
+                .containsExactly(AuthenticatedMapContract.POINT_QUERY_PATH);
         assertThatThrownBy(() -> provider.create(context(config,
                 new AppChainMembershipEpoch(0, List.of("33".repeat(32)), 1), parent.settings())))
                 .hasMessageContaining("parent execution context");
@@ -792,19 +876,11 @@ class AuthenticatedMapStateMachineTest {
                             AuthenticatedMapComponent.COMPONENT_ID,
                             AuthenticatedMapContract.canonicalKey(
                                     "governed-products", bytes("gov-1-1"))))
-                    .stateProbe("direct-consumption-index", CompositeStateKeys.componentKey(
+                    .stateProbe("direct-authorization-window", CompositeStateKeys.componentKey(
                             AuthenticatedMapComponent.COMPONENT_ID,
-                            AuthenticatedMapContract.directConsumptionKey("issuer-a",
-                                    directAuthorizationId(1, 1))))
+                            AuthenticatedMapContract.directAuthorizationWindow().metaKey()))
                     .assertDeterministic();
         }
-    }
-
-    private static byte[] directAuthorizationId(int height, int index) {
-        byte[] authorizationId = repeated(0x5e);
-        authorizationId[0] = (byte) height;
-        authorizationId[1] = (byte) index;
-        return authorizationId;
     }
 
     private static AuthenticatedMapContract.CollectionDescriptor collection(
@@ -894,10 +970,12 @@ class AuthenticatedMapStateMachineTest {
                 new byte[0], 1_700_000_000_000L + height,
                 new byte[32], new byte[32], List.of(messages), OWNER,
                 FinalityCert.empty());
+        var outcomes = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(height);
         machine.apply(
-                AppBlockExecutionContext.fromValidatedBlock(block),
+                AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(outcomes, machine.id()),
                 state,
                 AppEffectEmitter.rejecting("effects are not expected"));
+        state.collect(outcomes);
         state.committedHeight = height;
     }
 
@@ -909,22 +987,24 @@ class AuthenticatedMapStateMachineTest {
     }
 
     private static void assertApplied(TestState state, AppMessage message, long height) {
-        AuthenticatedMapContract.Receipt receipt = state.get(
-                        AuthenticatedMapContract.receiptKey(message.getMessageId()))
-                .map(AuthenticatedMapContract::decodeReceipt)
-                .orElseThrow();
+        AuthenticatedMapContract.Receipt receipt = receipt(state, message);
         assertThat(receipt.status()).isEqualTo(AuthenticatedMapContract.RECEIPT_APPLIED);
         assertThat(receipt.height()).isEqualTo(height);
     }
 
     private static void assertRejected(TestState state, AppMessage message, int error) {
-        AuthenticatedMapContract.Receipt receipt = state.get(
-                        AuthenticatedMapContract.receiptKey(message.getMessageId()))
-                .map(AuthenticatedMapContract::decodeReceipt)
-                .orElseThrow();
+        AuthenticatedMapContract.Receipt receipt = receipt(state, message);
         assertThat(receipt.status()).isEqualTo(AuthenticatedMapContract.RECEIPT_REJECTED);
         assertThat(receipt.errorCode()).isEqualTo(error);
         assertThat(receipt.results()).isEmpty();
+    }
+
+    /** ADR-071 D2: the message's receipt, an outcome record of the map, never a state key. */
+    private static AuthenticatedMapContract.Receipt receipt(TestState state, AppMessage message) {
+        return state.outcome(AuthenticatedMapStateMachine.ID,
+                        AuthenticatedMapContract.receiptOutcomeKey(message.getMessageId()))
+                .map(AuthenticatedMapContract::decodeReceipt)
+                .orElseThrow();
     }
 
     private static byte[] bytes(String value) {
@@ -947,6 +1027,20 @@ class AuthenticatedMapStateMachineTest {
 
     private static final class TestState implements AppStateWriter, AppQueryContext {
         private final Map<Key, byte[]> values = new LinkedHashMap<>();
+        /** ADR-071 D2: outcome records emitted by applied blocks, by source and lookup key. */
+        private final Map<String, byte[]> outcomes = new LinkedHashMap<>();
+
+        void collect(org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer buffer) {
+            for (var record : buffer.records()) {
+                outcomes.put(record.source() + "/" + java.util.HexFormat.of().formatHex(record.lookupKey()),
+                        record.body());
+            }
+        }
+
+        Optional<byte[]> outcome(String source, byte[] lookupKey) {
+            return Optional.ofNullable(outcomes.get(source + "/" + java.util.HexFormat.of().formatHex(lookupKey)));
+        }
+
         private long committedHeight;
 
         @Override
@@ -991,6 +1085,11 @@ class AuthenticatedMapStateMachineTest {
         @Override
         public int hashCode() {
             return Arrays.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return java.util.HexFormat.of().formatHex(value);
         }
     }
 }

@@ -175,7 +175,7 @@ class PublishedDataCompletenessTest {
         ExitAppFixtures.Dedicated d = new ExitAppFixtures.Dedicated(TOKEN);
         PublishedNodes published = new PublishedNodes(d);
         Hash32 id = Hash32.of(filled(32, 0x31));
-        assertThatThrownBy(() -> published.proof(1_001, AssetPaymentsContract.usedKey(id)))
+        assertThatThrownBy(() -> published.proof(1_001, AssetPaymentsContract.intentMarkerKey(id)))
                 .isInstanceOf(AssertionError.class).hasMessageContaining("redacts");
         assertThatThrownBy(() -> published.proof(1_001, AssetPaymentsContract.receiptKey(id)))
                 .isInstanceOf(AssertionError.class);

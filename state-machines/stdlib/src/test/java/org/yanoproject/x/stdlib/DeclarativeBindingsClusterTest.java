@@ -14,13 +14,16 @@ import org.yanoproject.x.client.AppChainClient;
 import org.yanoproject.x.client.ProofVerifier;
 import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.bindings.DeclarativeCompositeProvider;
-import org.yanoproject.x.composite.bindings.EventBindingWorkflow;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.cardano.AppChainSubsystem;
+import org.yanoproject.x.framework.proof.OutcomeProofVerifier;
 import org.yanoproject.x.roles.DeclarativeRoleProviders;
 import org.yanoproject.x.roles.contracts.ActorKeyEpochV1;
 import org.yanoproject.x.roles.contracts.ActorKeyProofV1;
@@ -49,6 +52,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
@@ -207,8 +213,41 @@ class DeclarativeBindingsClusterTest {
                 .map(ApprovalProposalV1::decode).orElseThrow();
     }
     static void awaitReceipt(Cluster cluster, String id) throws Exception {
-        byte[] key = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, HexFormat.of().parseHex(id));
-        await(() -> cluster.liveNodes().stream().allMatch(node -> node.stateValue(key).isPresent()));
+        await(() -> cluster.liveNodes().stream().allMatch(node -> receiptBytes(node, id).isPresent()));
+    }
+
+    /**
+     * ADR-071 D2: a binding receipt is the outcome record of source {@code composite.event-bindings} keyed by the
+     * source message id, read through the node's outcome index under its latest committed root.
+     */
+    static Optional<byte[]> receiptBytes(AppChainSubsystem node, String id) {
+        var lookup = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, HexFormat.of().parseHex(id),
+                OptionalLong.empty(), OptionalInt.empty(), node.tipHeight());
+        return lookup.status() == OutcomeProofLookup.Status.AVAILABLE
+                ? Optional.of(OutcomeRecordV1.decode(lookup.proof().record()).body()) : Optional.empty();
+    }
+
+    /**
+     * Proves a binding receipt to a client that trusts only the membership: the block entry holding the receipt's
+     * outcome root is proved under a certified state root, and the outcome proof verifies under that same root.
+     * Returns the verified receipt bytes.
+     */
+    static byte[] verifyCertifiedReceipt(AppChainSubsystem node, String id, Set<String> members, String chain) {
+        byte[] lookupKey = HexFormat.of().parseHex(id);
+        var located = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, lookupKey, OptionalLong.empty(),
+                OptionalInt.empty(), node.tipHeight());
+        assertThat(located.status()).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
+        long recordHeight = OutcomeRecordV1.decode(located.proof().record()).height();
+        byte[] entryKey = FinalizedBlockMessageRootIndex.blockKey(recordHeight);
+        VerifiedRoot root = verifyCertifiedProof(node, entryKey, members, chain);
+        var lookup = node.outcomeProof(BindingReceiptV1.OUTCOME_SOURCE, lookupKey, OptionalLong.empty(),
+                OptionalInt.empty(), root.height());
+        assertThat(lookup.status()).isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
+        var verified = OutcomeProofVerifier.verifyFor(lookup.proof(),
+                OutcomeProofVerifier.Expected.of(BindingReceiptV1.OUTCOME_SOURCE, lookupKey), root.stateRoot(),
+                root.profileId());
+        assertThat(verified.valid()).as(verified.reason()).isTrue();
+        return verified.record().orElseThrow().body();
     }
 
     @Test
@@ -245,18 +284,16 @@ class DeclarativeBindingsClusterTest {
             assertThat(receipt(leader, orderId).accepted()).isTrue();
             assertThat(receipt(leader, voteId).accepted()).isTrue();
             assertConvergence(cluster, members);
-            byte[] receiptKey = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID,
-                    HexFormat.of().parseHex(voteId));
-            for (AppChainSubsystem node : cluster.liveNodes()) verifyCertifiedProof(node, receiptKey, members);
+            for (AppChainSubsystem node : cluster.liveNodes()) {
+                assertThat(BindingReceiptV1.decode(verifyCertifiedReceipt(node, voteId, members, CHAIN)).accepted())
+                        .isTrue();
+            }
 
             // A peer's envelope remains that peer's principal throughout a cascade: routing cannot
             // lend the proposer's identity to an unauthorized update of the first sender's registry key.
             String rejectedId = cluster.node(1).submit("orders.v1",
                     KvRegistryStateMachine.put(new byte[]{1}, new byte[]{99}));
-            byte[] rejectedReceiptKey = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID,
-                    HexFormat.of().parseHex(rejectedId));
-            await(() -> cluster.liveNodes().stream().allMatch(node ->
-                    node.stateValue(rejectedReceiptKey).isPresent()));
+            awaitReceipt(cluster, rejectedId);
             for (AppChainSubsystem node : cluster.liveNodes()) {
                 assertThat(receipt(node, rejectedId).accepted()).isFalse();
                 assertThat(auditCount(node, auditKey)).isEqualTo(1);
@@ -310,7 +347,11 @@ class DeclarativeBindingsClusterTest {
         verifyCertifiedProof(node, key, members, CHAIN);
     }
 
-    static void verifyCertifiedProof(AppChainSubsystem node, byte[] key, Set<String> members, String chain) {
+    /** A certified state root: the height, root and commitment profile a certified proof verified under. */
+    record VerifiedRoot(long height, byte[] stateRoot, String profileId) { }
+
+    /** Verifies a key's certified proof and returns the height, root and profile it verified under. */
+    static VerifiedRoot verifyCertifiedProof(AppChainSubsystem node, byte[] key, Set<String> members, String chain) {
         var envelope = node.stateProofEnvelope(key).orElseThrow();
         var nativeProof = envelope.proof();
         var snapshot = nativeProof.snapshot();
@@ -337,13 +378,14 @@ class DeclarativeBindingsClusterTest {
         var wrong = new ProofVerifier.FinalityTrustContext(chain, metadata.id(), hex(identity.genesisId()),
                 members, THRESHOLD, hex(seed(100)));
         assertThat(ProofVerifier.verifyCertified(proof, wrong)).isFalse();
+        return new VerifiedRoot(proof.committedHeight(), HexFormat.of().parseHex(proof.stateRootHex()), proof.profile());
     }
 
     private static long auditCount(AppChainSubsystem node, byte[] key) {
         return node.stateValue(key).map(DocTrailStateMachine::decodeEntry).map(entry -> entry.count()).orElse(0L);
     }
     private static BindingReceiptV1 receipt(AppChainSubsystem node, String id) {
-        return BindingReceiptV1.decode(node.query("composite/binding-receipt-v1/" + id, new byte[0]).payload());
+        return BindingReceiptV1.decode(receiptBytes(node, id).orElseThrow());
     }
     private static BindingIrV1 document() {
         return new BindingIrV1(List.of(

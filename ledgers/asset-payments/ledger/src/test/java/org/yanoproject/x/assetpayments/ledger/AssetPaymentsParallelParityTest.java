@@ -170,7 +170,7 @@ class AssetPaymentsParallelParityTest {
         builder.stateProbe("late.ada", keys.exitLeafKey(ADA_VAULT, late.accountId()));
         builder.stateProbe("ghost.usdm", keys.exitLeafKey(USDM_VAULT, ghost.accountId()));
         builder.stateProbe("usage", AssetPaymentsContract.usageKey(grantId, USDM_VAULT));
-        builder.stateProbe("queue", AssetPaymentsContract.usedQueueMetaKey());
+        builder.stateProbe("window", PaymentsHarness.INTENT_WINDOW.metaKey());
 
         StateMachineConformance.Result result = builder.run();
         assertThat(result.deterministic()).as(result.describeDivergence()).isTrue();

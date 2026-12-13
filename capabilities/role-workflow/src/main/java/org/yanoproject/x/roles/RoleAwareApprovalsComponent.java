@@ -37,7 +37,6 @@ public final class RoleAwareApprovalsComponent implements AppStateMachine {
     public static final String QUERY_PROPOSAL = "proposal";
     public static final String QUERY_GOVERNANCE_MUTATION = "governance-mutation";
     public static final String QUERY_STATS = "stats";
-    public static final String QUERY_COMMAND_RESULT = "command-result";
     public static final String QUERY_PENDING_APPROVALS = "pending-approvals";
     public static final String QUERY_PENDING_GOVERNANCE = "pending-governance";
 
@@ -209,14 +208,6 @@ public final class RoleAwareApprovalsComponent implements AppStateMachine {
 
     @Override
     public byte[] query(String localPath, byte[] params, AppQueryContext ownState) {
-        if (QUERY_COMMAND_RESULT.equals(localPath)) {
-            if (params == null || params.length != 32) {
-                throw new AppQueryException(AppQueryException.Code.INVALID_REQUEST,
-                        "command-result query requires a 32-byte message id");
-            }
-            return ownState.get(RoleWorkflowKeys.commandResult(params))
-                    .orElse(new byte[0]);
-        }
         if (QUERY_PENDING_APPROVALS.equals(localPath)
                 || QUERY_PENDING_GOVERNANCE.equals(localPath)) {
             if (genesis == null) {

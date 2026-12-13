@@ -24,7 +24,8 @@
     "effectsStrictReservedPrefix" : true,
     "effectResultSigners" : [ ],
     "blockMaxBackwardSkewMs" : 0,
-    "membershipHandoffGate" : ""
+    "membershipHandoffGate" : "",
+    "maxTtlSeconds" : 3600
   },
   "membership" : {
     "fromHeight" : 0,

@@ -20,6 +20,8 @@ import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
@@ -477,10 +479,13 @@ class TopicRuleIntegrationTest {
         void apply(long height, AppMessage message) {
             var block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], 100,
                     new byte[32], new byte[32], List.of(message), new byte[32], FinalityCert.empty());
-            engine.apply(AppBlockExecutionContext.fromValidatedBlock(block), this);
+            OutcomeBuffer buffer = new OutcomeBuffer(block.height());
+            engine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), this);
+            outcomes.addAll(buffer.records());
         }
+        final List<OutcomeRecordV1> outcomes = new java.util.ArrayList<>();
         BindingReceiptV1 receipt(AppMessage message) {
-            return BindingReceiptV1.decode(workflow.get(message.getMessageId()).orElseThrow());
+            return BindingReceiptV1.decode(CascadeHarness.receiptBytes(outcomes, message.getMessageId()).orElseThrow());
         }
         @Override public AppStateWriter state(ComponentGeneration participant) {
             return states.get(participant.componentId());
@@ -495,7 +500,9 @@ class TopicRuleIntegrationTest {
         }
         @Override public AppStateWriter workflowState() { return workflow; }
         @Override public int remainingEffectCapacity() { return 0; }
-        @Override public ClaimResult claim(String id, byte[] hash) { return ClaimResult.CLAIMED; }
+        @Override public ClaimResult claim(String id, byte[] hash) {
+            throw new AssertionError("event bindings claim nothing (ADR-071 D10)");
+        }
         @Override public TopicWire.EffectiveOutcome topicPolicy(String topic) {
             return new TopicState(registry, 65_536).outcome(topic);
         }

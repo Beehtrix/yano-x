@@ -25,7 +25,6 @@ final class StdlibProofSubjectProviders {
     static final String DOCUMENT = "document-head-v1";
     static final String APPROVAL = "basic-approval-outcome-v1";
     static final String AUTH_MAP = "authenticated-map-entry-v1";
-    static final String AUTH_MAP_RECEIPT = "authenticated-map-receipt-v1";
 
     private StdlibProofSubjectProviders() {
     }

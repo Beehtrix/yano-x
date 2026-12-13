@@ -221,7 +221,7 @@ export default {
         'authorize(sender, descriptor, current, governedAuthorized, senderMember);',
         'descriptor.authorization() == AuthenticatedMapContract.AUTH_OWNER ? sender : new byte[0];',
         'Receipt receipt = Receipt.rejected(messageId, height, batchCommitment, rejected.errorCode());',
-        'return mapDecision(List.of(), List.of(), receipt);'] },
+        'return mapDecision(List.of(), List.of(), List.of(), receipt);'] },
     { repo: 'yano-x', path: 'state-machines/stdlib-contracts/src/main/java/org/yanoproject/x/stdlib/contracts/AuthenticatedMapContract.java',
       anchors: ['ERROR_UNAUTHORIZED = 3', 'ERROR_ALREADY_EXISTS = 4', 'ERROR_ABSENT = 5', 'ERROR_REVOKED = 6',
         'ERROR_ACTIVE = 7', 'ERROR_PRECONDITION = 8', 'ERROR_RESTORE_FORBIDDEN = 9',

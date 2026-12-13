@@ -29,7 +29,7 @@ class PublicationStoresTest {
     private static final AnchorPublicationSettings SETTINGS = new AnchorPublicationSettings(true, false, true, 2,
             List.of(new AnchorPublicationSettings.Store("a", "file", "file/a", false),
                     new AnchorPublicationSettings.Store("k", "ipfs", "ipfs/k", true)),
-            true, 600_000, 600_000, false, false, OptionalLong.empty());
+            true, 600_000, 600_000, OptionalLong.empty());
 
     @Test
     void eachTargetGetsOnlyItsOwnFieldsFromTheCatalogSelectedType() {

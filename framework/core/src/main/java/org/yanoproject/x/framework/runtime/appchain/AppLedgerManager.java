@@ -201,7 +201,8 @@ public class AppLedgerManager implements Subsystem, AppChainGateways {
                     + message.getSize() + " > " + sizeCap + ")");
         }
         long now = System.currentTimeMillis() / 1000;
-        if (config.maxTtlSeconds() > 0 && message.getExpiresAt() > now + config.maxTtlSeconds()) {
+        // expiresAt - now, never now + max: a client-chosen expiresAt never overflows the comparison.
+        if (message.getExpiresAt() - now > config.maxTtlSeconds()) {
             return AppMsgValidator.Result.reject("expiresAt too far in the future (chain max TTL "
                     + config.maxTtlSeconds() + "s)");
         }

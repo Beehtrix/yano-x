@@ -148,8 +148,8 @@ validity interval taken after the co-sign round. Each pass reads one window of a
 next pass the next window, wrapping around, so every credited deposit is reached.
 
 A node with `exit-relayer.enabled` pays `EXIT_ELIGIBLE` claims by proof `Exit` (D9). It references the live anchor and
-proves at its height: the live anchor is never older than the latest L1-stable one, so its height lies within the proof
-floor (`state.proof-pruning.l1-stable-anchor-floor`). A transaction whose anchor then rolls back fails on L1 and is
+proves at its height: the live anchor is never older than the latest L1-stable one, so every node keeps its trie version
+in every storage tier (ADR-071 D9). A transaction whose anchor then rolls back fails on L1 and is
 rebuilt. Payout custody is collected from every page of the vault address (up to 100,000 outputs), and the builder
 picks the most useful inputs from all of it. When the free
 custody or the fee funding does not cover a batch, the relayer tries smaller ones and skips a claim that does not fit
@@ -401,18 +401,17 @@ Notes on these commands:
   lane is checked by formula (`laneId(asset) == vaultId`, or the dedicated vault's id). A claim already paid is
   refused by the L1 shard set.
 
-**Node retention.** Proof pruning is off by default. On every chain with an exit-mode thread, a node that enables
-proof pruning should also set `state.proof-pruning.l1-stable-anchor-floor=true`. A node that prunes keeps:
-- with `state.proof-pruning.l1-stable-anchor-floor=true`, every proof from the latest L1-stable anchor height on;
+**Node retention.** A node prunes proofs by its storage tier (`storage.tier`, ADR-071 D9; `archive`, the default, keeps
+everything, and `prune-proofs` or `prune-history` opt into pruning). A node that prunes keeps:
+- the trie version of every anchored height from the latest L1-stable anchor on, so proofs under the live anchor
+  (relayed and user exits, the censored trigger) are served by every node;
 - once the ledger has recorded exit mode, every proof from the frozen height on. This is the asset-payments ledger's
   proof-retention floor, which is node-local and changes no identity. After the freeze the ledger refuses every
   intent, so what is kept stays bounded.
 
-Proofs pruned before exit mode was recorded are gone; users then need another node or a saved snapshot. Two doctor
-warnings cover this:
-- at startup, asset-payments warns when proof pruning is on without the anchor floor on a chain with an exit-mode
-  observer;
-- in exit mode, the open vault's doctor warns when this node cannot serve the status leaf's proof at the frozen height.
+Proofs at heights that were never anchored and fell out of the window before exit mode was recorded are gone; users
+then need an archive node or a saved snapshot. In exit mode, the open vault's doctor warns when this node cannot serve
+the status leaf's proof at the frozen height.
 
 **CIP-113 vaults (ADR-061).** `ProgrammableUserExits` builds the same ways out for a vault whose custody is the
 vault smart wallet `base(Script(PLB), Script(h))`, with the same preconditions and refusals as `UserExits`. There is

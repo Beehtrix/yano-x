@@ -40,10 +40,11 @@ export default {
       ],
     },
     receipt: {
-      question: 'What does the query `composite/binding-receipt-v1/<message-id>` return?',
-      help: 'Query with the source message id and empty parameters. A 202 only means one member queued the message.',
+      question: 'What does the outcome route for `composite.event-bindings` and the message id return?',
+      help: 'Ask the node for the receipt’s outcome proof by the source message id. A 202 only means one member '
+        + 'queued the message.',
       options: [
-        { label: 'An empty payload', next: 'no-receipt' },
+        { label: 'A 404 `NOT_INDEXED`', next: 'no-receipt' },
         { label: 'A receipt with status `ACCEPTED`', next: 'accepted' },
         { label: 'A receipt with status `REJECTED`', next: 'rejected' },
       ],
@@ -67,7 +68,7 @@ export default {
           + '`INVALID_UNICODE`', next: 'evaluation' },
         { label: 'A limit or budget: `LIMIT_*`, `*_CAPACITY_EXCEEDED`, `*_WORK_EXCEEDED`, `*_TOO_LARGE`, `EFFECT_*`',
           next: 'resource' },
-        { label: 'A conflict: `REPLAY_OR_CONFLICT` or `CONSUMPTION_CONFLICT`', next: 'conflict' },
+        { label: 'A conflict: `CONSUMPTION_CONFLICT`', next: 'conflict' },
         { label: 'A plugin contract violation: `RESERVED_*`, `STATE_KEY_LIMIT`, `EVENT_MISSING_FIELD`, '
           + '`UNDECLARED_WORK_REFERENCE`', next: 'contract' },
       ],
@@ -105,13 +106,13 @@ export default {
       'Nothing: the message was not pooled.', 'Yes, once the command is corrected.',
       [{ label: 'State machines', href: '/state-machines/' }]),
     'no-receipt': result('No receipt yet',
-      'An empty payload means no receipt at the height the node answered from. The message may still be pending. '
-        + 'It may also have expired, or been lost when its only holder restarted. Absence is not a rejection.',
+      'No receipt is indexed on the node yet; that is not an authenticated absence. The message may still be '
+        + 'pending. It may also have expired, or been lost when its only holder restarted. Absence is not a rejection.',
       'Nothing yet.',
       'Not blindly. Poll with backoff first. A resubmission is a new message with a new id.', [OPERATIONS]),
     committed: result('Every step committed',
-      'In an accepted receipt, steps that read `PLANNED` committed. Prove the receipt with the key from '
-        + '`bindings receipt-key`. External effects are delivered later and separately.',
+      'In an accepted receipt, steps that read `PLANNED` committed. Prove the receipt with its outcome proof; '
+        + '`bindings outcome-route` prints the route. External effects are delivered later and separately.',
       'The receipt and the component state.', 'Not needed.', [OPERATIONS]),
     skipped: result('A false condition skipped the binding',
       'The clause at that index was false, so the binding derived nothing. That is not an error: the rest of the '
@@ -145,10 +146,9 @@ export default {
         + '`CAPACITY_EXCEEDED` and `CRYPTO_WORK_EXCEEDED` reset each block. `EXPRESSION_CAPACITY_EXCEEDED` can be '
         + 'either. Work already spent is not refunded.',
       'The receipt’s `code`.', 'For a block budget, a new message in a later block can succeed.', [REFERENCE]),
-    conflict: result('A replay or consumption conflict',
-      '`REPLAY_OR_CONFLICT`: the source id could not be claimed. `CONSUMPTION_CONFLICT`: two steps of one cascade '
-        + 'used the same one-use key.',
-      'The receipt’s `code`.', 'Replaying the same id returns this receipt. A new message is a new attempt.'),
+    conflict: result('A consumption conflict',
+      '`CONSUMPTION_CONFLICT`: two steps of one cascade used the same one-use key.',
+      'The receipt’s `code`.', 'The id’s receipt is terminal. A new message is a new attempt.'),
     contract: result('A kernel broke its plugin contract',
       'A kernel wrote a reserved key or event, exceeded the state-key bound, used undeclared work, or emitted an '
         + 'event without a required field.',
@@ -157,12 +157,12 @@ export default {
   sources: [
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/EventBindingWorkflow.java',
       anchors: ['AdmissionResult.reject("UNKNOWN_BINDING_SOURCE")', 'AdmissionResult.reject("COMMAND_WORK_EXCEEDED")',
-        'AdmissionResult.reject("MALFORMED_SOURCE_COMMAND")', 'program.rules().advisory', 'work.replayed++'] },
+        'AdmissionResult.reject("MALFORMED_SOURCE_COMMAND")', 'program.rules().advisory'] },
     { repo: 'yano-x', path: 'tooling/devtools/src/main/java/org/yanoproject/x/devtools/BindingAuthoringLanguage.java',
       anchors: ['code(codes, "ADMISSION", "target-rejection"', 'code(codes, "MALFORMED_DERIVED_COMMAND", "target-rejection"',
         'code(codes, "LIMIT_DEPTH", "resource-exhaustion"', 'code(codes, "CRYPTO_WORK_EXCEEDED", "resource-exhaustion"',
-        'code(codes, "MAPPING_MISSING_FIELD", "evaluation-error"', 'code(codes, "REPLAY_OR_CONFLICT", "replay-or-conflict"',
-        'code(codes, "CONSUMPTION_CONFLICT", "replay-or-conflict"', 'code(codes, "EVENT_MISSING_FIELD", "contract-violation"',
+        'code(codes, "MAPPING_MISSING_FIELD", "evaluation-error"',
+        'code(codes, "CONSUMPTION_CONFLICT", "conflict"', 'code(codes, "EVENT_MISSING_FIELD", "contract-violation"',
         'code(codes, "RESERVED_EVENT_ID", "contract-violation"', 'code(codes, "ADMISSION_RULE_ERROR", "admission-rule"',
         'code(codes, "INVALID_UNICODE", "evaluation-error"', 'code(codes, "EVENT_TYPE_ERROR", "evaluation-error"',
         'code(codes, "EVENT_PAYLOAD_TOO_LARGE", "resource-exhaustion"',
@@ -175,7 +175,7 @@ export default {
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/TransitionWorkAccounting.java',
       anchors: ['successful reservation at a newer height starts a fresh count'] },
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
-      anchors: ['In-memory (lost on restart, by design): the pending pool', 'not expired'] },
+      anchors: ['In-memory (lost on restart, by design): the pending pool', 'invalid/expired/non-member'] },
     { repo: 'yano-x', path: 'docs/appchain/submission.md',
       anchors: ['**429**', 'or is full; the message was not relayed',
         'Application admission is unavailable, the chain is stopped/paused, or this node is not a member at the next height'] },

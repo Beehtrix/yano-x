@@ -98,11 +98,9 @@ class BindingProfileGovernanceClusterTest {
         long height;
         String oldSourceId;
         byte[] oldReceipt;
-        byte[] oldReceiptKey;
         try (var cluster = new DeclarativeBindingsClusterTest.Cluster(configs, ports, directory)) {
             oldSourceId = write(cluster, 1);
-            oldReceipt = cluster.node(0).query("composite/binding-receipt-v1/" + oldSourceId, new byte[0]).payload();
-            oldReceiptKey = CompositeStateKeys.workflowStateKey("event-bindings", HexFormat.of().parseHex(oldSourceId));
+            oldReceipt = DeclarativeBindingsClusterTest.receiptBytes(cluster.node(0), oldSourceId).orElseThrow();
             govern(cluster, 0, begin);
             govern(cluster, 0, new CompositeProfileGovernanceV1.Chunk(proposalId, 0, nextProfile.canonicalBytes()));
             govern(cluster, 0, new CompositeProfileGovernanceV1.Seal(proposalId));
@@ -130,7 +128,7 @@ class BindingProfileGovernanceClusterTest {
                 assertThat(DocTrailStateMachine.decodeEntry(node.stateValue(auditKey("after")).orElseThrow()).count())
                         .isEqualTo(1);
                 assertThat(node.stateRoot()).isEqualTo(cluster.node(0).stateRoot());
-                assertOldReceipt(node, oldSourceId, oldReceiptKey, oldReceipt, new LinkedHashSet<>(members));
+                assertOldReceipt(node, oldSourceId, oldReceipt, new LinkedHashSet<>(members));
             }
             root = cluster.node(0).stateRoot();
             height = cluster.node(0).tipHeight();
@@ -141,7 +139,7 @@ class BindingProfileGovernanceClusterTest {
                 assertThat(node.stateRoot()).isEqualTo(root);
                 assertThat(node.query("composite/active-profile-v1", new byte[0]).payload())
                         .isEqualTo(nextProfile.canonicalBytes());
-                assertOldReceipt(node, oldSourceId, oldReceiptKey, oldReceipt, new LinkedHashSet<>(members));
+                assertOldReceipt(node, oldSourceId, oldReceipt, new LinkedHashSet<>(members));
             }
             write(restarted, 100);
             assertThat(DocTrailStateMachine.decodeEntry(restarted.node(0)
@@ -164,12 +162,11 @@ class BindingProfileGovernanceClusterTest {
         return id;
     }
 
-    /** Old-generation receipts remain queryable and certified under the newly active profile's current root. */
-    private static void assertOldReceipt(AppChainSubsystem node, String sourceId,
-                                         byte[] key, byte[] expected, Set<String> members) {
-        assertThat(node.query("composite/binding-receipt-v1/" + sourceId, new byte[0]).payload()).isEqualTo(expected);
-        assertThat(node.stateProofEnvelope(key).orElseThrow().proof().value()).isEqualTo(expected);
-        DeclarativeBindingsClusterTest.verifyCertifiedProof(node, key, members, CHAIN);
+    /** Old-generation receipts remain provable under the newly active profile's current certified root. */
+    private static void assertOldReceipt(AppChainSubsystem node, String sourceId, byte[] expected,
+                                         Set<String> members) {
+        assertThat(DeclarativeBindingsClusterTest.verifyCertifiedReceipt(node, sourceId, members, CHAIN))
+                .isEqualTo(expected);
     }
 
     private static CompositeGovernanceStatusV1 status(DeclarativeBindingsClusterTest.Cluster cluster) {

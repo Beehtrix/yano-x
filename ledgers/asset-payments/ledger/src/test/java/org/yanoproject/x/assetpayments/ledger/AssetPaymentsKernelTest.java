@@ -14,6 +14,7 @@ import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectId;
 import org.yanoproject.x.framework.api.appchain.effects.EffectIntent;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.transition.CommandDescriptor;
 import org.yanoproject.x.framework.api.appchain.transition.RuleFact;
 import org.yanoproject.x.framework.api.appchain.transition.RuleValueView;
@@ -157,7 +158,7 @@ class AssetPaymentsKernelTest {
                     .isEqualTo(PaymentsRecords.Outcome.ACCEPTED);
         });
         assertThat(plan.consumptions()).anyMatch(write -> java.util.Arrays.equals(write.key(),
-                AssetPaymentsContract.usedKey(intentId(transfer))));
+                AssetPaymentsContract.intentMarkerKey(intentId(transfer))));
         assertThat(plan.effects()).isEmpty();
         java.util.List<byte[]> emitted = new java.util.ArrayList<>();
         TransitionPlans.commit(plan, view, new AppEffectEmitter() {
@@ -205,10 +206,10 @@ class AssetPaymentsKernelTest {
         assertThat(decided.amount()).isEqualTo(BigInteger.valueOf(7));
         assertThat(same(view.state, ledger.ledger.state)).isTrue();
         // Unconsumed: the same intent is still decided, not REPLAYED; the standalone machine consumes it.
-        assertThat(view.get(AssetPaymentsContract.usedKey(intentId(transfer)))).isEmpty();
+        assertThat(view.get(AssetPaymentsContract.intentMarkerKey(intentId(transfer)))).isEmpty();
         ledger.block(message);
         assertThat(ledger.chain.reason(transfer)).isEqualTo(ControlRecords.ACCOUNT_FROZEN);
-        assertThat(ledger.ledger.get(AssetPaymentsContract.usedKey(intentId(transfer)))).isPresent();
+        assertThat(ledger.ledger.get(AssetPaymentsContract.intentMarkerKey(intentId(transfer)))).isPresent();
         View after = new View(ledger.ledger);
         assertThat(((TransitionDecision.Rejected) kernel.decide(decode(message), next(ledger),
                 kernel.facts(decode(message), next(ledger), after))).rejection().code()).isEqualTo("REPLAYED");
@@ -279,7 +280,8 @@ class AssetPaymentsKernelTest {
         assertThat(kernel.admit(decode(PaymentsHarness.intent(PaymentsHarness.session(filled(32, 0x55), session))))
                 .reason()).isEqualTo(AssetPaymentsKernel.AMOUNT_UNREPRESENTABLE);
         // The standalone driver's kernel admits every amount.
-        assertThat(new AssetPaymentsKernel(null, null, null, false, (height, failure) -> { })
+        assertThat(new AssetPaymentsKernel(null, AssetPaymentsSettings.parse(PaymentsHarness.CHAIN,
+                PaymentsHarness.settings()), null, false, (height, failure) -> { })
                 .admit(decode(ledger.chain.owner(alice, ledger.chain.env(alice, AssetPaymentsContract.TRANSFER,
                         new PaymentsBodies.Transfer(USDM, bob.accountId(), TWO_63).encode())))).isAccepted())
                 .isTrue();
@@ -307,9 +309,10 @@ class AssetPaymentsKernelTest {
     }
 
     /**
-     * G1: two payments in one cascade. Each plan consumes only its own marker; the pruning queue's entry and metadata
-     * are mutations, so no consumption key repeats across the cascade. Applied in turn to one overlay, they leave
-     * the state the standalone machine leaves for the same two intents in one block.
+     * G1, ADR-071 D6: two payments in one cascade. Each plan carries the replay window: it consumes only its own
+     * marker, and the window's bucket and meta are mutations, so no consumption key repeats across the cascade. The
+     * window closes per committing plan, so the two intents land in two buckets; the standalone machine closes once per
+     * block and writes one bucket with both ids, sorted. Every other key is the same.
      */
     @Test
     void twoPaymentsInOneCascadeConsumeOnlyTheirOwnMarkers() {
@@ -329,9 +332,9 @@ class AssetPaymentsKernelTest {
                     kernel.facts(message, context, overlay))).plan();
             assertThat(plan.consumptions()).hasSize(1);
             assertThat(plan.consumptions().getFirst().key())
-                    .isEqualTo(AssetPaymentsContract.usedKey(intentId(intent.getValue())));
+                    .isEqualTo(AssetPaymentsContract.intentMarkerKey(intentId(intent.getValue())));
             assertThat(plan.mutations()).anyMatch(write -> java.util.Arrays.equals(write.key(),
-                    AssetPaymentsContract.usedQueueMetaKey()));
+                    PaymentsHarness.INTENT_WINDOW.metaKey()));
             for (var write : plan.consumptions()) {
                 assertThat(consumed.add(HexFormat.of().formatHex(write.key()))).isTrue();
             }
@@ -343,7 +346,107 @@ class AssetPaymentsKernelTest {
         ledger.block(one, two);
         assertThat(ledger.chain.reason(first)).isEmpty();
         assertThat(ledger.chain.reason(second)).isEmpty();
-        assertThat(same(overlay.state, ledger.ledger.state)).isTrue();
+        assertThat(same(withoutWindowUpkeep(overlay.state), withoutWindowUpkeep(ledger.ledger.state))).isTrue();
+        var window = PaymentsHarness.INTENT_WINDOW;
+        // The registrations' block wrote bucket 0; the cascade wrote buckets 1 and 2, the ledger's block bucket 1.
+        assertThat(window.meta(key -> overlay.get(key))).isEqualTo(new ReplayWindow.Meta(0, 0, 3));
+        assertThat(window.meta(key -> ledger.ledger.get(key))).isEqualTo(new ReplayWindow.Meta(0, 0, 2));
+        assertThat(overlay.get(window.markerKey(intentId(first).bytes()))).isPresent();
+        assertThat(overlay.get(window.markerKey(intentId(second).bytes()))).isPresent();
+    }
+
+    /** The state without the replay window's buckets and meta, which a plan-carried window writes per plan. */
+    private static java.util.TreeMap<String, byte[]> withoutWindowUpkeep(Map<String, byte[]> state) {
+        String buckets = HexFormat.of().formatHex(PaymentsHarness.INTENT_WINDOW.bucketKey(0)).substring(0,
+                HexFormat.of().formatHex(PaymentsHarness.INTENT_WINDOW.bucketKey(0)).length() - 16);
+        String meta = HexFormat.of().formatHex(PaymentsHarness.INTENT_WINDOW.metaKey());
+        java.util.TreeMap<String, byte[]> out = new java.util.TreeMap<>(state);
+        out.keySet().removeIf(key -> key.startsWith(buckets) || key.equals(meta));
+        return out;
+    }
+
+    /**
+     * ADR-071 D6: the window's {@code TOO_FAR} is the intent-TTL refusal. A component kernel whose authorizer allows a
+     * longer TTL than {@code max-intent-ttl-ms} (the window's span) still refuses an intent past the span, as
+     * {@code UNAUTHENTICATED}, with nothing written; at the span it is approved and its plan carries the marker.
+     */
+    @Test
+    void aPlanCarriedWindowRefusesAnIntentPastItsSpanAsTheTtlRefusal() {
+        Ledger ledger = funded(ControlsFixture.uncontrolled());
+        AssetPaymentsSettings settings = AssetPaymentsSettings.parse(PaymentsHarness.CHAIN,
+                ControlsFixture.uncontrolled());
+        AssetPaymentsKernel loose = new AssetPaymentsKernel((AssetPaymentsStateMachine) ledger.ledger.machine,
+                settings, new WalletAuthorizer(settings.intentDomain(), Long.MAX_VALUE), true,
+                (height, failure) -> { });
+        TransitionContext context = next(ledger);
+        long span = settings.maxIntentTtlMs();
+        for (long notAfter : new long[] {context.timestamp() + span + 1, context.timestamp() + span}) {
+            IntentEnvelopeV1 transfer = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER,
+                    new IntentEnvelopeV1.Owner(), ++ledger.chain.nonce, notAfter,
+                    new PaymentsBodies.Transfer(USDM, bob.accountId(), BigInteger.ONE).encode());
+            PaymentsMessageV1 message = decode(ledger.chain.owner(alice, transfer));
+            View view = new View(ledger.ledger);
+            AssetPaymentsKernel.Facts facts = loose.facts(message, context, view);
+            TransitionDecision decision = loose.decide(message, context, facts);
+            if (notAfter > context.timestamp() + span) {
+                assertThat(facts.decided().disposition()).isEqualTo(AssetPaymentsKernel.Disposition.UNAUTHENTICATED);
+                assertThat(((TransitionDecision.Rejected) decision).rejection().code()).isEqualTo("UNAUTHENTICATED");
+            } else {
+                var plan = ((TransitionDecision.Approved) decision).plan();
+                assertThat(plan.consumptions()).singleElement().satisfies(write -> assertThat(write.key())
+                        .isEqualTo(AssetPaymentsContract.intentMarkerKey(intentId(transfer))));
+            }
+            assertThat(same(view.state, ledger.ledger.state)).isTrue();
+        }
+    }
+
+    /**
+     * ADR-071 D6, plan-carried: a composite plan's close sweeps expired buckets, so a later committing intent deletes
+     * the markers and buckets that expired before its block, in its own mutations.
+     */
+    @Test
+    void aLaterPlanSweepsTheExpiredMarkersOfEarlierPlans() {
+        Ledger ledger = funded(ControlsFixture.uncontrolled());
+        TransitionKernel<PaymentsMessageV1, AssetPaymentsKernel.Facts> kernel = kernel(ledger);
+        View overlay = new View(ledger.ledger);
+        TransitionContext first = next(ledger);
+        IntentEnvelopeV1 early = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER,
+                new IntentEnvelopeV1.Owner(), ++ledger.chain.nonce, first.timestamp() + 10_000,
+                new PaymentsBodies.Transfer(USDM, bob.accountId(), BigInteger.ONE).encode());
+        PaymentsMessageV1 earlyMessage = decode(ledger.chain.owner(alice, early));
+        var earlyPlan = ((TransitionDecision.Approved) kernel.decide(earlyMessage, first,
+                kernel.facts(earlyMessage, first, overlay))).plan();
+        commit(earlyPlan, overlay);
+        var window = PaymentsHarness.INTENT_WINDOW;
+        // Bucket 0 holds the registrations, bucket 1 the early intent.
+        assertThat(window.meta(overlay::get)).isEqualTo(new ReplayWindow.Meta(0, 0, 2));
+        long span = AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, ControlsFixture.uncontrolled()).maxIntentTtlMs();
+        TransitionContext later = new TransitionContext(first.height() + 5, first.timestamp() + span + 1, 0,
+                new byte[32], AssetPaymentsContract.INTENT_TOPIC, filled(32, 0x5f));
+        IntentEnvelopeV1 late = envelope(alice.accountId(), AssetPaymentsContract.TRANSFER,
+                new IntentEnvelopeV1.Owner(), ++ledger.chain.nonce, later.timestamp() + 10_000,
+                new PaymentsBodies.Transfer(USDM, bob.accountId(), BigInteger.ONE).encode());
+        PaymentsMessageV1 lateMessage = decode(ledger.chain.owner(alice, late));
+        var latePlan = ((TransitionDecision.Approved) kernel.decide(lateMessage, later,
+                kernel.facts(lateMessage, later, overlay))).plan();
+        assertThat(latePlan.mutations()).anySatisfy(write -> {
+            assertThat(write.kind()).isEqualTo(org.yanoproject.x.framework.api.appchain.transition.StateMutation
+                    .Kind.DELETE);
+            assertThat(write.key()).isEqualTo(window.markerKey(intentId(early).bytes()));
+        });
+        commit(latePlan, overlay);
+        assertThat(overlay.get(window.markerKey(intentId(early).bytes()))).isEmpty();
+        assertThat(overlay.get(window.bucketKey(0))).isEmpty();
+        assertThat(overlay.get(window.bucketKey(1))).isEmpty();
+        assertThat(overlay.get(window.markerKey(intentId(late).bytes()))).isPresent();
+        assertThat(window.meta(overlay::get)).isEqualTo(new ReplayWindow.Meta(2, 0, 3));
+    }
+
+    private static void commit(org.yanoproject.x.framework.api.appchain.transition.TransitionPlan plan, View view) {
+        TransitionPlans.commit(plan, view, new AppEffectEmitter() {
+            @Override public EffectId emit(EffectIntent effect) { throw new AssertionError("no effect"); }
+            @Override public long pendingCount() { return 0; }
+        }, (key, body) -> { });
     }
 
     /**
@@ -357,8 +460,8 @@ class AssetPaymentsKernelTest {
         PaymentsMessageV1 message = decode(ledger.chain.owner(alice, ledger.transfer(alice, USDM, bob, 1)));
         TransitionContext context = next(ledger);
         View view = new View(ledger.ledger);
-        // An unreadable pruning-queue header makes writing the marker fail after the transfer itself succeeded.
-        view.put(AssetPaymentsContract.usedQueueMetaKey(), new byte[] {0x01});
+        // An unreadable replay-window meta makes closing the plan's window fail after the transfer itself succeeded.
+        view.put(PaymentsHarness.INTENT_WINDOW.metaKey(), new byte[] {0x01});
         AssetPaymentsKernel.Facts facts = kernel.facts(message, context, view);
         assertThat(facts.decided().disposition()).isEqualTo(AssetPaymentsKernel.Disposition.FAILED);
         assertThat(dropped(ledger)).isEqualTo(1);
