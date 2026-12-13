@@ -63,7 +63,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 | `GET /blocks/{height}` | Read | Hashes, roots, the origin proposer, certificate signature count, `certifiedView` (the view of the certificate this node serves, which can differ between members), and the full message list. |
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
-| `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the oldest height that still has proofs on this node. |
+| `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the start of this node's trie-version window. Anchored versions it keeps below that still have proofs. |
 | `GET /anchor/commitment` | Read | The anchor commitment for this chain. |
 
 ### Messages
@@ -176,13 +176,14 @@ snapshot at height 4:
 `blocks` counts the heights `fromHeight` to `toHeight`; it is `0` when the node
 already held the target. Before it starts, the replay checks that the archive's
 block where it resumes is this node's. It checks each batch after it is applied,
-and the block at the target at the end.
+and the block at the target at the end. It does not fill in history at or below
+the node's tip: restore a snapshot older than the history you need.
 
 | Response | Meaning |
 |---|---|
 | `200` | The node holds the archive's blocks through `toHeight`. |
-| `400` | `source` is missing, `toHeight` is negative or above the archive's tip, or this node cannot replay. |
-| `409` | The archive's block differs from this node's, the archive has no block at the next height, the catch-up path rejected a block, a batch made no progress for 30 seconds, or the chain is not running. |
+| `400` | `source` is missing or is not a ledger directory, or `toHeight` is negative or above the archive's tip. |
+| `409` | The archive's block differs from this node's, the archive has no block at the next height or cannot be opened, the catch-up path rejected a block, a batch made no progress for 30 seconds, or the chain is not running or does not sequence. |
 
 Errors carry `{"error": "..."}`.
 
@@ -199,8 +200,10 @@ privileged.
 
 A node in a pruning [storage tier](/reference/configuration/#storage-tiers)
 answers `410 Gone` with a typed body for what it no longer holds. An `archive`
-node answers all of these routes. A read that a prune overtakes answers the
-same `410`, never a partial page or an empty body.
+node answers all of these routes. A page read that a prune overtakes answers
+the same `410`, never a partial page or an empty body.
+`GET /blocks/{height}` still answers `200` below the history window, with the
+header and an empty `messages` list.
 
 **`STATE_PRUNED`**: state at a height outside this node's trie-version window
 that is not an anchored version it keeps.
@@ -216,26 +219,28 @@ that is not an anchored version it keeps.
 | `GET /topics/proof?height=` | The parent state, at `height - 1`, is pruned. `height` in the body is that parent. |
 | `GET /outcomes/{source}/{lookupKeyHex}/proof` | The requested root is pruned. This body carries `rootHeight` in place of `height` and `oldestProvableHeight`. |
 
-**`PRUNED`**: history this node dropped, in the `prune-history` tier. A
-message whose body was stripped keeps its id and position:
-
-```json
-{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 9001, "error": "..."}
-```
-
-Any other miss below the history window names only where history starts:
+**`PRUNED`**: history this node dropped, in the `prune-history` tier. Below
+the history window the node names only where history starts:
 
 ```json
 {"code": "PRUNED", "historyRetainedFrom": 9001, "error": "..."}
 ```
 
+For a short time a message can have its body stripped while the node still
+holds its id; it then answers with its position:
+
+```json
+{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
+```
+
 | Route | When |
 |---|---|
-| `GET /messages/{messageIdHex}`, `GET /evidence/{messageIdHex}` | The message's body was stripped: the body with `height`. An id this node does not hold, once it dropped history: the body with only `historyRetainedFrom`, not `404`, because the node cannot tell an older message from none. |
+| `GET /messages/{messageIdHex}` | An id this node does not hold, once it dropped history: `historyRetainedFrom` only, not `404`, because the node cannot tell an older message from none. A stripped body whose id is still held: the body with `height`. |
+| `GET /evidence/{messageIdHex}` | An id this node does not hold, as above. While the id is held, evidence still answers `200`. |
 | `GET /messages/{messageIdHex}/proof`, `.../proof-package` | The same, when the proof cannot be built. |
 | `GET /messages/by-topic/{topic}`, `GET /messages/by-sender/{senderHex}` | `fromHeight` (default `0`) is below `historyRetainedFrom`. Page from that height. |
 | `GET /outcomes/{source}/{lookupKeyHex}/proof` | The record is older than the history window, or a lookup by key alone missed on a node that dropped history. |
-| `GET /stream?fromHeight=` | `fromHeight` is below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. |
+| `GET /stream?fromHeight=` | `fromHeight` is given and below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. An open stream that a prune overtakes is closed; reconnect from there. |
 
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,

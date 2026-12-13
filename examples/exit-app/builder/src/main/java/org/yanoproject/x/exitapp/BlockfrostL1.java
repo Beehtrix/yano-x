@@ -30,10 +30,11 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * {@link L1} over a Blockfrost-compatible L1 indexer with the full transaction history: Blockfrost or Yaci Store. A
- * Yano node's L1 API ({@code /api/v1/}) is not enough: it does not keep spent inputs, so it does not show the inputs
- * of the vault's transactions, which the builder reads to rebuild each shard's paid set. The optional project id is
- * sent as Blockfrost's {@code project_id} header and never logged. Address listings are taken at one L1 point (the
- * latest block hash is read before and after the paged scan), as the QA tool does.
+ * Yano node's L1 API ({@code /api/v1/}) is not enough: it resolves a transaction's inputs from the spent outputs it
+ * still retains and prunes those after a window, so it cannot guarantee the complete history of the vault's
+ * transactions, which the builder reads to rebuild each shard's paid set. The optional project id is sent as
+ * Blockfrost's {@code project_id} header and never logged. Address listings are taken at one L1 point (the latest
+ * block hash is read before and after the paged scan), as the QA tool does.
  *
  * <p>A reference script's size sets the Conway reference-script fee. An API that serves the output's
  * {@code script_ref} gives the size with the output; Blockfrost serves only its {@code reference_script_hash}, so the

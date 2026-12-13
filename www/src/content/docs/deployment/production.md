@@ -92,24 +92,25 @@ about height H needs the node to still hold it.
 
 **Choose a storage tier for each node.** The tier decides what a node keeps of trie versions, block bodies, message ids
 and outcome records. It is node-local and never part of the chain identity, so members of one chain may use different
-tiers. Set `yano.app-chain.storage.tier` in the node's `config/local.yaml`; it takes effect at the next start (see the
-[configuration reference](/reference/configuration/#storage-tiers)).
+tiers. Set `storage.tier` under the chain's item of `yano.app-chain.chains` in the node's `config/local.yaml`; it takes
+effect at the next start (see the [configuration reference](/reference/configuration/#storage-tiers) for the
+nesting).
 
 | Tier | What it keeps | Disk |
 |---|---|---|
 | `archive` (default) | Everything | Grows with every update: each trie version is kept |
-| `prune-proofs` | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 10,000 heights) plus anchored versions; every block, message id and outcome record | The trie stays bounded; block history still grows |
-| `prune-history` | As `prune-proofs`, and block bodies, message ids and outcome records only for `retention.keep-blocks` (default 10,000) below the last anchored height | Bounded trie and bounded history |
+| `prune-proofs` | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 10,000 heights) plus anchored versions; every block, message id and outcome record | Old trie versions are removed; block history still grows |
+| `prune-history` | As `prune-proofs`, and block bodies, message ids and outcome records only for `retention.keep-blocks` (default 10,000) below the last anchored height | Old trie versions and old history are removed |
 
 - Run an `archive` node for each chain. Without one, block bodies and old trie versions outside every node's window
   are gone. Old proofs, history below a `prune-history` window and an
   [archive replay](/reference/rest-api/#archive-replay) all come from an archive. L1 epoch observers require
   `archive`.
 - A `prune-history` node serves catching-up peers only above its history window. Name the archive in
-  `yano.app-chain.storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
+  `storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
   from an `archive` or `prune-proofs` peer, or from a snapshot.
-- A tier is never raised in place. A node that pruned history does not restart in a tier that keeps more; restore it
-  from an archive.
+- Pruned history is never restored in place. A node that pruned it does not restart in a tier that keeps more;
+  restore it from an archive.
 - Keep `retain-heights` above the blocks the chain finalizes while an anchor confirms. The default covers this at
   one-second blocks.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old proofs at an

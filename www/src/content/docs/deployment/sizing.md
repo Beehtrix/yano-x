@@ -61,7 +61,8 @@ which is why it goes faster.
 
 A payments ledger uses about **6.2 KB per payment on each node**. This was
 measured **unpruned**: proof pruning off, every version of the state trie kept,
-and every block body kept. Treat it as an upper bound.
+and every block body kept. Treat it as the unpruned figure for this setup, not
+a bound: a larger state uses more per payment.
 
 Each ledger's write-ahead log stays at about 512 MiB at most (the store
 flushes once it passes that). Every member
@@ -77,7 +78,8 @@ decides how much history it keeps:
   outcome record. Its disk grows with every update. Plan for the unpruned
   figure above.
 - `prune-proofs` keeps trie versions only in a window behind the tip, plus
-  anchored versions, so the trie stops growing. It keeps every block body,
+  anchored versions, so the trie no longer grows with every update, only with
+  the live state. It keeps every block body,
   message id and outcome record, so that history still grows.
 - `prune-history` also keeps block bodies, message ids and outcome records only
   for `retention.keep-blocks` below the last anchored height.
@@ -98,8 +100,8 @@ A scaled-down local run measured the difference:
 whole-store figure, and the full-size runs at 250 million payments, are not
 recorded yet. The whole-store figure includes the write-ahead log and files
 waiting for compaction, so it moves in a sawtooth. The pruning passes cost
-time too: a trie-version pass took 16 to 44 seconds in a 500,000-payment run
-with a 100-height window.
+time too: a pass took 16 to 44 seconds in a 500,000-payment run with a
+100-height window.
 
 ## What limits throughput
 
@@ -156,7 +158,7 @@ under systemd.
    Peaks beyond that need more than one chain: split the accounts across
    several payments ledgers, each with its own members and limits.
 3. **Nodes.** The recommended tier above, with the reference 2 GB heap or more.
-4. **Storage.** At the unpruned upper bound, 250 million × 6.2 KB ≈ 1.55 TB per
+4. **Storage.** At the unpruned figure, 250 million × 6.2 KB ≈ 1.55 TB per
    node per month. That is not sustainable for long on every node: run most
    nodes in a pruning tier, and keep an `archive` node for the full history.
    The full-size run per tier is not recorded yet, so measure before you

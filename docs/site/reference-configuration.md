@@ -135,9 +135,8 @@ Frequently needed host values:
 
 ### Storage tiers
 
-Each node chooses how much history it keeps. The tier is node-local: it is in
-no digest and never part of the chain identity, so members of one chain may
-use different tiers. These settings are per chain, and a change takes effect at
+Each node chooses how much history it keeps. The tier is node-local and never
+part of the chain identity, so members of one chain may use different tiers. These settings are per chain, and a change takes effect at
 the next start.
 
 | Property | Default | Values and rules |
@@ -165,18 +164,20 @@ What each tier keeps:
 - Every tier keeps the trie version of every anchored height from the latest
   L1-stable anchor on.
 - A `classic-jmt` chain keeps every trie version in every tier.
-- A chain without anchors prunes no history.
+- A chain without anchors prunes no block history; trie versions are still
+  pruned.
 - L1 epoch observers require `archive`.
 
 The tier is checked against the store at startup. A node that pruned anything
 does not restart as `archive`. A node that stripped bodies or dropped message
 ids or outcome records does not restart as `prune-proofs`. `prune-history`
-accepts any store. A tier is never raised in place: the missing history comes
-back only from an archive.
+accepts any store. Pruned history is never restored in place: it comes back
+only from an archive.
 
-On a node set up with `join`, these settings start in `config/node.yaml`.
-Change them in `config/local.yaml`, under the chain's item of
-`yano.app-chain.chains`, nesting every part of the key:
+On a node set up with `join`, a value given in the draft with `--setting`
+starts in `config/node.yaml`; otherwise the default applies. Change them in
+`config/local.yaml`, under the chain's item of `yano.app-chain.chains` (in the
+order of `apps/chain-indexes.json`), nesting every part of the key:
 
 ```yaml
 yano:
