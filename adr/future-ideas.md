@@ -23,7 +23,7 @@ Source: `yano-x-drill-evidence/m4a/wan-cluster/run6/README.md`. Payments chains,
 
 Also measured in run 6:
 
-- **Block cycle** (ADR-069 §1.2, height 3,597, 1,918 payments): build 876 ms, prepare quorum 846 ms, commit residual
+- **Block cycle** (ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171); height 3,597, 1,918 payments): build 876 ms, prepare quorum 846 ms, commit residual
   189 ms. Each engine thread is idle about 40% of the time, waiting for the other side.
 - **Engine-thread profile** (JFR on `c` and `d`, `on250` sustained step): MPF and trie work is 38–48% of the engine
   thread's block-path samples. Signature verification is about 17% on the 3-node proposer, mostly at admission.
@@ -65,6 +65,9 @@ with it.
   with history.
 - **Shape.** Retention or archiving: keep balances in state, and move payment history to a separate archive or
   indexer.
+- **Done: [ADR-071](071-bounded-live-state.md)** (design #186): current state stays in the MPF, history is proven
+  from blocks. Implemented in #194 (M0), #195 (M1), #196 (M1b), #199 (M2), #200 (M3a), #202 (M3b), #205 (M4a),
+  #209 (M4b), #206 (M5), #215 (M6) and #211 (store-format check).
 
 ### 2.2 MPF cost per update
 
@@ -81,7 +84,8 @@ For peaks beyond about 800/s per chain: spread load across several chains instea
 
 ### 2.4 Sticky view
 
-Keep the view-change leader across heights. The maintainer has scheduled this.
+Keep the view-change leader across heights. **Done: [ADR-073](073-sticky-view-for-fixed-leader-selection.md)**
+(design #198), implemented in #201 (M0), #203 (M1a), #204 (M1b) and #207 (M2).
 
 ## 3. Frontier ideas, in order of value
 
@@ -98,8 +102,8 @@ ADR-070), and MPF work as the largest engine cost (2.2).
 ### 3.1 Separate data spreading from ordering
 
 - **Problem.** The leader builds the block and sends its full body to every member, so its outbound traffic grows with
-  block size times member count. In run 6 the leader signed all but 2 of 7,715 certificates (measured, ADR-069
-  §1.2). The ordered log, which does little execution, settles into full 5,000-message blocks every 1.8–2.1 s
+  block size times member count. In run 6 the leader signed all but 2 of 7,715 certificates (measured, ADR-069,
+  [#171](https://github.com/bloxbean/yano-x/pull/171)). The ordered log, which does little execution, settles into full 5,000-message blocks every 1.8–2.1 s
   (measured, run 6). That points at a limit outside execution. The leader's bandwidth has **not been measured**
   directly; with compact proposals (ADR-070) leader egress fell 30–40× (measured, run 7).
 - **Shape.** Each member groups the messages it admits into batches and spreads them to its peers. Peers store a
@@ -169,17 +173,17 @@ ADR-070), and MPF work as the largest engine cost (2.2).
 ### 3.3 Lower consensus latency: chained votes
 
 - **Problem.** The three phases of a block run back to back. In run 6 the commit residual is 0.141–0.158 of the
-  sustained block interval (measured, ADR-069 §1.2). ADR-069 option (d), which overlapped build with prepare and
+  sustained block interval (measured, ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171)). ADR-069 option (d), which overlapped build with prepare and
   commit, is withdrawn (measured slower in run 7).
-- **Shape.** ADR-069 §3.1, option (a): HotStuff-style chained votes. A vote for N+1 also vouches for N, and N
+- **Shape.** ADR-069's option (a) ([#171](https://github.com/bloxbean/yano-x/pull/171)): HotStuff-style chained votes. A vote for N+1 also vouches for N, and N
   commits from certificates on its descendants.
 - **What it touches.** What a vote attests; a justify field in the header (`BLOCK_VERSION` 4) or a new vote format;
   consensus-context protocol 4; a stop-all cutover; ADR-036 view change; ADR-068 D3; the #144 gate.
 - **Main risks.** A new commit rule that needs a new safety argument. A view change invalidates every uncertified
   descendant. The highest complexity of ADR-069's options.
-- **Gain.** ×2.12–2.44 over today (modelled, ADR-069 §1.3). ADR-069's modelled gains did not hold in run 7, so treat
+- **Gain.** ×2.12–2.44 over today (modelled in ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171)). ADR-069's modelled gains did not hold in run 7, so treat
   this as unproven.
-- **What would justify starting it.** Its own ADR sets the trigger; ADR-069 V3 went with the withdrawal. A starting
+- **What would justify starting it.** Its own ADR sets the trigger; ADR-069's V3 ([#171](https://github.com/bloxbean/yano-x/pull/171)) went with the withdrawal. A starting
   point: the median of (cycle − max(build, prepare)) is 25% or more of the median cycle.
 
 ## 4. Smaller follow-ups already identified
@@ -193,7 +197,7 @@ ADR-070), and MPF work as the largest engine cost (2.2).
 | ADR-069 | Withdrawn (r10, #171); M2, M3 and M4 will not be built. See 1.2 |
 | Block-STM M4 qualification | On WAN: `shadow` on every member for 1M payments with zero mismatches, then `on` with serial voters (ADR-067 §9) |
 | #155 next-height hold | Does not check that the sender leads that height; a faulty member can evict the leader's held proposal. Liveness only |
-| Open gap issues | #153 finalized-block notification skipped after a crash; #156 governance approval lost on restart after a retried block write; #157 peer connection does not recover after a stalled first attempt; #158 L1-observation bookkeeping under deep rollback or a full journal; #160 per-height consensus records never deleted; #161 cutover plan size with many members; #162 first block after idle costs view changes; #164 ADR-068 resync follow-ups; #165 fixed sequencer mode, later-view leaders do not propose; #166 restart-race test flakes. Also #163, the open ADR-068 M3 PR (stop-all cutover and remaining D11 checks) |
+| Open gap issues | #153 finalized-block notification skipped after a crash; #156 governance approval lost on restart after a retried block write; #157 peer connection does not recover after a stalled first attempt; #158 L1-observation bookkeeping under deep rollback or a full journal; #160 per-height consensus records never deleted; #161 cutover plan size with many members; #162 first block after idle costs view changes; #164 ADR-068 resync follow-ups; #165 fixed sequencer mode, later-view leaders do not propose; #166 restart-race test flakes; #152 a prepared value can stall when state depends on the block's view, proposer or justification. All open on 2026-12-13. ADR-068 M0–M3 (#154, #159, #163, #167) are merged into `integ/payments-final` |
 | 82 s stall | WAN run 5: no block for 82 s after the 400/s step, serial (`threads=0`), large 3-node state. Not yet explained |
 | Simulation harness | Deterministic simulation of consensus and recovery scenarios (view changes, restarts, partitions) |
 | CCL re-pin | Re-pin to the cardano-client-lib release before any Yano X release |
