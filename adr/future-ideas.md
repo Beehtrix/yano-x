@@ -23,7 +23,7 @@ Source: `yano-x-drill-evidence/m4a/wan-cluster/run6/README.md`. Payments chains,
 
 Also measured in run 6:
 
-- **Block cycle** (ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171); height 3,597, 1,918 payments): build 876 ms, prepare quorum 846 ms, commit residual
+- **Block cycle** ([ADR-069 §1.2](069-pipelined-block-execution.md#12-what-wan-run-6-measured), height 3,597, 1,918 payments): build 876 ms, prepare quorum 846 ms, commit residual
   189 ms. Each engine thread is idle about 40% of the time, waiting for the other side.
 - **Engine-thread profile** (JFR on `c` and `d`, `on250` sustained step): MPF and trie work is 38–48% of the engine
   thread's block-path samples. Signature verification is about 17% on the 3-node proposer, mostly at admission.
@@ -40,7 +40,7 @@ separately hosted members will differ.
 | #168 | Each signature is verified once per node | Leader apply engine CPU −10–15% (measured: single JVM, M4 Max, 2,000-message blocks) |
 | #169, #170 | Block-STM executor, experimental and off by default | −7–10% wall per payment at 8 threads; no gain at 4 or fewer (measured: 16-core laptop, MPF store) |
 | #172 | MPF node cache across blocks | CPU −14–17%; wall −19–30% at 1M accounts (measured: 16-core laptop) |
-| #171 | ADR-069, pipelined execution | **Withdrawn** (ADR-069 r10). Modelled ×1.7–2.0; measured in run 7, it lost (below) |
+| #171 | [ADR-069](069-pipelined-block-execution.md), pipelined execution | **Withdrawn** (ADR-069 r10). Modelled ×1.7–2.0; measured in run 7, it lost (below) |
 | #184 | ADR-070, compact block proposals | **Done**; the only proposal format. 1,000/s against 400/s for full proposals, with 30–40× less leader egress (measured, run 7, a WAN member about 0.4 s away in every quorum) |
 
 **ADR-069 is withdrawn (measured, WAN run 7).** `leader` speculation lost to `off` in every layout: on the VM,
@@ -102,8 +102,8 @@ ADR-070), and MPF work as the largest engine cost (2.2).
 ### 3.1 Separate data spreading from ordering
 
 - **Problem.** The leader builds the block and sends its full body to every member, so its outbound traffic grows with
-  block size times member count. In run 6 the leader signed all but 2 of 7,715 certificates (measured, ADR-069,
-  [#171](https://github.com/bloxbean/yano-x/pull/171)). The ordered log, which does little execution, settles into full 5,000-message blocks every 1.8–2.1 s
+  block size times member count. In run 6 the leader signed all but 2 of 7,715 certificates (measured,
+  [ADR-069 §1.2](069-pipelined-block-execution.md#12-what-wan-run-6-measured)). The ordered log, which does little execution, settles into full 5,000-message blocks every 1.8–2.1 s
   (measured, run 6). That points at a limit outside execution. The leader's bandwidth has **not been measured**
   directly; with compact proposals (ADR-070) leader egress fell 30–40× (measured, run 7).
 - **Shape.** Each member groups the messages it admits into batches and spreads them to its peers. Peers store a
@@ -173,17 +173,17 @@ ADR-070), and MPF work as the largest engine cost (2.2).
 ### 3.3 Lower consensus latency: chained votes
 
 - **Problem.** The three phases of a block run back to back. In run 6 the commit residual is 0.141–0.158 of the
-  sustained block interval (measured, ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171)). ADR-069 option (d), which overlapped build with prepare and
+  sustained block interval (measured, [ADR-069 §1.2](069-pipelined-block-execution.md#12-what-wan-run-6-measured)). ADR-069 option (d), which overlapped build with prepare and
   commit, is withdrawn (measured slower in run 7).
-- **Shape.** ADR-069's option (a) ([#171](https://github.com/bloxbean/yano-x/pull/171)): HotStuff-style chained votes. A vote for N+1 also vouches for N, and N
+- **Shape.** [ADR-069 §3.1](069-pipelined-block-execution.md#31-a-chained-hotstuff-style-votes-on-an-uncertified-parent), option (a): HotStuff-style chained votes. A vote for N+1 also vouches for N, and N
   commits from certificates on its descendants.
 - **What it touches.** What a vote attests; a justify field in the header (`BLOCK_VERSION` 4) or a new vote format;
   consensus-context protocol 4; a stop-all cutover; ADR-036 view change; ADR-068 D3; the #144 gate.
 - **Main risks.** A new commit rule that needs a new safety argument. A view change invalidates every uncertified
   descendant. The highest complexity of ADR-069's options.
-- **Gain.** ×2.12–2.44 over today (modelled in ADR-069, [#171](https://github.com/bloxbean/yano-x/pull/171)). ADR-069's modelled gains did not hold in run 7, so treat
+- **Gain.** ×2.12–2.44 over today (modelled, [ADR-069 §1.3](069-pipelined-block-execution.md#13-modelled-ceilings-estimates-not-measurements)). ADR-069's modelled gains did not hold in run 7, so treat
   this as unproven.
-- **What would justify starting it.** Its own ADR sets the trigger; ADR-069's V3 ([#171](https://github.com/bloxbean/yano-x/pull/171)) went with the withdrawal. A starting
+- **What would justify starting it.** Its own ADR sets the trigger; [ADR-069](069-pipelined-block-execution.md)'s V3 went with the withdrawal. A starting
   point: the median of (cycle − max(build, prepare)) is 25% or more of the median cycle.
 
 ## 4. Smaller follow-ups already identified
