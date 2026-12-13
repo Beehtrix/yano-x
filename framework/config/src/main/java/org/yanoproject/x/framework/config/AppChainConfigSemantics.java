@@ -1,6 +1,7 @@
 package org.yanoproject.x.framework.config;
 
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -30,6 +31,7 @@ public final class AppChainConfigSemantics {
                     "Configured proposer " + safePublicIdentity(proposer)
                             + " is not in the member list");
         }
+        validateFixedProposer(config, members);
         if (config.anchor() != null && config.anchor().enabled()
                 && config.anchor().signingKeyHex().isBlank()) {
             throw new IllegalArgumentException(
@@ -37,6 +39,24 @@ public final class AppChainConfigSemantics {
         }
         validateProposerMaxMessages(config);
         return members;
+    }
+
+    /**
+     * ADR-073 D9: the fixed mode's proposer F is committed in the consensus profile, so it must be a member's key,
+     * whether it comes from the configured proposer or from {@code sequencer.proposer}.
+     */
+    private static void validateFixedProposer(AppChainConfig config, Set<String> members) {
+        if (!AppChainConsensusProfile.FIXED_SEQUENCER_MODE.equals(config.sequencerModeId())) {
+            return;
+        }
+        String fixed = config.fixedProposerKeyHex();
+        if (fixed.isEmpty()) {
+            throw new IllegalArgumentException("the fixed sequencer mode needs sequencer.proposer, a member's key");
+        }
+        if (!members.contains(fixed)) {
+            throw new IllegalArgumentException(
+                    "Fixed proposer " + safePublicIdentity(fixed) + " is not in the member list");
+        }
     }
 
     /** {@code block.proposer-max-messages}, when set: a whole number in 1..{@code block.max-messages}. */

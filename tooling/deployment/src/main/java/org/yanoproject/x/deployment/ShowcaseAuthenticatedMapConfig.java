@@ -69,11 +69,11 @@ public final class ShowcaseAuthenticatedMapConfig {
             byte[] closureDigest = validatorArtifactClosure(options.validatorBundle());
             if (JMT_CHAIN_ID.equals(options.chainId())) {
                 settings = jmtSettings(options.chainId(), options.members(),
-                        options.threshold(), closureDigest);
+                        options.threshold(), options.sequencerMode(), options.proposer(), closureDigest);
                 prefix = JMT_PREFIX;
             } else {
                 settings = settings(options.chainId(), options.members(),
-                        options.threshold(), closureDigest);
+                        options.threshold(), options.sequencerMode(), options.proposer(), closureDigest);
                 prefix = PREFIX;
             }
             settings.forEach((key, value) -> System.out.println(prefix + key + "=" + value));
@@ -83,30 +83,19 @@ public final class ShowcaseAuthenticatedMapConfig {
         }
     }
 
-    static Map<String, String> jmtSettings(String chainId, List<String> members, int threshold) {
-        return jmtSettings(chainId, members, threshold, new byte[32]);
+    static Map<String, String> jmtSettings(String chainId, List<String> members, int threshold,
+                                           String sequencerMode, String fixedProposer) {
+        return jmtSettings(chainId, members, threshold, sequencerMode, fixedProposer, new byte[32]);
     }
 
     /** Same governed business profile as MPF, with only the proof backend changed. */
-    static Map<String, String> jmtSettings(
-            String chainId, List<String> members, int threshold, byte[] validatorArtifactClosure) {
+    static Map<String, String> jmtSettings(String chainId, List<String> members, int threshold,
+                                           String sequencerMode, String fixedProposer,
+                                           byte[] validatorArtifactClosure) {
         if (!JMT_CHAIN_ID.equals(chainId)) {
             throw new IllegalArgumentException("unexpected authenticated-map JMT chain id");
         }
-        List<String> normalizedMembers = normalizedMembers(members);
-        if (threshold < 1 || threshold > normalizedMembers.size()) {
-            throw new IllegalArgumentException(
-                    "authenticated-map threshold must be between 1 and the member count");
-        }
-        AppChainConfig config = AppChainConfig.builder(chainId)
-                .signingKeyHex("00".repeat(32))
-                .memberKeysHex(new LinkedHashSet<>(normalizedMembers))
-                .proposerKeyHex(normalizedMembers.getFirst())
-                .threshold(threshold)
-                .blockIntervalMs(1_000)
-                .stateMachineId(AuthenticatedMapContract.STATE_MACHINE_ID)
-                .pluginSettings(Map.of("membership.mode", "governed"))
-                .build();
+        AppChainConfig config = unsignedConfig(chainId, members, threshold, sequencerMode, fixedProposer);
         Profile profile = businessProfile(validatorArtifactClosure);
         AuthenticatedMapContract.Genesis genesis = AuthenticatedMapGenesisFactory.classicJmt(
                 config,
@@ -123,26 +112,14 @@ public final class ShowcaseAuthenticatedMapConfig {
             String chainId,
             List<String> members,
             int threshold,
+            String sequencerMode,
+            String fixedProposer,
             byte[] validatorArtifactClosure
     ) {
         if (!CHAIN_ID.equals(chainId)) {
             throw new IllegalArgumentException("unexpected authenticated-map showcase chain id");
         }
-        List<String> normalizedMembers = normalizedMembers(members);
-        if (threshold < 1 || threshold > normalizedMembers.size()) {
-            throw new IllegalArgumentException(
-                    "authenticated-map threshold must be between 1 and the member count");
-        }
-
-        AppChainConfig config = AppChainConfig.builder(chainId)
-                .signingKeyHex("00".repeat(32))
-                .memberKeysHex(new LinkedHashSet<>(normalizedMembers))
-                .proposerKeyHex(normalizedMembers.getFirst())
-                .threshold(threshold)
-                .blockIntervalMs(1_000)
-                .stateMachineId(AuthenticatedMapContract.STATE_MACHINE_ID)
-                .pluginSettings(Map.of("membership.mode", "governed"))
-                .build();
+        AppChainConfig config = unsignedConfig(chainId, members, threshold, sequencerMode, fixedProposer);
 
         Profile profile = businessProfile(validatorArtifactClosure);
         AuthenticatedMapContract.Genesis genesis = AuthenticatedMapGenesisFactory.mpf(
@@ -154,6 +131,42 @@ public final class ShowcaseAuthenticatedMapConfig {
                 governedGenesis(chainId));
         return Collections.unmodifiableMap(
                 new TreeMap<>(AuthenticatedMapGenesisFactory.settings(genesis)));
+    }
+
+    /**
+     * The unsigned chain configuration the genesis is derived from. ADR-073 D9: the consensus profile, and so the
+     * genesis, commits the sequencer mode and the fixed mode's proposer, which the nodes configure identically.
+     */
+    static AppChainConfig unsignedConfig(String chainId, List<String> members, int threshold,
+                                         String sequencerMode, String fixedProposer) {
+        List<String> normalizedMembers = normalizedMembers(members);
+        if (threshold < 1 || threshold > normalizedMembers.size()) {
+            throw new IllegalArgumentException(
+                    "authenticated-map threshold must be between 1 and the member count");
+        }
+        String proposer = fixedProposer == null ? "" : fixedProposer;
+        switch (sequencerMode == null ? "" : sequencerMode) {
+            case "fixed" -> {
+                if (!normalizedMembers.contains(proposer)) {
+                    throw new IllegalArgumentException("authenticated-map fixed proposer must be a member");
+                }
+            }
+            case "rotating" -> {
+                if (!proposer.isEmpty()) {
+                    throw new IllegalArgumentException("the rotating sequencer mode has no proposer");
+                }
+            }
+            default -> throw new IllegalArgumentException("sequencer mode must be fixed or rotating");
+        }
+        return AppChainConfig.builder(chainId)
+                .signingKeyHex("00".repeat(32))
+                .memberKeysHex(new LinkedHashSet<>(normalizedMembers))
+                .proposerKeyHex(proposer)
+                .threshold(threshold)
+                .blockIntervalMs(1_000)
+                .stateMachineId(AuthenticatedMapContract.STATE_MACHINE_ID)
+                .pluginSettings(Map.of("membership.mode", "governed", "sequencer.mode", sequencerMode))
+                .build();
     }
 
     private static Profile businessProfile(byte[] validatorArtifactClosure) {
@@ -375,12 +388,14 @@ public final class ShowcaseAuthenticatedMapConfig {
     }
 
     private record Options(Path validatorBundle, String chainId,
-                           List<String> members, int threshold) {
+                           List<String> members, int threshold, String sequencerMode, String proposer) {
         private static Options parse(String[] arguments) {
             Path validatorBundle = null;
             String chainId = CHAIN_ID;
             List<String> members = null;
             Integer threshold = null;
+            String sequencerMode = null;
+            String proposer = "";
             for (int index = 0; index < arguments.length; index += 2) {
                 if (index + 1 >= arguments.length) {
                     throw usage();
@@ -390,6 +405,8 @@ public final class ShowcaseAuthenticatedMapConfig {
                     case "--validator-bundle" -> validatorBundle = Path.of(value);
                     case "--chain-id" -> chainId = value;
                     case "--members" -> members = List.of(value.split(",", -1));
+                    case "--sequencer-mode" -> sequencerMode = value;
+                    case "--proposer" -> proposer = value;
                     case "--threshold" -> {
                         try {
                             threshold = Integer.parseInt(value);
@@ -400,16 +417,17 @@ public final class ShowcaseAuthenticatedMapConfig {
                     default -> throw usage();
                 }
             }
-            if (validatorBundle == null || members == null || threshold == null) {
+            if (validatorBundle == null || members == null || threshold == null || sequencerMode == null) {
                 throw usage();
             }
-            return new Options(validatorBundle, chainId, members, threshold);
+            return new Options(validatorBundle, chainId, members, threshold, sequencerMode, proposer);
         }
 
         private static IllegalArgumentException usage() {
             return new IllegalArgumentException("usage: ShowcaseAuthenticatedMapConfig "
                     + "--validator-bundle <bundle.jar> --chain-id <id> "
-                    + "--members <public-key,...> --threshold <n>");
+                    + "--members <public-key,...> --threshold <n> --sequencer-mode fixed|rotating "
+                    + "[--proposer <public-key>]");
         }
     }
 }

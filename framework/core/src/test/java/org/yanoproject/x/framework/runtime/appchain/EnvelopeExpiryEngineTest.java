@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.TimeUnit;
@@ -304,6 +305,8 @@ class EnvelopeExpiryEngineTest {
                 .signingKeyHex(HexUtil.encodeHexString(filled(41)))
                 .memberKeysHex(members).proposerKeyHex(signer.publicKeyHex()).threshold(threshold)
                 .maxTtlSeconds(TTL)
+                // The engine runs the test's own sequencer, so the profile commits its mode (ADR-073 D9).
+                .pluginSettings(Map.of("sequencer.mode", SEQUENCER))
                 .stateCommitmentIdentity(TestStateCommitments.MPF).build();
         Logger log = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(path.toString(), log);
@@ -326,7 +329,8 @@ class EnvelopeExpiryEngineTest {
     private AppChainConfig rootsConfig() {
         return AppChainConfig.builder(CHAIN).signingKeyHex(HexUtil.encodeHexString(filled(41)))
                 .memberKeysHex(Set.of(signer.publicKeyHex())).proposerKeyHex(signer.publicKeyHex()).threshold(1)
-                .maxTtlSeconds(TTL).stateCommitmentIdentity(TestStateCommitments.MPF).build();
+                .maxTtlSeconds(TTL).pluginSettings(Map.of("sequencer.mode", SEQUENCER))
+                .stateCommitmentIdentity(TestStateCommitments.MPF).build();
     }
 
     /**
@@ -427,10 +431,12 @@ class EnvelopeExpiryEngineTest {
         }
     }
 
+    private static final String SEQUENCER = "envelope-expiry-test";
+
     private static final class AlwaysSequencer implements SequencerMode {
         @Override
         public String id() {
-            return "envelope-expiry-test";
+            return SEQUENCER;
         }
 
         @Override

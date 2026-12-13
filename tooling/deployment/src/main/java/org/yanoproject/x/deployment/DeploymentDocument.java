@@ -100,10 +100,6 @@ final class DeploymentDocument {
                 .orElse("");
     }
 
-    int sequencerWindowSlots() {
-        return integer("/spec/consensus/sequencer/windowSlots", 60);
-    }
-
     boolean destructionProtection() {
         return root.at("/spec/destructionProtection").asBoolean(true);
     }
@@ -700,16 +696,11 @@ final class DeploymentDocument {
             if (!validatorNames().contains(sequencerProposerNode())) {
                 errors.add("fixed consensus sequencer proposerNode must name a validator");
             }
-            if (!root.at("/spec/consensus/sequencer/windowSlots").isMissingNode()) {
-                errors.add("fixed consensus sequencer must not configure windowSlots");
-            }
-        } else {
-            if (!sequencerProposerNode().isBlank()) {
-                errors.add("rotating consensus sequencer must not configure proposerNode");
-            }
-            if (sequencerWindowSlots() < 1 || sequencerWindowSlots() > 1_000_000) {
-                errors.add("rotating consensus sequencer windowSlots must be in 1..1000000");
-            }
+        } else if (!sequencerProposerNode().isBlank()) {
+            errors.add("rotating consensus sequencer must not configure proposerNode");
+        }
+        if (!root.at("/spec/consensus/sequencer/windowSlots").isMissingNode()) {
+            errors.add("consensus sequencer windowSlots is no longer a setting");
         }
     }
 

@@ -185,7 +185,7 @@ export default {
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',
       anchors: ['has unsupported app-block version', 'chain identity does not match local app chain',
         'Proposal consensus context mismatch', 'is not from the deterministic leader', 'Proposal prev-hash mismatch',
-        'Proposal messages-root mismatch', 'Proposal state-root mismatch', 'seed.put(context).put(parent);',
+        'Proposal messages-root mismatch', 'Proposal state-root mismatch', 'seed.put(context).put(parentHash);',
         '!group.containsAt(signerHex, block.height()) || !seen.add(signerHex)'] },
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
       anchors: ['only the cert is outside the hash', 'the ONLY time a state machine may use',

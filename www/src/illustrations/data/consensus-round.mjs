@@ -250,7 +250,7 @@ export default {
         'Proposal consensus context mismatch', 'Proposal carries invalid new-view evidence',
         'violates the prepared-value rule', 'Proposal contains an invalid message', 'from a non-designated signer', 'due to durable lock',
         'Proposal state-root mismatch', 'Persist before signing: at most one prepare for this height/view',
-        'List<String> members = group.membersAt(height).stream().sorted().toList();',
+        'return group.membersAt(height).stream().sorted().toList();',
         'return members.get((initial + viewOffset) % members.size());', 'currentView = 0;',
         'CertifiedConsensusCodec.NewViewCertificate certificate', 'long multiplier = 1L << exponent;'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',

@@ -63,9 +63,10 @@ public final class LargeStateHarness implements AutoCloseable {
         // The conformance identity (MPF, a genesis id of the chain id) unless the settings select one.
         this.settings = StateMachineConformance.conformanceSettings(settings, chainId);
         this.maxBlockMessages = maxBlockMessages;
-        this.profile = StateMachineConformance.profileFor(chainId, this.settings, maxBlockMessages);
-        this.identity = StateCommitmentIdentity.fromSettings(this.settings);
         this.member = "11".repeat(32);
+        // The harness's single member is the chain's fixed proposer (ADR-073 D9 binds it in the profile).
+        this.profile = StateMachineConformance.profileFor(chainId, this.settings, member, maxBlockMessages);
+        this.identity = StateCommitmentIdentity.fromSettings(this.settings);
         this.sender = HexFormat.of().parseHex(member);
         this.parallel = threads == 0 ? ParallelExecution.SERIAL : new ParallelExecution(threads);
         this.store = new AppLedgerStore(dir.toString(), log, identity);

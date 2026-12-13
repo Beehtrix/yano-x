@@ -29,7 +29,9 @@ final class ShowcaseProfileCompiler {
     String compile(
             ShowcaseArtifact.Metadata artifact,
             List<String> memberPublicKeys,
-            int threshold) throws IOException {
+            int threshold,
+            String sequencerMode,
+            String fixedProposerPublicKey) throws IOException {
         Path temporary = Files.createTempDirectory("yano-x-deployment-profile-");
         try {
             List<Path> classpath = extractClasspath(artifact, temporary);
@@ -37,8 +39,10 @@ final class ShowcaseProfileCompiler {
                     .filter(path -> path.getFileName().toString().contains("authenticated-map-validators"))
                     .findFirst().orElseThrow(() -> new IOException("authenticated-map validator bundle is absent"));
             String members = String.join(",", memberPublicKeys);
-            String mpf = generate(classpath, validator, "authenticated-map-chain", "8", members, threshold);
-            String jmt = generate(classpath, validator, "authenticated-map-jmt-chain", "9", members, threshold);
+            String mpf = generate(classpath, validator, "authenticated-map-chain", "8", members, threshold,
+                    sequencerMode, fixedProposerPublicKey);
+            String jmt = generate(classpath, validator, "authenticated-map-jmt-chain", "9", members, threshold,
+                    sequencerMode, fixedProposerPublicKey);
             return validate(mpf + jmt);
         } finally {
             deleteTemporary(temporary);
@@ -72,7 +76,7 @@ final class ShowcaseProfileCompiler {
     }
 
     private String generate(List<Path> classpath, Path validator, String chainId, String index,
-            String members, int threshold) throws IOException {
+            String members, int threshold, String sequencerMode, String fixedProposerPublicKey) throws IOException {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
         command.add("-cp");
@@ -88,6 +92,12 @@ final class ShowcaseProfileCompiler {
         command.add(members);
         command.add("--threshold");
         command.add(Integer.toString(threshold));
+        command.add("--sequencer-mode");
+        command.add(sequencerMode);
+        if (!fixedProposerPublicKey.isEmpty()) {
+            command.add("--proposer");
+            command.add(fixedProposerPublicKey);
+        }
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         try {
             if (!process.waitFor(Duration.ofMinutes(2).toMillis(), TimeUnit.MILLISECONDS)) {

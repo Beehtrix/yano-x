@@ -150,9 +150,11 @@ Every member ticks every `block.interval-ms`; the framework computes the same
 leader from committed context on every node, so only that member proceeds:
 
 1. If a round times out, broadcast a durable signed timeout for the next view.
-2. In view 0, the configured policy selects the initial leader. In higher
-   views, the framework selects one deterministic leader from the certified
-   context.
+2. The framework derives the leader of each `(height, view)` from finalized
+   data and the committed consensus profile, identically on every member: in
+   the `fixed` mode by the sticky view (§6.1), in the `rotating` mode from the
+   consensus context and the parent block hash (§6.2). A custom sequencer mode
+   decides view 0 itself; every higher view uses the framework's rule.
 3. Select the mandatory durable L1 prefix, then ordinary messages: cap by
    `block.max-bytes` (primary; the
    serialized block is trimmed to fit) and `block.max-messages` (backstop);
@@ -305,12 +307,40 @@ or the id of a sequencer-mode plugin. A chain that sets only
 the chain's `yano.app-chain` block (for example
 `yano.app-chain.chains[0].sequencer.mode`).
 
-### 6.1 Fixed
+### 6.1 Fixed: the sticky view (ADR-073)
 
-`sequencer.proposer` selects the view-0 leader. If it cannot complete the
-round, a quorum-certified timeout advances the view and the next member in
-canonical member order becomes leader. No configuration change or lock
-deletion is needed.
+`sequencer.proposer` names the fixed proposer F, the preferred leader. The
+sequencer mode and F are part of the chain's consensus profile (ADR-016), so
+every member must be configured with the same mode and F, and F is fixed for
+the chain's life: a member configured otherwise refuses its retained store and
+takes no part in the chain.
+
+Each height `h` has one leader order `P(h)`, a permutation of the sorted member
+list `M(h)`, and view `v` is led by `P(h)[v mod n]`:
+
+- The **sticky leader** `s` is the proposer recorded in the header of block
+  `h − 1`, or F at height 1 and whenever that proposer is no longer a member
+  at `h`.
+- `P(h)` is `M(h)` rotated to start at `s`.
+- At every **hand-back height** (`h mod 1024 == 0`) with `s ≠ F`, F is moved to
+  the front: F leads view 0 and `s` view 1.
+
+While F is healthy it proposes every block, so `s = F` and the rule is the
+classic one: F at view 0, then the next members in canonical order. If F cannot
+complete a round, a quorum-certified timeout advances the view and the next
+member in `P(h)` proposes; it is recorded in that block's header and so leads
+view 0 of the following heights. The chain pays one view change when F fails,
+not one per height. F gets a scheduled opportunity to take leadership back
+every 1024 heights (a protocol constant); if it is up, caught up and has work
+there, it proposes at view 0 and is the sticky leader again. A failed
+opportunity costs one round timeout. F (or any member) also becomes the sticky
+leader at once by winning a later view at any height. No configuration change
+or lock deletion is needed. The leader is not part of any vote, block hash or
+certificate: a disagreement about it could only stall a view, never fork.
+
+Historical blocks (catch-up, and the origin header of a re-proposed prepared
+value) are judged by their certificates and justification evidence, not by the
+leader rule, in every mode.
 
 ### 6.2 Rotating
 

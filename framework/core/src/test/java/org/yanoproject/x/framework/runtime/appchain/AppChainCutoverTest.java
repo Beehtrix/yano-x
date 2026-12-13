@@ -26,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * ADR-068 T6: the stop-all cutover over real stores. The members run, stop; the offline tool reports, plans and
  * marks the stopped stores; the members start again on the marker. The old build's round state is the one it leaves:
- * for a rebuilt value, the recorded old-build block of {@code adr068/v3-rebuilt-recovery.json}.
+ * for a rebuilt value, a view-1 block built from the recorded old-build block of
+ * {@code adr068/v3-rebuilt-recovery.json} and re-rooted on this build.
  */
 @Timeout(120)
 class AppChainCutoverTest extends ThreeMemberEngineHarness {
@@ -90,8 +91,9 @@ class AppChainCutoverTest extends ThreeMemberEngineHarness {
         startGroup();
         pools[A].add(message(signers.get(A), "a view-0 value", 1));
         AppBlock viewZero = awaitProposal(A);
+        AppBlock legacy = legacyRebuiltValue();
         stopAll();
-        AppBlock rebuilt = writeRebuiltValueRecords(false);
+        AppBlock rebuilt = writeRebuiltValueRecords(legacy, false);
         byte[] hash = AppBlockCodec.blockHash(viewZero);
         byte[] valueHash = AppBlockCodec.valueHash(viewZero);
         byte[] digest = CertifiedConsensusCodec.signingDigest(CertifiedConsensusCodec.Phase.PREPARE, 1, 0,
@@ -565,8 +567,9 @@ class AppChainCutoverTest extends ThreeMemberEngineHarness {
     @Test
     void strandedMemberOnAConflictingCertifiedTipHalts() throws Exception {
         startGroup();
-        JsonNode recorded = fixture();
-        byte[] h1 = HexFormat.of().parseHex(recorded.path("block").asText());
+        AppBlock legacy = legacyRebuiltValue();
+        byte[] h1 = AppBlockCodec.serialize(legacy.withCert(FinalityCert.of(1, 1, List.of(
+                commitSignature(B, legacy, 1), commitSignature(C, legacy, 1)))));
         pools[A].add(message(signers.get(A), "elsewhere", 1));
         AppBlock other = awaitProposal(A);
         AppBlock certified = other.withCert(FinalityCert.of(0, 0, List.of(
@@ -654,14 +657,32 @@ class AppChainCutoverTest extends ThreeMemberEngineHarness {
      */
     private AppBlock oldBuildLeavesTheRebuiltValuePrepared(boolean commitVotes) throws Exception {
         startGroup();
+        AppBlock legacy = legacyRebuiltValue();
         stopAll();
-        return writeRebuiltValueRecords(commitVotes);
+        return writeRebuiltValueRecords(legacy, commitVotes);
     }
 
-    private AppBlock writeRebuiltValueRecords(boolean commitVotes) throws Exception {
-        AppBlock rebuilt = AppBlockCodec.deserializeCanonical(
-                HexFormat.of().parseHex(fixture().path("block").asText()), AppChainConfig.MAX_BLOCK_BYTES)
-                .withCert(FinalityCert.empty());
+    /**
+     * The old build's rebuilt value: a view-1 block at height 1 admitted by B's and C's NewView, with the recorded
+     * block's messages and header fields. It is rebuilt and re-rooted on this build: the recorded block's state root
+     * holds the consensus profile marker of a build before ADR-073 (D9), so it cannot run on this build (§9). Needs
+     * the group running (A executes it for its state root).
+     */
+    private AppBlock legacyRebuiltValue() throws Exception {
+        AppBlock recorded = AppBlockCodec.deserializeCanonical(
+                HexFormat.of().parseHex(fixture().path("block").asText()), AppChainConfig.MAX_BLOCK_BYTES);
+        assertThat(recorded.view()).isEqualTo(1);
+        byte[] context = recorded.consensusContextDigest();
+        byte[] newView = CertifiedConsensusCodec.encodeNewView(new CertifiedConsensusCodec.NewViewCertificate(1, 1,
+                context, List.of(signedTimeout(B, 1, context), signedTimeout(C, 1, context))));
+        AppBlock unrooted = new AppBlock(recorded.version(), recorded.chainId(), 1, context, 1, recorded.prevHash(),
+                recorded.l1Slot(), recorded.l1BlockHash(), recorded.timestamp(), recorded.messagesRoot(),
+                new byte[32], recorded.messages(), signers.get(B).publicKey(), newView, FinalityCert.empty());
+        return withStateRoot(unrooted, stateRootAt(A, unrooted));
+    }
+
+    private AppBlock writeRebuiltValueRecords(AppBlock legacy, boolean commitVotes) throws Exception {
+        AppBlock rebuilt = legacy.withCert(FinalityCert.empty());
         assertThat(rebuilt.view()).isEqualTo(1);
         byte[] hash = AppBlockCodec.blockHash(rebuilt);
         byte[] valueHash = AppBlockCodec.valueHash(rebuilt);
@@ -752,8 +773,7 @@ class AppChainCutoverTest extends ThreeMemberEngineHarness {
         assertThat(reproposal.blockBytes()).as("the exact bytes the old build prepared")
                 .isEqualTo(AppBlockCodec.serialize(rebuilt));
         finalizeLeaderProposalWith(C, B, ConsensusCodec.TOPIC_REPROPOSE);
-        assertThat(HexFormat.of().formatHex(ledgers.get(B).tipHash()))
-                .isEqualTo(fixture().path("blockHash").asText());
+        assertThat(ledgers.get(B).tipHash()).isEqualTo(AppBlockCodec.blockHash(rebuilt));
         FinalityCert cert = ledgers.get(B).block(1).orElseThrow().cert();
         assertThat(cert.scheme()).isEqualTo(FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW);
         assertThat(cert.view()).isEqualTo(2);

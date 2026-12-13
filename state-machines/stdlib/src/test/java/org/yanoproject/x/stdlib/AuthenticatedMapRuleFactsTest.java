@@ -209,7 +209,7 @@ class AuthenticatedMapRuleFactsTest {
     private static final class Fixture {
         static final byte[] MESSAGE_ID = repeated(0x44);
         final AuthenticatedMapContract.Genesis genesis = DppGenesis.genesis(DppGenesis.demo("rule-facts"),
-                List.of(HexFormat.of().formatHex(member())), 1);
+                List.of(HexFormat.of().formatHex(member())), 1, "fixed", HexFormat.of().formatHex(member()));
         final MemoryState actors = new MemoryState();
         final MemoryState approvals = new MemoryState();
         final MemoryState map = new MemoryState();

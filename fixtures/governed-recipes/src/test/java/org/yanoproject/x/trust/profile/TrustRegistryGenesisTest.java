@@ -21,9 +21,11 @@ class TrustRegistryGenesisTest {
     @Test
     void sameDescriptorAndMembersYieldTheSameGenesis() {
         TrustRegistryGenesis.Descriptor descriptor = TrustRegistryGenesis.demo("trust-registry-chain");
-        AuthenticatedMapContract.Genesis first = TrustRegistryGenesis.genesis(descriptor, MEMBERS, 2);
+        AuthenticatedMapContract.Genesis first = TrustRegistryGenesis.genesis(descriptor, MEMBERS, 2,
+                "fixed", MEMBERS.getFirst());
         AuthenticatedMapContract.Genesis second = TrustRegistryGenesis.genesis(
-                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2);
+                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2,
+                "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(second))
                 .isEqualTo(AuthenticatedMapContract.genesisId(first));
         assertThat(TrustRegistryProfile.matches(first)).isTrue();
@@ -45,9 +47,33 @@ class TrustRegistryGenesisTest {
         assertThat(TrustRegistryProfile.matches(decoded)).isTrue();
 
         AuthenticatedMapContract.Genesis different = TrustRegistryGenesis.genesis(
-                descriptor, MEMBERS, 3);
+                descriptor, MEMBERS, 3, "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(different))
                 .isNotEqualTo(AuthenticatedMapContract.genesisId(first));
+    }
+
+    /** ADR-073 D9: the genesis commits the sequencer mode and the selected fixed proposer, not the first member. */
+    @Test
+    void theGenesisCommitsTheSelectedSequencer() {
+        TrustRegistryGenesis.Descriptor descriptor = TrustRegistryGenesis.demo("trust-registry-chain");
+        byte[] first = AuthenticatedMapContract.genesisId(
+                TrustRegistryGenesis.genesis(descriptor, MEMBERS, 2, "fixed", MEMBERS.getFirst()));
+        byte[] second = AuthenticatedMapContract.genesisId(
+                TrustRegistryGenesis.genesis(descriptor, MEMBERS, 2, "fixed", MEMBERS.get(1)));
+        byte[] rotating = AuthenticatedMapContract.genesisId(
+                TrustRegistryGenesis.genesis(descriptor, MEMBERS, 2, "rotating", ""));
+        assertThat(List.of(HEX.formatHex(first), HEX.formatHex(second), HEX.formatHex(rotating)))
+                .doesNotHaveDuplicates();
+        assertThat(TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 2, "fixed", MEMBERS.get(1))
+                .fixedProposerKeyHex()).isEqualTo(MEMBERS.get(1));
+        assertThat(TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 2, "rotating", "").sequencerModeId())
+                .isEqualTo("rotating");
+        assertThatThrownBy(() -> TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 2, "fixed", "0".repeat(64)))
+                .hasMessageContaining("must be a member");
+        assertThatThrownBy(() -> TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 2, "rotating", MEMBERS.get(1)))
+                .hasMessageContaining("has no proposer");
+        assertThatThrownBy(() -> TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 2, "custom", ""))
+                .hasMessageContaining("fixed or rotating");
     }
 
     @Test
@@ -67,7 +93,7 @@ class TrustRegistryGenesisTest {
                         otherChain.keyProofHex())
                         : actor).toList(),
                 demo.authority(), demo.issuers(), demo.schemas());
-        assertThatThrownBy(() -> TrustRegistryGenesis.genesis(tampered, MEMBERS, 2))
+        assertThatThrownBy(() -> TrustRegistryGenesis.genesis(tampered, MEMBERS, 2, "fixed", MEMBERS.getFirst()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("issuer-a");
     }
@@ -83,7 +109,7 @@ class TrustRegistryGenesisTest {
         assertThatThrownBy(() -> TrustRegistryGenesis.parse(json))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("unknown organization");
-        assertThatThrownBy(() -> TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 4))
+        assertThatThrownBy(() -> TrustRegistryGenesis.unsignedConfig("c", MEMBERS, 4, "fixed", MEMBERS.getFirst()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

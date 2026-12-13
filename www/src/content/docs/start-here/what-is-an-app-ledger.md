@@ -105,7 +105,7 @@ in more detail.
 | **Chain id** | The identifier of one app ledger (`chain-id` in configuration). The same members may run several independent ledgers, and one node can host several. |
 | **Member** | A node that takes part in a ledger, identified by an Ed25519 public key. Members sign the envelopes of messages they accept, check and vote on blocks, and each hold the full state. A ledger has at most 32 members. |
 | **Actor** | A person or organization that signs a business decision, such as an approval, inside a message. Actors are separate from members. |
-| **Leader** | The member that proposes the block for a height and view. With a fixed sequencer, a configured member leads view 0; with a rotating sequencer, the view-0 leader is derived from the previous block. If a round times out, a threshold of members moves to the next view, and the next member in order leads. |
+| **Leader** | The member that proposes the block for a height and view. With a fixed sequencer, the configured member leads view 0 while it is healthy, and after a view change the member that won it leads until the configured member takes it back; with a rotating sequencer, the view-0 leader is derived from the previous block. If a round times out, a threshold of members moves to the next view, and the next member in order leads. |
 | **Threshold** | How many members must vote for a block before it is final. |
 | **Finality certificate** | The threshold of COMMIT signatures that makes a block final. |
 | **App message** | An envelope with a topic and an opaque body, signed by the member that accepted it. Only the state machine interprets the body. |

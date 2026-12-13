@@ -136,8 +136,6 @@ final class DeploymentRenderer {
         if ("fixed".equals(document.sequencerMode())) {
             sequencer.put("proposerNode", document.sequencerProposerNode());
             sequencer.put("proposerPublicKey", document.sequencerProposerPublicKey());
-        } else {
-            sequencer.put("windowSlots", document.sequencerWindowSlots());
         }
         lock.put("consensus", Map.of(
                 "threshold", document.threshold(),
@@ -523,7 +521,6 @@ final class DeploymentRenderer {
                 .append(yamlQuote(document.sequencerProposerNode())).append('\n')
                 .append("    sequencer_proposer_public_key: ")
                 .append(yamlQuote(document.sequencerProposerPublicKey())).append('\n')
-                .append("    sequencer_window_slots: ").append(document.sequencerWindowSlots()).append('\n')
                 .append("    validator_count: ").append(document.validators().size()).append('\n')
                 .append("    locked_chain_count: ").append(artifact.chains().size())
                 .append('\n')
@@ -805,9 +802,6 @@ final class DeploymentRenderer {
             if ("fixed".equals(document.sequencerMode())) {
                 properties.append(prefix).append("sequencer.proposer=")
                         .append(document.sequencerProposerPublicKey()).append('\n');
-            } else {
-                properties.append(prefix).append("sequencer.window-slots=")
-                        .append(document.sequencerWindowSlots()).append('\n');
             }
             if (observerChains.contains(activeChains.get(index))) {
                 properties.append(prefix).append("observation.l1-network-genesis-id=")
@@ -843,8 +837,11 @@ final class DeploymentRenderer {
                     .append(document.anchorMaxIntervalMinutes()).append('\n')
                     .append("{% endif %}\n");
         }
+        // ADR-073 D9: the generated geneses commit the deployment's sequencer mode and fixed proposer.
         properties.append(profileCompiler.compile(artifact,
-                validators.stream().map(DeploymentDocument.Node::memberPublicKey).toList(), document.threshold()));
+                validators.stream().map(DeploymentDocument.Node::memberPublicKey).toList(), document.threshold(),
+                document.sequencerMode(),
+                "fixed".equals(document.sequencerMode()) ? document.sequencerProposerPublicKey() : ""));
         if (!document.cardanoHistoryGenesisId().isBlank()) {
             int historyIndex = activeChains.indexOf(CARDANO_HISTORY_CHAIN);
             if (historyIndex < 0) {
@@ -2829,7 +2826,7 @@ final class DeploymentRenderer {
 
     @FunctionalInterface
     interface ProfileGenerator {
-        String compile(ShowcaseArtifact.Metadata artifact, List<String> memberPublicKeys, int threshold)
-                throws IOException;
+        String compile(ShowcaseArtifact.Metadata artifact, List<String> memberPublicKeys, int threshold,
+                       String sequencerMode, String fixedProposerPublicKey) throws IOException;
     }
 }

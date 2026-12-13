@@ -1,13 +1,13 @@
 #!/bin/bash
-# test-app-chain-rotation-governance, adapted: isolated ports, state triple,
-# window-slots=50 (devnet slotLength is 0.2s, so 50 slots ~= the skill's intended ~10s window).
+# test-app-chain-rotation-governance, adapted: isolated ports, state triple. The rotating mode has no settings:
+# the engine draws each height's view-0 leader from the consensus context and the parent hash (ADR-073 D7).
 source "$(dirname "$0")/appchain-common.sh"
 RUN=$SP/runs/appchain-rotgov; rm -rf "$RUN"; mkdir -p "$RUN"
 assert_ports_free $HTTP_A $N2N_A $HTTP_B $N2N_B || exit 2
 CH=rotgov-chain
 COMMON=(-Dyano.app-chain.enabled=true -Dyano.app-chain.chain-id=$CH
   -Dyano.app-chain.members=$PUB_A,$PUB_B -Dyano.app-chain.sequencer.mode=rotating
-  -Dyano.app-chain.sequencer.window-slots=${WINDOW:-50} -Dyano.app-chain.membership.mode=governed
+  -Dyano.app-chain.membership.mode=governed
   -Dyano.app-chain.threshold=2 -Dyano.app-chain.block.interval-ms=1000 $(state_triple yano.app-chain))
 start_node_a "$RUN" "${COMMON[@]}" -Dyano.app-chain.signing-key=$SEED_A -Dyano.app-chain.peers=localhost:$N2N_B
 wait_ready $HTTP_A 60 || { tail -30 "$RUN/node-a.log"; kill_tracked; echo "VERDICT: FAIL (node A not ready)"; exit 1; }
@@ -18,19 +18,19 @@ wait_l1_sync_b; sleep 5
 
 echo "== rotating status"
 S=$(curl -s $A/app-chain/status); echo "  A sequencer: $(echo "$S" | jq -c '.sequencer')"
-check "mode rotating, window>0, proposer in {A,B}, no split votes" $(echo "$S" | jq -e --arg a $PUB_A --arg b $PUB_B \
-  '.sequencer.mode=="rotating" and .sequencer.currentWindow>0 and (.sequencer.currentProposer==$a or .sequencer.currentProposer==$b) and ((.sequencer.splitVotesObserved // 0)==0)' >/dev/null; echo $?)
+check "mode rotating, leader in {A,B}, no window fields, no split votes" $(echo "$S" | jq -e --arg a $PUB_A --arg b $PUB_B \
+  '.sequencer.mode=="rotating" and (.sequencer.leader==$a or .sequencer.leader==$b) and (.sequencer|has("currentWindow")|not) and (.sequencer|has("currentProposer")|not) and ((.sequencer.splitVotesObserved // 0)==0)' >/dev/null; echo $?)
 check "peers connected (A,B)" $(for u in $A $B; do curl -s $u/app-chain/status | jq -e '(.peers|to_entries|length)>0 and (.peers|to_entries|all(.value==true))' >/dev/null || echo x; done | grep -q x; [ $? -ne 0 ]; echo $?)
 
-echo "== rotation across windows"
-# One message per 10 s window. Each window's proposer is a hash draw, so four windows can all pick the same
-# member (1 in 8); keep going, up to eight windows, until two distinct proposers have finalized blocks.
+echo "== rotation across heights"
+# One message per block. Each height's view-0 leader is a hash draw, so four heights can all pick the same
+# member (1 in 8); keep going, up to eight heights, until two distinct proposers have finalized blocks.
 proposers() {
   local h; h=$(curl -s $A/app-chain/tip | jq .height)
   for b in $(seq 1 "$h"); do curl -s $A/app-chain/blocks/$b | jq -r .proposer; done | sort -u | grep -c .
 }
 for i in 1 2 3 4 5 6 7 8; do
-  submit $A/app-chain/messages t "rot-$i" | jq -c . ; sleep 12
+  submit $A/app-chain/messages t "rot-$i" | jq -c . ; sleep 4
   [ "$i" -ge 4 ] && [ "$(proposers)" -ge 2 ] && break
 done
 TA=$(curl -s $A/app-chain/tip); TB=$(curl -s $B/app-chain/tip); H=$(echo "$TA" | jq .height)

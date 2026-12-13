@@ -114,9 +114,10 @@ sequencing it proposes every block, and on a devnet its node runs the devnet
 that the other nodes follow and is the only one that can anchor.
 
 **Leader.** The member that proposes the block for a height and view. With a
-`fixed` sequencer, a configured member leads view 0; with `rotating`, the view-0
-leader is derived from the consensus context and the parent block hash. After a
-certified timeout, the next member in order leads.
+`fixed` sequencer, the proposer of the previous block leads view 0 (the
+configured proposer F at height 1, and every 1024 heights); with `rotating`, the
+view-0 leader is derived from the consensus context and the parent block hash.
+After a certified timeout, the next member in order leads.
 
 **Member.** A node that takes part in a ledger, identified by an Ed25519 public
 key. Members sign the envelopes of messages they accept, re-execute and vote on

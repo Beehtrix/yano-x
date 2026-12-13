@@ -213,6 +213,33 @@ class AppChainConfigParserTest {
     }
 
     @Test
+    void theFixedProposerMustBeAMemberWhereverItIsConfigured() {
+        AppChainConfig outside = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed", "sequencer.proposer", "c".repeat(64))).build();
+        assertThatThrownBy(() -> AppChainConfigSemantics.validate(outside))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Fixed proposer").hasMessageContaining("c".repeat(64));
+
+        AppChainConfig missing = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed")).build();
+        assertThatThrownBy(() -> AppChainConfigSemantics.validate(missing))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("needs sequencer.proposer");
+
+        AppChainConfig member = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed", "sequencer.proposer", MEMBER)).build();
+        assertThat(AppChainConfigSemantics.validate(member)).containsExactly(MEMBER);
+
+        AppChainConfig rotating = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "rotating")).build();
+        assertThat(AppChainConfigSemantics.validate(rotating)).containsExactly(MEMBER);
+    }
+
+    @Test
     void strictValidationRejectsUnknownKeysOnlyInFullyOwnedDomains() {
         Map<String, Object> settings = new LinkedHashMap<>();
         settings.put("effects.result.signers", MEMBER);

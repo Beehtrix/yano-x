@@ -65,7 +65,7 @@ What happens depends on who computes the different root:
 | Who differs | What happens |
 |---|---|
 | One follower, while a threshold still agrees | It does not vote. The others finalize, and that member stalls alone: it cannot apply the certified block, and after a minute without progress its status reports `stalled`. |
-| The leader | Followers refuse its block, the round times out, and the next leader proposes after a view change. The leader then stalls. With a fixed sequencer it leads view 0 at every height, so every block waits for one timeout. |
+| The leader | Followers refuse its block, the round times out, and the next leader proposes after a view change. The leader then stalls. With a fixed sequencer the member that won the view change leads the next heights, so only the heights where view 0 returns to the stalled leader (one in 1024) wait for a timeout. |
 | Enough members that no threshold agrees | No block becomes final. The ledger stops rather than accept a disputed state. |
 
 <!-- illustration: divergence-sim -->

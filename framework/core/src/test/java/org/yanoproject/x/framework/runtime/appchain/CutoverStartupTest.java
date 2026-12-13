@@ -207,7 +207,8 @@ class CutoverStartupTest {
 
     /**
      * The member-key binding lapses past the target: after the documented key rotation (user guide §14.2) the node
-     * starts with its new key on a store cut over for the old one.
+     * starts with its new key on a store cut over for the old one. The old key stays the chain's fixed proposer
+     * (ADR-073 D9), so the rotated key joins it as a second member; the node starts and waits for a quorum.
      */
     @Test
     void keyRotationAfterTheTargetStarts() throws Exception {
@@ -220,12 +221,13 @@ class CutoverStartupTest {
         String rotated = HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(rotatedSeed));
         try (AppLedgerStore ledger = new AppLedgerStore(store.toString(), LoggerFactory.getLogger(getClass()),
                 identity)) {
-            ledger.metaPutString("member_epochs", "0|1|" + MEMBER + ";" + (tip + 1) + "|1|" + rotated);
+            ledger.metaPutString("member_epochs", "0|1|" + MEMBER + ";" + (tip + 1) + "|2|" + MEMBER + ","
+                    + rotated);
         }
         AppChainConfig rotatedConfig = AppChainConfig.builder(CHAIN_ID)
                 .signingKeyHex(HexFormat.of().formatHex(rotatedSeed))
                 .memberKeysHex(Set.of(MEMBER, rotated))
-                .proposerKeyHex(rotated)
+                .proposerKeyHex(MEMBER)
                 .threshold(1)
                 .blockIntervalMs(50)
                 .stateMachineId("cutover-start")
@@ -234,11 +236,16 @@ class CutoverStartupTest {
                 .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id()))
                 .build();
 
-        assertThat(runToHeight(rotatedConfig, base, tip + 1)).isGreaterThan(tip);
+        AppLedgerRuntime rotatedNode = runtime(rotatedConfig, base);
+        try {
+            rotatedNode.start();
+            assertThat(rotatedNode.tipHeight()).isEqualTo(tip);
+        } finally {
+            rotatedNode.close();
+        }
 
         // At the target itself the marker still names the member it was written for.
-        cutoverMarker(config, MEMBER, tip + 1, blockHash(store, tip + 1), -1, BuildIdentity.current())
-                .write(store);
+        cutoverMarker(config, MEMBER, tip, blockHash(store, tip), -1, BuildIdentity.current()).write(store);
         assertStartRefused(rotatedConfig, base, "it was written for member " + MEMBER);
     }
 

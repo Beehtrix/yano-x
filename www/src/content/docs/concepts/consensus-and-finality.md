@@ -90,7 +90,7 @@ leader = sortedMembers[(initial + view) mod n]
 
 | Sequencer mode | `initial` for view 0 | Use it when |
 |---|---|---|
-| `fixed` | The configured `sequencer.proposer`. | A clear operational owner exists. |
+| `fixed` | The sticky leader: the proposer of the previous block, or the configured `sequencer.proposer` F at height 1 and when that proposer has left. Every 1024 heights F leads view 0 and the sticky leader view 1. | A clear operational owner exists. |
 | `rotating` | Derived from the height's consensus context and the parent block hash. | No member should hold the ordering role permanently. |
 
 Rotation does not follow Cardano slots, so members agree on the leader even
@@ -102,9 +102,11 @@ highest one.
 
 The round timeout defaults to five block intervals or 10 seconds, whichever is
 longer, and doubles with each higher view up to a limit. Each new height starts
-again at view 0. With a fixed sequencer, a failed proposer therefore costs one
-timeout per block until it returns; with a rotating sequencer, only the heights
-it would lead pay that cost. The mode affects who orders and how much time a
+again at view 0. With a fixed sequencer, the member that won the view change
+proposed the block, so it leads view 0 of the following heights: a failed F
+costs one view change, and then one timeout every 1024 heights, when view 0 is
+offered back to F, until it returns. With a rotating sequencer, only the heights
+a failed member would lead pay that cost. The mode affects who orders and how much time a
 failure costs, not safety.
 
 ## Choosing a threshold

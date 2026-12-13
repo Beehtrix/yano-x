@@ -226,14 +226,17 @@ abstract class ThreeMemberEngineHarness {
         return y;
     }
 
-    /** A catches up to height 1, then proposes height 2 to C alone, and both finalize it. */
-    protected void finalizeHeightTwoWithAAndC() throws Exception {
+    /**
+     * B won view 1 at height 1, so it is the sticky leader of height 2 (ADR-073): it proposes height 2 to C alone,
+     * and both finalize it. A catches up to height 1 meanwhile.
+     */
+    protected void finalizeHeightTwoWithBAndC() throws Exception {
         engines[A].onCertifiedBlocks(List.of(AppBlockCodec.serialize(ledgers.get(B).block(1).orElseThrow())));
         await("A catches up to height 1", () -> engines[A].tipHeight() == 1);
-        pools[A].add(message(signers.get(A), "z", 1));
-        AppBlock z = awaitProposal(A);
+        pools[B].add(message(signers.get(B), "z", 2));
+        AppBlock z = awaitProposal(B);
         assertThat(z.height()).isEqualTo(2);
-        finalizeLeaderProposalWith(A, C);
+        finalizeLeaderProposalWith(B, C);
         assertThat(engines[C].tipHeight()).isEqualTo(2);
     }
 

@@ -99,11 +99,13 @@ public final class DppGenesis {
         return descriptor;
     }
 
+    /** See {@link TrustRegistryGenesis#unsignedConfig} for the sequencer mode and the fixed proposer. */
     public static AuthenticatedMapContract.Genesis genesis(
-            TrustRegistryGenesis.Descriptor descriptor, List<String> members, int threshold) {
+            TrustRegistryGenesis.Descriptor descriptor, List<String> members, int threshold,
+            String sequencerMode, String fixedProposer) {
         requireStarterDescriptor(descriptor);
         AppChainConfig config = TrustRegistryGenesis.unsignedConfig(
-                descriptor.chainId(), members, threshold);
+                descriptor.chainId(), members, threshold, sequencerMode, fixedProposer);
         return AuthenticatedMapGenesisFactory.mpf(
                 config, new byte[32], MAX_BATCH_ITEMS, AppChainConfig.DEFAULT_MAX_MESSAGE_BYTES,
                 DppStarterProfile.collections(), DppStarterProfile.validators(),

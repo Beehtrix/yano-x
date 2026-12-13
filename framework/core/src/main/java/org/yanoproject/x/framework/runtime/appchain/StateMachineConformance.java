@@ -464,7 +464,7 @@ public final class StateMachineConformance {
         Map<Long, HeightOutcome> outcomes = new LinkedHashMap<>();
         ParallelExecution parallel = threads == 0 ? ParallelExecution.SERIAL : new ParallelExecution(threads);
         AppChainConsensusProfile profile = profileFor(
-                chainId, settings, Math.max(1, maxBlockMessages));
+                chainId, settings, member, Math.max(1, maxBlockMessages));
         StateCommitmentIdentity stateIdentity = StateCommitmentIdentity.fromSettings(settings);
         // Node-local, as on a node: state.mpf-node-cache.max-bytes bounds the MPF node cache; it changes no root.
         long nodeCacheBytes = MpfNodeCache.maxBytes(settings);
@@ -572,12 +572,13 @@ public final class StateMachineConformance {
         };
     }
 
+    /** The harness chain's profile: its single member is the fixed proposer (ADR-073 D9 binds the proposer). */
     static AppChainConsensusProfile profileFor(
             String chainId,
             Map<String, String> settings,
+            String member,
             int maxBlockMessages
     ) {
-        String member = "11".repeat(32);
         AppChainConfig config = AppChainConfig.builder(chainId)
                 .signingKeyHex("22".repeat(32))
                 .memberKeysHex(Set.of(member))

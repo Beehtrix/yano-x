@@ -117,7 +117,7 @@ public record AppChainEffectsConfig(
                 resultSigners.stream().sorted().toList(),
                 AppChainConsensusProfile.blockMaxBackwardSkewMs(config.pluginSettings()),
                 AppChainConsensusProfile.membershipHandoffGate(config.pluginSettings()),
-                config.maxTtlSeconds());
+                config.maxTtlSeconds(), config.sequencerModeId(), config.fixedProposerKeyHex());
     }
 
     public boolean resultSignerAllowedHex(String senderHex) {

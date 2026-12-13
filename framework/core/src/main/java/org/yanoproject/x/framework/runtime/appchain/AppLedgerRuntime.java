@@ -966,9 +966,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (!config.proposerKeyHex().isEmpty()) {
             settings.putIfAbsent("sequencer.proposer", config.proposerKeyHex());
         }
-        String modeId = settings.getOrDefault("sequencer.mode",
-                !config.proposerKeyHex().isEmpty() ? FixedSequencerMode.ID : "")
-                .trim();
+        String modeId = config.sequencerModeId();
         if (modeId.isEmpty()) {
             throw new IllegalArgumentException("App-chain '" + config.chainId()
                     + "': sequencing requires sequencer.proposer (fixed) or sequencer.mode");
@@ -2253,16 +2251,21 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return message;
     }
 
-    /** Is this node the currently-scheduled proposer (fixed or rotating)? */
+    /** Is this node the proposer of the open height in the current view? */
     protected final boolean isScheduledProposer() {
         AppChainEngine currentEngine = engine;
         if (currentEngine == null) {
             return false;
         }
-        Map<String, Object> sequencer = currentEngine.sequencerStatus();
-        String scheduled = String.valueOf(
-                sequencer.getOrDefault("currentProposer", sequencer.get("proposer")));
-        return signer.publicKeyHex().equalsIgnoreCase(scheduled);
+        return signer.publicKeyHex().equalsIgnoreCase(scheduledProposer(currentEngine.sequencerStatus()));
+    }
+
+    /**
+     * The proposer of the open height in the current view: the engine's {@code leader} (ADR-073 D7), unless a custom
+     * sequencer mode, which decides view 0 itself, names its own {@code currentProposer}.
+     */
+    private static String scheduledProposer(Map<String, Object> sequencer) {
+        return String.valueOf(sequencer.getOrDefault("currentProposer", sequencer.get("leader")));
     }
 
     // ------------------------------------------------------------------
@@ -4362,10 +4365,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         synchronized (rotationLock) {
             AppLedgerStore ledgerStore = requireLedgerForRotation();
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
-            if (normalized.equals(config.proposerKeyHex().toLowerCase(Locale.ROOT))) {
-                throw new IllegalArgumentException("Cannot remove the configured proposer "
-                        + "(rotate the proposer key via config + restart + admin/members/reset, "
-                        + "or wait for S2 rotation)");
+            if (normalized.equals(consensusProfile.fixedProposer())) {
+                throw new IllegalArgumentException("Cannot remove the fixed proposer: it is part of the chain's "
+                        + "consensus profile (ADR-073 D9) and is fixed for the chain's life");
             }
             Set<String> updated = new HashSet<>(group.members());
             if (!updated.remove(normalized)) {
@@ -4831,9 +4833,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppChainEngine currentEngine = engine;
             Map<String, Object> sequencer = currentEngine != null
                     ? new LinkedHashMap<>(currentEngine.sequencerStatus()) : new LinkedHashMap<>();
-            String scheduledProposer = String.valueOf(
-                    sequencer.getOrDefault("currentProposer", sequencer.get("proposer")));
-            status.put("role", signer.publicKeyHex().equalsIgnoreCase(scheduledProposer)
+            status.put("role", signer.publicKeyHex().equalsIgnoreCase(scheduledProposer(sequencer))
                     ? "proposer" : "member");
             if (currentEngine != null) {
                 sequencer.put("splitVotesObserved", currentEngine.splitVotesObserved());
@@ -5054,6 +5054,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         }
         status.put("enforceSenderSeq", consensusProfile.enforceSenderSeq());
         status.put("effectsEnabled", consensusProfile.effectsEnabled());
+        status.put("sequencerMode", consensusProfile.sequencerMode());
+        if (consensusProfile.fixedSequencer()) {
+            status.put("fixedProposer", consensusProfile.fixedProposer());
+        }
         return status;
     }
 
@@ -5570,8 +5574,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             byte[] observationProfileDigest = observationSettings.profile().digest();
             // A changed consensus or observation profile also changes the tip's context; report it as the profile
             // change it is, before the tip check would call the ledger corrupt. Both checks only read.
-            new ConsensusProfileGuard(consensusProfile).verifyRetained(ledgerStore, config.chainId());
+            ConsensusProfileGuard profileGuard = new ConsensusProfileGuard(consensusProfile);
+            profileGuard.verifyRetained(ledgerStore, config.chainId());
             new ObservationProfileGuard(observationSettings.profile()).verifyRetained(ledgerStore, config.chainId());
+            // ADR-073 D9: before height 1 commits there is no marker; the retained height-1 consensus records must
+            // have been written under this profile.
+            profileGuard.verifyRetainedPreFinality(ledgerStore, config.chainId(),
+                    () -> AppChainEngine.consensusContextDigest(config, group, genesisId, consensusProfile,
+                            observerProfileDigest, observationProfileDigest, 1), config.blockMaxBytes());
             verifyTipCert(ledgerStore, height -> AppChainEngine.consensusContextDigest(config, group, genesisId,
                     consensusProfile, observerProfileDigest, observationProfileDigest, height));
             verifyCutoverMarker(ledgerStore, marker);
@@ -5742,7 +5752,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (governedMode()) {
                 GovernedMembership governed = new GovernedMembership(
                         group,
-                        config.proposerKeyHex(),
+                        consensusProfile.fixedProposer(),
                         GovernedMembership.approvalWindowBlocks(config),
                         MemberGroup.maxByzantineMembers(config),
                         anchorHandoff,

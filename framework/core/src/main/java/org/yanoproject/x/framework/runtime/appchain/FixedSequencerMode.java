@@ -1,24 +1,22 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
-import com.bloxbean.cardano.yaci.core.util.HexUtil;
 import org.yanoproject.x.framework.api.appchain.sequencer.SequencerContext;
 import org.yanoproject.x.framework.api.appchain.sequencer.SequencerMode;
 
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * ADR-005 S1: one configured member proposes every block (the v1 default).
- * Safety from the threshold cert; liveness = ops runbook if the proposer dies.
+ * ADR-005 S1 with the ADR-073 sticky view: the configured proposer F is the preferred leader. The engine owns the
+ * leader rule ({@link FixedLeaderRule}): a backup that wins a view change keeps leading until it fails or F wins a
+ * hand-back opportunity. F is part of the chain's consensus profile (ADR-073 D9). This mode only validates the setting
+ * and reports F.
  */
 final class FixedSequencerMode implements SequencerMode {
 
     static final String ID = "fixed";
 
-    private byte[] proposerKey;
     private String proposerHex;
-    private boolean self;
 
     @Override
     public String id() {
@@ -33,24 +31,10 @@ final class FixedSequencerMode implements SequencerMode {
                     "sequencer.mode=fixed requires sequencer.proposer (member public key hex)");
         }
         this.proposerHex = configured.toLowerCase(Locale.ROOT);
-        this.proposerKey = HexUtil.decodeHexString(proposerHex);
-        this.self = proposerHex.equals(context.selfKeyHex());
-    }
-
-    @Override
-    public boolean shouldProposeNow(long height) {
-        return self;
-    }
-
-    @Override
-    public ProposalEligibility checkProposal(byte[] proposerKeyOfBlock, long height) {
-        return Arrays.equals(proposerKeyOfBlock, proposerKey)
-                ? ProposalEligibility.ACCEPT
-                : ProposalEligibility.REJECT;
     }
 
     @Override
     public Map<String, Object> status() {
-        return Map.of("mode", ID, "proposer", proposerHex);
+        return Map.of("mode", ID, "configuredProposer", proposerHex);
     }
 }

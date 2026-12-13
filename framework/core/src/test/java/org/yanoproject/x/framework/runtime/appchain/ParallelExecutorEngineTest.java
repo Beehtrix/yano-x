@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
@@ -64,7 +65,8 @@ class ParallelExecutorEngineTest {
                 .signingKeyHex(HexUtil.encodeHexString(self == proposer ? filled(61) : filled(62)))
                 .memberKeysHex(members).proposerKeyHex(proposer.publicKeyHex()).threshold(threshold)
                 .maxBlockMessages(400).poolMaxMessages(400)
-                .stateCommitmentIdentity(TestStateCommitments.MPF).build();
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of("sequencer.mode", "parallel-engine-test")).build();
     }
 
     /** A node: its ledger (with a pool of {@code threads}), its engine and its executor settings. */

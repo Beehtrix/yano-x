@@ -22,8 +22,13 @@ public final class AppChainConsensusProfileCommitment {
     public static final int BACKWARD_SKEW_TAIL_BYTES = 8;
     /** Largest optional tail present only when {@link #FLAG_MEMBERSHIP_ANCHOR_HANDOFF} is set. */
     public static final int MAX_HANDOFF_GATE_TAIL_BYTES = 1 + 64;
+    /**
+     * ADR-073 D9: the sequencer binding, present in every profile after the optional tails: one length byte (0..64)
+     * and the ASCII sequencer mode id, then one length byte (0, or 32 in the fixed mode) and the fixed proposer key.
+     */
+    public static final int MAX_SEQUENCER_TAIL_BYTES = 1 + 64 + 1 + 32;
     public static final int MAX_BYTES = FIXED_BYTES + AppChainConfig.MAX_MEMBERS * 32
-            + BACKWARD_SKEW_TAIL_BYTES + MAX_HANDOFF_GATE_TAIL_BYTES;
+            + BACKWARD_SKEW_TAIL_BYTES + MAX_HANDOFF_GATE_TAIL_BYTES + MAX_SEQUENCER_TAIL_BYTES;
 
     private static final byte FLAG_ENFORCE_SENDER_SEQ = 1;
     private static final byte FLAG_EFFECTS_ENABLED = 1 << 1;
@@ -77,9 +82,12 @@ public final class AppChainConsensusProfileCommitment {
         List<String> signers = profile.effectResultSigners();
         boolean backwardBounded = profile.blockMaxBackwardSkewMs() > 0;
         byte[] handoffGate = profile.membershipHandoffGate().getBytes(StandardCharsets.US_ASCII);
+        byte[] sequencerMode = profile.sequencerMode().getBytes(StandardCharsets.US_ASCII);
+        byte[] fixedProposer = HexUtil.decodeHexString(profile.fixedProposer());
         ByteBuffer out = ByteBuffer.allocate(FIXED_BYTES + signers.size() * 32
                         + (backwardBounded ? BACKWARD_SKEW_TAIL_BYTES : 0)
-                        + (handoffGate.length > 0 ? 1 + handoffGate.length : 0))
+                        + (handoffGate.length > 0 ? 1 + handoffGate.length : 0)
+                        + 1 + sequencerMode.length + 1 + fixedProposer.length)
                 .order(ByteOrder.BIG_ENDIAN);
         out.putInt(profile.schemaVersion());
         out.putInt(profile.maxMessageBytes());
@@ -127,18 +135,16 @@ public final class AppChainConsensusProfileCommitment {
             out.put((byte) handoffGate.length);
             out.put(handoffGate);
         }
+        out.put((byte) sequencerMode.length);
+        out.put(sequencerMode);
+        out.put((byte) fixedProposer.length);
+        out.put(fixedProposer);
         return out.array();
     }
 
     public static AppChainConsensusProfile decode(byte[] canonicalBytes) {
         byte[] bytes = Objects.requireNonNull(canonicalBytes, "canonicalBytes").clone();
-        // Without the handoff tail the variable part is the signer list plus the optional
-        // 8-byte skew tail; the handoff tail's own length byte is checked while decoding.
-        int variable = bytes.length - FIXED_BYTES;
-        boolean handoffTail = bytes.length >= FIXED_BYTES
-                && (bytes[FLAGS_OFFSET] & FLAG_MEMBERSHIP_ANCHOR_HANDOFF) != 0;
-        if (bytes.length < FIXED_BYTES || bytes.length > MAX_BYTES || !handoffTail
-                && variable % 32 != 0 && (variable - BACKWARD_SKEW_TAIL_BYTES) % 32 != 0) {
+        if (bytes.length < FIXED_BYTES || bytes.length > MAX_BYTES) {
             throw new IllegalArgumentException("invalid consensus profile byte length");
         }
         try {
@@ -162,12 +168,7 @@ public final class AppChainConsensusProfileCommitment {
             EffectOutcomeCommitment outcome = decodeOutcome(in.get());
             long maxTtlSeconds = in.getLong();
             int signerCount = Short.toUnsignedInt(in.getShort());
-            boolean backwardBounded = (flags & FLAG_BACKWARD_SKEW) != 0;
-            boolean handoff = (flags & FLAG_MEMBERSHIP_ANCHOR_HANDOFF) != 0;
-            int tail = backwardBounded ? BACKWARD_SKEW_TAIL_BYTES : 0;
-            if (signerCount > AppChainConfig.MAX_MEMBERS
-                    || (handoff ? in.remaining() < signerCount * 32 + tail + 2
-                            : in.remaining() != signerCount * 32 + tail)) {
+            if (signerCount > AppChainConfig.MAX_MEMBERS || in.remaining() < signerCount * 32) {
                 throw new IllegalArgumentException("invalid consensus profile signer tail");
             }
             List<String> signers = new ArrayList<>(signerCount);
@@ -176,20 +177,30 @@ public final class AppChainConsensusProfileCommitment {
                 in.get(key);
                 signers.add(HexUtil.encodeHexString(key));
             }
+            boolean backwardBounded = (flags & FLAG_BACKWARD_SKEW) != 0;
             long blockMaxBackwardSkewMs = backwardBounded ? in.getLong() : 0;
             if (backwardBounded && blockMaxBackwardSkewMs <= 0) {
                 throw new IllegalArgumentException("backward skew flag requires a positive bound");
             }
             String handoffGate = "";
-            if (handoff) {
+            if ((flags & FLAG_MEMBERSHIP_ANCHOR_HANDOFF) != 0) {
                 int length = Byte.toUnsignedInt(in.get());
-                if (length < 1 || length > 64 || in.remaining() != length) {
+                if (length < 1 || length > 64 || in.remaining() < length) {
                     throw new IllegalArgumentException("invalid consensus profile handoff gate tail");
                 }
-                byte[] gate = new byte[length];
-                in.get(gate);
-                handoffGate = new String(gate, StandardCharsets.US_ASCII);
+                handoffGate = ascii(in, length);
             }
+            int modeLength = Byte.toUnsignedInt(in.get());
+            if (modeLength > 64 || in.remaining() < modeLength + 1) {
+                throw new IllegalArgumentException("invalid consensus profile sequencer mode");
+            }
+            String sequencerMode = ascii(in, modeLength);
+            int proposerLength = Byte.toUnsignedInt(in.get());
+            if (proposerLength != 0 && proposerLength != 32 || in.remaining() != proposerLength) {
+                throw new IllegalArgumentException("invalid consensus profile fixed proposer");
+            }
+            byte[] proposer = new byte[proposerLength];
+            in.get(proposer);
             AppChainConsensusProfile profile = new AppChainConsensusProfile(
                     schemaVersion,
                     maxMessageBytes,
@@ -210,7 +221,9 @@ public final class AppChainConsensusProfileCommitment {
                     signers,
                     blockMaxBackwardSkewMs,
                     handoffGate,
-                    maxTtlSeconds);
+                    maxTtlSeconds,
+                    sequencerMode,
+                    HexUtil.encodeHexString(proposer));
             if (!Arrays.equals(bytes, encode(profile))) {
                 throw new IllegalArgumentException("consensus profile is not canonically encoded");
             }
@@ -218,6 +231,12 @@ public final class AppChainConsensusProfileCommitment {
         } catch (java.nio.BufferUnderflowException malformed) {
             throw new IllegalArgumentException("truncated consensus profile", malformed);
         }
+    }
+
+    private static String ascii(ByteBuffer in, int length) {
+        byte[] text = new byte[length];
+        in.get(text);
+        return new String(text, StandardCharsets.US_ASCII);
     }
 
     public static byte[] digest(AppChainConsensusProfile profile) {

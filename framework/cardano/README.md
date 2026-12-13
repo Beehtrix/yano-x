@@ -3,7 +3,7 @@
 The Cardano specialization of the application-ledger framework and the
 activation root of the integrated Yano X application. It adds L1 delivery and
 stability references, built-in L1 observers, L1 epoch observations, metadata and
-script anchoring, the L1-slot rotating sequencer, the effect-executor binding and
+script anchoring, the rotating sequencer, the effect-executor binding and
 node-local transaction building to the generic [`framework/core`](../core/README.md).
 The same root also serves `yano.mode=app-ledger`.
 

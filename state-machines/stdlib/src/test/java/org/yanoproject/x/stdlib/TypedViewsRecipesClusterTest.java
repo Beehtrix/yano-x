@@ -137,7 +137,7 @@ class TypedViewsRecipesClusterTest {
     void productPassportWritesStayInTheActorsOrganizationAndLifecycleOpsNeedTheRole(@TempDir Path directory)
             throws Exception {
         String chain = "typed-views-dpp";
-        var genesis = DppGenesis.genesis(DppGenesis.demo(chain), members(), 2);
+        var genesis = DppGenesis.genesis(DppGenesis.demo(chain), members(), 2, "fixed", members().getFirst());
         Node lifecycle = call("and", call("ne", Field.element("op"), new Literal("REVOKE")),
                 call("ne", Field.element("op"), new Literal("RESTORE")));
         var rules = List.of(
@@ -336,7 +336,8 @@ class TypedViewsRecipesClusterTest {
     void aBlockOf128WriteDenialsFinalizesWithALegitimateBatchAfterThem(@TempDir Path directory) throws Exception {
         String chain = "typed-views-anti-poison";
         // An ungoverned registry of one open collection, with the largest batch a map accepts.
-        var genesis = AuthenticatedMapGenesisFactory.mpf(TrustRegistryGenesis.unsignedConfig(chain, members(), 2),
+        var genesis = AuthenticatedMapGenesisFactory.mpf(TrustRegistryGenesis.unsignedConfig(chain, members(), 2,
+                "fixed", members().getFirst()),
                 new byte[32], AuthenticatedMapContract.MAX_BATCH_ITEMS, AppChainConfig.DEFAULT_MAX_MESSAGE_BYTES,
                 List.of(new AuthenticatedMapContract.CollectionDescriptor("records", AuthenticatedMapContract.AUTH_OPEN,
                         "", true, 64, 1024, AuthenticatedMapContract.VALUE_ENCODING_OPAQUE, "")), List.of());
@@ -478,7 +479,8 @@ class TypedViewsRecipesClusterTest {
                                                             List<AuthenticatedMapContract.CollectionDescriptor> all,
                                                             List<AuthenticatedMapContract.ValidatorDescriptor> schemas,
                                                             List<AuthenticatedMapContract.GenesisEntry> entries) {
-        return AuthenticatedMapGenesisFactory.mpf(TrustRegistryGenesis.unsignedConfig(chain, members(), 2),
+        return AuthenticatedMapGenesisFactory.mpf(TrustRegistryGenesis.unsignedConfig(chain, members(), 2,
+                "fixed", members().getFirst()),
                 new byte[32], DppGenesis.MAX_BATCH_ITEMS, AppChainConfig.DEFAULT_MAX_MESSAGE_BYTES, all, schemas,
                 entries, DppGenesis.governedGenesis(DppGenesis.demo(chain)));
     }

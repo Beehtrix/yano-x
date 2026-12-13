@@ -39,7 +39,8 @@ class AppChainEngineRecoveredBlockIdentityTest extends ThreeMemberEngineHarness 
 
     /**
      * T1. A finalizes X in view 0 and is cut off before its certificate notice leaves it; B and C recover X in view 1.
-     * All three hold X under one block hash, and A follows the group at h+1 by catch-up and at h+2 live.
+     * All three hold X under one block hash, and A follows the group at h+1 by catch-up and at h+2 live, where B, which
+     * won view 1 at h+1, is the sticky leader (ADR-073).
      */
     @Test
     void memberThatFinalizedAndWasCutOffAgreesWithTheRecoveredBlock() throws Exception {
@@ -71,12 +72,13 @@ class AppChainEngineRecoveredBlockIdentityTest extends ThreeMemberEngineHarness 
         engines[A].onCertifiedBlocks(List.of(AppBlockCodec.serialize(ledgers.get(B).block(2).orElseThrow())));
         await("A catches up height 2", () -> engines[A].tipHeight() == 2);
 
-        // h+2 live: A proposes height 3 and C votes; B catches it up.
-        pools[A].add(message(signers.get(A), "z", 3));
-        awaitProposal(A);
-        finalizeLeaderProposalWith(A, C);
-        engines[B].onCertifiedBlocks(List.of(AppBlockCodec.serialize(ledgers.get(C).block(3).orElseThrow())));
-        await("B catches up height 3", () -> engines[B].tipHeight() == 3);
+        // h+2 live: B won view 1 at h+1, so it leads h+2 at view 0 (ADR-073); A votes, C catches it up.
+        pools[B].add(message(signers.get(B), "z", 3));
+        AppBlock z = awaitProposal(B);
+        assertThat(z.view()).isZero();
+        finalizeLeaderProposalWith(B, A);
+        engines[C].onCertifiedBlocks(List.of(AppBlockCodec.serialize(ledgers.get(A).block(3).orElseThrow())));
+        await("C catches up height 3", () -> engines[C].tipHeight() == 3);
         for (int member : List.of(A, B, C)) {
             assertThat(ledgers.get(member).tipHash()).isEqualTo(ledgers.get(A).tipHash());
             assertThat(ledgers.get(member).stateRoot()).isEqualTo(ledgers.get(A).stateRoot());
@@ -215,11 +217,14 @@ class AppChainEngineRecoveredBlockIdentityTest extends ThreeMemberEngineHarness 
     }
 
     /**
-     * T3. A v3 ledger recorded on the pre-ADR-068 build (#148, f6d8850b8) whose height-1 block is a value prepared in
-     * view 0 and rebuilt in view 1 (no member finalized it in view 0) still catches up with the same hash and root.
+     * T3, after ADR-073 §9. A height-1 block recorded on the pre-ADR-068 build (#148, f6d8850b8), a value prepared in
+     * view 0 and rebuilt in view 1, no longer catches up: its state root commits the consensus profile marker of a
+     * build before the sequencer binding (ADR-073 D9), so this build computes another root. Chains are redeployed on
+     * this build, not carried across it. The rebuilt shape itself still catches up when built on this build
+     * ({@code AppChainCutoverTest}).
      */
     @Test
-    void recordedRebuiltRecoveryBlockStillCatchesUpByteForByte() throws Exception {
+    void blockRecordedBeforeTheSequencerBindingNoLongerCatchesUp() throws Exception {
         com.fasterxml.jackson.databind.JsonNode fixture;
         try (var input = getClass().getResourceAsStream("/adr068/v3-rebuilt-recovery.json")) {
             fixture = new com.fasterxml.jackson.databind.ObjectMapper().readTree(input);
@@ -227,16 +232,13 @@ class AppChainEngineRecoveredBlockIdentityTest extends ThreeMemberEngineHarness 
         byte[] encoded = java.util.HexFormat.of().parseHex(fixture.get("block").asText());
         AppBlock recorded = AppBlockCodec.deserializeCanonical(encoded, AppChainConfig.MAX_BLOCK_BYTES);
         assertThat(recorded.view()).as("a rebuilt view-1 block").isEqualTo(1);
-        assertThat(recorded.cert().scheme()).isZero();
         startGroup();
         for (int member : List.of(A, B, C)) {
             engines[member].onCertifiedBlocks(List.of(encoded));
-            await("member " + member + " applies the recorded block", () -> engines[member].tipHeight() == 1);
-            assertThat(java.util.HexFormat.of().formatHex(ledgers.get(member).tipHash()))
-                    .isEqualTo(fixture.get("blockHash").asText());
-            assertThat(java.util.HexFormat.of().formatHex(ledgers.get(member).stateRoot()))
-                    .isEqualTo(fixture.get("stateRoot").asText());
-            assertThat(AppBlockCodec.serialize(ledgers.get(member).block(1).orElseThrow())).isEqualTo(encoded);
+        }
+        Thread.sleep(500);
+        for (int member : List.of(A, B, C)) {
+            assertThat(engines[member].tipHeight()).as("member %d", member).isZero();
         }
     }
 
@@ -887,7 +889,8 @@ class AppChainEngineRecoveredBlockIdentityTest extends ThreeMemberEngineHarness 
         await("B commits X in view 0", () -> topics(B).contains(ConsensusCodec.TOPIC_COMMIT));
         deliverLast(B, A, ConsensusCodec.TOPIC_COMMIT);
         await("A finalizes X", () -> engines[A].tipHeight() == 1);
-        assertThat(topics(A)).as("A's certificate notice never leaves A").contains(ConsensusCodec.TOPIC_CERT);
+        // A enqueues its certificate notice just after its tip moves; the harness never delivers it.
+        await("A's certificate notice never leaves A", () -> topics(A).contains(ConsensusCodec.TOPIC_CERT));
         return x;
     }
 

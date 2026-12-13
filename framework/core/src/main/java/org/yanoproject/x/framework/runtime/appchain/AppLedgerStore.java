@@ -1795,6 +1795,25 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
+    /**
+     * A member's vote lock and the proposer-signed envelope it voted for, in one synced batch (as
+     * {@link #putVoteLockWithValue} does for a compact lock). ADR-073 D9: at tip 0 the envelope carries the consensus
+     * context of the lock; a lock persisted without it would leave height-1 records that carry no context.
+     */
+    void putVoteLockWithEnvelope(long height, long view, byte[] blockHash, byte[] envelopeCbor) {
+        Objects.requireNonNull(envelopeCbor, "envelopeCbor");
+        checkMetaKeysWriteFault(Set.of(ConsensusRecordKeys.VOTE_LOCK + height,
+                ConsensusRecordKeys.VOTE_LOCK_VIEW + height, ConsensusRecordKeys.VOTE_LOCK_ENVELOPE + height));
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setSync(true)) {
+            batch.put(metaCf, voteLockKey(height), blockHash);
+            batch.put(metaCf, voteLockViewKey(height), ByteBuffer.allocate(Long.BYTES).putLong(view).array());
+            batch.put(metaCf, voteLockEnvelopeKey(height), envelopeCbor);
+            db.write(options, batch);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to persist vote lock and locked proposal at height " + height, e);
+        }
+    }
+
     /** ADR-070 D10: the full canonical bytes of the block a compact vote lock names, kept until the height commits. */
     static final String LOCKED_VALUE_PREFIX = "consensus_locked_value_";
 
@@ -1832,6 +1851,7 @@ public final class AppLedgerStore implements AutoCloseable {
      * or restarts. Stored alongside the vote-lock hash.
      */
     void putVoteLockEnvelope(long height, byte[] envelopeCbor) {
+        checkMetaKeysWriteFault(Set.of(ConsensusRecordKeys.VOTE_LOCK_ENVELOPE + height));
         try (WriteOptions options = new WriteOptions().setSync(true)) {
             db.put(metaCf, options, voteLockEnvelopeKey(height), envelopeCbor);
         } catch (RocksDBException e) {

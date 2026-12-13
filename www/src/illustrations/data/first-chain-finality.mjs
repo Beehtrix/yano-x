@@ -257,7 +257,7 @@ export default {
     { repo: 'yano-x', path: 'tooling/appchain-cli/src/main/java/org/yanoproject/x/appchain/cli/StartCommand.java',
       anchors: ['" is up at "'] },
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
-      anchors: ['`sequencer.proposer` selects the view-0 leader', 'requires byte-identical `stateRoot`', 'PreparedQC',
+      anchors: ['`sequencer.proposer` names the fixed proposer F, the preferred leader', 'requires byte-identical `stateRoot`', 'PreparedQC',
         'FinalityCert', 'A quorum of signed timeout records forms a', 'there is no rollback path below finality',
         'the threshold cert is fully verified'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',

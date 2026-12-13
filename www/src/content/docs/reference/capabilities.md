@@ -87,7 +87,7 @@ fails closed rather than picking one.
 | Capability | Availability | Maturity | Runtimes | Requires artifacts | Description |
 |---|---|---|---|---|---|
 | [`sequencer:fixed`](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/README.md) | `BUNDLED` | `stable` | `jvm` | `yano-x-appchain-cardano` | One declared member proposes application blocks. |
-| [`sequencer:rotating`](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/README.md) | `BUNDLED` | `experimental` | `jvm` | `yano-x-appchain-cardano` | Rotates proposership across members using bounded L1 slot windows. |
+| [`sequencer:rotating`](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/README.md) | `BUNDLED` | `experimental` | `jvm` | `yano-x-appchain-cardano` | Rotates proposership across members: each height's leader is drawn from the consensus context and the parent block. |
 
 ### `membership`
 

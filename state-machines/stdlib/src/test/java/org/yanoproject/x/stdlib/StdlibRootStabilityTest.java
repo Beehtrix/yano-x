@@ -20,10 +20,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Pins the authenticated map's state root over a fixed corpus, so any change to its state layout is deliberate. The
  * golden roots were computed on 08dc9b36e with this exact corpus, and re-pinned at
  * ADR-071 M3a, which commits max-ttl-seconds in the consensus profile at genesis, and at ADR-071 M4, where the map's
- * receipts became outcome records instead of state keys.
+ * receipts became outcome records instead of state keys; and recomputed when ADR-073 D9 added the sequencer binding
+ * to the consensus profile marker.
  */
 class StdlibRootStabilityTest {
-    static final String AUTHENTICATED_MAP_GOLDEN = "2f1b2486a421ad6289a2df5c4ccea95fb391940a9b415e51cfb5983eccbec136";
+    static final String AUTHENTICATED_MAP_GOLDEN = "f89b8b7f18389fcdec66de4dd1f969d833b45cd166092deacf50798c9b3ce399";
 
     @Test
     void authenticatedMapRootsAreUnchanged() {

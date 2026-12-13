@@ -107,3 +107,21 @@ dependencies {
     testFixturesApi(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     testFixturesApi libs.slf4j.api
 }
+
+// ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
+tasks.named('test') {
+    useJUnitPlatform {
+        excludeTags 'adr073-outage'
+    }
+}
+
+tasks.register('adr073OutageTest', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-073 fixed-leader outage throughput measurements'
+    useJUnitPlatform {
+        includeTags 'adr073-outage'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    outputs.upToDateWhen { false }
+}

@@ -40,8 +40,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * replaced by the snapshot, and the first start verifies the manifest, binds the store, discards the donor's records
  * above the tip, imports the member's own from its sidecar, and only then writes the verified marker.
  *
- * <p>The member set hands over from the donor to the member after the snapshot's tip ({@code member_epochs}), so
- * one runtime certifies the donor's blocks alone and both keys are configured, trusted members.
+ * <p>The member joins the donor after the snapshot's tip ({@code member_epochs}), so one runtime certifies the donor's
+ * blocks alone and both keys are configured, trusted members. The donor is the fixed proposer on both nodes, as the
+ * consensus profile requires (ADR-073 D9).
  */
 @Timeout(120)
 class ResyncRestoreTest {
@@ -496,10 +497,13 @@ class ResyncRestoreTest {
         return snapshot;
     }
 
-    /** The member set: the donor through height 2, the member from height 3. */
+    /**
+     * The member set: the donor through height 2, the donor and the member from height 3. The donor stays a member:
+     * it is the chain's fixed proposer (ADR-073 D9).
+     */
     private void handOverAfterTheTip(Path store) {
         try (AppLedgerStore ledger = open(store)) {
-            ledger.metaPutString("member_epochs", "0|1|" + DONOR + ";3|1|" + MEMBER);
+            ledger.metaPutString("member_epochs", "0|1|" + DONOR + ";3|2|" + DONOR + "," + MEMBER);
         }
     }
 
@@ -592,7 +596,7 @@ class ResyncRestoreTest {
         AppChainConfig config = AppChainConfig.builder(CHAIN_ID)
                 .signingKeyHex(HexFormat.of().formatHex(seed))
                 .memberKeysHex(self.equals(DONOR) ? Set.of(DONOR) : Set.of(DONOR, MEMBER))
-                .proposerKeyHex(self)
+                .proposerKeyHex(DONOR) // the chain's fixed proposer on every node (ADR-073 D9)
                 .threshold(1)
                 .blockIntervalMs(50)
                 .stateMachineId("resync")

@@ -106,10 +106,14 @@ export default {
           c: { title: 'Final at h', detail: 'view 1', tone: 'final' },
         },
       }, {
-        title: 'Slower until fixed',
-        text: 'Every new height starts at view 0. With a fixed sequencer, Member A leads view 0 at every height, '
-          + 'so each block now waits one round timeout, 10 seconds by default, until A is fixed.',
-        cards: { a: { title: 'Stalled', detail: 'view 0 leader at every height', tone: 'fail' } },
+        title: 'Sticky until fixed',
+        text: 'Member B proposed block h, so with a fixed sequencer it leads view 0 of the next heights (the sticky '
+          + 'view), and the chain runs at full speed without A. Every 1024 heights view 0 goes back to Member A, '
+          + 'the fixed proposer; while A is stalled, that one height waits a round timeout, 10 seconds by default.',
+        cards: {
+          a: { title: 'Stalled', detail: 'view 0 every 1024 heights', tone: 'fail' },
+          b: { title: 'Sticky leader', detail: 'view 0 from h + 1', tone: 'leader' },
+        },
       }],
     },
     {
@@ -154,10 +158,10 @@ export default {
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
       anchors: ['A nondeterministic state machine stalls its chain right here.',
         'no locale-dependent serialization', 'no environment reads', 'AppChainStalledEvent',
-        'the next member in canonical member order becomes leader'] },
+        'The chain pays one view change when F fails'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',
       anchors: ['Proposal state-root mismatch', 'currentView = 0;',
-        'if ("fixed".equals(sequencerMode.id()) && !config.proposerKeyHex().isBlank()) {'] },
+        'return FixedLeaderRule.leader(members, fixedProposerHex, parent == null ? null : parent.proposerHex(),'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',
       anchors: ['Math.max(config.blockIntervalMs() * 5, 10_000)', 'status.put("stalled"', 'STALL_WINDOW_MS = 60_000'] },
   ],

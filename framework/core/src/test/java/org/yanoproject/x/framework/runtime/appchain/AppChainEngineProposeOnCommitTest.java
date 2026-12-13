@@ -402,11 +402,16 @@ class AppChainEngineProposeOnCommitTest {
         sameChain();
     }
 
-    /** Only a proposal whose envelope sender is its proposer is held; another member cannot fill the hold. */
+    /**
+     * Only a proposal whose envelope sender is its proposer is held; another member cannot fill the hold. C has height
+     * 1's round open (it got A's proposal and nothing after it), the parent the hold judges height 2 against (ADR-073
+     * D6).
+     */
     @Test
     void onlyTheProposersOwnEnvelopeIsHeld() throws Exception {
         startGroup(2, Map.of(AppChainEngine.MIN_INTERVAL_SETTING, "0"));
-        dropRule = (from, to, envelope) -> to == C;
+        dropRule = (from, to, envelope) -> to == C
+                && !(heightOf(envelope) == 1 && ConsensusCodec.TOPIC_PROPOSE.equals(envelope.getTopic()));
         fill(A, 2 * MAX_BLOCK_MESSAGES);
         engines[A].proposeTick();
         await("A and B finalize two heights", () -> engines[A].tipHeight() == 2 && engines[B].tipHeight() == 2);

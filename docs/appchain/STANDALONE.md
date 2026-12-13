@@ -57,7 +57,7 @@ as standalone chains. A retained standalone database cannot be opened in Cardano
 mode. Take snapshots and restore within the same profile and genesis identity.
 
 L1 anchors, Cardano observers, L1 retention, L1 stability/proof requirements and
-the L1-slot-based rotating sequencer are unavailable. Keep fixed proposership or
+the rotating sequencer are unavailable. Keep fixed proposership or
 a compatible independent sequencer plugin. Generic observations, state machines,
 app-final effects, proofs, domain APIs and local read models use the existing
 plugin contracts. Cardano-specific HTTP operations return `503` with

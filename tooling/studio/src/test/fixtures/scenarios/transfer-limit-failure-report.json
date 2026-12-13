@@ -6,17 +6,17 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "7ed7534027f38c42e16262461a9c1713ad471ba6027427f2947a64e140a43bb6",
+    "jarSha256" : "5c7daca07d490d93a3accf99b0dca10f9275c59b5566e55317cdce812b574523",
     "linkedCompositeJarSha256" : "8bb4388f186a0881dc3213464c76f596971bfa9d77ae5d98ffe94fc403f24eca"
   },
   "host" : {
     "version" : "0.1.0-pre23-gossip-SNAPSHOT",
-    "coreApiJarSha256" : "e23add044e3c84c65e316298ae2dcf3fee02d9059cccbce03c786c33272cea5d",
+    "coreApiJarSha256" : "10096521c6aa3d6475c1e2ef53b7a786812fd335ccc7fcbe39b3a454bcfb9077",
     "runtimeJarSha256" : "af66d85f3554f07a5d4aae416b01bc63fe2fa56672f115eabdefec9647604b54"
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:0f62fa74050696520c3b14df8b0fb98d21e4e45ba19e0ecb45e301630d81dbee",
+    "fingerprint" : "sha256:279a07b431b64ab79b78b02f4445b9fe21a0d63191a420361fa06cc775cf7bc0",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -36,7 +36,7 @@
     }, {
       "id" : "org.yanoproject.x.stdlib",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:fbbd6ecd9791a6dd5dd8c13a73749386833dcce2c1f957f08a888add947f3042",
+      "digest" : "sha256:37cea2ca18f83b0eb871103580e275497aa5afa0e7c4f583ba3ea99a0b3cf806",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     } ]
@@ -60,7 +60,7 @@
     "role" : "priorResult",
     "state" : "read",
     "bytes" : "4038",
-    "sha256" : "ff5fe721bb4e0528a40c2d6c740780d14ca128aa4f9c2320c9abe650e777eb11"
+    "sha256" : "57eff677713e776c69ea7fffbe0b7c9c98cac330e3a57949f0ed93a44c6463ca"
   } ],
   "documentFormat" : "yaml",
   "result" : null,

@@ -852,9 +852,12 @@ class CompactProposalClusterTest {
         cluster.sameChain();
         AppBlock second = cluster.ledgers.get(A).block(2).orElseThrow();
         assertThat(HexUtil.encodeHexString(second.proposer())).isEqualTo(cluster.signers.get(B).publicKeyHex());
-        assertThat(sentBy(B, FULL)).isNotEmpty();
+        assertThat(sentBy(B, FULL).stream().map(cluster::heightOf)).as("B, sticky after view 1 (ADR-073)")
+                .contains(2L, 3L);
         assertThat(sentBy(B, COMPACT)).isEmpty();
-        assertThat(sentBy(A, COMPACT).stream().map(cluster::heightOf)).contains(1L, 3L);
+        assertThat(sentBy(A, COMPACT).stream().map(cluster::heightOf)).contains(1L);
+        assertThat(HexUtil.encodeHexString(cluster.ledgers.get(A).block(3).orElseThrow().proposer()))
+                .isEqualTo(cluster.signers.get(B).publicKeyHex());
         assertSameStoredBlocks();
     }
 

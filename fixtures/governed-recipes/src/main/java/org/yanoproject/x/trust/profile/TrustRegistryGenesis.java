@@ -324,27 +324,48 @@ public final class TrustRegistryGenesis {
 
     // ------------------------------------------------------------------ genesis
 
-    /** The unsigned chain configuration the genesis is derived from; nodes must use the same values. */
-    public static AppChainConfig unsignedConfig(String chainId, List<String> members, int threshold) {
+    /**
+     * The unsigned chain configuration the genesis is derived from; nodes must use the same values. ADR-073 D9: the
+     * consensus profile, and so the genesis, commits the sequencer mode ({@code fixed} or {@code rotating}) and, in
+     * the fixed mode, the proposer {@code fixedProposer} (a member's key; empty in the rotating mode).
+     */
+    public static AppChainConfig unsignedConfig(String chainId, List<String> members, int threshold,
+                                                String sequencerMode, String fixedProposer) {
         List<String> normalized = normalizedMembers(members);
         if (threshold < 1 || threshold > normalized.size()) {
             throw new IllegalArgumentException(
                     "threshold must be between 1 and the member count");
         }
+        String proposer = fixedProposer == null ? "" : fixedProposer;
+        switch (sequencerMode == null ? "" : sequencerMode) {
+            case "fixed" -> {
+                if (!normalized.contains(proposer)) {
+                    throw new IllegalArgumentException("the fixed proposer must be a member");
+                }
+            }
+            case "rotating" -> {
+                if (!proposer.isEmpty()) {
+                    throw new IllegalArgumentException("the rotating sequencer mode has no proposer");
+                }
+            }
+            default -> throw new IllegalArgumentException("sequencer mode must be fixed or rotating");
+        }
         return AppChainConfig.builder(chainId)
                 .signingKeyHex("00".repeat(32))
                 .memberKeysHex(new LinkedHashSet<>(normalized))
-                .proposerKeyHex(normalized.getFirst())
+                .proposerKeyHex(proposer)
                 .threshold(threshold)
                 .blockIntervalMs(BLOCK_INTERVAL_MS)
                 .stateMachineId(AuthenticatedMapContract.STATE_MACHINE_ID)
-                .pluginSettings(Map.of("membership.mode", "governed"))
+                .pluginSettings(Map.of("membership.mode", "governed", "sequencer.mode", sequencerMode))
                 .build();
     }
 
-    public static AuthenticatedMapContract.Genesis genesis(Descriptor descriptor,
-                                                          List<String> members, int threshold) {
-        AppChainConfig config = unsignedConfig(descriptor.chainId(), members, threshold);
+    public static AuthenticatedMapContract.Genesis genesis(Descriptor descriptor, List<String> members,
+                                                          int threshold, String sequencerMode,
+                                                          String fixedProposer) {
+        AppChainConfig config = unsignedConfig(descriptor.chainId(), members, threshold, sequencerMode,
+                fixedProposer);
         return AuthenticatedMapGenesisFactory.mpf(
                 config, new byte[32], MAX_BATCH_ITEMS, AppChainConfig.DEFAULT_MAX_MESSAGE_BYTES,
                 TrustRegistryProfile.collections(), TrustRegistryProfile.validators(),

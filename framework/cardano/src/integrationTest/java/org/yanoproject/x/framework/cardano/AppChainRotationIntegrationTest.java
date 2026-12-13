@@ -182,9 +182,7 @@ class AppChainRotationIntegrationTest {
                 .peers(peers)
                 .threshold(2)
                 .blockIntervalMs(500)
-                .pluginSettings(Map.of(
-                        "sequencer.mode", "rotating",
-                        "sequencer.window-slots", "5"))
+                .pluginSettings(Map.of("sequencer.mode", "rotating"))
                 .build();
         return start(name, config, serverPort, l1, ledgerDir);
     }

@@ -53,10 +53,11 @@ final class BindingRecipe {
     static Output generate(String recipe, Descriptor input, List<String> members, int threshold) {
         var descriptor = input.validated();
         var normalized = TrustRegistryGenesis.normalizedMembers(members);
-        var config = TrustRegistryGenesis.unsignedConfig(descriptor.chainId(), normalized, threshold);
+        var config = TrustRegistryGenesis.unsignedConfig(descriptor.chainId(), normalized, threshold,
+                "fixed", normalized.getFirst());
         AuthenticatedMapContract.Genesis genesis = switch (recipe) {
-            case "dpp" -> DppGenesis.genesis(descriptor, normalized, threshold);
-            case "feed" -> FeedGenesis.genesis(descriptor, normalized, threshold);
+            case "dpp" -> DppGenesis.genesis(descriptor, normalized, threshold, "fixed", normalized.getFirst());
+            case "feed" -> FeedGenesis.genesis(descriptor, normalized, threshold, "fixed", normalized.getFirst());
             default -> throw new IllegalArgumentException("recipe must be dpp or feed");
         };
         requireStarterUsableAtGenesis(genesis.governedGenesis());

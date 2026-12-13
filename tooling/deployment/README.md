@@ -32,7 +32,7 @@ manifest.
 
 `spec.consensus.sequencer` is mandatory. Use `mode: fixed` with an explicit
 validator `proposerNode` for the stable geographically distributed posture, or
-select experimental `mode: rotating` with an optional `windowSlots` value.
+select experimental `mode: rotating`, which has no further settings.
 The renderer records the choice in the deployment lock and installs identical
 sequencer properties on every validator.
 

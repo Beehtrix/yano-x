@@ -5,6 +5,7 @@ import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -308,6 +309,31 @@ public record AppChainConfig(String chainId,
      */
     public boolean sequencingEnabled() {
         return !proposerKeyHex.isEmpty() || pluginSettings.containsKey("sequencer.mode");
+    }
+
+    /**
+     * The sequencer mode id this configuration selects: {@code sequencer.mode}, else {@code fixed} when a fixed
+     * proposer is configured, else empty (diffusion-only). Committed in the consensus profile (ADR-073 D9).
+     */
+    public String sequencerModeId() {
+        String mode = pluginSettings.get("sequencer.mode");
+        if (mode != null && !mode.isBlank()) {
+            return mode.trim();
+        }
+        return proposerKeyHex.isEmpty() ? "" : AppChainConsensusProfile.FIXED_SEQUENCER_MODE;
+    }
+
+    /**
+     * The fixed proposer F, lowercase hex, in the {@code fixed} mode ({@code sequencer.proposer}); empty in every
+     * other mode. Committed in the consensus profile (ADR-073 D9).
+     */
+    public String fixedProposerKeyHex() {
+        if (!AppChainConsensusProfile.FIXED_SEQUENCER_MODE.equals(sequencerModeId())) {
+            return "";
+        }
+        String proposer = proposerKeyHex.isEmpty()
+                ? pluginSettings.getOrDefault("sequencer.proposer", "").trim() : proposerKeyHex;
+        return proposer.toLowerCase(Locale.ROOT);
     }
 
     public boolean anchoringEnabled() {

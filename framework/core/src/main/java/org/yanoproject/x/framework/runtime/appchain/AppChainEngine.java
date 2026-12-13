@@ -91,6 +91,14 @@ public final class AppChainEngine implements AutoCloseable {
     private final SignerProvider signer;
     private final MemberGroup group;
     private final SequencerMode sequencerMode;
+    /** ADR-073: the {@code fixed} mode's leader rule applies (the sticky view). */
+    private final boolean fixedMode;
+    /** ADR-073 D9: F, from the committed consensus profile (lowercase hex; empty outside the fixed mode). */
+    private final String fixedProposerHex;
+    /** ADR-073 D3: K. The protocol constant, except in tests that reach hand-back heights quickly. */
+    private volatile long handBackInterval = FixedLeaderRule.HAND_BACK_INTERVAL;
+    /** The committed tip's hash and proposer, refreshed when the tip changes (the leader rule reads them often). */
+    private volatile ParentHeader tipParentCache;
     private final long roundTimeoutMs;
     private final int timeoutMaxExponent;
     private final long maxFutureViewLead;
@@ -735,6 +743,14 @@ public final class AppChainEngine implements AutoCloseable {
         this.signer = signer;
         this.group = group;
         this.sequencerMode = sequencerMode;
+        AppChainConsensusProfile consensusProfile = resolvedConsensus.profile();
+        if (!consensusProfile.sequencerMode().equals(sequencerMode.id())) {
+            throw new IllegalArgumentException("Sequencer mode '" + sequencerMode.id()
+                    + "' differs from the consensus profile's mode '" + consensusProfile.sequencerMode()
+                    + "' (ADR-073 D9)");
+        }
+        this.fixedMode = consensusProfile.fixedSequencer();
+        this.fixedProposerHex = consensusProfile.fixedProposer();
         this.roundTimeoutMs = roundTimeoutMs;
         this.timeoutMaxExponent = Integer.parseInt(config.pluginSettings().getOrDefault(
                 "consensus.timeout-max-exponent", "5"));
@@ -892,7 +908,16 @@ public final class AppChainEngine implements AutoCloseable {
         status.put("consensusProtocol", "certified-v2");
         status.put("currentView", currentView);
         status.put("roundTimeoutMs", currentRoundTimeoutMs());
-        status.put("leader", leaderFor(ledger.tipHeight() + 1, currentView));
+        long openHeight = ledger.tipHeight() + 1;
+        status.put("leader", leaderFor(openHeight, currentView));
+        if (fixedMode) {
+            // ADR-073 D7: F, the sticky leader s of the open height, and F's next scheduled view-0 hand-back.
+            ParentHeader parent = tipParent();
+            status.put("configuredProposer", fixedProposerHex);
+            status.put("stickyLeader", FixedLeaderRule.stickyLeader(sortedMembersAt(openHeight), fixedProposerHex,
+                    parent == null ? null : parent.proposerHex()));
+            status.put("nextHandBackHeight", FixedLeaderRule.nextHandBackHeight(openHeight, handBackInterval));
+        }
         status.put("cutoverTargetHeight", cutoverTargetHeight);
         status.put("proposerMaxMessages", proposerMaxMessages);
         status.put("slowTasks", slowTasks.get());
@@ -1431,7 +1456,7 @@ public final class AppChainEngine implements AutoCloseable {
      * requires (passed as {@code lockedAtHeight}), a peer's timeout for a higher view, ready system inputs, or
      * pooled messages. Pooled and non-pool work each start their own timer when first
      * seen (never before the round began), so an idle chain never times out its view and the first block after an
-     * idle gap comes from the configured leader. Once this member has voted, it re-sends that vote every round
+     * idle gap comes from the view-0 leader. Once this member has voted, it re-sends that vote every round
      * timeout until the view installs, whether or not its own work has drained since.
      *
      * <p>With pooled messages as the only work, an expired timer is not yet a vote: on every tick the member runs
@@ -2378,10 +2403,10 @@ public final class AppChainEngine implements AutoCloseable {
                 ledger.putVoteLockWithValue(block.height(), round.view, blockHash,
                         ConsensusCodec.encodeEnvelope(envelope), blockBytes);
             } else {
-                ledger.putVoteLock(block.height(), round.view, blockHash);
-                // Persist the original proposer-signed envelope for partial-round
-                // re-gossip (ADR 008.2 §2.3)
-                ledger.putVoteLockEnvelope(block.height(), ConsensusCodec.encodeEnvelope(envelope));
+                // The lock and the original proposer-signed envelope (partial-round re-gossip, ADR 008.2 §2.3) in
+                // one synced batch: at tip 0 the envelope carries the lock's consensus context (ADR-073 D9).
+                ledger.putVoteLockWithEnvelope(block.height(), round.view, blockHash,
+                        ConsensusCodec.encodeEnvelope(envelope));
             }
 
             byte[] signature = signer.sign(certifiedVoteDigest(
@@ -2441,6 +2466,8 @@ public final class AppChainEngine implements AutoCloseable {
         final long height;
         final long view;
         final byte[] blockHash;
+        /** ADR-073 D6: the header's proposer (lowercase hex), for the #155 hold of the next height. */
+        final String proposerHex;
         final CompactRebuilder rebuilder;
         /** D5 step 1: this member's durable locked bytes at the height, read once per rebuild. */
         final Function<byte[], AppMessage> durable;
@@ -2464,6 +2491,7 @@ public final class AppChainEngine implements AutoCloseable {
             this.height = compact.header().height();
             this.view = compact.header().view();
             this.blockHash = blockHash;
+            this.proposerHex = HexUtil.encodeHexString(compact.header().proposer()).toLowerCase(Locale.ROOT);
             this.rebuilder = new CompactRebuilder(compact);
         }
     }
@@ -3178,8 +3206,7 @@ public final class AppChainEngine implements AutoCloseable {
         PendingRound round = publishPendingRound(block, blockHash, applied, targetView);
         try {
             blockInFlightHook.accept(block);
-            ledger.putVoteLock(height, round.view, blockHash);
-            ledger.putVoteLockEnvelope(height, ConsensusCodec.encodeEnvelope(envelope));
+            ledger.putVoteLockWithEnvelope(height, round.view, blockHash, ConsensusCodec.encodeEnvelope(envelope));
             round.prepares.put(signer.publicKeyHex(),
                     signer.sign(certifiedVoteDigest(CertifiedConsensusCodec.Phase.PREPARE, round)));
             broadcastCertifiedVote(CertifiedConsensusCodec.Phase.PREPARE, round);
@@ -3612,17 +3639,17 @@ public final class AppChainEngine implements AutoCloseable {
                         && timeout.timeout().finalityCertificate().length == 0);
     }
 
+    /**
+     * ADR-073 D5: a historical block (catch-up, or a re-proposal's origin header) is judged by its evidence, never by
+     * the leader rule, in every mode: a view-0 block has no justification, and a block above view 0 carries a valid
+     * NewView for exactly its height, view and context. Its certificate (or prepared QC) is the legitimacy proof, and
+     * both callers also require the proposer to be a member at the height.
+     */
     private boolean validHistoricalJustification(AppBlock block) {
         if (block.view() == 0) {
-            return block.justification().length == 0
-                    && (usesCustomSequencerMode()
-                    || HexUtil.encodeHexString(block.proposer()).equalsIgnoreCase(
-                    leaderFor(block.height(), 0)));
+            return block.justification().length == 0;
         }
-        if (block.justification().length == 0
-                || !usesCustomSequencerMode()
-                && !HexUtil.encodeHexString(block.proposer()).equalsIgnoreCase(
-                leaderFor(block.height(), block.view()))) {
+        if (block.justification().length == 0) {
             return false;
         }
         try {
@@ -3840,29 +3867,61 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     private String leaderFor(long height, long view) {
-        return leaderFor(height, view, ledger.tipHash());
+        return leaderFor(height, view, tipParent());
+    }
+
+    /** A parent block's hash and the proposer recorded in its header (lowercase hex). */
+    private record ParentHeader(byte[] hash, String proposerHex) {
+    }
+
+    /** The committed tip as the parent of the open height; null before height 1. */
+    private ParentHeader tipParent() {
+        if (ledger.tipHeight() == 0) {
+            return null;
+        }
+        ParentHeader cached = tipParentCache;
+        if (cached != null && Arrays.equals(cached.hash(), ledger.tipHash())) {
+            return cached;
+        }
+        AppBlock tip = tipBlock();
+        ParentHeader fresh = new ParentHeader(AppBlockCodec.blockHash(tip),
+                HexUtil.encodeHexString(tip.proposer()).toLowerCase(Locale.ROOT));
+        tipParentCache = fresh;
+        return fresh;
+    }
+
+    private List<String> sortedMembersAt(long height) {
+        return group.membersAt(height).stream().sorted().toList();
     }
 
     /**
-     * The leader of {@code (height, view)} with {@code parentHash}, the hash of the block at {@code height - 1}, as the
-     * seed of the non-fixed modes. The #155 hold asks it for the child of a block that has not committed here yet.
+     * The leader of {@code (height, view)}, whose parent is {@code parent} (null at height 1). The fixed mode uses the
+     * sticky view (ADR-073): the parent's recorded proposer, F and the hand-back lattice. The rotating mode seeds its
+     * view-0 leader with the consensus context and the parent's block hash. The #155 hold asks it for the child of a
+     * block that has not committed here yet.
      */
-    private String leaderFor(long height, long view, byte[] parentHash) {
-        List<String> members = group.membersAt(height).stream().sorted().toList();
-        int initial;
-        if ("fixed".equals(sequencerMode.id()) && !config.proposerKeyHex().isBlank()) {
-            initial = members.indexOf(config.proposerKeyHex().toLowerCase(Locale.ROOT));
-            if (initial < 0) throw new IllegalStateException("Fixed proposer is not a member");
-        } else {
-            byte[] context = consensusContextProvider.apply(height);
-            byte[] parent = parentHash;
-            ByteBuffer seed = ByteBuffer.allocate(context.length + parent.length);
-            seed.put(context).put(parent);
-            byte[] digest = Blake2bUtil.blake2bHash256(seed.array());
-            initial = Math.floorMod(ByteBuffer.wrap(digest).getLong(), members.size());
+    private String leaderFor(long height, long view, ParentHeader parent) {
+        List<String> members = sortedMembersAt(height);
+        if (fixedMode) {
+            return FixedLeaderRule.leader(members, fixedProposerHex, parent == null ? null : parent.proposerHex(),
+                    height, view, handBackInterval);
         }
+        byte[] context = consensusContextProvider.apply(height);
+        byte[] parentHash = parent == null ? AppBlock.GENESIS_PREV_HASH : parent.hash();
+        ByteBuffer seed = ByteBuffer.allocate(context.length + parentHash.length);
+        seed.put(context).put(parentHash);
+        byte[] digest = Blake2bUtil.blake2bHash256(seed.array());
+        int initial = Math.floorMod(ByteBuffer.wrap(digest).getLong(), members.size());
         int viewOffset = (int) (view % members.size());
         return members.get((initial + viewOffset) % members.size());
+    }
+
+    /** Test seam (ADR-073 tests): a smaller hand-back interval K, so a test reaches hand-back heights quickly. */
+    void setHandBackIntervalForTesting(long interval) {
+        if (interval < 2) {
+            throw new IllegalArgumentException("hand-back interval must be at least 2");
+        }
+        this.handBackInterval = interval;
     }
 
     private boolean usesCustomSequencerMode() {
@@ -3871,25 +3930,46 @@ public final class AppChainEngine implements AutoCloseable {
 
     /**
      * The #155 hold keeps a proposal for the height after the open one only from the member that leads that height
-     * and view, judged with the block's own parent hash as the seed. While this member has a round open, the parent
-     * must also be that round's block: an honest leader only builds on the round in flight. A faulty member can then
-     * not push the leader's held proposal out of the bounded hold. Custom sequencer modes at view 0 are judged by
-     * their mode only once the height opens, so they are held as before.
+     * and view. ADR-073 D6: the leader of that height depends on its parent's header, so the proposal is judged
+     * against a parent this member holds for the open height whose block hash is the proposal's parent hash: its open
+     * round's block, or its open compact round's header. With neither, the fixed mode does not hold it (the envelope
+     * is still deferred, and the leader re-gossips its locked proposal); the rotating mode, whose rule needs only the
+     * parent hash, judges it with the proposal's own parent hash unless a round (full or compact) on another parent is
+     * open. A faulty member can then not push the leader's held proposal out of the bounded hold. Custom sequencer
+     * modes at view 0 are judged by their mode only once the height opens, so they are held as before.
      */
     private boolean leadsHeldHeight(AppBlock block) {
         if (block.view() == 0 && usesCustomSequencerMode()) {
             return true;
         }
-        if (pendingRound != null && pendingRound.block.height() + 1 == block.height()
-                && !Arrays.equals(pendingRound.blockHash, block.prevHash())) {
-            return false;
+        ParentHeader parent = heldParent(block.height() - 1, block.prevHash());
+        if (parent == null) {
+            if (fixedMode || pendingRound != null && pendingRound.block.height() + 1 == block.height()
+                    || compactRound != null && compactRound.height + 1 == block.height()) {
+                return false;
+            }
+            parent = new ParentHeader(block.prevHash(), null);
         }
         try {
             return HexUtil.encodeHexString(block.proposer())
-                    .equalsIgnoreCase(leaderFor(block.height(), block.view(), block.prevHash()));
+                    .equalsIgnoreCase(leaderFor(block.height(), block.view(), parent));
         } catch (RuntimeException unknownMembership) {
             return false;
         }
+    }
+
+    /** ADR-073 D6: the header of the block at {@code height} with {@code hash} an open round of this member holds. */
+    private ParentHeader heldParent(long height, byte[] hash) {
+        PendingRound round = pendingRound;
+        if (round != null && round.block.height() == height && Arrays.equals(round.blockHash, hash)) {
+            return new ParentHeader(round.blockHash, HexUtil.encodeHexString(round.block.proposer())
+                    .toLowerCase(Locale.ROOT));
+        }
+        CompactRound compact = compactRound;
+        if (compact != null && compact.height == height && Arrays.equals(compact.blockHash, hash)) {
+            return new ParentHeader(compact.blockHash, compact.proposerHex);
+        }
+        return null;
     }
 
     /** Test seam: the ids of the proposals the #155 hold keeps (read on the engine thread). */

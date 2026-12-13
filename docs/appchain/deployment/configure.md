@@ -128,8 +128,9 @@ chains:
   proposes every block, and the lead cannot be removed later, so the lead must
   back up their node directory.
 - **Sequencing** chooses who proposes blocks. `fixed` keeps one proposer, the
-  lead. `rotating` (`new --sequencing rotating`) lets the members take turns
-  over Cardano slot windows, so no chain depends on one proposer, and
+  lead. `rotating` (`new --sequencing rotating`) lets the members take turns:
+  each height's proposer is drawn from the chain's consensus context and the
+  previous block, so no chain depends on one proposer, and
   `approve --remove` can then remove the lead too. On a devnet the lead's node
   still produces the Cardano devnet either way.
 - **The threshold** is how many members must sign each block. With three

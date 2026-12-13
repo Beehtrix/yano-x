@@ -78,8 +78,9 @@ connectors still require their release-matched plugin and external service:
   selected through a release-pinned recipe/capability catalog (section 9).
 - **REST endpoints** to submit and read messages, browse blocks, and fetch
   proofs (section 4).
-- **Sequencing with real finality**: fixed mode uses one configured proposer;
-  rotating mode deterministically changes proposer over L1-slot windows. The
+- **Sequencing with real finality**: fixed mode prefers one configured proposer
+  and keeps a backup leading while it is down; rotating mode draws each
+  height's proposer from the consensus context and the parent block. The
   active proposer batches messages into app blocks; every member re-executes the block,
   verifies the state root byte-for-byte and co-signs. A block is final only
   with a threshold **finality certificate** (n-of-members Ed25519 signatures,
@@ -112,7 +113,7 @@ can prove any record against a public Cardano anchor."
 |---|---|
 | **Chain id** | Name of your app chain (`yano.app-chain.chain-id`), encoded as 1–128 valid UTF-8 bytes. One group = one chain id. A node can host several chains (section 8). |
 | **Member** | A participant identified by an Ed25519 public key. Only members' messages are accepted; members co-sign blocks. The v1 profile supports at most 32 members. |
-| **Sequencer / proposer** | The member that orders messages into blocks. It is either a configured fixed proposer or the deterministic member selected for the current L1-slot window in rotating mode. |
+| **Sequencer / proposer** | The member that orders messages into blocks: in fixed mode the configured fixed proposer, or the backup that took over while it is down (the sticky view); in rotating mode the member drawn for the height. The `sequencer.leader` status field names it. |
 | **Threshold** | How many member signatures a finality certificate needs (e.g. 2 of 2). |
 | **App message** | Envelope with an **opaque body** (your bytes — CBOR/JSON/protobuf/anything), signed by the sender. The framework never parses the body. |
 | **Topic** | Optional sub-stream label inside a chain (routing/filtering). Names starting with `~` are reserved. |
@@ -247,8 +248,10 @@ yano:
 ### 3.3 Configure node B (a member)
 
 Identical, except `signing-key` is B's seed and `peers` points at node A.
-`sequencer.proposer` stays `<pubA>` on **every** node — it names who may
-sequence, not who this node is.
+`sequencer.proposer` stays `<pubA>` on **every** node — it names the chain's
+fixed proposer, not who this node is. It is part of the chain's consensus
+profile: every node must name the same key, and it cannot change on a live
+chain.
 
 ### 3.4 Start and verify
 
@@ -1004,9 +1007,8 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `signing-key` | — | This member's Ed25519 private seed, hex, or a `scheme:reference` external-signer spec (§12) |
 | `members` | — | Comma-separated member public keys, hex (required; must include own key; at most 32 in v1) |
 | `peers` | — | Comma-separated app-group peers `host:port` (their N2N server ports) |
-| `sequencer.proposer` | empty | Fixed sequencer's public key (implies `sequencer.mode: fixed`). No proposer AND no mode = diffusion-only (messages replicate, but no blocks/ledger) |
-| `sequencer.mode` | `fixed` | Consensus mode: `fixed` (ADR-005 S1), `rotating` (S2 — proposership rotates over L1-slot windows; needs no fixed proposer), or a plugin `SequencerModeProvider` id. **Must match on all members.** Finality (threshold certs, one-vote-per-height) is identical in every mode |
-| `sequencer.window-slots` | `60` | `rotating` only: L1 slots per proposer window. Rotating mode requires an L1 feed and prefers thresholds like 2-of-3 over all-of-n (see the rotation runbook in ADR 008.2) |
+| `sequencer.proposer` | empty | Fixed sequencer's public key F (implies `sequencer.mode: fixed`), the preferred leader of the sticky view (consensus guide §6.1). Committed in the consensus profile with `sequencer.mode`: **must match on all members** and is fixed for the chain's life. No proposer AND no mode = diffusion-only (messages replicate, but no blocks/ledger) |
+| `sequencer.mode` | `fixed` | Consensus mode: `fixed` (ADR-005 S1, with the sticky view), `rotating` (S2 — each height's view-0 leader is drawn from the consensus context and the parent block hash; needs no fixed proposer and has no settings), or a plugin `SequencerModeProvider` id. Committed in the consensus profile: **must match on all members**. Finality (threshold certs, one-vote-per-height) is identical in every mode. The `sequencer.leader` status field names the leader in every mode |
 | `threshold` | `1` | Finality certificate signatures required |
 | `membership.mode` | `static` | `governed` = membership changes are finalized chain transactions requiring threshold-many identical member commands (§14.2, ADR 008.3). **Must match on all members** |
 | `membership.approval-window-blocks` | `600` | `governed` only: blocks a half-approved command stays pending before expiring |
@@ -1706,9 +1708,10 @@ override and returns to the configured list).
    {"threshold":N}` on every node if the effective member count changed.
 4. **Retire the old key everywhere** —
    `POST /app-chain/admin/members/remove {"publicKey":"<oldPub>"}` on each
-   node. Guard rails: the configured proposer can't be removed (rotate the
-   fixed proposer through an identical config/restart rollout, or select
-   rotating sequencing) and the set can't drop below the threshold.
+   node. Guard rails: the fixed proposer F can't be removed and the set can't
+   drop below the threshold. F and the sequencer mode are part of the consensus
+   profile and fixed for the chain's life: they cannot be changed or removed on
+   a live chain, and a new F means a new chain (§14.7).
 
 `GET /app-chain/admin/members` shows the effective set + threshold. Use static
 mode only when the deployment accepts this operator-coordinated procedure;
@@ -2101,6 +2104,52 @@ Without a snapshot, a member can start from an empty store and catch up from
 height 1 if the others still serve the whole history and the chain has no
 static admin membership epochs; give the empty store its marker with `adopt`
 first. Archived directories stay until reviewed.
+
+### 14.7 When the fixed proposer is down
+
+In the `fixed` mode the chain keeps running while the fixed proposer F is down
+(consensus guide §6.1). The members time out F's round once, the next member
+in canonical order proposes at view 1, and it stays the leader of every
+following height: there is no timeout per block. F gets a scheduled
+opportunity to lead again every 1024 heights; while it is still down, each such
+height costs one round timeout (`T`, by default 10 s) and the backup carries on
+at view 1.
+
+The `sequencer` object of the chain status (`GET /api/v1/app-chain/status`) shows the
+situation:
+
+| Field | Meaning |
+|---|---|
+| `leader` | The leader of the open height in the current view |
+| `configuredProposer` | F, as committed in the consensus profile |
+| `stickyLeader` | The member that proposed the last block, which leads view 0 of the open height (F if that member left) |
+| `nextHandBackHeight` | The next height at which F leads view 0 |
+| `currentView` | The open height's view; above 0 while a view change is under way |
+
+What to expect and do:
+
+- **F comes back.** Start it as usual. It catches up, follows the sticky
+  leader, and takes leadership back at the next hand-back height at which it is
+  caught up and has work, or earlier by winning a view change. A light load can
+  make that take longer: heights only advance with work.
+- **The hand-back is an opportunity, not a deadline.** 1024 heights can take
+  up to about 1024 × `T` of wall clock (≈ 2.8 h at the defaults) if a backup
+  stretches each height to just under `T`, and longer on a lightly loaded
+  chain. While F is down, the backup keeps winning view 1 at every hand-back
+  height.
+- **A faulty or slow backup.** Remove it by governed membership removal
+  (§14.2); the next height is then led by F, or the next member after F. The
+  removal needs its approval messages included in blocks. A sticky backup that
+  leaves them out delays the removal until another member leads a height (F at
+  a hand-back height once it is back, or the next leader after the backup stops
+  or fails); the fixed mode has no forced inclusion.
+- **Anchoring stops while F is down if the anchor leader runs on the same node
+  as F.** The anchor leader is a separate, fixed role (consensus guide §6.4)
+  and does not move with the sticky leader. Run it on another node if anchors
+  must continue through an outage of F.
+- **F cannot be changed or removed on a live chain.** It is part of the
+  consensus profile; a governed removal of F is void and an admin removal is
+  refused. A new F means a new chain.
 
 ## 15. Query surface
 
@@ -2830,9 +2879,9 @@ the setup guide; the items below describe the underlying node.
   `state-machine` id or plugin jar not in the plugins directory.
 - **Chain-less REST returns 400**: the node hosts more than one chain — use
   `/app-chain/chains/{chainId}/...` (section 8).
-- **Messages accepted but no blocks**: check that exactly one node has the
-  `sequencer.proposer` key **and is running**, that `threshold` ≤ member
-  count, and that enough members are connected to co-sign. A
+- **Messages accepted but no blocks**: check that every node names the same
+  `sequencer.proposer`, that `threshold` ≤ member count, and that enough
+  members are connected to co-sign. A
   `AppChainStalledEvent` (and warning log) fires when a peer's tip is ahead
   with no local progress for 60s.
 - **Submissions return "paused"**: an operator called `/admin/pause` —
@@ -2840,11 +2889,10 @@ the setup guide; the items below describe the underlying node.
 - **Member behind / fresh member joining**: automatic — it catches up over
   protocol 103 from any connected peer, verifying certificates and state
   roots block by block. For long histories, restore a snapshot first (§14.3).
-- **Proposer down**: submissions still replicate. In fixed mode, no new block
-  finalizes until that proposer returns. In rotating mode, progress resumes in
-  a window whose scheduled proposer is available; there is no general BFT
-  view-change protocol. Restart is safe: vote locks are persisted and finalized
-  history is immutable.
+- **Proposer down**: submissions still replicate. A quorum-certified view
+  change moves the round to the next member; in the fixed mode that member
+  then stays the leader (§14.7). Restart is safe: vote locks are persisted and
+  finalized history is immutable.
 - **L1 impact**: none — the app protocols are invisible to non-Yano peers
   (capability negotiated in the handshake; a Haskell node simply never
   selects it). Yano's `test-haskell-sync` skill, in the Yano repository, is

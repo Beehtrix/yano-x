@@ -1,6 +1,6 @@
 ---
 name: test-app-chain-rotation-governance
-description: Regression test: two-node Yano X devnet app chain with a rotating sequencer and governed membership; verify proposership rotates across L1-slot windows and a governed member-add activates identically on both nodes. Runs Yano X release-QA test appchain-rotation-governance.
+description: Regression test: two-node Yano X devnet app chain with a rotating sequencer and governed membership; verify proposership rotates across heights and a governed member-add activates identically on both nodes. Runs Yano X release-QA test appchain-rotation-governance.
 ---
 
 # App-chain rotation and governance
@@ -25,19 +25,19 @@ printed and stop. Do not kill whatever holds the port.
 
 ## What it checks
 
-- Rotating mode with a positive window, proposer in {A, B}, no split votes; peers connected.
+- Rotating mode, the `leader` in {A, B}, no window fields, no split votes; peers connected.
 - Tips identical; every block has 2 or more certificate signatures; at least 2 distinct
   proposers across blocks.
 - One approval alone changes nothing; the governed member-add activates on both nodes
   (3 members) at the same activation height.
 - Ordinary messages still finalize afterwards; final tips identical.
 
-Harness: `qa/harness/appchain-rotation-governance.sh` (window 50 slots, about 10 s at 0.2 s slots).
+Harness: `qa/harness/appchain-rotation-governance.sh` (one message per block; the rotating mode has no
+settings, each height's leader is a hash draw).
 
 ## Notes
 
 B logs a few "empty chain state" ERRORs while it starts; they are expected.
-On a slow host, widen the rotation window with `WINDOW=<slots>` (default 50, about 10 s).
 
 ## Report
 

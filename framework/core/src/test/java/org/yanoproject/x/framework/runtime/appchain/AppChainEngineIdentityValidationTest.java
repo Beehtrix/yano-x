@@ -72,7 +72,8 @@ class AppChainEngineIdentityValidationTest {
         AppChainConfig config = AppChainConfig.builder(CHAIN)
                 .signingKeyHex(HexUtil.encodeHexString(filled(31)))
                 .memberKeysHex(members).proposerKeyHex(signer.publicKeyHex()).threshold(1)
-                .stateCommitmentIdentity(TestStateCommitments.MPF).build();
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of("sequencer.mode", "identity-test")).build();
         Logger logger = mock(Logger.class);
         try (AppLedgerStore ledger = new AppLedgerStore(directory.resolve("ledger").toString(), logger)) {
             AppChainEngine engine = new AppChainEngine(config, ledger, new AppMsgPool(10),
@@ -118,7 +119,7 @@ class AppChainEngineIdentityValidationTest {
                 .threshold(1)
                 .maxBlockMessages(2)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "identity-test")).build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(
                 directory.resolve("ledger").toString(), logger);
@@ -354,7 +355,7 @@ class AppChainEngineIdentityValidationTest {
                 .proposerKeyHex(proposer.publicKeyHex())
                 .threshold(2)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "identity-test")).build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(
                 directory.resolve("ledger").toString(), logger);
@@ -416,7 +417,7 @@ class AppChainEngineIdentityValidationTest {
                 .proposerKeyHex(proposer.publicKeyHex())
                 .threshold(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "identity-test")).build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(
                 directory.resolve("ledger").toString(), logger);
@@ -481,8 +482,9 @@ class AppChainEngineIdentityValidationTest {
                     .threshold(1)
                     .stateCommitmentIdentity(TestStateCommitments.MPF)
                     .pluginSettings(bounded
-                            ? Map.of(AppChainConsensusProfile.BLOCK_MAX_BACKWARD_SKEW_SETTING, "10000")
-                            : Map.of())
+                            ? Map.of(AppChainConsensusProfile.BLOCK_MAX_BACKWARD_SKEW_SETTING, "10000",
+                                    "sequencer.mode", "identity-test")
+                            : Map.of("sequencer.mode", "identity-test"))
                     .build();
             Logger logger = mock(Logger.class);
             AppLedgerStore ledger = new AppLedgerStore(
@@ -541,7 +543,8 @@ class AppChainEngineIdentityValidationTest {
                 .proposerKeyHex(proposer.publicKeyHex())
                 .threshold(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .pluginSettings(Map.of("membership.mode", "governed", "topics.mode", "enabled"))
+                .pluginSettings(Map.of("sequencer.mode", "identity-test", "membership.mode", "governed",
+                        "topics.mode", "enabled"))
                 .build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(
@@ -591,7 +594,7 @@ class AppChainEngineIdentityValidationTest {
                 .proposerKeyHex(proposer.publicKeyHex())
                 .threshold(2)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "identity-test")).build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(
                 directory.resolve("ledger").toString(), logger);
@@ -729,7 +732,8 @@ class AppChainEngineIdentityValidationTest {
         AppChainConfig config = AppChainConfig.builder(CHAIN)
                 .signingKeyHex(HexUtil.encodeHexString(filled(52))).memberKeysHex(members)
                 .proposerKeyHex(proposer.publicKeyHex()).threshold(1)
-                .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING, "standalone-v1"))
+                .pluginSettings(Map.of("sequencer.mode", "identity-test",
+                        AppLedgerOperatingProfile.SETTING, "standalone-v1"))
                 .stateCommitmentIdentity(TestStateCommitments.MPF).build();
         Logger logger = mock(Logger.class);
         AppLedgerStore ledger = new AppLedgerStore(directory.resolve("ledger").toString(), logger);

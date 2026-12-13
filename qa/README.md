@@ -22,7 +22,7 @@ qa/release-qa.sh --list
 | --- | --- | --- |
 | `appchain-cluster` | Two-node devnet cluster: roles, replicated blocks, MPF proofs, L1 anchor, L1 rollbacks with the follower up and down | `harness/appchain-cluster.sh` |
 | `appchain-extensions` | Two chains: chain-scoped routes, query surface, SSE, webhook sink, admin API, membership, evidence, snapshot, metrics | `harness/appchain-extensions.sh` |
-| `appchain-rotation-governance` | Rotating sequencer across L1-slot windows and a governed member-add | `harness/appchain-rotation-governance.sh` |
+| `appchain-rotation-governance` | Rotating sequencer across heights and a governed member-add | `harness/appchain-rotation-governance.sh` |
 | `appchain-script-anchor` | Script-anchor bootstrap, co-signed advances, follower identity adoption, L1 deposit observations (`harness/Deposit.java`) | `harness/appchain-script-anchor.sh` |
 | `appchain-standalone` | Standalone app ledger (`yano.mode=app-ledger`): three nodes, late join, restart, no Cardano state | `harness/appchain-standalone-cluster.sh` |
 
