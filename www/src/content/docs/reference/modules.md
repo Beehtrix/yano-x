@@ -24,11 +24,11 @@ The latest Yano X release and the Yano host it is built on:
 
 | Value | Current |
 |---|---|
-| Yano X version | `0.1.0-pre4` |
-| Yano host version | `0.1.0-pre19` |
+| Yano X version | `0.1.0-pre6` |
+| Yano host version | `0.1.0-pre22` |
 | Maven group | `org.yanoproject.x` |
 | Java | `25` |
-| Base Yano JVM ZIP | [`yano-0.1.0-pre19.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre19/yano-0.1.0-pre19.zip) |
+| Base Yano JVM ZIP | [`yano-0.1.0-pre22.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre22/yano-0.1.0-pre22.zip) |
 
 <!-- catalog:versions-end -->
 
@@ -73,11 +73,13 @@ artifact identity and that every runtime plugin has a bundle publication.
 
 <!-- catalog:modules-start -->
 
-### `runtime-plugin` (15)
+### `runtime-plugin` (18)
 
 | Gradle module | Artifact id | Plugin bundle id | Source |
 |---|---|---|---|
 | `:state-machines:stdlib` | `yano-x-stdlib` | `org.yanoproject.x.stdlib` | [state-machines/stdlib](https://github.com/bloxbean/yano-x/blob/main/state-machines/stdlib) |
+| `:capabilities:asset-gateway-cardano` | `yano-x-asset-gateway-cardano` | `org.yanoproject.x.asset-gateway.cardano` | [capabilities/asset-gateway-cardano](https://github.com/bloxbean/yano-x/blob/main/capabilities/asset-gateway-cardano) |
+| `:ledgers:asset-payments:ledger` | `yano-x-asset-payments-ledger` | `org.yanoproject.x.asset-payments` | [ledgers/asset-payments/ledger](https://github.com/bloxbean/yano-x/blob/main/ledgers/asset-payments/ledger) |
 | `:capabilities:authenticated-map-validators` | `yano-x-authenticated-map-validators` | `org.yanoproject.x.authenticated-map-validators` | [capabilities/authenticated-map-validators](https://github.com/bloxbean/yano-x/blob/main/capabilities/authenticated-map-validators) |
 | `:composition:runtime` | `yano-x-composite` | `org.yanoproject.x.composite` | [composition/runtime](https://github.com/bloxbean/yano-x/blob/main/composition/runtime) |
 | `:capabilities:role-workflow` | `yano-x-role-workflow` | `org.yanoproject.x.role-workflow` | [capabilities/role-workflow](https://github.com/bloxbean/yano-x/blob/main/capabilities/role-workflow) |
@@ -87,17 +89,22 @@ artifact identity and that every runtime plugin has a bundle publication.
 | `:examples:showcase` | `yano-x-showcase` | `org.yanoproject.x.showcase` | [examples/showcase](https://github.com/bloxbean/yano-x/blob/main/examples/showcase) |
 | `:connectors:kafka` | `yano-x-kafka` | `org.yanoproject.x.kafka` | [connectors/kafka](https://github.com/bloxbean/yano-x/blob/main/connectors/kafka) |
 | `:connectors:objectstore-s3` | `yano-x-objectstore-s3` | `org.yanoproject.x.objectstore.s3` | [connectors/objectstore-s3](https://github.com/bloxbean/yano-x/blob/main/connectors/objectstore-s3) |
+| `:connectors:publication-file` | `yano-x-publication-file` | `org.yanoproject.x.publication.file` | [connectors/publication-file](https://github.com/bloxbean/yano-x/blob/main/connectors/publication-file) |
 | `:connectors:ipfs` | `yano-x-ipfs` | `org.yanoproject.x.ipfs` | [connectors/ipfs](https://github.com/bloxbean/yano-x/blob/main/connectors/ipfs) |
 | `:connectors:effects-cardano` | `yano-x-effects-cardano` | `org.yanoproject.x.effects.cardano` | [connectors/effects-cardano](https://github.com/bloxbean/yano-x/blob/main/connectors/effects-cardano) |
 | `:ledgers:eutxo:ledger` | `yano-x-eutxo-ledger` | `org.yanoproject.x.eutxo` | [ledgers/eutxo/ledger](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/ledger) |
 | `:ledgers:eutxo:bridge-cardano` | `yano-x-eutxo-bridge-cardano` | `org.yanoproject.x.eutxo.bridge.cardano` | [ledgers/eutxo/bridge-cardano](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/bridge-cardano) |
 | `:ledgers:eutxo:indexer-jdbc` | `yano-x-eutxo-indexer-jdbc` | `org.yanoproject.x.eutxo.indexer` | [ledgers/eutxo/indexer-jdbc](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/indexer-jdbc) |
 
-### `library` (23)
+### `library` (28)
 
 | Gradle module | Artifact id | Plugin bundle id | Source |
 |---|---|---|---|
 | `:state-machines:stdlib-contracts` | `yano-x-stdlib-contracts` | — | [state-machines/stdlib-contracts](https://github.com/bloxbean/yano-x/blob/main/state-machines/stdlib-contracts) |
+| `:capabilities:asset-gateway-contracts` | `yano-x-asset-gateway-contracts` | — | [capabilities/asset-gateway-contracts](https://github.com/bloxbean/yano-x/blob/main/capabilities/asset-gateway-contracts) |
+| `:capabilities:cardano-wallet-auth` | `yano-x-cardano-wallet-auth` | — | [capabilities/cardano-wallet-auth](https://github.com/bloxbean/yano-x/blob/main/capabilities/cardano-wallet-auth) |
+| `:capabilities:asset-gateway-cardano-support` | `yano-x-asset-gateway-cardano-support` | — | [capabilities/asset-gateway-cardano-support](https://github.com/bloxbean/yano-x/blob/main/capabilities/asset-gateway-cardano-support) |
+| `:ledgers:asset-payments:contracts` | `yano-x-asset-payments-contracts` | — | [ledgers/asset-payments/contracts](https://github.com/bloxbean/yano-x/blob/main/ledgers/asset-payments/contracts) |
 | `:composition:contracts` | `yano-x-composite-contracts` | — | [composition/contracts](https://github.com/bloxbean/yano-x/blob/main/composition/contracts) |
 | `:composition:client` | `yano-x-composite-client` | — | [composition/client](https://github.com/bloxbean/yano-x/blob/main/composition/client) |
 | `:capabilities:role-workflow-contracts` | `yano-x-role-workflow-contracts` | — | [capabilities/role-workflow-contracts](https://github.com/bloxbean/yano-x/blob/main/capabilities/role-workflow-contracts) |
@@ -119,21 +126,34 @@ artifact identity and that every runtime plugin has a bundle publication.
 | `:framework:host-adapter` | `yano-x-appchain-host-adapter` | — | [framework/host-adapter](https://github.com/bloxbean/yano-x/blob/main/framework/host-adapter) |
 | `:framework:standalone` | `yano-x-appchain-standalone` | — | [framework/standalone](https://github.com/bloxbean/yano-x/blob/main/framework/standalone) |
 | `:framework:proof-verifier` | `yano-x-appchain-proof-verifier` | — | [framework/proof-verifier](https://github.com/bloxbean/yano-x/blob/main/framework/proof-verifier) |
+| `:framework:publication` | `yano-x-appchain-publication` | — | [framework/publication](https://github.com/bloxbean/yano-x/blob/main/framework/publication) |
 | `:framework:rest` | `yano-x-appchain-rest` | — | [framework/rest](https://github.com/bloxbean/yano-x/blob/main/framework/rest) |
 
-### `application` (3)
+### `application` (4)
 
 | Gradle module | Artifact id | Plugin bundle id | Source |
 |---|---|---|---|
 | `:products:evidence:demo-runner` | `yano-x-evidence-demo-runner` | — | [products/evidence/demo-runner](https://github.com/bloxbean/yano-x/blob/main/products/evidence/demo-runner) |
 | `:examples:showcase-client` | `yano-x-showcase-client` | — | [examples/showcase-client](https://github.com/bloxbean/yano-x/blob/main/examples/showcase-client) |
+| `:examples:exit-app-builder` | `yano-x-exit-app-builder` | — | [examples/exit-app/builder](https://github.com/bloxbean/yano-x/blob/main/examples/exit-app/builder) |
 | `:ledgers:eutxo:demo` | `yano-x-eutxo-demo` | — | [ledgers/eutxo/demo](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/demo) |
 
-### `tool` (6)
+### `onchain-artifact` (5)
+
+| Gradle module | Artifact id | Plugin bundle id | Source |
+|---|---|---|---|
+| `:capabilities:asset-gateway-onchain` | `yano-x-asset-gateway-onchain` | — | [capabilities/asset-gateway-onchain](https://github.com/bloxbean/yano-x/blob/main/capabilities/asset-gateway-onchain) |
+| `:sdk:proof-onchain` | `yano-x-proof-onchain` | — | [sdk/proof-onchain](https://github.com/bloxbean/yano-x/blob/main/sdk/proof-onchain) |
+| `:products:cardano-history:onchain` | `yano-x-cardano-history-onchain` | — | [products/cardano-history/onchain](https://github.com/bloxbean/yano-x/blob/main/products/cardano-history/onchain) |
+| `:ledgers:eutxo:bridge-onchain` | `yano-x-eutxo-bridge-onchain` | — | [ledgers/eutxo/bridge-onchain](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/bridge-onchain) |
+| `:framework:cardano-onchain` | `yano-x-appchain-anchor-onchain` | — | [framework/cardano-onchain](https://github.com/bloxbean/yano-x/blob/main/framework/cardano-onchain) |
+
+### `tool` (7)
 
 | Gradle module | Artifact id | Plugin bundle id | Source |
 |---|---|---|---|
 | `:tooling:appchain-formats` | `yano-x-appchain-formats` | — | [tooling/appchain-formats](https://github.com/bloxbean/yano-x/blob/main/tooling/appchain-formats) |
+| `:tooling:appchain-gateway` | `yano-x-appchain-gateway` | — | [tooling/appchain-gateway](https://github.com/bloxbean/yano-x/blob/main/tooling/appchain-gateway) |
 | `:tooling:devtools` | `yano-x-devtools` | — | [tooling/devtools](https://github.com/bloxbean/yano-x/blob/main/tooling/devtools) |
 | `:tooling:appchain-cli` | `yano-x-appchain-cli` | — | [tooling/appchain-cli](https://github.com/bloxbean/yano-x/blob/main/tooling/appchain-cli) |
 | `:tooling:deployment` | `yano-x-deployment` | — | [tooling/deployment](https://github.com/bloxbean/yano-x/blob/main/tooling/deployment) |
@@ -147,15 +167,6 @@ artifact identity and that every runtime plugin has a bundle publication.
 | `:sdk:effects-testkit` | `yano-x-effects-testkit` | — | [sdk/effects-testkit](https://github.com/bloxbean/yano-x/blob/main/sdk/effects-testkit) |
 | `:sdk:appchain-testkit` | `yano-x-appchain-testkit` | — | [sdk/appchain-testkit](https://github.com/bloxbean/yano-x/blob/main/sdk/appchain-testkit) |
 | `:ledgers:eutxo:testkit` | `yano-x-eutxo-testkit` | — | [ledgers/eutxo/testkit](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/testkit) |
-
-### `onchain-artifact` (4)
-
-| Gradle module | Artifact id | Plugin bundle id | Source |
-|---|---|---|---|
-| `:sdk:proof-onchain` | `yano-x-proof-onchain` | — | [sdk/proof-onchain](https://github.com/bloxbean/yano-x/blob/main/sdk/proof-onchain) |
-| `:products:cardano-history:onchain` | `yano-x-cardano-history-onchain` | — | [products/cardano-history/onchain](https://github.com/bloxbean/yano-x/blob/main/products/cardano-history/onchain) |
-| `:ledgers:eutxo:bridge-onchain` | `yano-x-eutxo-bridge-onchain` | — | [ledgers/eutxo/bridge-onchain](https://github.com/bloxbean/yano-x/blob/main/ledgers/eutxo/bridge-onchain) |
-| `:framework:cardano-onchain` | `yano-x-appchain-anchor-onchain` | — | [framework/cardano-onchain](https://github.com/bloxbean/yano-x/blob/main/framework/cardano-onchain) |
 
 ### `web-application` (1)
 

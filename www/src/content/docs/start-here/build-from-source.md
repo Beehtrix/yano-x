@@ -58,11 +58,11 @@ the latest release it is:
 
 | Value | Current |
 |---|---|
-| Yano X version | `0.1.0-pre4` |
-| Yano host version | `0.1.0-pre19` |
+| Yano X version | `0.1.0-pre6` |
+| Yano host version | `0.1.0-pre22` |
 | Maven group | `org.yanoproject.x` |
 | Java | `25` |
-| Base Yano JVM ZIP | [`yano-0.1.0-pre19.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre19/yano-0.1.0-pre19.zip) |
+| Base Yano JVM ZIP | [`yano-0.1.0-pre22.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre22/yano-0.1.0-pre22.zip) |
 
 <!-- catalog:versions-end -->
 

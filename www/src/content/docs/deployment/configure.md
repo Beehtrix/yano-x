@@ -168,7 +168,7 @@ chains:
   `message.resequence.*`, `block.propose-on-commit`, `block.min-interval-ms`,
   `block.proposer-max-messages`, `block.compact.gossip-wait-percent`,
   `state.mpf-node-cache.max-bytes`, `transport.mode`, `retention.*`,
-  `state.proof-pruning.*`, `anchor.fallback-fee-lovelace`,
+  `storage.*`, `state.proof-pruning.*`, `anchor.fallback-fee-lovelace`,
   `effects.executor.*`, `effects.external.enabled` and
   `effects.retention.keep-blocks`. Those are not in the genesis id, every node
   starts with them in `config/node.yaml`, and each operator may change them in
@@ -440,8 +440,7 @@ restarts the node with anchoring on. On
 a devnet only the **lead** can anchor, and the lead's devnet funds the wallet.
 On a public network, fund the wallet only with what you are willing to spend
 on fees: its balance is the spending limit. Afterwards `status` shows the
-chain's anchoring as, for example, `led by alice, 12 anchored (last height
-118)`. See [anchors and verification](/tutorials/07-anchors-and-verification/).
+chain's anchoring as, for example, `led by alice, last anchored height 118`. See [anchors and verification](/tutorials/07-anchors-and-verification/).
 
 ## Optional: protect topics
 
