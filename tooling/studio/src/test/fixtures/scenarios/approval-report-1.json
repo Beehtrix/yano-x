@@ -6,17 +6,17 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "5c7daca07d490d93a3accf99b0dca10f9275c59b5566e55317cdce812b574523",
-    "linkedCompositeJarSha256" : "8bb4388f186a0881dc3213464c76f596971bfa9d77ae5d98ffe94fc403f24eca"
+    "jarSha256" : "9f3548ce0e4cd454aa63b91ac5858c9e62b76410cfed643a5eac5e6b2e34b887",
+    "linkedCompositeJarSha256" : "1d8d695bb32fac88a7eb26ab19ce4c9a9415b778afff44fdebcc7af639cbfa4a"
   },
   "host" : {
     "version" : "0.1.0-pre23-gossip-SNAPSHOT",
-    "coreApiJarSha256" : "10096521c6aa3d6475c1e2ef53b7a786812fd335ccc7fcbe39b3a454bcfb9077",
+    "coreApiJarSha256" : "5bb1d20d8474a4408c29d647a4536f60713276694168666950aa2aab9d6d92f1",
     "runtimeJarSha256" : "af66d85f3554f07a5d4aae416b01bc63fe2fa56672f115eabdefec9647604b54"
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:279a07b431b64ab79b78b02f4445b9fe21a0d63191a420361fa06cc775cf7bc0",
+    "fingerprint" : "sha256:8aef1263b55a7952280a18926b8a6dd62cfe632bd353903cbc77347a4bead4f1",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -24,7 +24,7 @@
     "bundles" : [ {
       "id" : "org.yanoproject.x.composite",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:ceff19f9eb77160d257217f024b4e76c7b6d35d8ac3f391e6a134657e7c6ce20",
+      "digest" : "sha256:2f508b6e6c42b4ca0f27c26734c8a2a0d60b5d0aa102250235719f8b1ac2db4d",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
@@ -83,7 +83,7 @@
       "executionIdentity" : "dfa2c40137379d0a68826dd1f30ce9a7b36faefa6220e172a14b49c5414abe68",
       "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
       "postStateSha256" : "147760ea22c210e4f938ef446e6775dd9d86a2b8b8b0d75241f783e4a9eef79a",
-      "stateChangeCount" : 8,
+      "stateChangeCount" : 5,
       "messages" : [ {
         "messageIndex" : 0,
         "messageIdHex" : "4141414141414141414141414141414141414141414141414141414141414141",

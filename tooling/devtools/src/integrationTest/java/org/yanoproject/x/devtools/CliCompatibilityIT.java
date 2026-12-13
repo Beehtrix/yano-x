@@ -34,7 +34,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * workflow-state receipt entries from their state changes and post-state; receipt bytes, command bytes and
  * execution identities are unchanged. ADR-073 adds {@code sequencerMode} and {@code fixedProposer} to the
  * consensus profile the hashed context carries, so the three dry-run execution identities move once more;
- * nothing else changes.
+ * nothing else changes. Composite quota clean-up deletes only counters that exist, so dry-run and
+ * dry-run-continued no longer list deletions of the three absent quota counters among their state changes.
  *
  * <p>The single intentional difference is the usage text, which gained lines for {@code catalog} and
  * {@code --report}. The gate requires the current usage to contain every historical usage line in order, then
