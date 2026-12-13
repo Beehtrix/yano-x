@@ -32,7 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * is renamed {@code outcome-route} (its usage line and its two matrix rows follow) and prints the outcome source,
  * lookup key and proof route instead of a state key. The three dry-runs drop exactly the workflow claim and
  * workflow-state receipt entries from their state changes and post-state; receipt bytes, command bytes and
- * execution identities are unchanged.
+ * execution identities are unchanged. ADR-073 adds {@code sequencerMode} and {@code fixedProposer} to the
+ * consensus profile the hashed context carries, so the three dry-run execution identities move once more;
+ * nothing else changes.
  *
  * <p>The single intentional difference is the usage text, which gained lines for {@code catalog} and
  * {@code --report}. The gate requires the current usage to contain every historical usage line in order, then
