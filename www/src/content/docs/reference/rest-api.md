@@ -63,7 +63,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 | `GET /blocks/{height}` | Read | Hashes, roots, the origin proposer, certificate signature count, `certifiedView` (the view of the certificate this node serves, which can differ between members), and the full message list. |
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
-| `GET /state/oldest-provable` | Read | The oldest height that still has proofs. |
+| `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the oldest height that still has proofs on this node. |
 | `GET /anchor/commitment` | Read | The anchor commitment for this chain. |
 
 ### Messages
@@ -72,7 +72,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 |---|---|---|
 | `POST /messages` | Submit | Body `{"topic":"...","body":"<text>"}` or `{"topic":"...","bodyHex":"<hex>"}`. Returns `202` with the content-derived `messageId`. |
 | `GET /messages?limit=100&topic=...` | Read | Recently accepted messages, local and gossiped, with sender, sequence, body hex, and source. |
-| `GET /messages/{messageIdHex}` | Read | One finalized message: position (`height`, `index`) plus full content. `404` until it is final. |
+| `GET /messages/{messageIdHex}` | Read | One finalized message: position (`height`, `index`) plus full content. `404` until it is final. For an id this node re-sequenced, the finalized message under its new id with `resequencedFrom`; `410` `DROPPED_STALE` for an accepted id that can never be final. `410` `PRUNED` for history this node pruned (see [pruned history](#pruned-history)). |
 | `GET /messages/by-topic/{topic}?fromHeight=&limit=` | Read | Finalized message references on a topic, ascending. |
 | `GET /messages/by-sender/{senderHex}?fromHeight=&limit=` | Read | Finalized message references from a member key, ascending. |
 | `GET /stream?fromHeight=&topic=` | Read | Server-sent events of finalized messages: replay from `fromHeight`, then live. |
@@ -101,7 +101,7 @@ block, `GET /topics/config` answers `{"enabled": false}`. See
 | `GET /topics/config` | Read | The committed topic configuration: creation modes, `unregistered-topics` and limits. |
 | `GET /topics/entries/{name}` | Read | One registry entry: its active revision (owners, policy, `retired`), `head` and pending count. Encode a namespace's trailing slash, as in `freight%2F`. A field the entry inherits is `null`. `404` if there is none. |
 | `GET /topics/resolve?topic=` | Read | A topic's effective outcome at the tip, without proofs: `POLICY` with the policy and the entries it came from, `UNREGISTERED_OPEN`, `UNREGISTERED_REJECT` or `DISABLED`, plus its `effectivePolicyDigest`. |
-| `GET /topics/proof?topic=&height=` | Read | `topic-policy-v1`: key proofs, against the root of block `height - 1`, of everything that decides the topic's outcome for block `height` (default: the next block). `height` must be at least 2; a height whose parent state is not retained, including a future one, answers `404`. `topics resolve` verifies it. |
+| `GET /topics/proof?topic=&height=` | Read | `topic-policy-v1`: key proofs, against the root of block `height - 1`, of everything that decides the topic's outcome for block `height` (default: the next block). `height` must be at least 2. A height whose parent state this node pruned answers `410` `STATE_PRUNED`; a future height answers `404`. `topics resolve` verifies it. |
 | `GET /topics/schemas/{hash}` | Read | The canonical IR of a payload schema, as `irHex`. |
 | `GET /topics/receipts/{messageId}` | Read | The outcome of a registry command, or of the vote that decided a governance command, such as `{"code": "ACCEPTED", "activation": 38}`. Kept for `max-command-ms` after inclusion; other messages answer `404`. |
 | `POST /admin/topics/governance` | Privileged | This member's vote on a topic-governance command. Body `{"commandHex":"..."}`; returns `202` with the `messageId`. `topics approve` calls it. |
@@ -136,6 +136,7 @@ Owners, registrars and claimants submit their signed commands with
 | `GET /identity` | Privileged | Redacted identity digests, including `pluginCatalogFingerprint`, for comparing members. |
 | `GET /state/integrity` | Privileged | The node's state integrity check. |
 | `POST /snapshot` | Privileged | Atomic ledger snapshot for member onboarding. Body `{"path":"<fresh dir>"}`. |
+| `POST /replay` | Privileged | Replay an archive's blocks after a snapshot restore. See [archive replay](#archive-replay). |
 | `POST /admin/pause`, `POST /admin/resume` | Privileged | Pause or resume local submissions. |
 | `POST /admin/drain-pool` | Privileged | Drop all pending, unfinalized messages. |
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
@@ -146,6 +147,45 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/threshold` | Privileged | Set the finality threshold. Body `{"threshold": N}`. |
 | `POST /observations/reports`, `POST /observations/wake` | Privileged | Observation reports and wake-ups. |
 
+### Archive replay
+
+`POST /api/v1/app-chain/chains/{chainId}/replay` rebuilds older history on a
+node restored from a snapshot. It reads the blocks of an archive ledger and
+applies those above this node's tip through the catch-up path, which
+re-executes and verifies every block. The node ends with the same roots,
+per-block entries and outcome records as the archive. It is privileged: only a
+full API key may call it. With exactly one chain configured,
+`POST /api/v1/app-chain/replay` also works.
+
+```json
+{"source": "<archive ledger directory>", "toHeight": 0}
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | Required. A ledger directory on this node's host, opened read-only: an archive node's snapshot or a stopped archive store. |
+| `toHeight` | The last height to replay. `0` or absent: the archive's tip. A height above the archive's tip is refused. |
+
+The call returns when the replay ends. For example, after a restore from a
+snapshot at height 4:
+
+```json
+{"chainId": "...", "fromHeight": 5, "toHeight": 204, "blocks": 200, "elapsedMillis": 1645}
+```
+
+`blocks` counts the heights `fromHeight` to `toHeight`; it is `0` when the node
+already held the target. Before it starts, the replay checks that the archive's
+block where it resumes is this node's. It checks each batch after it is applied,
+and the block at the target at the end.
+
+| Response | Meaning |
+|---|---|
+| `200` | The node holds the archive's blocks through `toHeight`. |
+| `400` | `source` is missing, `toHeight` is negative or above the archive's tip, or this node cannot replay. |
+| `409` | The archive's block differs from this node's, the archive has no block at the next height, the catch-up path rejected a block, a batch made no progress for 30 seconds, or the chain is not running. |
+
+Errors carry `{"error": "..."}`.
+
 ### Plugin routes
 
 Plugins contribute domain routes below `/api/v1/plugins/{bundleId}/`. A route
@@ -154,6 +194,53 @@ route that is undeclared or internal answers `404`. A `POST` body may hold at
 most 65,536 bytes, and errors are `{"code": ..., "error": ...}`. Plugin catalog
 and lifecycle status is under `/api/v1/plugin-operations` and is always
 privileged.
+
+## Pruned history
+
+A node in a pruning [storage tier](/reference/configuration/#storage-tiers)
+answers `410 Gone` with a typed body for what it no longer holds. An `archive`
+node answers all of these routes. A read that a prune overtakes answers the
+same `410`, never a partial page or an empty body.
+
+**`STATE_PRUNED`**: state at a height outside this node's trie-version window
+that is not an anchored version it keeps.
+
+```json
+{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "..."}
+```
+
+| Route | When |
+|---|---|
+| `GET /state/proof/{keyHex}?height=`, `GET /state/entry/{keyHex}?height=` | The height is pruned. |
+| `POST /proof-subjects/{subjectId}/proof`, `.../package` | A declared subject with `view: "height"` at a pruned height. |
+| `GET /topics/proof?height=` | The parent state, at `height - 1`, is pruned. `height` in the body is that parent. |
+| `GET /outcomes/{source}/{lookupKeyHex}/proof` | The requested root is pruned. This body carries `rootHeight` in place of `height` and `oldestProvableHeight`. |
+
+**`PRUNED`**: history this node dropped, in the `prune-history` tier. A
+message whose body was stripped keeps its id and position:
+
+```json
+{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 9001, "error": "..."}
+```
+
+Any other miss below the history window names only where history starts:
+
+```json
+{"code": "PRUNED", "historyRetainedFrom": 9001, "error": "..."}
+```
+
+| Route | When |
+|---|---|
+| `GET /messages/{messageIdHex}`, `GET /evidence/{messageIdHex}` | The message's body was stripped: the body with `height`. An id this node does not hold, once it dropped history: the body with only `historyRetainedFrom`, not `404`, because the node cannot tell an older message from none. |
+| `GET /messages/{messageIdHex}/proof`, `.../proof-package` | The same, when the proof cannot be built. |
+| `GET /messages/by-topic/{topic}`, `GET /messages/by-sender/{senderHex}` | `fromHeight` (default `0`) is below `historyRetainedFrom`. Page from that height. |
+| `GET /outcomes/{source}/{lookupKeyHex}/proof` | The record is older than the history window, or a lookup by key alone missed on a node that dropped history. |
+| `GET /stream?fromHeight=` | `fromHeight` is below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. |
+
+`GET /status` reports the tier and its windows under `storage`: `tier`,
+`trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
+`oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
+`historyPrunedThrough` and `warnings`.
 
 ## Submission semantics
 
@@ -170,9 +257,9 @@ build.
 
 | Response | Meaning |
 |---|---|
-| `202` with `messageId` | Accepted into this node's pending pool. Not final yet. |
+| `202` with `messageId` | Accepted into this node's pending pool. Not final yet. The node keeps it in play until it is final or expires, unless it restarts. |
 | `400` with `code` | The application rejected the command at admission, or the topic policy refused it (a `TOPIC_*` code). |
-| `429` | The pending pool is full. Back off and retry. |
+| `429` | The pending pool reached its local submission limit (75% by default) or is full. Back off and retry. |
 | `503` | The node cannot accept submissions right now. |
 
 | Limit | Default |
@@ -185,8 +272,28 @@ Topics starting with `~` are reserved for consensus and system traffic.
 
 ### Backpressure
 
-When the pending pool is full, `POST /messages` returns **429** and the message
-is neither stored nor relayed. Back off and retry.
+When the pending pool holds `pool.local-submit-limit-percent` of its capacity
+(75% by default), `POST /messages` returns **429** and the message is neither
+stored nor relayed. Back off and retry. The rest of the pool is kept for
+relayed copies of other members' messages.
+
+### What 202 means
+
+`202` means this node keeps the message in play until it is finalized or its
+TTL runs out, unless this node restarts first: pending messages live in memory
+only. If gossip drops it and a later message from this node is finalized first,
+the node re-sequences it: it signs the same topic, body and expiry again under
+a new seq. Its message id then changes, and `GET /messages/{id}` on this node
+points to the new id; the proof routes answer `404` with `status` and
+`currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
+per node, in memory, and gone at the message's expiry or a restart, so a plain
+`404` for an id that was answered `202` does not prove it was not included. Ids
+inside the body, such as a payment's intent id, never change; a non-idempotent
+application must carry its own idempotency key in the body, or set
+`message.resequence.max-attempts: 0` for stable ids. A message admission now
+refuses, or one re-sequenced `message.resequence.max-attempts` times (default
+3, at most 16), answers `410` with `status: DROPPED_STALE`; resubmit it. When
+the network is saturated, the node answers `429` instead of `202`.
 
 Inbound gossip dropped by a full pool is counted in `GET /status` under
 `drops.pool_full`. That is not an error — the sender's own node already holds
@@ -196,7 +303,9 @@ the message.
 
 Every envelope carries a per-sender sequence number. A message whose seq is at
 or below the sender's last **finalized** seq is a replay and is rejected at
-admission on every ledger node, counted as `drops.stale_seq`.
+admission on every ledger node, counted as `drops.stale_seq`. After each commit
+every node also drops pooled messages at or below the raised floors, counted as
+`drops.stale_purged`.
 
 Gaps are allowed and meaningless — seqs are wall-clock seeded, so a restart
 never reuses one. **The seq does not define ordering**; the sequencer does.

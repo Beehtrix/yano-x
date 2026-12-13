@@ -136,6 +136,70 @@ Frequently needed host values:
 | `yano.app-chain.anchor.*` | Anchor leader only — see [Cardano anchoring](/concepts/anchoring/). |
 | `yano.app-chain.message.enforce-sender-seq` | Consensus-visible when on; all members must agree. |
 
+### Storage tiers
+
+Each node chooses how much history it keeps. The tier is node-local: it is in
+no digest and never part of the chain identity, so members of one chain may
+use different tiers. These settings are per chain, and a change takes effect at
+the next start.
+
+| Property | Default | Values and rules |
+|---|---|---|
+| `yano.app-chain.storage.tier` | `archive` | `archive`, `prune-proofs` or `prune-history`. Any other value is refused at startup. |
+| `yano.app-chain.storage.archive-peers` | — | Comma-separated archive nodes for this chain, such as `http://archive-1:7070`. The node does not fetch from them; the list tells operators where the full history is. Without one, a `prune-history` node logs a warning at start and reports it in its status under `storage.warnings`. |
+| `yano.app-chain.state.proof-pruning.retain-heights` | `10000` | Heights, a positive integer. The trie-version window behind the tip in the `prune-proofs` and `prune-history` tiers. MPF state only. |
+| `yano.app-chain.state.proof-pruning.interval-seconds` | `3600` | Seconds, a positive integer. The delay between trie-version prune passes. |
+| `yano.app-chain.retention.keep-blocks` | `10000` | Blocks. In `prune-history`, block bodies, message ids and outcome records are kept for this many blocks below the last anchored height. A negative value counts as `0`. The history pass runs every 30 seconds. |
+
+What each tier keeps:
+
+| Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
+|---|---|---|---|---|
+| `archive` | all | all | all | all |
+| `prune-proofs` | window plus anchored versions | all | all | all |
+| `prune-history` | window plus anchored versions | window | window | window |
+
+- `archive` is the default: a node keeps all history unless its operator opts
+  into pruning.
+- `prune-proofs` keeps every block, so it still serves catching-up peers from
+  genesis.
+- `prune-history` serves catch-up only above its history window. Name an
+  archive in `storage.archive-peers`.
+- Every tier keeps the trie version of every anchored height from the latest
+  L1-stable anchor on.
+- A `classic-jmt` chain keeps every trie version in every tier.
+- A chain without anchors prunes no history.
+- L1 epoch observers require `archive`.
+
+The tier is checked against the store at startup. A node that pruned anything
+does not restart as `archive`. A node that stripped bodies or dropped message
+ids or outcome records does not restart as `prune-proofs`. `prune-history`
+accepts any store. A tier is never raised in place: the missing history comes
+back only from an archive.
+
+On a node set up with `join`, these settings start in `config/node.yaml`.
+Change them in `config/local.yaml`, under the chain's item of
+`yano.app-chain.chains`, nesting every part of the key:
+
+```yaml
+yano:
+  app-chain:
+    chains:
+      - storage:
+          tier: prune-history
+          archive-peers: http://archive-1:7070
+        retention:
+          keep-blocks: 10000
+        state:
+          proof-pruning:
+            retain-heights: 10000
+```
+
+Queries outside a node's windows answer `410` with `STATE_PRUNED` or
+`PRUNED`; see [the REST API](/reference/rest-api/#pruned-history). For
+the full rules, see
+[section 13 of the app ledger user guide](https://github.com/bloxbean/yano-x/blob/main/docs/APP_CHAIN_USER_GUIDE.md#13-compliance-auditevidence-export-retention--pruning).
+
 ## Working with configuration safely
 
 ```bash

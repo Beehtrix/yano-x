@@ -29,15 +29,17 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * {@link L1} over a Blockfrost-compatible API: a Yano node's {@code /api/v1/}, Blockfrost, or Yaci Store. The optional
- * project id is sent as Blockfrost's {@code project_id} header and never logged. Address listings are taken at one
- * L1 point (the latest block hash is read before and after the paged scan), as the QA tool does.
+ * {@link L1} over a Blockfrost-compatible L1 indexer with the full transaction history: Blockfrost or Yaci Store. A
+ * Yano node's L1 API ({@code /api/v1/}) is not enough: it does not keep spent inputs, so it does not show the inputs
+ * of the vault's transactions, which the builder reads to rebuild each shard's paid set. The optional project id is
+ * sent as Blockfrost's {@code project_id} header and never logged. Address listings are taken at one L1 point (the
+ * latest block hash is read before and after the paged scan), as the QA tool does.
  *
- * <p>A reference script's size sets the Conway reference-script fee. A Yano node's API serves the output's
- * {@code script_ref}; Blockfrost serves only its {@code reference_script_hash}, so the size is read once per script
- * from {@code scripts/{hash}/cbor} (a native script's from {@code scripts/{hash}/json}) and cached, with the same
- * meaning: the bytes of the output's script reference {@code [type, script]}. A size that cannot be read fails the
- * request: a size of zero would build a transaction whose fee L1 rejects.
+ * <p>A reference script's size sets the Conway reference-script fee. An API that serves the output's
+ * {@code script_ref} gives the size with the output; Blockfrost serves only its {@code reference_script_hash}, so the
+ * size is read once per script from {@code scripts/{hash}/cbor} (a native script's from {@code scripts/{hash}/json})
+ * and cached, with the same meaning: the bytes of the output's script reference {@code [type, script]}. A size that
+ * cannot be read fails the request: a size of zero would build a transaction whose fee L1 rejects.
  */
 public final class BlockfrostL1 implements L1 {
     private static final Logger LOG = LoggerFactory.getLogger(BlockfrostL1.class);

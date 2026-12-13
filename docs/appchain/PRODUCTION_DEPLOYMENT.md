@@ -87,6 +87,34 @@ Each node keeps its own node directory. Back up its key and its authoritative st
 retention policy for proofs and history before you need one. Historical answers need proof retention: a verifier asking
 about height H needs the node to still hold it.
 
+**Choose a storage tier for each node.** The tier decides what a node keeps of trie versions, block bodies, message ids
+and outcome records. It is node-local and never part of the chain identity, so members of one chain may use different
+tiers. Set `yano.app-chain.storage.tier` in the node's `config/local.yaml`; it takes effect at the next start (see the
+[configuration reference](../site/reference-configuration.md#storage-tiers)).
+
+| Tier | What it keeps | Disk |
+|---|---|---|
+| `archive` (default) | Everything | Grows with every update: each trie version is kept |
+| `prune-proofs` | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 10,000 heights) plus anchored versions; every block, message id and outcome record | The trie stays bounded; block history still grows |
+| `prune-history` | As `prune-proofs`, and block bodies, message ids and outcome records only for `retention.keep-blocks` (default 10,000) below the last anchored height | Bounded trie and bounded history |
+
+- Run an `archive` node for each chain. Without one, block bodies and old trie versions outside every node's window
+  are gone. Old proofs, history below a `prune-history` window and an
+  [archive replay](../site/reference-rest-api.md#archive-replay) all come from an archive. L1 epoch observers require
+  `archive`.
+- A `prune-history` node serves catching-up peers only above its history window. Name the archive in
+  `yano.app-chain.storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
+  from an `archive` or `prune-proofs` peer, or from a snapshot.
+- A tier is never raised in place. A node that pruned history does not restart in a tier that keeps more; restore it
+  from an archive.
+- Keep `retain-heights` above the blocks the chain finalizes while an anchor confirms. The default covers this at
+  one-second blocks.
+- A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old proofs at an
+  archive node.
+
+In a scaled-down run of 300,000 payments, trie-version pruning held the trie flat while `archive` grew linearly. See
+[sizing and performance](deployment/sizing.md#storage) for the measured figures and their conditions.
+
 ## 3. Keys and signing
 
 This is where a demonstration differs most from a deployment.
@@ -187,6 +215,8 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - TLS terminates in front of every reachable endpoint, and the node API is not among them.
 - Anchoring, if used, has a funded key that is backed up and access-controlled.
 - Retention is decided, backups are tested, and a member can be restored.
+- Each node's storage tier is chosen, each chain has an archive node, and every `prune-history` node names it in
+  `storage.archive-peers`.
 - For a payments ledger: the data-availability mode is chosen and stated to customers; in `published`, an independent
   store is in place, root age pages an operator, and a leader handover has been rehearsed.
 - Every verifier knows which trust level they require.

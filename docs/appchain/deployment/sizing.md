@@ -62,13 +62,41 @@ and every block body kept. Treat it as an upper bound.
 
 Each ledger's write-ahead log stays at about 512 MiB at most (the store
 flushes once it passes that). Every member
-stores a full copy, so multiply by the number of members for the whole
-application.
+stores its own copy, so add up the members' disks for the whole application.
 
-ADR-071 (bounded live state, proposed in
-[yano-x#186](https://github.com/bloxbean/yano-x/pull/186)) is the planned work
-that keeps only the current state in the trie and proves history from blocks.
-Until it lands, plan disk for the unpruned figure.
+### How storage tiers change disk use
+
+Each node's storage tier
+([configuration reference](../../site/reference-configuration.md#storage-tiers))
+decides how much history it keeps:
+
+- `archive`, the default, keeps every trie version, block body, message id and
+  outcome record. Its disk grows with every update. Plan for the unpruned
+  figure above.
+- `prune-proofs` keeps trie versions only in a window behind the tip, plus
+  anchored versions, so the trie stops growing. It keeps every block body,
+  message id and outcome record, so that history still grows.
+- `prune-history` also keeps block bodies, message ids and outcome records only
+  for `retention.keep-blocks` below the last anchored height.
+
+A scaled-down local run measured the difference:
+300,000 payments in 3,000 blocks of 100, a trie window of 300 heights,
+`keep-blocks` 300, a 2 GB heap and the default node cache.
+
+| | `archive` | `prune-history` |
+|---|---:|---:|
+| MPF trie nodes at the end | 956.4 MB, growing linearly | 106.5 MB, about flat from height 600 on |
+| MPF trie nodes per payment | 2,983 B | 353 B |
+| Disk per payment, whole store | 4,510 B | 1,411 B |
+| Blocks | 100.9 MB | 39.0 MB |
+| Outcome records and lookup | 48.6 MB | 22.0 MB |
+
+`prune-proofs` bounds the trie the same way, but keeps every block. Its
+whole-store figure, and the full-size runs at 250 million payments, are not
+recorded yet. The whole-store figure includes the write-ahead log and files
+waiting for compaction, so it moves in a sawtooth. The pruning passes cost
+time too: a trie-version pass took 16 to 44 seconds in a 500,000-payment run
+with a 100-height window.
 
 ## What limits throughput
 
@@ -126,8 +154,10 @@ under systemd.
    several payments ledgers, each with its own members and limits.
 3. **Nodes.** The recommended tier above, with the reference 2 GB heap or more.
 4. **Storage.** At the unpruned upper bound, 250 million × 6.2 KB ≈ 1.55 TB per
-   node per month. That is not sustainable for long; bounded live state
-   (ADR-071) is required before running at this volume for months.
+   node per month. That is not sustainable for long on every node: run most
+   nodes in a pruning tier, and keep an `archive` node for the full history.
+   The full-size run per tier is not recorded yet, so measure before you
+   commit to a disk figure.
 
 ## How to measure your own load
 
