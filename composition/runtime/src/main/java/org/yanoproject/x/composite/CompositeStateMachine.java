@@ -211,6 +211,9 @@ public final class CompositeStateMachine implements AppStateMachine {
             this.governance = new CompositeProfileGovernanceRuntime(chainId, governanceConfig,
                     membershipView, catalog, frameworkMaxEffects, profileBytes);
         }
+        // Refuse a catalog that redeclares a genesis snapshot series differently before the node starts.
+        authenticatedSnapshotSeries();
+        authenticatedSnapshotSourceCommitments();
     }
 
     private static CompositeGovernanceConfig governanceConfig(AppStateMachineContext context) {
@@ -246,17 +249,33 @@ public final class CompositeStateMachine implements AppStateMachine {
         return profile;
     }
 
+    /**
+     * Snapshot series of the genesis profile's components only. The selected series are hashed into the
+     * state-commitment identity, so dormant catalog entries (installed early for a rolling upgrade) must not
+     * contribute: every node computes the same identity whatever future profiles it has installed. A catalog
+     * component that redeclares a genesis series must declare it identically; series the genesis profile
+     * does not declare are ignored.
+     */
     @Override
     public List<AuthenticatedSnapshotSeriesDescriptorV1> authenticatedSnapshotSeries() {
         Map<String, AuthenticatedSnapshotSeriesDescriptorV1> declared = new LinkedHashMap<>();
-        for (ComponentBinding component : allComponents) {
+        for (ComponentBinding component : genesisComponents()) {
             String componentId = component.descriptor().componentId();
             for (var series : component.product().authenticatedSnapshotSeries()) {
                 String scopedId = componentId + "." + series.seriesId();
                 var previous = declared.putIfAbsent(scopedId, series.withSeriesId(scopedId));
                 if (previous != null && !previous.equals(series.withSeriesId(scopedId))) {
-                    throw new IllegalStateException(
-                            "incompatible authenticated snapshot declaration: " + scopedId);
+                    throw incompatibleSeries(scopedId);
+                }
+            }
+        }
+        for (ComponentBinding component : allComponents) {
+            String componentId = component.descriptor().componentId();
+            for (var series : component.product().authenticatedSnapshotSeries()) {
+                String scopedId = componentId + "." + series.seriesId();
+                var genesis = declared.get(scopedId);
+                if (genesis != null && !genesis.equals(series.withSeriesId(scopedId))) {
+                    throw incompatibleSeries(scopedId);
                 }
             }
         }
@@ -264,26 +283,55 @@ public final class CompositeStateMachine implements AppStateMachine {
                 java.util.Comparator.comparing(AuthenticatedSnapshotSeriesDescriptorV1::seriesId)).toList();
     }
 
+    /** Source verifiers of the genesis series; catalog redeclarations must match, as for the series. */
     @Override
     public List<AuthenticatedSnapshotSourceCommitmentV1> authenticatedSnapshotSourceCommitments() {
         Map<String, AuthenticatedSnapshotSourceCommitmentV1> declared = new LinkedHashMap<>();
-        for (ComponentBinding component : allComponents) {
+        for (ComponentBinding component : genesisComponents()) {
             String componentId = component.descriptor().componentId();
             for (var source : component.product().authenticatedSnapshotSourceCommitments()) {
                 String scopedId = componentId + "." + source.seriesId();
                 var scoped = source.withSeriesId(scopedId);
                 var previous = declared.putIfAbsent(scopedId, scoped);
-                if (previous != null
-                        && (!previous.algorithm().equals(scoped.algorithm())
-                        || !previous.wireVersion().equals(scoped.wireVersion())
-                        || !previous.compatibilityId().equals(scoped.compatibilityId()))) {
-                    throw new IllegalStateException(
-                            "incompatible authenticated snapshot source verifier: " + scopedId);
+                if (previous != null && !sameVerifier(previous, scoped)) {
+                    throw incompatibleVerifier(scopedId);
+                }
+            }
+        }
+        for (ComponentBinding component : allComponents) {
+            String componentId = component.descriptor().componentId();
+            for (var source : component.product().authenticatedSnapshotSourceCommitments()) {
+                String scopedId = componentId + "." + source.seriesId();
+                var genesis = declared.get(scopedId);
+                if (genesis != null && !sameVerifier(genesis, source)) {
+                    throw incompatibleVerifier(scopedId);
                 }
             }
         }
         return declared.values().stream().sorted(java.util.Comparator.comparing(
                 AuthenticatedSnapshotSourceCommitmentV1::seriesId)).toList();
+    }
+
+    private static boolean sameVerifier(AuthenticatedSnapshotSourceCommitmentV1 left,
+                                        AuthenticatedSnapshotSourceCommitmentV1 right) {
+        return left.algorithm().equals(right.algorithm())
+                && left.wireVersion().equals(right.wireVersion())
+                && left.compatibilityId().equals(right.compatibilityId());
+    }
+
+    private static IllegalStateException incompatibleSeries(String scopedId) {
+        return new IllegalStateException("incompatible authenticated snapshot declaration: " + scopedId);
+    }
+
+    private static IllegalStateException incompatibleVerifier(String scopedId) {
+        return new IllegalStateException("incompatible authenticated snapshot source verifier: " + scopedId);
+    }
+
+    /** The genesis profile's component bindings, in profile order; excludes dormant catalog entries. */
+    private List<ComponentBinding> genesisComponents() {
+        return profile.components().stream()
+                .map(descriptor -> componentsByGeneration.get(descriptor.generation()))
+                .toList();
     }
 
     @Override
@@ -911,14 +959,27 @@ public final class CompositeStateMachine implements AppStateMachine {
         writer.put(markerKey, profileBytes.clone());
     }
 
+    /**
+     * Removes this block's effect quota counters. Only counters that exist are deleted: deleting an absent key
+     * still changes a classic JMT root and costs snapshot budget, and the catalog includes dormant entries
+     * whose counters are never written, so an unconditional delete would make the root depend on which
+     * profiles a node has installed. Counters are incremented through this same writer, so in-block writes
+     * are visible here.
+     */
     private void clearQuotaCounters(long blockHeight, AppStateWriter writer) {
         for (ComponentBinding component : allComponents) {
             ComponentDescriptor descriptor = component.descriptor();
-            writer.delete(CompositeStateKeys.quotaKey(blockHeight, descriptor.generation()));
+            deleteIfPresent(writer, CompositeStateKeys.quotaKey(blockHeight, descriptor.generation()));
         }
         for (WorkflowBinding workflow : allWorkflows) {
             WorkflowDescriptor descriptor = workflow.descriptor();
-            writer.delete(CompositeStateKeys.workflowQuotaKey(blockHeight, descriptor));
+            deleteIfPresent(writer, CompositeStateKeys.workflowQuotaKey(blockHeight, descriptor));
+        }
+    }
+
+    private static void deleteIfPresent(AppStateWriter writer, byte[] key) {
+        if (writer.get(key).isPresent()) {
+            writer.delete(key);
         }
     }
 

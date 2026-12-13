@@ -65,6 +65,10 @@ yano.app-chain.chains[12].machines.epoch-governance.drep-snapshot-profile=mpf-bl
 Node-local archive, retention, proof concurrency, and pruning choices are excluded from commitment
 identity. Series/schema/profile selection affects canonical state and must agree at genesis.
 
+In a composite, the selectable series are those of the genesis profile's components, and `all` means
+all of those. A component that profile governance activates later cannot add a series to the chain,
+and a catalog entry installed ahead of its activation does not change the chain's identity.
+
 ## HTTP and client surface
 
 All read paths use ordinary app-chain read authorization. Lifecycle changes require the dedicated
