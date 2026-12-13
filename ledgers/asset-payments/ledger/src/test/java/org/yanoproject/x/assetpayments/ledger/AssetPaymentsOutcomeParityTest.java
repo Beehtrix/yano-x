@@ -5,9 +5,8 @@ import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
 import org.yanoproject.x.assetpayments.contracts.PaymentsMessageV1;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords;
 import org.yanoproject.x.assets.contracts.Hash32;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.runtime.appchain.StateMachineConformance;
 import org.yanoproject.x.walletauth.IntentEnvelopeV1;
 import org.yanoproject.x.walletauth.WalletAuthorizer;
@@ -29,12 +28,11 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.*;
  * the kernel extraction). {@link PaymentsHarness} already runs every standalone block on the frozen reference and
  * requires the receipts it wrote into state to equal the emitted outcome records, with state (apart from
  * {@code ap/receipt/}) and effects unchanged. This class adds what that harness cannot see: standalone against
- * composite, the outcome-root leaves the real runtime commits, and the retention both declare.
+ * composite, and the outcome roots the real runtime commits in each block's entry (ADR-071 D2).
  */
 class AssetPaymentsOutcomeParityTest {
     static final IntentEnvelopeV1.Owner OWNER = new IntentEnvelopeV1.Owner();
     static final long EXPIRY = T0 + 600_000;
-    static final long DAY = 86_400_000L;
 
     final TestWallet alice = TestWallet.of(1);
     final TestWallet bob = TestWallet.of(2);
@@ -138,28 +136,13 @@ class AssetPaymentsOutcomeParityTest {
         assertThat(composite.state().keySet()).noneMatch(key -> key.contains(legacy));
     }
 
-    @Test
-    void retentionIsDeclaredAlikeAndTheCompositeFollowsItsOnlyDeclaringComponent() {
-        for (String retention : List.of("forever", "365")) {
-            Map<String, String> settings = new LinkedHashMap<>(AssetPaymentsCompositeTest.chainSettings());
-            settings.put("machines.asset-payments.receipts.retention", retention);
-            PaymentsHarness standalone = new PaymentsHarness(settings);
-            AssetPaymentsCompositeTest.Composite chain = compositeChain(settings);
-            long expected = retention.equals("forever") ? OutcomeKeys.FOREVER : 365 * DAY;
-            assertThat(standalone.machine.outcomeRetentionMs(standalone.writer())).hasValue(expected);
-            // The registry and holder components declare nothing, so the payments value is the composite's: the
-            // framework prunes the same leaves at the same block timestamps on both chains.
-            assertThat(chain.machine.outcomeRetentionMs(chain.writer())).hasValue(expected);
-        }
-    }
-
     /**
-     * The real runtime (FxBlockApplier and the outcome step, MPF) on the I55 scenario: a {@code ~ox/root/<h>} leaf
-     * exactly for the blocks that emitted receipts, holding their count and block time, and no {@code ap/receipt/}
-     * key at any height.
+     * The real runtime (FxBlockApplier and the outcome step, MPF) on the I55 scenario: every block's entry holds its
+     * receipt count, a zero count and root for the blocks that emitted none, and the block time; no
+     * {@code ap/receipt/} key at any height.
      */
     @Test
-    void theRuntimeCommitsAnOutcomeRootExactlyForBlocksWithReceipts() {
+    void everyEntryHoldsItsBlocksReceiptCount() {
         AssetPaymentsNoOpenVaultCompatibilityTest scenario = new AssetPaymentsNoOpenVaultCompatibilityTest();
         Map<Long, List<StateMachineConformance.CorpusMessage>> script = scenario.scenario();
         StateMachineConformance.Builder builder = StateMachineConformance
@@ -170,8 +153,9 @@ class AssetPaymentsOutcomeParityTest {
                     return index < planned.size() ? planned.get(index)
                             : new StateMachineConformance.CorpusMessage("noop", new byte[] {(byte) index});
                 });
-        for (long height = 1; height <= 6; height++) builder.stateProbe("root-" + height, OutcomeKeys.rootKey(height));
-        builder.stateProbe("queue-meta", OutcomeKeys.queueMetaKey());
+        for (long height = 1; height <= 6; height++) {
+            builder.stateProbe("entry-" + height, FinalizedBlockMessageRootIndex.blockKey(height));
+        }
         List<Hash32> intents = new ArrayList<>();
         for (List<StateMachineConformance.CorpusMessage> messages : script.values()) {
             for (StateMachineConformance.CorpusMessage message : messages) {
@@ -188,21 +172,18 @@ class AssetPaymentsOutcomeParityTest {
         // Heights 1 (two registrations), 3 (two transfers) and 4 (the rotation) emitted receipts; 2, 5 and 6 did not.
         Map<Long, Integer> counts = Map.of(1L, 2, 3L, 2, 4L, 1);
         for (long height = 1; height <= 6; height++) {
-            String value = finalValues.get("root-" + height);
+            var entry = FinalizedBlockMessageRootIndex.decode(HexFormat.of().parseHex(finalValues.get(
+                    "entry-" + height)));
+            assertThat(entry.outcomeCount()).as("height %d", height).isEqualTo(counts.getOrDefault(height, 0));
             if (!counts.containsKey(height)) {
-                assertThat(value).as("height %d", height).isEqualTo("<absent>");
-                continue;
+                assertThat(entry.outcomesRoot()).as("height %d", height).isEqualTo(new byte[32]);
             }
-            OutcomeRootV1 root = OutcomeRootV1.decode(HexFormat.of().parseHex(value));
-            assertThat(root.count()).as("height %d", height).isEqualTo(counts.get(height));
-            assertThat(root.blockTimeMs()).isEqualTo(1_700_000_000_000L + height * 1_000);
+            assertThat(entry.timestampMs()).isEqualTo(1_700_000_000_000L + height * 1_000);
         }
         finalValues.forEach((name, value) -> {
             if (name.startsWith("receipt-")) assertThat(value).as(name).isEqualTo("<absent>");
         });
         assertThat(intents).hasSize(5);
-        // Under forever there is no expiry queue.
-        assertThat(finalValues).containsEntry("queue-meta", "<absent>");
     }
 
     private static Hash32 intentId(byte[] body) {

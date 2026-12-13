@@ -172,8 +172,8 @@ public final class CompositeStateMachine implements AppStateMachine {
             List<ComponentBinding> bindings = new ArrayList<>(entry.machines().size());
             for (int index = 0; index < entry.machines().size(); index++) {
                 if (entry.machines().get(index) instanceof CompositeStateMachine) {
-                    // Fable F-2 (ADR-059 M4a): one composite level owns the outcome buffer, the retention and the
-                    // disclosure rules; a nested composite would re-scope its components' records and rules.
+                    // Fable F-2 (ADR-059 M4a): one composite level owns the outcome buffer and the disclosure rules;
+                    // a nested composite would re-scope its components' records and rules.
                     throw new IllegalArgumentException("composite component "
                             + entry.profile().components().get(index).componentId()
                             + " is itself a composite state machine: nesting composites is not supported");
@@ -510,20 +510,8 @@ public final class CompositeStateMachine implements AppStateMachine {
     }
 
     /**
-     * ADR-059 addition 15: the largest outcome retention a component of the genesis-selected profile declares, each
-     * read through its own namespace; empty when none declares one. One leaf holds every component's records of a
-     * block, so it lives as long as the longest-lived component needs. The value is genesis-pinned: governance
-     * refuses an activation that would change it, and dormant catalog entries never contribute.
-     */
-    @Override
-    public OptionalLong outcomeRetentionMs(AppStateReader committedState) {
-        RuntimeEntry genesis = runtimeFor(profileBytes);
-        return CompositeOutcomePins.retention(genesis.profile().components(), productsOf(genesis), committedState);
-    }
-
-    /**
-     * ADR-059 addition 13: the genesis-selected profile's disclosure rules, each component's scoped to its id. Like
-     * the retention, an activation may not change them.
+     * ADR-059 addition 13: the genesis-selected profile's disclosure rules, each component's scoped to its id. An
+     * activation may not change them.
      */
     @Override
     public List<DisclosureRule> publicStatePrefixes() {

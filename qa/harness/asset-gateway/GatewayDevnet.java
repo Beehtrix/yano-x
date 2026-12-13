@@ -2185,9 +2185,9 @@ public final class GatewayDevnet {
      * ADR-059 D8g §7 (r28): the chain's data-availability genesis settings and, in {@code published} mode, this
      * node's publication settings, from the environment (all optional; nothing is added when they are unset):
      * <ul>
-     *   <li>{@code GW_DA_MODE} {@code published|member-retention|none}, {@code GW_DA_K} (the checkpoint interval,
-     *       at least 1000) and {@code GW_RECEIPTS_RETENTION} ({@code forever} or days): ledger settings, identical
-     *       on every member (in a composite they become the payments component's configuration);</li>
+     *   <li>{@code GW_DA_MODE} {@code published|member-retention|none} and {@code GW_DA_K} (the checkpoint
+     *       interval, at least 1000): ledger settings, identical on every member (in a composite they become the
+     *       payments component's configuration);</li>
      *   <li>{@code GW_PUB_STORES} (or {@code GW_PUB_STORES_<NODE>} for one node): comma-separated targets
      *       {@code alias=file:<dir>}, {@code alias=file-url:<readBaseUrl>} (a read-only file target read over HTTP),
      *       {@code alias=s3:<endpoint>|<bucket>|<readBaseUrl>} (path-style; credentials through
@@ -2204,9 +2204,6 @@ public final class GatewayDevnet {
         if (env.containsKey("GW_DA_MODE")) args.add(m + "data-availability.mode=" + env.get("GW_DA_MODE"));
         if (env.containsKey("GW_DA_K")) {
             args.add(m + "data-availability.checkpoint-interval-blocks=" + env.get("GW_DA_K"));
-        }
-        if (env.containsKey("GW_RECEIPTS_RETENTION")) {
-            args.add(m + "receipts.retention=" + env.get("GW_RECEIPTS_RETENTION"));
         }
         String stores = env.getOrDefault("GW_PUB_STORES_" + node.toUpperCase(), env.getOrDefault("GW_PUB_STORES",
                 ""));
@@ -4549,7 +4546,8 @@ public final class GatewayDevnet {
      * {@code receipt <intentId>} (ADR-059 D14, r28): the receipt from the payments route {@code receipts/{intentId}},
      * an outcome record with its composed proof. The proof is verified here: the record's source (this deployment's,
      * from its key layout: the payments component id on a composite chain, else {@code asset-payments}; never the
-     * route's), the intent id, its Merkle path, and the state proof of {@code ~ox/root/<h>}.
+     * route's), the intent id, its Merkle path, and the state proof of the block's entry, at the key derived from
+     * the record's height (ADR-071 D2).
      *
      * <p>The root it is verified under: when the route names the L1-anchored root and the proof's state height is the
      * live anchor's height on L1, the anchor datum's root, read from L1 ({@code rootL1Matched: true}, {@code root:
@@ -4591,8 +4589,7 @@ public final class GatewayDevnet {
         }
         var proof = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof(
                 HEX.parseHex(proofView.path("recordCborHex").asText()), proofView.path("count").asInt(), path,
-                HEX.parseHex(proofView.path("outcomeRootCborHex").asText()),
-                HEX.parseHex(proofView.path("stateKeyHex").asText()), proofView.path("stateHeight").asLong(),
+                HEX.parseHex(proofView.path("blockEntryCborHex").asText()), proofView.path("stateHeight").asLong(),
                 HEX.parseHex(proofView.path("stateRootHex").asText()),
                 HEX.parseHex(proofView.path("stateProofWireHex").asText()));
         boolean nodeSaysAnchored = view.path("root").path("kind").asText("committed").equals("anchored");

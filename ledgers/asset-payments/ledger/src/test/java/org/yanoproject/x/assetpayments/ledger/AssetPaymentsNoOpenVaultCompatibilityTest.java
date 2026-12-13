@@ -27,9 +27,10 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.*;
 
 /**
  * ADR-065 I55: a chain without an open vault is byte for byte the chain it was before the open vault existed. The
- * values were first pinned before ADR-065 (commit {@code 48e7f963}) and are re-pinned at ADR-059 r28, which changed
- * both on purpose: the settings digest always carries the data-availability settings, defaults included, and receipts
- * are outcome records under {@code ~ox/root/<height>} instead of {@code ap/receipt/} leaves. They are the settings
+ * values were first pinned before ADR-065 (commit {@code 48e7f963}), re-pinned at ADR-059 r28 (the settings digest
+ * always carries the data-availability settings, defaults included, and receipts are outcome records instead of
+ * {@code ap/receipt/} leaves), and re-pinned at ADR-071 M1: every block writes its permanent entry, so every height
+ * has its own root, and {@code receipts.retention} is no longer a digest field. They are the settings
  * digest of the shared test genesis, and the authenticated state root (FxKernel, MPF) after every height of a scenario
  * of deposits, junk outputs, transfers, an owner rotation and a rescan. Any new key, record or digest field written
  * by a chain without an open vault changes one of them.
@@ -38,16 +39,16 @@ class AssetPaymentsNoOpenVaultCompatibilityTest {
     static final long HARNESS_T0 = 1_700_000_000_000L;
     static final long NOT_AFTER = HARNESS_T0 + 100_000;
 
-    /** {@code AssetPaymentsSettings.digest()} of {@link PaymentsHarness#settings()} (ADR-059 r28). */
-    static final String DIGEST = "7d5d96493dd0bf3e156f0f2b1e1b363080f3d7a89e786ff67697af4fd9779f6b";
-    /** The state root after heights 1-6 of {@link #scenario} (ADR-059 r28). */
+    /** {@code AssetPaymentsSettings.digest()} of {@link PaymentsHarness#settings()} (ADR-071 M1). */
+    static final String DIGEST = "dda63da9c80e9777d4237c8473c0362027d25c129c12eb709c517a717cd5f0ed";
+    /** The state root after heights 1-6 of {@link #scenario} (ADR-071 M1). */
     static final List<String> ROOTS = List.of(
-            "e214ec954c058462326c621fff1e8de18f8b5bd1d6714d94d1b2233234ae367a",
-            "056ef8eb223e10afc5a263691e2f69afb663403303dbee081e38f352c4add4f8",
-            "3af6a3a904112753a4b66dd903ab1fba9df270affcacd9a42628e8ef1b804b20",
-            "b96e7f0d8c0e672c43986d0a080c38d4f83f8d19f3d4ee95e3e576e173e67ed1",
-            "b96e7f0d8c0e672c43986d0a080c38d4f83f8d19f3d4ee95e3e576e173e67ed1",
-            "b96e7f0d8c0e672c43986d0a080c38d4f83f8d19f3d4ee95e3e576e173e67ed1");
+            "276a18ca7ad66e9ec6e8a9471473f718a73c7ea1e7f137ff054058b67a119b78",
+            "a8d2c86be9f9d085bc7c729c92afb87f12ad602afc4b380086c8b5e6dc44c29f",
+            "6bb252d8f6bccba48572621885c680d279cc1d9a427de6960cf33b92b4afe3a6",
+            "be0de87d76ae0c66acde13282d4b66a54106b7b3f7709f31a12a3b81efff05a4",
+            "56f33a3d89fb5c255097a3efed1a87c1ea6f3545032e64217303ce9adc008847",
+            "911cc4a8b2eb196da8c2925217d1bdc3f189d35e9fe733734cfb87184e6ef35b");
 
     final TestWallet alice = TestWallet.of(1);
     final TestWallet bob = TestWallet.of(2);

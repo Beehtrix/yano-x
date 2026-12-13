@@ -168,8 +168,9 @@ Everything the explorer shows comes from the node and is untrusted:
   claim's deposit id), so a node can't prove some other record in its place.
 - **Receipts are outcome records (ADR-059 D14, r28).** The ledger keeps no
   `ap/receipt/` state. A receipt comes only from `receipts/{intentId}` with an
-  outcome proof (the record, its Merkle path to the block's outcome root, and a
-  state proof of `~ox/root/<height>`), which this client verifies itself
+  outcome proof (the record, its Merkle path to the block's outcome root, the
+  block's entry that carries that root, and a state proof of the entry at the key
+  the client derives from the record's height), which this client verifies itself
   (`lib/outcomes.ts`, `lib/mpf.ts`, byte for byte the Java verifier through
   shared vectors), for this chain's receipt source (the payments component id on
   a composite chain) and the intent id computed from the signed envelope. The
@@ -182,7 +183,7 @@ Everything the explorer shows comes from the node and is untrusted:
   chain, height and root). Otherwise it says **Proof valid — root reported by
   node**; a root that was never anchored is also labelled "committed, not
   anchored". `NOT_INDEXED` is "historical outcome unavailable" (never "not
-  executed"), with whether the single-use marker is in state; `PRUNED`,
+  executed"), with whether the single-use marker is in state;
   `STATE_PRUNED`, `NO_ROOT` and `INTEGRITY` are explained. **Save proof**
   downloads the record and its proof captured with that verdict (public data
   only); it verifies later against its own anchor, which is re-resolved on L1

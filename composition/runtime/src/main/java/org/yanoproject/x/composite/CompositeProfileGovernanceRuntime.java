@@ -510,7 +510,7 @@ final class CompositeProfileGovernanceRuntime {
                         + oldDescriptor.componentId());
             }
         }
-        // ADR-059 additions 13 and 15: the outcome retention and the disclosure set are genesis-pinned.
+        // ADR-059 addition 13: the disclosure set is genesis-pinned.
         Function<ComponentDescriptor, AppStateMachine> products = descriptor -> {
                     var product = catalog.componentProducts().get(descriptor.generation());
                     if (product == null) {
@@ -518,10 +518,6 @@ final class CompositeProfileGovernanceRuntime {
                     }
                     return product.product();
                 };
-        if (!CompositeOutcomePins.retention(base.components(), products, state)
-                .equals(CompositeOutcomePins.retention(target.components(), products, state))) {
-            throw new IllegalArgumentException("an activation must keep the genesis outcome retention");
-        }
         if (!CompositeOutcomePins.disclosure(base.components(), products)
                 .equals(CompositeOutcomePins.disclosure(target.components(), products))) {
             throw new IllegalArgumentException("an activation must keep the genesis disclosure rules");

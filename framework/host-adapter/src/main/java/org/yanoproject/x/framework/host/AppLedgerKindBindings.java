@@ -810,12 +810,6 @@ public final class AppLedgerKindBindings {
         }
 
         @Override
-        public OptionalLong outcomeRetentionMs(AppStateReader committed) {
-            return Objects.requireNonNull(scope.call(() -> delegate.outcomeRetentionMs(committed)),
-                    "AppStateMachine.outcomeRetentionMs() must not return null");
-        }
-
-        @Override
         public List<DisclosureRule> publicStatePrefixes() {
             var values = Objects.requireNonNull(scope.call(delegate::publicStatePrefixes),
                     "AppStateMachine.publicStatePrefixes() must not return null");

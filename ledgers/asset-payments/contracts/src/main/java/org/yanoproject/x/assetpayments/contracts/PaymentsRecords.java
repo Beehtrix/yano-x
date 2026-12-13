@@ -418,8 +418,8 @@ public final class PaymentsRecords {
      *
      * <p>ADR-059 D14 (r28): the receipt is an outcome record, not state. Its body is these bytes; the record's source
      * is {@code asset-payments} (or the composite component's id) and its lookup key the 32-byte intent id. A receipt
-     * is proved by the record, its Merkle path to the block's outcome root and a state proof of
-     * {@code ~ox/root/<height>} under a chosen root, normally the latest L1-anchored one; a verifier checks the
+     * is proved by the record, its Merkle path to the outcome root of its block's entry (ADR-071 D2) and a state
+     * proof of that entry under a chosen root, normally the latest L1-anchored one; a verifier checks the
      * expected source and intent id against the record and shows the outcome from this decoded body, after checking
      * that its {@code intentId} is the one requested. The codec stays v1, amended in place.
      */

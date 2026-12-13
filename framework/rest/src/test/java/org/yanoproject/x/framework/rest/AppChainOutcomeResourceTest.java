@@ -8,7 +8,7 @@ import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 
 import java.util.List;
 import java.util.Map;
@@ -35,10 +35,8 @@ class AppChainOutcomeResourceTest {
         assertThat(code(resource.outcomeProof("payments", "01", null, false, null, null))).isEqualTo(404);
 
         when(gateway.outcomeProof(eq("payments"), any(), eq(OptionalLong.of(3)), eq(OptionalInt.of(0)),
-                anyLong())).thenReturn(OutcomeProofLookup.of(OutcomeProofLookup.Status.PRUNED));
-        Response pruned = resource.outcomeProof("payments", "01", null, false, 3L, 0);
-        assertThat(code(pruned)).isEqualTo(410);
-        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("PRUNED");
+                anyLong())).thenReturn(OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED));
+        assertThat(code(resource.outcomeProof("payments", "01", null, false, 3L, 0))).isEqualTo(404);
 
         when(gateway.outcomeProof(eq("late"), any(), any(), any(), anyLong()))
                 .thenReturn(OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_IN_ROOT));
@@ -78,8 +76,9 @@ class AppChainOutcomeResourceTest {
                 new byte[32], new byte[32], "aa".repeat(32), 100)));
         OutcomeRecordV1 record = new OutcomeRecordV1(4, 0, "payments", new byte[]{1}, new byte[]{2});
         byte[] root = OutcomeKeys.outcomesRoot(List.of(record.hash()));
-        OutcomeProof proof = new OutcomeProof(record.encode(), 1, List.of(),
-                new OutcomeRootV1(root, 1, 9).encode(), OutcomeKeys.rootKey(4), 7, new byte[32], new byte[]{1});
+        byte[] entry = new FinalizedBlockMessageRootIndex.BlockRecord(new byte[32], 0, root, 1, 9, new byte[32])
+                .canonicalBytes();
+        OutcomeProof proof = new OutcomeProof(record.encode(), 1, List.of(), entry, 7, new byte[32], new byte[]{1});
         when(gateway.outcomeProof(eq("payments"), any(), any(), any(), eq(7L)))
                 .thenReturn(OutcomeProofLookup.available(proof));
         Response response = resource.outcomeProof("payments", "01", null, true, null, null);
@@ -87,6 +86,9 @@ class AppChainOutcomeResourceTest {
         Map<?, ?> body = (Map<?, ?>) response.getEntity();
         assertThat(body.get("height")).isEqualTo(4L);
         assertThat(body.get("stateHeight")).isEqualTo(7L);
+        // ADR-071 D2, I11: the block entry, and no state key: a verifier derives it from the record's height.
+        assertThat(body.get("blockEntryCborHex")).isEqualTo(java.util.HexFormat.of().formatHex(entry));
+        assertThat(body.containsKey("stateKeyHex") || body.containsKey("outcomeRootCborHex")).isFalse();
         assertThat(((Map<?, ?>) body.get("anchor")).get("anchoredHeight")).isEqualTo(7L);
     }
 

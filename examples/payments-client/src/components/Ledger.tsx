@@ -112,9 +112,6 @@ export function TrustPanel({ info }: { info: Info }) {
           {trust.notices.map((notice) => <li key={notice}>{notice}</li>)}
         </ul>
       )}
-      {trust.receiptsRetention && <p className="text-[11px] text-faint">Receipts are kept {trust.receiptsRetention
-        === 'forever' ? 'forever' : `for ${trust.receiptsRetention} days`} by the chain; save a receipt's proof to keep
-        it longer.</p>}
     </div>
   );
 }

@@ -34,9 +34,9 @@ public interface DomainQueryService {
      * component id) with {@code lookupKey}, against the state root at {@code rootHeight} (the latest committed one
      * when empty), as {@code GET .../outcomes/{source}/{lookupKeyHex}/proof} serves it. Without {@code recordHeight}
      * and {@code ordinal} the record is found through the node's lookup index, and a miss is
-     * {@link OutcomeProofLookup.Status#NOT_INDEXED} (never an authenticated absence); with them (a saved record), the
-     * node can tell rows retention removed ({@link OutcomeProofLookup.Status#PRUNED}). An integrity failure is raised
-     * as an {@link IllegalStateException}. The default knows no outcomes.
+     * {@link OutcomeProofLookup.Status#NOT_INDEXED} (never an authenticated absence); with them (a saved record), it
+     * is read at that position of the block. An integrity failure is raised as an {@link IllegalStateException}. The
+     * default knows no outcomes.
      */
     default OutcomeProofLookup outcomeProof(String chainId, String source, byte[] lookupKey,
                                             OptionalLong recordHeight, OptionalInt ordinal, OptionalLong rootHeight) {

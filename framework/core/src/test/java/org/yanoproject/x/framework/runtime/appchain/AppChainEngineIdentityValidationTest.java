@@ -16,6 +16,7 @@ import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.consensus.ConsensusDigests;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
@@ -433,7 +434,7 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(first)));
             awaitTip(ledger, 1);
 
-            AppBlock earlier = nextBlock(first, 49_999, proposer.publicKey());
+            AppBlock earlier = nextBlock(first, 49_999, proposer.publicKey(), ledger);
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(earlier, proposer))));
             verify(logger, timeout(5_000)).warn(
                     "Catch-up block timestamp precedes its parent at height {} — rejecting", 2L);
@@ -442,7 +443,7 @@ class AppChainEngineIdentityValidationTest {
                     "Proposal timestamp precedes its parent at height {} — rejecting", 2L);
 
             engine.onConsensusMessage(proposal(proposer,
-                    nextBlock(first, 105_001, proposer.publicKey()), 2));
+                    nextBlock(first, 105_001, proposer.publicKey(), ledger), 2));
             verify(logger, timeout(5_000)).warn(
                     "Proposal timestamp is more than {} ms ahead of the local clock at height {} "
                             + "— not voting yet", 5_000L, 2L);
@@ -451,7 +452,7 @@ class AppChainEngineIdentityValidationTest {
 
             // Exactly at the bound and equal-to-parent are both valid.
             engine.onConsensusMessage(proposal(proposer,
-                    nextBlock(first, 105_000, proposer.publicKey()), 3));
+                    nextBlock(first, 105_000, proposer.publicKey(), ledger), 3));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
         } finally {
             engine.close();
@@ -501,7 +502,7 @@ class AppChainEngineIdentityValidationTest {
                 awaitTip(ledger, 1);
 
                 engine.onConsensusMessage(proposal(proposer,
-                        nextBlock(first, 89_999, proposer.publicKey()), 2));
+                        nextBlock(first, 89_999, proposer.publicKey(), ledger), 2));
                 if (bounded) {
                     verify(logger, timeout(5_000)).warn(
                             "Proposal timestamp is more than {} ms behind the local clock at height {} "
@@ -509,7 +510,7 @@ class AppChainEngineIdentityValidationTest {
                     assertThat(voted.getCount()).isEqualTo(1);
                     // Exactly at the bound is valid.
                     engine.onConsensusMessage(proposal(proposer,
-                            nextBlock(first, 90_000, proposer.publicKey()), 3));
+                            nextBlock(first, 90_000, proposer.publicKey(), ledger), 3));
                 }
                 assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
                 verify(logger, bounded ? times(1) : never()).warn(
@@ -669,7 +670,7 @@ class AppChainEngineIdentityValidationTest {
             byte[] context = new byte[32];
 
             // View 1 (leader: the follower) with no prepared value: a fresh value is bounded.
-            AppBlock fresh = atView(nextBlock(first, 200_000, follower.publicKey()), 1,
+            AppBlock fresh = atView(nextBlock(first, 200_000, follower.publicKey(), ledger), 1,
                     newView(proposer, context, new byte[0]));
             engine.onConsensusMessage(proposal(follower, fresh, 1));
             verify(logger, timeout(5_000)).warn(
@@ -678,7 +679,7 @@ class AppChainEngineIdentityValidationTest {
             assertThat(voted.getCount()).isEqualTo(1);
 
             // The same far-future value prepared at view 0 may be re-proposed, with its origin bytes, in view 1.
-            AppBlock prepared = nextBlock(first, 200_000, proposer.publicKey());
+            AppBlock prepared = nextBlock(first, 200_000, proposer.publicKey(), ledger);
             CertifiedConsensusCodec.QuorumCertificate preparedQc =
                     new CertifiedConsensusCodec.QuorumCertificate(
                             CertifiedConsensusCodec.Phase.PREPARE, 2, 0, context,
@@ -747,7 +748,7 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(valid, proposer))));
             awaitTip(ledger, 1);
             assertThat(ledger.block(1).orElseThrow().l1Slot()).isZero();
-            AppBlock next = nextBlock(valid, System.currentTimeMillis(), proposer.publicKey());
+            AppBlock next = nextBlock(valid, System.currentTimeMillis(), proposer.publicKey(), ledger);
             engine.onConsensusMessage(proposal(proposer, withL1(next), 1));
             engine.onConsensusMessage(proposal(proposer, next, 2));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
@@ -779,11 +780,15 @@ class AppChainEngineIdentityValidationTest {
                 block.stateRoot(), block.messages(), block.proposer(), block.cert());
     }
 
-    /** An empty block after {@code parent}; its state root is the parent's (nothing changes). */
-    private static AppBlock nextBlock(AppBlock parent, long timestamp, byte[] proposer) {
+    /** An empty block after {@code parent}; its state root is the parent's plus its own entry (ADR-071 D1). */
+    private static AppBlock nextBlock(AppBlock parent, long timestamp, byte[] proposer, AppLedgerStore ledger) {
+        var trie = new com.bloxbean.cardano.vds.mpf.MpfTrie(ledger.mpfNodeStore(), parent.stateRoot());
+        trie.put(FinalizedBlockMessageRootIndex.blockKey(parent.height() + 1),
+                new FinalizedBlockMessageRootIndex.BlockRecord(AppBlockCodec.messagesRoot(List.of()), 0,
+                        new byte[32], 0, timestamp, parent.stateRoot()).canonicalBytes());
         return new AppBlock(AppBlock.BLOCK_VERSION, CHAIN, parent.height() + 1,
                 AppBlockCodec.blockHash(parent), 0, new byte[0], timestamp,
-                AppBlockCodec.messagesRoot(List.of()), parent.stateRoot(), List.of(),
+                AppBlockCodec.messagesRoot(List.of()), trie.getRootHash(), List.of(),
                 proposer, FinalityCert.empty());
     }
 
@@ -808,6 +813,10 @@ class AppChainEngineIdentityValidationTest {
         // A genesis-enabled topic registry writes its seed while applying block 1 (ADR app-layer/039 D1)
         TopicChainSettings.genesisSeed(config.pluginSettings()).ifPresent(seed ->
                 writer.put(TopicKeys.config(), TopicWireCodec.encodeConfig(new TopicWire.Config(1, 1, seed))));
+        // ADR-071 D1: block 1's entry, over the genesis (empty) state.
+        writer.put(FinalizedBlockMessageRootIndex.blockKey(1), new FinalizedBlockMessageRootIndex.BlockRecord(
+                block.messagesRoot(), block.messages().size(), new byte[32], 0, block.timestamp(), new byte[32])
+                .canonicalBytes());
         return new AppBlock(block.version(), block.chainId(), block.height(), block.prevHash(),
                 block.l1Slot(), block.l1BlockHash(), block.timestamp(), block.messagesRoot(),
                 trie.getRootHash(), block.messages(), block.proposer(), block.cert());

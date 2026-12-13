@@ -109,7 +109,7 @@ describe('the trust label (D18)', () => {
     const info = clone(ISSUER_VECTORS.responses.info) as Info;
     info.trust = { label: 'FEDERATED_COSIGNED_WITH_ESCAPE_HATCH', dataAvailability: { mode: 'published',
       label: 'PUBLISHED', meaning: 'Exits work with every operator gone.', notices: ['local files only (demo)',
-        'no independent store declared'], checkpointIntervalBlocks: 86_400, receiptsRetention: '365' } };
+        'no independent store declared'], checkpointIntervalBlocks: 86_400 } };
     render(<TrustPanel info={info} />);
     expect(screen.getByTestId('trust-label').textContent).toBe('FEDERATED_COSIGNED_WITH_ESCAPE_HATCH');
     expect(screen.getByTestId('trust-da').textContent).toMatch(/PUBLISHED/);

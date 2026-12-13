@@ -62,6 +62,8 @@ final class MpfNodeCache implements NodeStore {
     private final AtomicLong epoch = new AtomicLong();
     private final LongAdder hits = new LongAdder();
     private final LongAdder misses = new LongAdder();
+    /** Wall time of the store reads that misses made (ADR-071 M0: read latency). */
+    private final LongAdder missNanos = new LongAdder();
     private final LongAdder evictions = new LongAdder();
     private final LongAdder admitted = new LongAdder();
     private final LongAdder clears = new LongAdder();
@@ -165,7 +167,10 @@ final class MpfNodeCache implements NodeStore {
         Objects.requireNonNull(hash, "hash");
         if (maxBytes == 0) {
             misses.increment(); // disabled: exactly the store read the backend did before this cache existed
-            return durable.get(hash);
+            long readAt = System.nanoTime();
+            byte[] value = durable.get(hash);
+            missNanos.add(System.nanoTime() - readAt);
+            return value;
         }
         Key key = new Key(hash);
         Entry cached = segment(key).map.get(key);
@@ -178,7 +183,9 @@ final class MpfNodeCache implements NodeStore {
         }
         misses.increment();
         long startedAt = epoch.get();
+        long readAt = System.nanoTime();
         byte[] value = committed.get(key.bytes); // the key's own copy: what is read is what is admitted under it
+        missNanos.add(System.nanoTime() - readAt);
         if (value != null && cacheable(value)) {
             admit(key, value, startedAt);
         }
@@ -328,15 +335,23 @@ final class MpfNodeCache implements NodeStore {
             }
         }
         return new Stats(maxBytes, bytes, entries, hits.sum(), misses.sum(), evictions.sum(), admitted.sum(),
-                clears.sum());
+                clears.sum(), missNanos.sum());
     }
 
-    /** Counters since the store opened: reads answered and missed, entries admitted and evicted, and clears. */
+    /**
+     * Counters since the store opened: reads answered and missed, entries admitted and evicted, clears, and the wall
+     * time of the store reads the misses made.
+     */
     record Stats(long maxBytes, long bytes, long entries, long hits, long misses, long evictions, long admitted,
-                 long clears) {
+                 long clears, long missNanos) {
         double hitRate() {
             long reads = hits + misses;
             return reads == 0 ? 0 : (double) hits / reads;
+        }
+
+        /** Mean wall time of one store read on a miss, in nanoseconds. */
+        double nanosPerMiss() {
+            return misses == 0 ? 0 : (double) missNanos / misses;
         }
 
         Map<String, Object> toStatus() {
@@ -351,6 +366,8 @@ final class MpfNodeCache implements NodeStore {
             status.put("evictions", evictions);
             status.put("admitted", admitted);
             status.put("clears", clears);
+            status.put("missNanos", missNanos);
+            status.put("nanosPerMiss", Math.round(nanosPerMiss()));
             return status;
         }
     }

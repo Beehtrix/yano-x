@@ -40,6 +40,12 @@ final class MpfTestTrie {
         return result;
     }
 
+    /** Writes {@code value} at {@code key}; a plain mpf-blake2b256-v1 trie, whose root depends only on its contents. */
+    MpfTestTrie put(byte[] key, byte[] value) {
+        trie.put(key, value);
+        return this;
+    }
+
     static byte[] key(String prefix, int index) {
         return (prefix + index).getBytes(StandardCharsets.US_ASCII);
     }
@@ -111,6 +117,11 @@ final class MpfTestTrie {
     static PlutusData absenceData(MpfNormalizedNonMembershipProof proof) {
         return absenceData(proof.key(), proof.conflictingLeafSuffix(), proof.folds(), proof.terminalCursor(),
                 proof.conflictingKeyHash(), proof.conflictingValueHash());
+    }
+
+    /** The proof's folds as the on-chain {@code JulcList<InclusionFold>}. */
+    static PlutusData foldsData(List<MpfNormalizedProof.FoldStep> folds) {
+        return folds(folds, -1, null);
     }
 
     /** Fold {@code foldIndex} (leaf first) carries {@code branchValueHash}; the others keep theirs. */

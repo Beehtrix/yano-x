@@ -36,6 +36,8 @@ dependencies {
     testImplementation rootProject.ext.yanoModule('yano-runtime')
     // Yano's runtime no longer re-exports the X framework (ADR-064 D1).
     testImplementation project(':framework:core')
+    // ADR-071 M0: the large-state harness (the production commit path on a store that outlives one run).
+    testImplementation testFixtures(project(':framework:core'))
     // ADR-059 D8g §7 (r28): the startup checks run from init() inside a real AppChainSubsystem, whose L1 wiring
     // decides whether the node co-signs.
     testImplementation project(':framework:cardano')
@@ -87,6 +89,31 @@ tasks.register('executorParityTest', Test) {
     classpath = sourceSets.test.runtimeClasspath
     systemProperty 'payments.executor.threads', '4'
     systemProperty 'payments.executor.min-run', '1'
+}
+
+// ADR-071 M0: the live-state cost baselines (T1, T15). Not part of check. The work directory keeps the prefilled
+// fixture for reuse; every property is optional. See adr/benchmarks/071-m0/BASELINE.md.
+['T1': 't1', 'T15': 't15'].each { suffix, mode ->
+    tasks.register("benchmarkAdr071${suffix}", JavaExec) {
+        group = 'verification'
+        description = "Runs the ADR-071 ${suffix} live-state cost baseline"
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'org.yanoproject.x.assetpayments.ledger.LiveStateCostBenchmark'
+        maxHeapSize = providers.gradleProperty('adr071Heap').getOrElse('4g')
+        systemProperty 'adr071.mode', mode
+        systemProperty 'adr071.dir', providers.gradleProperty('adr071Dir')
+                .getOrElse(layout.buildDirectory.dir('adr071').get().asFile.absolutePath)
+        ['prefill', 'payments', 'block', 'threads', 'window', 'jfr', 'report'].each { name ->
+            def value = providers.gradleProperty("adr071${name.capitalize()}")
+            if (value.isPresent()) systemProperty "adr071.${name}", value.get()
+        }
+        def nodeCache = providers.gradleProperty('adr071NodeCacheBytes')
+        if (nodeCache.isPresent()) systemProperty 'adr071.node-cache-bytes', nodeCache.get()
+        def commit = providers.exec { commandLine 'git', 'rev-parse', 'HEAD'; ignoreExitValue = true }
+                .standardOutput.asText.map { it.trim() }
+        systemProperty 'adr071.commit', commit.getOrElse('unknown')
+    }
 }
 
 tasks.named('shadowJar') {

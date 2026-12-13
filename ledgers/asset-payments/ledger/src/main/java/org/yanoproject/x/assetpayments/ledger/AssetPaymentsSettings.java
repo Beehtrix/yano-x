@@ -325,8 +325,7 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
             "open-vault.script-hash", "open-vault.address", "open-vault.shard-policy", "open-vault.shard-address",
             "open-vault.backend", "open-vault.max-lanes", "open-vault.continuation-floor",
             "open-vault.coins-per-utxo-byte-bound", "open-vault.shard-bootstrap-observer-id",
-            "open-vault.anchor-observer-id", DataAvailability.MODE, DataAvailability.CHECKPOINT_INTERVAL,
-            DataAvailability.RECEIPTS_RETENTION);
+            "open-vault.anchor-observer-id", DataAvailability.MODE, DataAvailability.CHECKPOINT_INTERVAL);
 
     /**
      * ADR-066 D8, framework item 2: the configuration a payments component commits in its composite profile. Every

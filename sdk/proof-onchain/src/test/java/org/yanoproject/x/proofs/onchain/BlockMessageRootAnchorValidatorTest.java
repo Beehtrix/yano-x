@@ -47,16 +47,19 @@ class BlockMessageRootAnchorValidatorTest extends ContractTest {
     @Test
     void acceptsTheMessageProofUnderV1AndV2AnchorDatums() {
         byte[] key = FinalizedBlockMessageRootIndex.blockKey(HEIGHT);
-        byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(HEIGHT, MESSAGE_ID, 1).canonicalBytes();
+        byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(MESSAGE_ID, 1, new byte[32], 0, 1_000L,
+                filled(0x45, 32)).canonicalBytes();
         byte[] root = leafRoot(key, value);
         Program program = program();
         for (int version : List.of(1, 2)) {
-            assertSuccess(evaluate(program, context(anchorDatum(version, root), claim(key, value))));
+            assertSuccess(evaluate(program, context(anchorDatum(version, root), claim(value, HEIGHT))));
             byte[] otherRoot = root.clone();
             otherRoot[0] ^= 1;
-            assertFailure(evaluate(program, context(anchorDatum(version, otherRoot), claim(key, value))));
+            assertFailure(evaluate(program, context(anchorDatum(version, otherRoot), claim(value, HEIGHT))));
+            // I11: the key is derived from the claimed height, so another height finds no entry there.
+            assertFailure(evaluate(program, context(anchorDatum(version, root), claim(value, HEIGHT + 1))));
         }
-        assertFailure(evaluate(program, context(anchorDatum(3, root), claim(key, value))));
+        assertFailure(evaluate(program, context(anchorDatum(3, root), claim(value, HEIGHT))));
     }
 
     private Program program() {
@@ -91,18 +94,17 @@ class BlockMessageRootAnchorValidatorTest extends ContractTest {
         return PlutusData.constr(0, fields.toArray(new PlutusData[0]));
     }
 
-    /** Built from the record components, so the redeemer follows the verifier's claim shape. */
-    private static PlutusData claim(byte[] key, byte[] value) {
+    /** Built from the record components, so the redeemer follows the verifier's claim shape; it carries no key. */
+    private static PlutusData claim(byte[] value, long height) {
+        byte[] key = FinalizedBlockMessageRootIndex.blockKey(HEIGHT);
         List<PlutusData> fields = new ArrayList<>();
         for (RecordComponent component : BlockMessageRootOnChainVerifier.Claim.class.getRecordComponents()) {
             fields.add(switch (component.getName()) {
-                case "blockRecordProof" -> PlutusData.constr(0, PlutusData.bytes(key), PlutusData.bytes(value),
+                case "entryProof" -> PlutusData.constr(0, PlutusData.bytes(value),
                         PlutusData.bytes(leafSuffix(key)), PlutusData.list());
-                case "expectedBlockKey" -> PlutusData.bytes(key);
-                case "expectedHeight" -> PlutusData.integer(HEIGHT);
+                case "height" -> PlutusData.integer(height);
                 case "messageId" -> PlutusData.bytes(MESSAGE_ID);
                 case "messageIndex" -> PlutusData.integer(0);
-                case "messageCount" -> PlutusData.integer(1);
                 case "siblings" -> PlutusData.list();
                 default -> throw new IllegalStateException("unexpected claim field " + component.getName());
             });

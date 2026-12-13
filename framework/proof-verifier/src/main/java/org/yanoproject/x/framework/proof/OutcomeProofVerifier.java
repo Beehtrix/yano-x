@@ -3,7 +3,7 @@ package org.yanoproject.x.framework.proof;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 
 import java.util.Arrays;
 import java.util.Objects;
@@ -13,16 +13,17 @@ import java.util.OptionalLong;
 
 /**
  * Verifies an {@link OutcomeProof} against what the caller expects and a state root it trusts (ADR-059 D14, §7
- * framework addition 15, R6).
+ * framework addition 15, R6; ADR-071 D2).
  *
  * <p>It checks, in order:</p>
  * <ol>
- *   <li>the record decodes canonically, its {@code source} and {@code lookup-key} equal the expected ones, and its
- *       height equals the height in the state key {@code ~ox/root/<height>} (and, when the caller names them, the
- *       expected height and ordinal of a saved receipt);</li>
+ *   <li>the record decodes canonically and its {@code source} and {@code lookup-key} equal the expected ones (and,
+ *       when the caller names them, the expected height and ordinal of a saved receipt);</li>
  *   <li>{@code ordinal < count}, and the Merkle path has exactly the shape of that ordinal and count;</li>
- *   <li>the folded root and the count equal the leaf value {@link OutcomeRootV1};</li>
- *   <li>the state proof of {@code ~ox/root/<height>} with that leaf value verifies under the trusted root.</li>
+ *   <li>the folded root and the count equal the {@code outcomesRoot} and {@code outcomeCount} of the block entry
+ *       value;</li>
+ *   <li>the state proof of the entry under the trusted root verifies at {@code entryKey(record height)}, a key this
+ *       verifier derives from the record's height and never takes from the proof (ADR-071 I11).</li>
  * </ol>
  * <p>Checking the trusted root itself against the L1 anchor datum (or pinning it) is the caller's step. A
  * successful result carries the verified record: show the outcome from its body, never from unverified view
@@ -94,22 +95,18 @@ public final class OutcomeProofVerifier {
             return Result.fail("missing proof, expectation, trusted root or profile");
         }
         OutcomeRecordV1 record;
-        OutcomeRootV1 leaf;
+        FinalizedBlockMessageRootIndex.BlockRecord entry;
         try {
             record = OutcomeRecordV1.decode(proof.record());
-            leaf = OutcomeRootV1.decode(proof.rootValue());
+            entry = FinalizedBlockMessageRootIndex.decode(proof.entryValue());
         } catch (RuntimeException malformed) {
-            return Result.fail("malformed record or leaf: " + malformed.getMessage());
+            return Result.fail("malformed record or block entry: " + malformed.getMessage());
         }
         if (!record.source().equals(expected.source())) {
             return Result.fail("record source differs from the expected source");
         }
         if (!Arrays.equals(record.lookupKey(), expected.lookupKey())) {
             return Result.fail("record lookup key differs from the expected key");
-        }
-        OptionalLong keyHeight = OutcomeKeys.heightOfRootKey(proof.stateKey());
-        if (keyHeight.isEmpty() || keyHeight.getAsLong() != record.height()) {
-            return Result.fail("state key does not name the record's height");
         }
         if (expected.height().isPresent() && expected.height().getAsLong() != record.height()) {
             return Result.fail("record height differs from the expected height");
@@ -120,19 +117,20 @@ public final class OutcomeProofVerifier {
         if (proof.stateHeight() < record.height()) {
             return Result.fail("state root precedes the record's block");
         }
-        if (proof.count() != leaf.count() || record.ordinal() >= leaf.count()) {
-            return Result.fail("ordinal or count does not match the leaf");
+        if (proof.count() != entry.outcomeCount() || record.ordinal() >= entry.outcomeCount()) {
+            return Result.fail("ordinal or count does not match the block entry");
         }
-        if (!OutcomeKeys.verifyOutcomeProof(record.hash(), record.ordinal(), leaf.count(), proof.merklePath(),
-                leaf.root())) {
-            return Result.fail("Merkle path does not fold to the leaf's outcome root");
+        if (!OutcomeKeys.verifyOutcomeProof(record.hash(), record.ordinal(), entry.outcomeCount(),
+                proof.merklePath(), entry.outcomesRoot())) {
+            return Result.fail("Merkle path does not fold to the block entry's outcome root");
         }
         if (!Arrays.equals(proof.stateRoot(), trustedRoot)) {
             return Result.fail("proof is for a different state root than the trusted one");
         }
         if (!AppChainProofVerifier.verify(stateProfile, AppChainProofVerifier.Presence.PRESENT, trustedRoot,
-                proof.stateKey(), proof.rootValue(), proof.stateProofWire())) {
-            return Result.fail("state proof of the outcome root leaf does not verify");
+                FinalizedBlockMessageRootIndex.blockKey(record.height()), proof.entryValue(),
+                proof.stateProofWire())) {
+            return Result.fail("state proof of the block entry does not verify");
         }
         return Result.ok(record);
     }

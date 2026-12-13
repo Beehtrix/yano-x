@@ -458,6 +458,8 @@ final class PaymentsHarness {
         blockOutcomes = buffer.records();
         outcomes.addAll(blockOutcomes);
         blockTimes.put(height, context.block().timestamp());
+        blockMessages.put(height, new BlockMessages(context.block().messagesRoot(),
+                context.block().messages().size()));
     }
 
     /** validateForBlock's answer, or the failure it throws (a failed read keeps the message for retry). */
@@ -732,14 +734,30 @@ final class PaymentsHarness {
                 .orElse(AssetAccounts.VaultCounters.ZERO);
     }
 
-    /** Each height's block timestamp, for the outcome root leaves this harness stands in for. */
+    /** Each height's block timestamp, for the block entries this harness stands in for. */
     private final Map<Long, Long> blockTimes = new java.util.HashMap<>();
-    /** Heights whose outcome rows a test marks as removed by retention on this "node". */
-    final java.util.Set<Long> prunedOutcomeHeights = new java.util.HashSet<>();
+    /** Each height's message root and count, for the same entries. */
+    private final Map<Long, BlockMessages> blockMessages = new java.util.HashMap<>();
+
+    private record BlockMessages(byte[] root, int count) { }
+
+    /**
+     * The block entry (ADR-071 D1–D3) of {@code height} as a node commits it: the block's messages, its outcome
+     * records' root and count, and its timestamp. The harness keeps no trie, so the parent state root is a stand-in.
+     */
+    org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex.BlockRecord entry(long at) {
+        List<byte[]> hashes = outcomes.stream().filter(record -> record.height() == at)
+                .map(OutcomeRecordV1::hash).toList();
+        BlockMessages messages = blockMessages.get(at);
+        return new org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex.BlockRecord(
+                messages.root(), messages.count(),
+                org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys.outcomesRoot(hashes), hashes.size(),
+                blockTimes.get(at), filled(32, 0x3d));
+    }
 
     /**
      * ADR-059 addition 15, as a node's outcome index answers it: the record of {@code source} and {@code lookupKey}
-     * (or at {@code recordHeight} and {@code ordinal}), with its Merkle path and root leaf, under the root at
+     * (or at {@code recordHeight} and {@code ordinal}), with its Merkle path and block entry, under the root at
      * {@code rootHeight} (the latest when empty). The harness keeps no trie, so the outer state proof is a stand-in.
      */
     org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup outcomeProof(
@@ -752,16 +770,11 @@ final class PaymentsHarness {
         }
         Optional<OutcomeRecordV1> found;
         if (recordHeight.isPresent()) {
-            if (prunedOutcomeHeights.contains(recordHeight.getAsLong())) {
-                return org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.of(
-                        org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.Status.PRUNED);
-            }
             found = outcomes.stream().filter(record -> record.height() == recordHeight.getAsLong()
                     && record.ordinal() == ordinal.getAsInt()).findFirst();
         } else {
             found = outcomes.stream().filter(record -> record.source().equals(source)
-                    && Arrays.equals(record.lookupKey(), lookupKey)
-                    && !prunedOutcomeHeights.contains(record.height())).findFirst();
+                    && Arrays.equals(record.lookupKey(), lookupKey)).findFirst();
         }
         if (found.isEmpty()) {
             return org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.of(
@@ -774,14 +787,10 @@ final class PaymentsHarness {
         }
         List<byte[]> hashes = outcomes.stream().filter(other -> other.height() == record.height())
                 .map(OutcomeRecordV1::hash).toList();
-        var root = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1(
-                org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys.outcomesRoot(hashes), hashes.size(),
-                blockTimes.get(record.height()));
         return org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.available(
                 new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof(record.encode(), hashes.size(),
                         org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys.outcomeProof(hashes,
-                                record.ordinal()), root.encode(),
-                        org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys.rootKey(record.height()),
+                                record.ordinal()), entry(record.height()).canonicalBytes(),
                         rootAt, filled(32, 0x3c), new byte[] {0}));
     }
 

@@ -30,7 +30,7 @@ import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.state.AuthenticatedStateBackend;
 import org.yanoproject.x.framework.api.appchain.state.CandidateState;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
@@ -274,6 +274,42 @@ public final class AppLedgerStore implements AutoCloseable {
     Optional<MpfNodeCache> mpfNodeCache() {
         return stateBackend instanceof MpfAuthenticatedStateBackend mpf ? Optional.of(mpf.nodeCache())
                 : Optional.empty();
+    }
+
+    /**
+     * A RocksDB integer property ({@code rocksdb.total-sst-files-size}, {@code rocksdb.estimate-pending-compaction-bytes}
+     * and the like) of each column family, by family name; a family that does not report it is left out. Measurement
+     * only (ADR-071 M0).
+     */
+    Map<String, Long> rocksLongProperty(String property) {
+        Map<String, Long> values = new LinkedHashMap<>();
+        for (ColumnFamilyHandle handle : cfHandles) {
+            try {
+                values.put(new String(handle.getName(), StandardCharsets.UTF_8), db.getLongProperty(handle, property));
+            } catch (RocksDBException unavailable) {
+                // a property this family does not report
+            }
+        }
+        return values;
+    }
+
+    /** A RocksDB string property ({@code rocksdb.cfstats} and the like) of the MPF node column family. */
+    String mpfNodesRocksProperty(String property) {
+        for (ColumnFamilyHandle handle : cfHandles) {
+            try {
+                if (Arrays.equals(handle.getName(), CF_MPF_NODES)) {
+                    return db.getProperty(handle, property);
+                }
+            } catch (RocksDBException unavailable) {
+                return "";
+            }
+        }
+        return "";
+    }
+
+    /** The MPF backend's cost counters (ADR-071 M0); empty on another state commitment profile. */
+    Optional<MpfCostCounters> mpfCost() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf ? Optional.of(mpf.cost()) : Optional.empty();
     }
 
     /** Bounds the MPF node cache ({@code state.mpf-node-cache.max-bytes}, node-local); {@code 0} disables it. */
@@ -1703,19 +1739,16 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     // ------------------------------------------------------------------
-    // Outcome records (ADR-059 addition 15), CF app_outcomes:
+    // Outcome records (ADR-059 addition 15, ADR-071 D2), CF app_outcomes:
     //   'r'+h(8BE)+ord(4BE)              → OutcomeRecordV1 bytes
     //   'm'+h(8BE)                       → [count, root]
     //   'i'+len(source)+source+lookupKey → [height, ordinal], the first record of that key
-    // Meta: outcome_prune_watermark = the highest height whose rows retention removed.
+    // The root and count are also fields of the block's permanent entry; every row is kept.
     // ------------------------------------------------------------------
 
-    static final String OUTCOME_PRUNE_WATERMARK = "outcome_prune_watermark";
-
     /**
-     * Stage one block's outcome rows into its commit batch. Reads only rows of the heights this block prunes, which
-     * nothing changes between apply and commit, and the index rows of this block's keys, to keep a key's first
-     * record.
+     * Stage one block's outcome rows into its commit batch. Reads only the index rows of this block's keys, to keep a
+     * key's first record.
      */
     void stageOutcomes(WriteBatch batch, long height, OutcomeKernel.Result outcomes) {
         if (outcomes == null || outcomes.isEmpty()) {
@@ -1730,42 +1763,13 @@ public final class AppLedgerStore implements AutoCloseable {
                     batch.put(outcomesCf, indexKey, encodePosition(record.height(), record.ordinal()));
                 }
             }
-            if (outcomes.root() != null) {
-                OutcomeRootV1 root = outcomes.root();
-                batch.put(outcomesCf, outcomeMetaKey(height), CanonicalCborWriter.encode(writer ->
-                        writer.writeArrayHeader(2).writeUint(root.count()).writeBytes(root.root())));
-            }
-            long watermark = -1;
-            for (long pruned : outcomes.prunedHeights()) {
-                // Stream the pruned height's rows: an i/ row goes only if it still points at this record.
-                byte[] prefix = ByteBuffer.allocate(9).put((byte) 'r').putLong(pruned).array();
-                try (RocksIterator rows = db.newIterator(outcomesCf)) {
-                    for (rows.seek(prefix); rows.isValid() && startsWith(rows.key(), prefix); rows.next()) {
-                        OutcomeRecordV1 record = OutcomeRecordV1.decode(rows.value());
-                        byte[] indexKey = outcomeIndexKey(record.source(), record.lookupKey());
-                        byte[] position = db.get(outcomesCf, indexKey);
-                        if (position != null && Arrays.equals(position,
-                                encodePosition(record.height(), record.ordinal()))) {
-                            batch.delete(outcomesCf, indexKey);
-                        }
-                    }
-                    rows.status();
-                }
-                batch.deleteRange(outcomesCf, outcomeRecordKey(pruned, 0), outcomeRecordKey(pruned + 1, 0));
-                batch.delete(outcomesCf, outcomeMetaKey(pruned));
-                watermark = Math.max(watermark, pruned);
-            }
-            if (watermark >= 0 && watermark > outcomePruneWatermark()) {
-                batch.put(metaCf, OUTCOME_PRUNE_WATERMARK.getBytes(StandardCharsets.UTF_8), longBytes(watermark));
-            }
+            byte[] root = outcomes.root();
+            int count = outcomes.count();
+            batch.put(outcomesCf, outcomeMetaKey(height), CanonicalCborWriter.encode(writer ->
+                    writer.writeArrayHeader(2).writeUint(count).writeBytes(root)));
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to stage outcome rows at height " + height, e);
         }
-    }
-
-    /** The highest height whose outcome rows retention removed, or 0. */
-    long outcomePruneWatermark() {
-        return metaLong(OUTCOME_PRUNE_WATERMARK, 0L);
     }
 
     /** The records committed at {@code height}, in ordinal order. */
@@ -1800,20 +1804,19 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
-     * The composed proof of a record against the state root at {@code rootHeight} (ADR-059 D14, R13, R28). The
-     * store classifies every outcome; the REST route only maps it:
+     * The composed proof of a record against the state root at {@code rootHeight} (ADR-059 D14, R13, R28; ADR-071
+     * D2: the record's block entry carries the list root). The store classifies every outcome; the REST route only
+     * maps it:
      * <ul>
      *   <li>{@code NO_ROOT}: no committed block at {@code rootHeight}; {@code STATE_PRUNED}: its proofs are gone,
      *       including when they go mid-read;</li>
-     *   <li>{@code NOT_INDEXED}: no index row for an id-only lookup, a height or ordinal outside the block, a leaf the
-     *       requested root does not hold, or a saved position that names another record;</li>
-     *   <li>{@code NOT_IN_ROOT}: the requested root precedes the record;</li>
-     *   <li>{@code PRUNED}: only for a saved height and in-range ordinal whose leaf the requested root still holds,
-     *       when retention removed the rows.</li>
+     *   <li>{@code NOT_INDEXED}: no index row for an id-only lookup, a height or ordinal outside the block, or a
+     *       saved position that names another record;</li>
+     *   <li>{@code NOT_IN_ROOT}: the requested root precedes the record.</li>
      * </ul>
-     * The authenticated leaf and its count are read first, with the leaf's proof in one backend operation. A
-     * missing row that the leaf says must exist, and that retention did not remove, is an integrity failure, raised
-     * as an {@link IllegalStateException}. The proof keeps only the requested record and the hashes on its path.
+     * The authenticated entry and its outcome count are read first, with the entry's proof in one backend operation.
+     * A missing row that the entry says must exist is an integrity failure, raised as an
+     * {@link IllegalStateException}. The proof keeps only the requested record and the hashes on its path.
      */
     OutcomeProofLookup outcomeProof(String source, byte[] lookupKey, OptionalLong recordHeight,
                                     OptionalInt recordOrdinal, long rootHeight) {
@@ -1847,35 +1850,31 @@ public final class AppLedgerStore implements AutoCloseable {
         if (rootHeight < height) {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_IN_ROOT);
         }
-        // The authenticated leaf and its proof, read together.
-        byte[] stateKey = OutcomeKeys.rootKey(height);
-        Optional<StateProof> leafProof = stateBackend.prove(rootHeight, stateKey);
-        if (leafProof.isEmpty()) {
+        // The authenticated entry and its proof, read together.
+        Optional<StateProof> entryProof = stateBackend.prove(rootHeight, FinalizedBlockMessageRootIndex.blockKey(
+                height));
+        if (entryProof.isEmpty()) {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.STATE_PRUNED);
         }
-        StateProof proven = leafProof.get();
+        StateProof proven = entryProof.get();
         if (proven.value() == null) {
-            if (!explicit) {
-                throw new IllegalStateException("outcome index row for " + source + " points at height " + height
-                        + ", whose leaf the root at " + rootHeight + " does not hold");
-            }
-            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+            throw new IllegalStateException("the state root at " + rootHeight + " holds no entry of block " + height);
         }
-        OutcomeRootV1 leaf = OutcomeRootV1.decode(proven.value());
-        if (ordinal >= leaf.count()) {
+        FinalizedBlockMessageRootIndex.BlockRecord entry = FinalizedBlockMessageRootIndex.decode(proven.value());
+        if (ordinal >= entry.outcomeCount()) {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
         }
         Optional<byte[]> meta = outcomeMeta(height);
         if (meta.isEmpty()) {
-            return missingRows(height, explicit, "metadata");
+            return missingRows(height, "metadata");
         }
         CanonicalCborReader metaReader = CanonicalCborReader.of(meta.get());
         metaReader.expectArray(2);
         int count = (int) metaReader.readUint(OutcomeKeys.MAX_OUTCOMES_PER_BLOCK);
         byte[] committedRoot = metaReader.readBytesExact(32);
         metaReader.requireEnd();
-        if (count != leaf.count() || !Arrays.equals(committedRoot, leaf.root())) {
-            throw new IllegalStateException("outcome metadata does not match the state leaf at height " + height);
+        if (count != entry.outcomeCount() || !Arrays.equals(committedRoot, entry.outcomesRoot())) {
+            throw new IllegalStateException("outcome metadata does not match the entry of block " + height);
         }
         // Stream the block's rows: keep only the requested record and the path's hashes.
         ListCommitment.Streaming path = OutcomeKeys.streamingProof(count, ordinal);
@@ -1899,7 +1898,7 @@ public final class AppLedgerStore implements AutoCloseable {
             throw new RuntimeException("Failed to read outcome records at height " + height, e);
         }
         if (seen != count) {
-            return missingRows(height, explicit, "records");
+            return missingRows(height, "records");
         }
         if (!Arrays.equals(path.root(), committedRoot)) {
             throw new IllegalStateException("outcome records do not match their metadata at height " + height);
@@ -1912,17 +1911,13 @@ public final class AppLedgerStore implements AutoCloseable {
             return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
         }
         return OutcomeProofLookup.available(new OutcomeProof(record.encode(), count, path.path(), proven.value(),
-                stateKey, rootHeight, proven.snapshot().stateRoot(), proven.nativeProof()));
+                rootHeight, proven.snapshot().stateRoot(), proven.nativeProof()));
     }
 
-    /** Rows the leaf says exist are missing: retention removed them, or the side store is damaged. */
-    private OutcomeProofLookup missingRows(long height, boolean explicit, String what) {
-        if (height <= outcomePruneWatermark()) {
-            return OutcomeProofLookup.of(explicit ? OutcomeProofLookup.Status.PRUNED
-                    : OutcomeProofLookup.Status.NOT_INDEXED);
-        }
-        throw new IllegalStateException("outcome root leaf at height " + height + " exists without its side-store "
-                + what + "; rebuild app_outcomes by replay");
+    /** Rows the entry says exist are missing: the side store is damaged. */
+    private static OutcomeProofLookup missingRows(long height, String what) {
+        throw new IllegalStateException("the entry of block " + height + " names outcome records without their"
+                + " side-store " + what + "; rebuild app_outcomes by replay");
     }
 
     private Optional<byte[]> outcomeMeta(long height) {

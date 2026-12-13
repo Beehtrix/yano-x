@@ -64,7 +64,6 @@ import org.yanoproject.x.framework.api.appchain.effects.FinalityGate;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.framework.api.appchain.outcomes.AppOutcomeEmitter;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutor;
 import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
@@ -183,8 +182,8 @@ import java.util.function.Function;
  * the refusal's {@code REJECTED} receipt as an outcome record (ADR-059 r28).
  *
  * <p><b>Data availability</b> (ADR-059 D8g §7, r28). {@link #publicStatePrefixes()} names the state a
- * {@code published} chain discloses ({@link AssetPaymentsContract#PUBLIC_STATE_PREFIXES});
- * {@link #outcomeRetentionMs} declares {@code receipts.retention}, a genesis constant that exit mode never pauses.
+ * {@code published} chain discloses ({@link AssetPaymentsContract#PUBLIC_STATE_PREFIXES}). Receipts are outcome
+ * records committed by each block's entry (ADR-071 D2); every node keeps their bodies by its storage tier.
  *
  * <p><b>Diagnostics</b> (D15a). {@link #operationalStatus()} reports node-local counts of what this node executed
  * (deposits credited, uncredited or unattributed by reason, payouts paid, no-op or mismatched by reason, intents by
@@ -2300,16 +2299,6 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     private static void origin(Map<String, Object> fields, Emit emit) {
         fields.put("originHeight", emit.origin().height());
         fields.put("originIndex", (long) emit.origin().index());
-    }
-
-    /**
-     * ADR-059 D14 (r28): how long receipts are kept, {@code receipts.retention}: {@link OutcomeKeys#FOREVER} or the
-     * retention in milliseconds. A genesis constant, never empty, and never changed by exit mode: no exit reads
-     * receipts, and framework addition 10 keeps every proof from the frozen height on.
-     */
-    @Override
-    public OptionalLong outcomeRetentionMs(AppStateReader committed) {
-        return OptionalLong.of(settings.dataAvailability().receiptRetentionMs());
     }
 
     /**

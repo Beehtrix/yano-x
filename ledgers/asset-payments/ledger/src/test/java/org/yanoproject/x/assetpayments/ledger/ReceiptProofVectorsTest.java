@@ -19,7 +19,7 @@ import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiContext;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiRequest;
@@ -111,20 +111,14 @@ class ReceiptProofVectorsTest {
             api = api();
         }
 
-        /** The whole ledger state plus one {@code ~ox/root/<h>} leaf per block with outcomes. */
+        /** The whole ledger state plus every block's entry (ADR-071 D1–D3). */
         private void buildTrie() {
             trie = new MpfTrie(new MemoryStore());
             ledger.state.forEach((key, value) -> trie.put(HEX.parseHex(key), value));
-            for (long height : ledger.outcomes.stream().map(OutcomeRecordV1::height).distinct().toList()) {
-                trie.put(OutcomeKeys.rootKey(height), leaf(height).encode());
+            for (long height = 1; height <= ledger.height; height++) {
+                trie.put(FinalizedBlockMessageRootIndex.blockKey(height), ledger.entry(height).canonicalBytes());
             }
             root = trie.getRootHash();
-        }
-
-        OutcomeRootV1 leaf(long height) {
-            List<byte[]> hashes = recordsAt(height).stream().map(OutcomeRecordV1::hash).toList();
-            long time = T0 + (height - 1) * 1_000;
-            return new OutcomeRootV1(OutcomeKeys.outcomesRoot(hashes), hashes.size(), time);
         }
 
         List<OutcomeRecordV1> recordsAt(long height) {
@@ -138,11 +132,11 @@ class ReceiptProofVectorsTest {
             if (lookup.status() != OutcomeProofLookup.Status.AVAILABLE) return lookup;
             OutcomeProof stub = lookup.proof();
             OutcomeRecordV1 record = OutcomeRecordV1.decode(stub.record());
-            byte[] rootValue = leaf(record.height()).encode();
-            assertThat(rootValue).isEqualTo(stub.rootValue());
-            byte[] stateKey = OutcomeKeys.rootKey(record.height());
+            byte[] entry = ledger.entry(record.height()).canonicalBytes();
+            assertThat(entry).isEqualTo(stub.entryValue());
+            byte[] stateKey = FinalizedBlockMessageRootIndex.blockKey(record.height());
             return OutcomeProofLookup.available(new OutcomeProof(stub.record(), stub.count(), stub.merklePath(),
-                    rootValue, stateKey, rootHeight, root, trie.getProofWire(stateKey).orElseThrow()));
+                    entry, rootHeight, root, trie.getProofWire(stateKey).orElseThrow()));
         }
 
         private AssetPaymentsDomainApi api() {
@@ -217,8 +211,7 @@ class ReceiptProofVectorsTest {
                     HEX.parseHex(step.path("siblingHashHex").asText())));
         }
         return new OutcomeProof(HEX.parseHex(view.path("recordCborHex").asText()), view.path("count").asInt(), path,
-                HEX.parseHex(view.path("outcomeRootCborHex").asText()), HEX.parseHex(view.path("stateKeyHex").asText()),
-                view.path("stateHeight").asLong(), HEX.parseHex(view.path("stateRootHex").asText()),
+                HEX.parseHex(view.path("blockEntryCborHex").asText()), view.path("stateHeight").asLong(), HEX.parseHex(view.path("stateRootHex").asText()),
                 HEX.parseHex(view.path("stateProofWireHex").asText()));
     }
 
@@ -310,10 +303,10 @@ class ReceiptProofVectorsTest {
                 rootHex));
         cases.put("trusted root", new Mutation(p -> { }, expectation(SOURCE, intent, null, null),
                 flip(rootHex, 0)));
-        cases.put("state key height", new Mutation(p -> p.put("stateKeyHex",
-                HEX.formatHex(OutcomeKeys.rootKey(height + 1))), expectation(SOURCE, intent, null, null), rootHex));
-        cases.put("state key prefix", new Mutation(p -> p.put("stateKeyHex",
-                flip(p.path("stateKeyHex").asText(), 0)), expectation(SOURCE, intent, null, null), rootHex));
+        // ADR-071 I11: the entry key is derived from the record's height, so a record re-stamped with another
+        // height is proved against that height's key, which the state proof does not prove.
+        cases.put("record height", new Mutation(p -> p.put("recordCborHex", HEX.formatHex(withHeight(p,
+                height + 1))), expectation(SOURCE, intent, null, null), rootHex));
         cases.put("record ordinal", new Mutation(p -> p.put("recordCborHex", HEX.formatHex(withOrdinal(p, ordinal - 1))),
                 expectation(SOURCE, intent, null, null), rootHex));
         cases.put("record body", new Mutation(p -> p.put("recordCborHex", flip(p.path("recordCborHex").asText(), -1)),
@@ -337,10 +330,15 @@ class ReceiptProofVectorsTest {
                 rootHex));
         cases.put("merkle missing step", new Mutation(p -> ((ArrayNode) p.path("merklePath")).remove(0),
                 expectation(SOURCE, intent, null, null), rootHex));
-        cases.put("outcome root", new Mutation(p -> p.put("outcomeRootCborHex",
-                flip(p.path("outcomeRootCborHex").asText(), 3)), expectation(SOURCE, intent, null, null), rootHex));
-        cases.put("outcome root block time", new Mutation(p -> p.put("outcomeRootCborHex",
-                flip(p.path("outcomeRootCborHex").asText(), -1)), expectation(SOURCE, intent, null, null), rootHex));
+        cases.put("block entry messages root", new Mutation(p -> p.put("blockEntryCborHex",
+                flip(p.path("blockEntryCborHex").asText(), 3)), expectation(SOURCE, intent, null, null), rootHex));
+        cases.put("block entry outcome root", new Mutation(p -> p.put("blockEntryCborHex",
+                flip(p.path("blockEntryCborHex").asText(), 40)), expectation(SOURCE, intent, null, null), rootHex));
+        cases.put("block entry parent root", new Mutation(p -> p.put("blockEntryCborHex",
+                flip(p.path("blockEntryCborHex").asText(), -1)), expectation(SOURCE, intent, null, null), rootHex));
+        cases.put("block entry of another height", new Mutation(p -> p.put("blockEntryCborHex",
+                HEX.formatHex(world.ledger.entry(height + 1).canonicalBytes())), expectation(SOURCE, intent, null,
+                null), rootHex));
         cases.put("state proof wire", new Mutation(p -> p.put("stateProofWireHex",
                 flip(p.path("stateProofWireHex").asText(), -1)), expectation(SOURCE, intent, null, null), rootHex));
         cases.put("state proof truncated", new Mutation(p -> {
@@ -512,22 +510,22 @@ class ReceiptProofVectorsTest {
             OutcomeRecordV1 record = new OutcomeRecordV1(height, 0, SOURCE, filled(32, 0x62),
                     PaymentsRecords.ReceiptV1.decode(HEX.parseHex(cbor(1, filled(32, 0x62), filled(28, 0x72),
                             "TRANSFER", List.of(), 5, 0, "", height))).encode());
-            byte[] leaf = cborBytes(List.of(OutcomeKeys.outcomesRoot(List.of(record.hash())), 1, time));
+            byte[] leaf = cborBytes(List.of(1L, filled(32, 0x11), 1L, OutcomeKeys.outcomesRoot(List.of(record.hash())),
+                    1L, time, filled(32, 0x12)));
+            byte[] key = FinalizedBlockMessageRootIndex.blockKey(height);
             MpfTrie trie = new MpfTrie(new MemoryStore());
             for (int i = 0; i < 9; i++) trie.put(("t/" + i).getBytes(), new byte[] {(byte) i});
-            trie.put(OutcomeKeys.rootKey(height), leaf);
+            trie.put(key, leaf);
             ObjectNode proof = JSON.createObjectNode();
             proof.put("height", height);
             proof.put("ordinal", 0);
             proof.put("recordCborHex", HEX.formatHex(record.encode()));
             proof.put("count", 1);
             proof.putArray("merklePath");
-            proof.put("outcomeRootCborHex", HEX.formatHex(leaf));
-            proof.put("stateKeyHex", HEX.formatHex(OutcomeKeys.rootKey(height)));
+            proof.put("blockEntryCborHex", HEX.formatHex(leaf));
             proof.put("stateHeight", 12);
             proof.put("stateRootHex", HEX.formatHex(trie.getRootHash()));
-            proof.put("stateProofWireHex", HEX.formatHex(trie.getProofWire(OutcomeKeys.rootKey(height))
-                    .orElseThrow()));
+            proof.put("stateProofWireHex", HEX.formatHex(trie.getProofWire(key).orElseThrow()));
             OutcomeProofVerifier.Result result = verify(proof, expectation(SOURCE, HEX.formatHex(filled(32, 0x62)),
                     null, null), HEX.formatHex(trie.getRootHash()));
             ObjectNode entry = outcomes.addObject();
@@ -681,6 +679,12 @@ class ReceiptProofVectorsTest {
         throw new IllegalStateException("no sibling step");
     }
 
+    static byte[] withHeight(JsonNode proof, long height) {
+        OutcomeRecordV1 record = OutcomeRecordV1.decode(HEX.parseHex(proof.path("recordCborHex").asText()));
+        return new OutcomeRecordV1(height, record.ordinal(), record.source(), record.lookupKey(), record.body())
+                .encode();
+    }
+
     static byte[] withOrdinal(JsonNode proof, int ordinal) {
         OutcomeRecordV1 record = OutcomeRecordV1.decode(HEX.parseHex(proof.path("recordCborHex").asText()));
         return new OutcomeRecordV1(record.height(), ordinal, record.source(), record.lookupKey(), record.body())
@@ -712,10 +716,12 @@ class ReceiptProofVectorsTest {
                 OutcomeRecordV1.decode(world.ledger.outcomes.getFirst().encode()).body());
         long height = 3;
         OutcomeRecordV1 record = new OutcomeRecordV1(height, 0, SOURCE, keyed.bytes(), other.encode());
-        OutcomeRootV1 leaf = new OutcomeRootV1(OutcomeKeys.outcomesRoot(List.of(record.hash())), 1, T0 + 2_000);
+        byte[] leaf = new FinalizedBlockMessageRootIndex.BlockRecord(filled(32, 0x13), 1,
+                OutcomeKeys.outcomesRoot(List.of(record.hash())), 1, T0 + 2_000, filled(32, 0x14)).canonicalBytes();
+        byte[] key = FinalizedBlockMessageRootIndex.blockKey(height);
         MpfTrie trie = new MpfTrie(new MemoryStore());
         for (int i = 0; i < 12; i++) trie.put(("filler/" + i).getBytes(), new byte[] {(byte) i});
-        trie.put(OutcomeKeys.rootKey(height), leaf.encode());
+        trie.put(key, leaf);
         byte[] root = trie.getRootHash();
         ObjectNode proof = JSON.createObjectNode();
         proof.put("height", height);
@@ -723,11 +729,10 @@ class ReceiptProofVectorsTest {
         proof.put("recordCborHex", HEX.formatHex(record.encode()));
         proof.put("count", 1);
         proof.putArray("merklePath");
-        proof.put("outcomeRootCborHex", HEX.formatHex(leaf.encode()));
-        proof.put("stateKeyHex", HEX.formatHex(OutcomeKeys.rootKey(height)));
+        proof.put("blockEntryCborHex", HEX.formatHex(leaf));
         proof.put("stateHeight", 4);
         proof.put("stateRootHex", HEX.formatHex(root));
-        proof.put("stateProofWireHex", HEX.formatHex(trie.getProofWire(OutcomeKeys.rootKey(height)).orElseThrow()));
+        proof.put("stateProofWireHex", HEX.formatHex(trie.getProofWire(key).orElseThrow()));
         ObjectNode out = JSON.createObjectNode();
         out.put("intentId", keyed.hex());
         out.put("trustedRoot", HEX.formatHex(root));

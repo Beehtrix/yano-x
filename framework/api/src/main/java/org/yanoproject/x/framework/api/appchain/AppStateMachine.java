@@ -5,7 +5,6 @@ import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationResult;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
@@ -138,29 +137,13 @@ public interface AppStateMachine {
     }
 
     /**
-     * ADR-059 §7 framework addition 15: how long this machine needs its outcome records kept, read from committed
-     * state. Empty (the default) means no opinion: the machine emits no outcomes, or does not care.
-     * {@link OutcomeKeys#FOREVER} keeps them forever; any other
-     * value is a retention in milliseconds, measured from each block's timestamp.
-     *
-     * <p>The value must be a genesis constant: fixed for the chain's life. The framework reads it at the start of
-     * every block from the outer machine (the one the runtime drives) and prunes at most
-     * {@value OutcomeKeys#MAX_PRUNED_PER_BLOCK} expired root
-     * leaves a block. Wrappers forward it; a composite returns the largest value its components declare, because
-     * one leaf holds every component's records of a block. A component never prunes {@code ~ox/} itself.</p>
-     */
-    default OptionalLong outcomeRetentionMs(AppStateReader committed) {
-        return OptionalLong.empty();
-    }
-
-    /**
      * ADR-059 §7 framework addition 13: the disclosure rules of this machine's published state, fixed by code and
      * genesis. An entry whose key matches a rule is published in full; every other entry is redacted to its path
      * and value hash. Empty by default: everything is redacted. Wrappers forward it; a composite names each
      * component's rules with the component id. Only chains that publish state use it.
      *
      * <p>The rules affect consensus: a composite profile change compares them, so they must be identical on every
-     * node for a given component descriptor, like {@link #outcomeRetentionMs}.</p>
+     * node for a given component descriptor.</p>
      *
      * <p>Every entry a rule matches is published in full, so it must fit the format's bounds: a key of at most
      * 1,024 bytes and a value of at most 16 MiB ({@code state-publication-v1.cddl}). The exporter refuses an export
@@ -204,7 +187,7 @@ public interface AppStateMachine {
      * removes or ends it is refused, so its floor and its liabilities never leave the profile. False by default.
      *
      * <p>The value affects consensus: it decides whether a profile change is refused, so it must be identical on
-     * every node for a given component descriptor, like {@link #outcomeRetentionMs}.</p>
+     * every node for a given component descriptor, like {@link #publicStatePrefixes}.</p>
      */
     default boolean retainsCustody() {
         return false;

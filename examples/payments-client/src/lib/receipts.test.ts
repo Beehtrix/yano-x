@@ -102,7 +102,7 @@ describe('receipts (ADR-059 D14)', () => {
     // E15: never "not executed".
     expect(notIndexedText(V.notIndexed)).toMatch(/Historical outcome unavailable/);
     expect(notIndexedText(V.notIndexed)).not.toMatch(/not executed|was not executed/);
-    for (const code of ['PRUNED', 'STATE_PRUNED', 'NO_ROOT', 'NOT_IN_ROOT', 'INTEGRITY']) {
+    for (const code of ['STATE_PRUNED', 'NO_ROOT', 'NOT_IN_ROOT', 'INTEGRITY']) {
       expect(receiptErrorText(new ApiError(code === 'INTEGRITY' ? 500 : 410, code, 'x'))).toMatch(new RegExp(`^${code}`));
     }
     expect(receiptErrorText(new Error('down'))).toMatch(/down/);

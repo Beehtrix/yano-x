@@ -797,10 +797,14 @@ public class AppChainResource {
                 optionalStateIdentity(gateway).ifPresent(identity -> {
                     Map<String, Object> view = commitmentView(identity, gateway.tipHeight(),
                             gateway.stateRoot(), safeOldestProvableHeight(gateway));
-                    // The view replaces the runtime section; keep its node-local MPF node-cache counters.
-                    if (runtimeCommitment instanceof Map<?, ?> runtime
-                            && runtime.get("mpfNodeCache") instanceof Map<?, ?> nodeCache) {
-                        view.put("mpfNodeCache", nodeCache);
+                    // The view replaces the runtime section; keep its node-local MPF node-cache and cost counters.
+                    if (runtimeCommitment instanceof Map<?, ?> runtime) {
+                        if (runtime.get("mpfNodeCache") instanceof Map<?, ?> nodeCache) {
+                            view.put("mpfNodeCache", nodeCache);
+                        }
+                        if (runtime.get("mpfCost") instanceof Map<?, ?> cost) {
+                            view.put("mpfCost", cost);
+                        }
                     }
                     status.put("stateCommitment", view);
                 });
@@ -1193,15 +1197,15 @@ public class AppChainResource {
         }
 
         /**
-         * ADR-059 D14 outcome-proof contract: an outcome record, its Merkle path to the block's outcome root, the
-         * {@code ~ox/root/<height>} leaf and its state proof under the requested root: the latest committed one by
-         * default, {@code rootHeight}, or with {@code anchored=true} the latest L1-anchored one (with its anchor
-         * reference). {@code recordHeight} and {@code ordinal} come from a saved receipt.
+         * ADR-059 D14 outcome-proof contract (ADR-071 D2): an outcome record, its Merkle path to the block's outcome
+         * root, the block's entry (which carries that root and the record count) and the entry's state proof under
+         * the requested root: the latest committed one by default, {@code rootHeight}, or with {@code anchored=true}
+         * the latest L1-anchored one (with its anchor reference). {@code recordHeight} and {@code ordinal} come from a
+         * saved receipt. The answer names no state key: a verifier derives the entry key from the record's height.
          *
          * <p>404 {@code NOT_INDEXED}: no index row (every miss of a lookup by id alone; not an authenticated
-         * absence). 409 {@code NOT_IN_ROOT}: the requested root precedes the record. 410 {@code PRUNED}: only with
-         * a height and ordinal, retention removed the rows. 410 {@code STATE_PRUNED}: the requested root's proofs
-         * were pruned. 500 {@code INTEGRITY}: a leaf without its unpruned rows.</p>
+         * absence). 409 {@code NOT_IN_ROOT}: the requested root precedes the record. 410 {@code STATE_PRUNED}: the
+         * requested root's proofs were pruned. 500 {@code INTEGRITY}: an entry without its side-store rows.</p>
          */
         @GET
         @Path("outcomes/{source}/{lookupKeyHex}/proof")
@@ -1256,10 +1260,6 @@ public class AppChainResource {
                     return Response.status(Response.Status.CONFLICT).entity(Map.of("code", "NOT_IN_ROOT",
                             "rootHeight", root, "error", "The requested root precedes the record")).build();
                 }
-                case PRUNED -> {
-                    return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
-                            "error", "Retention removed this record's rows on this node")).build();
-                }
                 case STATE_PRUNED -> {
                     return Response.status(Response.Status.GONE).entity(Map.of("code", "STATE_PRUNED",
                             "rootHeight", root, "error", "State proofs at that root were pruned on this node"))
@@ -1287,8 +1287,7 @@ public class AppChainResource {
                                 "siblingHashHex", HexUtil.encodeHexString(step.siblingHash())));
                     }
                     result.put("merklePath", path);
-                    result.put("outcomeRootCborHex", HexUtil.encodeHexString(proof.rootValue()));
-                    result.put("stateKeyHex", HexUtil.encodeHexString(proof.stateKey()));
+                    result.put("blockEntryCborHex", HexUtil.encodeHexString(proof.entryValue()));
                     result.put("stateHeight", proof.stateHeight());
                     result.put("stateRootHex", HexUtil.encodeHexString(proof.stateRoot()));
                     result.put("stateProofWireHex", HexUtil.encodeHexString(proof.stateProofWire()));

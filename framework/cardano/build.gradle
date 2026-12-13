@@ -39,6 +39,8 @@ dependencies {
     integrationTestImplementation testFixtures(project(':framework:core'))
     // Governed-membership topic proofs are checked with the native verifier.
     integrationTestImplementation project(':framework:proof-verifier')
+    // ADR-071 T11: message-proof packages from every node, checked with the release verifier.
+    integrationTestImplementation project(':sdk:client')
     // Shared runtime test helpers (state-commitment identities).
     integrationTestImplementation sourceSets.test.output
 }

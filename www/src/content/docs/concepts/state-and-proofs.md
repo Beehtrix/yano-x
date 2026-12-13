@@ -98,7 +98,7 @@ them separate:
 |---|---|
 | Message inclusion | The message id is a leaf under one app block's `messagesRoot`. |
 | Finality certificate | A membership threshold the caller pinned signed the block. |
-| Authenticated block record | Final state contains `[height, messagesRoot, messageCount]`. |
+| Authenticated block entry | Final state holds the block's entry, at a key derived from its height: `[1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs, parentStateRoot]`. |
 | State recording | The application wrote a typed fact under its canonical state key. |
 | Anchor binding | A trusted Cardano output commits the selected application identity or root. |
 | Claim satisfied | The value carried by the proof satisfies the selected bounded predicate. |
@@ -173,22 +173,24 @@ commitment.
 
 ## Reference
 
-### The finalized block-message index
+### The per-block entry
 
-New chains enable `state-index:finalized-block-messages-v1` by default. Its
-enabled flag and configuration digest are part of the chain's state identity,
-so an existing database with a different configuration fails to start instead
-of drifting silently. Disable it only in a new genesis profile.
+Every chain writes one permanent entry per block
+(`state-index:finalized-block-messages-v1`), at
+`"~yano/finalized-block-messages/v1/block/" || uint64-be(height)`. It holds the
+block's message root and count, its outcome root and count, its timestamp, and
+the state root of the block before it. There is no setting; its format is part
+of the chain's state identity, so a database written with another format fails
+to start instead of drifting silently.
 
-Rough raw growth for that index, before MPF or JMT node and RocksDB
-amplification, is one 32-byte key plus a canonical CBOR value of about 38–47
-bytes per block:
+Rough raw growth, before MPF or JMT node and RocksDB amplification, is one
+48-byte key plus a canonical CBOR value of 115–121 bytes per block:
 
-| Block interval | Records per day | Raw logical growth per day |
+| Block interval | Entries per day | Raw logical growth per day |
 |---|---:|---:|
-| 1 second | 86,400 | 5.8–6.5 MiB |
-| 5 seconds | 17,280 | 1.15–1.30 MiB |
-| 20 seconds | 4,320 | 0.29–0.33 MiB |
+| 1 second | 86,400 | 14 MiB |
+| 5 seconds | 17,280 | 2.8 MiB |
+| 20 seconds | 4,320 | 0.7 MiB |
 
 Capacity planning must measure backend amplification, compaction, snapshots,
 and retained proof history on the intended workload.

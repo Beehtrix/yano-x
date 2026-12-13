@@ -67,6 +67,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     private final LongAdder prefetchQueued = new LongAdder();
     private final LongAdder prefetchFilled = new LongAdder();
     private final LongAdder prefetchHits = new LongAdder();
+    /** ADR-071 M0: hashes, time and keys of candidate flushes, and trie reads (node-local, no root changes). */
+    private final MpfCostCounters cost = new MpfCostCounters();
     /**
      * Value bytes the frozen readers of one candidate may add to its read cache (ADR-067 D6, M2): node-local; past
      * it a trie read is answered but not cached, which costs only speed.
@@ -127,6 +129,11 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     /** Whether later candidates read ahead on {@link CandidateState#prefetch} ({@code threads > 0}). */
     boolean prefetches() {
         return parallel.enabled();
+    }
+
+    /** The MPF cost counters of every candidate so far (ADR-071 M0). */
+    MpfCostCounters cost() {
+        return cost;
     }
 
     /** {@code [keys queued, keys read ahead, reads answered by a read cache]} of every candidate so far. */
@@ -507,6 +514,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         private final long targetHeight;
         private final OverlayNodeStore overlay;
         private final MpfTrie trie;
+        /** Blake2b-256 calls of {@link #trie}; read around a flush, when no other thread uses this trie. */
+        private final LongAdder hashes = new LongAdder();
         private final ParallelExecution parallel;
         /** Pending writes in first-write order: a value, or {@code null} for a delete. */
         private final LinkedHashMap<ByteKey, byte[]> pending = new LinkedHashMap<>();
@@ -533,9 +542,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             this.targetHeight = targetHeight;
             this.accessStamp = accessStamp;
             this.overlay = new OverlayNodeStore(nodeCache);
-            this.trie = baseHeight == 0 && Arrays.equals(baseRoot, EMPTY_ROOT)
-                    ? new MpfTrie(overlay)
-                    : new MpfTrie(overlay, baseRoot);
+            // The same Blake2b-256 trie as MpfTrie(store[, root]), with its hash calls counted (ADR-071 M0).
+            this.trie = new MpfTrie(overlay, MpfCostCounters.counting(hashes),
+                    baseHeight == 0 && Arrays.equals(baseRoot, EMPTY_ROOT) ? null : baseRoot);
             this.parallel = parallel;
             this.trie.setParallelBatch(parallel.enabled());
         }
@@ -572,7 +581,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 prefetchHits.increment();
                 return cached.map(byte[]::clone);
             }
-            return Optional.ofNullable(trie.get(canonical.bytes()));
+            long startedAt = System.nanoTime();
+            byte[] value = trie.get(canonical.bytes());
+            cost.stateRead(System.nanoTime() - startedAt);
+            return Optional.ofNullable(value);
         }
 
         /**
@@ -817,7 +829,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                     if (handle == null) {
                         handle = new MpfTrie(overlay, root);
                     }
+                    long startedAt = System.nanoTime();
                     byte[] value = handle.get(canonical.bytes());
+                    cost.stateRead(System.nanoTime() - startedAt);
                     handles.offer(handle);
                     // Not in the block's writes when frozen, so this is still the key's base value: it warms the
                     // read cache the calling thread consults below them, as a read-ahead fill would. A later write
@@ -890,6 +904,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             if (pending.isEmpty()) {
                 return;
             }
+            long startedAt = System.nanoTime();
+            long hashesBefore = hashes.sum();
             if (!parallel.enabled() || !applyBatch()) {
                 for (Map.Entry<ByteKey, byte[]> write : pending.entrySet()) {
                     if (write.getValue() == null) {
@@ -899,6 +915,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                     }
                 }
             }
+            cost.flushed(pending.size(), hashes.sum() - hashesBefore, System.nanoTime() - startedAt);
             // The flushed keys stay shadowed above the read cache for the rest of the block.
             flushed.putAll(pending);
             pending.clear();

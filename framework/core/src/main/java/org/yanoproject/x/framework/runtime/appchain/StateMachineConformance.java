@@ -168,7 +168,7 @@ public final class StateMachineConformance {
      * Conformance ledgers are fresh, generated chain instances. Give them an
      * explicit deterministic MPF identity unless the fixture selected one.
      */
-    private static Map<String, String> conformanceSettings(
+    static Map<String, String> conformanceSettings(
             Map<String, String> settings,
             String chainId
     ) {
@@ -547,7 +547,7 @@ public final class StateMachineConformance {
                 effectHashes, Map.copyOf(stateValues));
     }
 
-    private static AppStateMachineContext contextFor(
+    static AppStateMachineContext contextFor(
             String chainId,
             Map<String, String> settings,
             AppChainConsensusProfile profile,
@@ -572,7 +572,7 @@ public final class StateMachineConformance {
         };
     }
 
-    private static AppChainConsensusProfile profileFor(
+    static AppChainConsensusProfile profileFor(
             String chainId,
             Map<String, String> settings,
             int maxBlockMessages
@@ -588,7 +588,7 @@ public final class StateMachineConformance {
         return EffectsSettings.from(config).consensusProfile(config);
     }
 
-    private static AppStateReader readerFor(AppLedgerStore store) {
+    static AppStateReader readerFor(AppLedgerStore store) {
         return new AppStateReader() {
             @Override public Optional<byte[]> get(byte[] key) { return store.stateGet(key); }
             @Override public byte[] stateRoot() {

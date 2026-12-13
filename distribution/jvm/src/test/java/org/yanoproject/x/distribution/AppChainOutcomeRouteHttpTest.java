@@ -57,7 +57,7 @@ class AppChainOutcomeRouteHttpTest {
                         + (height.isPresent() ? height.getAsLong() : "-") + "|"
                         + (ordinal.isPresent() ? ordinal.getAsInt() : "-") + "|" + args[4]);
                 yield OutcomeProofLookup.of(height.isPresent()
-                        ? OutcomeProofLookup.Status.PRUNED : OutcomeProofLookup.Status.NOT_INDEXED);
+                        ? OutcomeProofLookup.Status.STATE_PRUNED : OutcomeProofLookup.Status.NOT_INDEXED);
             }
             default -> {
                 if (method.isDefault()) {
@@ -85,7 +85,7 @@ class AppChainOutcomeRouteHttpTest {
     void rootHeightRecordHeightAndOrdinalReachTheStore() {
         given().when().get("/api/v1/app-chain/chains/c1/outcomes/payments/0102/proof"
                         + "?rootHeight=5&recordHeight=3&ordinal=0")
-                .then().statusCode(410).body("code", equalTo("PRUNED"));
+                .then().statusCode(410).body("code", equalTo("STATE_PRUNED"));
         given().when().get("/api/v1/app-chain/chains/c1/outcomes/payments/0102/proof?anchored=true")
                 .then().statusCode(404).body("code", equalTo("NOT_INDEXED"));
         given().when().get("/api/v1/app-chain/chains/c1/outcomes/payments/0102/proof")

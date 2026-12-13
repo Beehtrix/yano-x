@@ -9,9 +9,9 @@ import java.util.Objects;
  * {@link AppBlockExecutionContext#outcomes()}.
  *
  * <p>An outcome is a fact about the block's result that clients need to prove later, such as a payment receipt,
- * but that need not stay in state. The framework commits each block's records under one {@code ~ox/root/<height>}
- * leaf and keeps the bodies in a side store, so a record costs no state growth beyond that one leaf per block.
- * Machines that emit nothing are unaffected: no leaf, no side-store row, no change to their roots.</p>
+ * but that need not stay in state. The framework commits each block's records to a list root carried by the block's
+ * permanent entry (ADR-071 D2) and keeps the bodies in a side store, so a record costs no state key at all. A block
+ * without records has an entry with a zero outcome count and root.</p>
  *
  * <p>Emit a record only once the writes it reports are final within the block, never from inside a staged buffer
  * that may still be dropped. Emission is consensus data: it must be a pure function of the block and committed

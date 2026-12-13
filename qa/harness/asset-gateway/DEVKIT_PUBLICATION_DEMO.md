@@ -18,8 +18,8 @@ steady traffic.
 ## What the harness adds
 
 - **Chain settings from the environment** (`gw args`, applied by `start_node`):
-  - `GW_DA_MODE`, `GW_DA_K`, `GW_RECEIPTS_RETENTION`: the ledger's genesis settings
-    (`machines.asset-payments.data-availability.*`, `receipts.retention`), identical on every member;
+  - `GW_DA_MODE`, `GW_DA_K`: the ledger's genesis settings (`machines.asset-payments.data-availability.*`),
+    identical on every member;
   - `GW_PUB_STORES` (or `GW_PUB_STORES_<NODE>` for one node): comma-separated store targets, `alias=file:<dir>`,
     `alias=file-url:<readBaseUrl>` (a read-only file target over HTTP) or `alias=ipfs:<apiUrl>|<gatewayUrl>`, each
     with optional `;<field>=<value>` target fields such as `independent=true`. They turn on
@@ -228,7 +228,10 @@ state machine `declarative-composite`, and the payments trust view reports `publ
 
 ### `retention`, chain `xm-retention-1` (standalone)
 
-`member-retention`, `receipts.retention=365`.
+`member-retention`. The results below were recorded before ADR-071 M1, when `receipts.retention=365` was a genesis
+setting. M1 removed it: a receipt's root is a field of its block's permanent entry and every node keeps the record,
+so `ret_prune` now checks that the receipt and its entry stay provable a year and a day later; row (16) below needs a
+re-run.
 
 | Drill | Result | Evidence |
 |---|---|---|
@@ -236,7 +239,7 @@ state machine `declarative-composite`, and the payments trust view reports `publ
 | (15) one member organization serves proofs | PASS | Exit mode by trigger (a) (`54d71e15…`, frozen height 23, root `0b7a863d…`) after every operator stopped and 24 h 10 min of L1 time. With only A running, user3's ADA `BalanceExit` `23c9a3bc…` from A's proofs. |
 | (15) saved proofs only, Accept then BalanceExit | PASS | Before the freeze, owner C stopped: user2's deposit `4de71253…#0` stayed `CREDITED`, and user2 (10 USDM) and user3 (9 USDM) paid user1, so user1's 29 USDM exceeded the vault's 20 USDM of accepted custody. B stopped (no quorum), and the payments client's own proof saving (`wallet-export`, `buildSavedProofs`) saved user1's set at the anchored height 23, which became the frozen height: 5 proofs, including user2's deposit record. With A, B and C stopped: `balance-exit` before accepting is refused (`the vault's accepted custody does not cover this balance`); `accept-proved` from user1's saved set accepted user2's output (`d5f1a0f6…`); `balance-exit` from the saved set paid 29,000,000 USDM (`5bc7a919…`, three vault inputs, user2's among them). |
 | (15) deposit refund from saved proofs (R12) | PASS | user12 (never registered) deposited 2.5 USDM → `UNCREDITED`; its saved set (2 proofs) refunded it with every operator stopped (`7131bcc4…`). |
-| (16) retention pruning by app-block time | PASS | A, B and C restarted with `consensus.devnet-clock-offset-ms=31622400000` (366 days). The next block (height 26) is stamped 1827820315687, a year and a day ahead of the wall clock, and pruned the year-old leaves in exit mode (G9). user3's receipt: by id `found: false, status: NOT_INDEXED`; by its saved height 19 and ordinal 0, HTTP 410 `PRUNED` ("a saved proof still verifies against its own anchor"). `~ox/root/19` is `ABSENT` at the tip and still `PRESENT` at the frozen height 23. A `forever` chain keeps no queue: `~ox/queue-meta` is absent on `xm-published-1` and present on `xm-retention-1`. |
+| (16) retention pruning by app-block time | superseded | Recorded before ADR-071 M1 removed receipt retention; the drill now checks that the receipt (by id and by its saved height and ordinal) and its block entry stay provable at the tip and at the frozen height. Re-run pending. |
 
 ### Bugs found and fixed
 

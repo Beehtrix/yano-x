@@ -77,7 +77,8 @@ export interface Read {
 }
 
 const MAX_DEPTH = 32;
-const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading U+FEFF: a text string's bytes decode as they are, as the Java codec reads them.
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** Reads one complete item starting at {@code offset}. Indefinite lengths are accepted. */
 export function read(bytes: Uint8Array, offset = 0, depth = 0): Read {

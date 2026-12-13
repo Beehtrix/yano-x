@@ -48,6 +48,12 @@ import java.util.concurrent.TimeUnit;
  *   yano_appchain_mpf_node_cache_evictions_total{chain} function counter
  *   yano_appchain_mpf_node_cache_bytes{chain}           gauge (estimated heap held by cached nodes)
  *   yano_appchain_mpf_node_cache_max_bytes{chain}       gauge (state.mpf-node-cache.max-bytes; 0 = disabled)
+ *   yano_appchain_mpf_node_cache_miss_nanos_total{chain} function counter (store-read time of misses)
+ *   yano_appchain_mpf_updates_total{chain}              function counter (ADR-071 M0 cost counters: keys flushed,
+ *   yano_appchain_mpf_update_hashes_total{chain}         their Blake2b-256 calls and wall time; trie reads and
+ *   yano_appchain_mpf_update_nanos_total{chain}          their wall time; MPF backend only, node-local)
+ *   yano_appchain_mpf_state_reads_total{chain}
+ *   yano_appchain_mpf_state_read_nanos_total{chain}
  *   yano_appchain_pool_size{chain}           gauge
  *   yano_appchain_peers_connected{chain}     gauge
  *   yano_appchain_engine_slow_tasks_total{chain} function counter (engine tasks over 1 s, each logged at WARN)
@@ -214,9 +220,12 @@ public class AppChainMetrics {
         stateIdentity(gateway).ifPresent(identity -> {
             registerStateCommitmentMetrics(chain, gateway, identity);
             if (identity.profile().backendFamily() == StateCommitmentProfile.BackendFamily.MPF) {
-                MpfNodeCacheReading reading = new MpfNodeCacheReading(snapshot);
+                MpfNodeCacheReading reading = new MpfNodeCacheReading(snapshot, "mpfNodeCache");
                 nodeCacheReadings.add(reading); // strong ref — see field comment
                 registerMpfNodeCacheMetrics(chain, reading);
+                MpfNodeCacheReading cost = new MpfNodeCacheReading(snapshot, "mpfCost");
+                nodeCacheReadings.add(cost); // strong ref — see field comment
+                registerMpfCostMetrics(chain, cost);
             }
         });
 
@@ -546,6 +555,37 @@ public class AppChainMetrics {
                 .baseUnit("bytes")
                 .description("MPF node cache bound (state.mpf-node-cache.max-bytes); 0 when disabled")
                 .register(registry);
+        FunctionCounter.builder("yano.appchain.mpf.node.cache.miss.nanos", cache, c -> c.number("missNanos"))
+                .tag("chain", chain)
+                .description("Wall time of the state-store reads that MPF node cache misses made, in nanoseconds")
+                .register(registry);
+    }
+
+    /**
+     * The MPF cost counters from {@code status().stateCommitment.mpfCost} (ADR-071 M0): node-local, since the state
+     * store opened.
+     */
+    private void registerMpfCostMetrics(String chain, MpfNodeCacheReading cost) {
+        FunctionCounter.builder("yano.appchain.mpf.updates", cost, c -> c.number("updates"))
+                .tag("chain", chain)
+                .description("MPF keys put or deleted by state-root computation")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.mpf.update.hashes", cost, c -> c.number("updateHashes"))
+                .tag("chain", chain)
+                .description("Blake2b-256 calls made by state-root computation")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.mpf.update.nanos", cost, c -> c.number("flushNanos"))
+                .tag("chain", chain)
+                .description("Wall time of state-root computation, in nanoseconds")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.mpf.state.reads", cost, c -> c.number("stateReads"))
+                .tag("chain", chain)
+                .description("Block state reads answered by the MPF trie")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.mpf.state.read.nanos", cost, c -> c.number("stateReadNanos"))
+                .tag("chain", chain)
+                .description("Wall time of block state reads answered by the MPF trie, in nanoseconds")
+                .register(registry);
     }
 
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {
@@ -739,15 +779,17 @@ public class AppChainMetrics {
      */
     private static final class MpfNodeCacheReading {
         private final StatusSnapshot status;
+        private final String section;
         private volatile Map<?, ?> last = Map.of();
 
-        private MpfNodeCacheReading(StatusSnapshot status) {
+        private MpfNodeCacheReading(StatusSnapshot status, String section) {
             this.status = status;
+            this.section = section;
         }
 
         double number(String key) {
             if (status.get().get("stateCommitment") instanceof Map<?, ?> commitment
-                    && commitment.get("mpfNodeCache") instanceof Map<?, ?> cache) {
+                    && commitment.get(section) instanceof Map<?, ?> cache) {
                 last = cache;
             }
             return last.get(key) instanceof Number n ? n.doubleValue() : 0d;

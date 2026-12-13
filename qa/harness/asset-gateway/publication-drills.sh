@@ -5,8 +5,7 @@
 #   published  data-availability.mode=published, K = 1000, stores a and b (file, $RUN/stores/a|b) and k (IPFS: a
 #              local offline Kubo, KUBO=<binary>, API :7590, gateway :7591), min-retrievable 2. HTTP L/A/B/C
 #              7570-7573, N2N 13870-13873, L1 metadata proxy :7580.
-#   retention  data-availability.mode=member-retention, receipts.retention=365. HTTP 7575-7578, N2N 13875-13878, L1
-#              metadata proxy :7581.
+#   retention  data-availability.mode=member-retention. HTTP 7575-7578, N2N 13875-13878, L1 metadata proxy :7581.
 #
 # A Yano node's REST API serves neither txs/{h}/cbor nor txs/{h}/metadata/cbor, so the label-7015 pointers are read
 # through `gw l1-proxy`, which forwards to L and answers txs/{h}/metadata/cbor from the block, fetched from L over
@@ -23,7 +22,7 @@ case $KIND in
     ;;
   retention)
     PROXY_PORT=${PROXY_PORT:-7581}
-    export GW_DA_MODE=member-retention GW_RECEIPTS_RETENTION=${GW_RECEIPTS_RETENTION:-365}
+    export GW_DA_MODE=member-retention
     ;;
 esac
 export GW_INDEXER=http://127.0.0.1:$PROXY_PORT/api/v1/
@@ -577,12 +576,13 @@ pub_exit_published() {
   echo "$out" | jq -e '.refused | test("exit mode")' >/dev/null && pass "cleanup refuses in exit mode: $(echo "$out" | jq -r .refused)" || fail "cleanup in exit mode: $out"
 }
 
-# R9: criterion 16, second half: receipt retention (365 days) pruned by app-block time. The members run the devnet
-# clock offset (yano.app-chain.consensus.devnet-clock-offset-ms, the same on all three), so the next block lands a year and a day
-# later; the chain is in exit mode, where pruning continues (G9) and exit proofs stay served from the frozen height.
-OX_ROOT_HEX=7e6f782f726f6f742f # "~ox/root/"
+# R9: criterion 16, second half: a receipt outlives app-block time (ADR-071 D2: its root is a field of the block's
+# permanent entry, and every node keeps the record). The members run the devnet clock offset
+# (yano.app-chain.consensus.devnet-clock-offset-ms, the same on all three), so the next block lands a year and a day
+# later; the chain is in exit mode, where exit proofs stay served from the frozen height.
+ENTRY_PREFIX_HEX=7e79616e6f2f66696e616c697a65642d626c6f636b2d6d657373616765732f76312f626c6f636b2f # "~yano/finalized-block-messages/v1/block/"
 
-ox_root_key() { printf '%s%016x' "$OX_ROOT_HEX" "$1"; }
+entry_key() { printf '%s%016x' "$ENTRY_PREFIX_HEX" "$1"; }
 
 state_proof() { # <node> <keyHex> [height]
   curl -s "http://localhost:$(http_port "$1")/api/v1/app-chain/chains/$CHAIN/state/proof/$2${3:+?height=$3}"
@@ -594,15 +594,15 @@ receipt_route() { # <node> <intentId> [height ordinal]
 }
 
 ret_prune() {
-  local id h r code tip frozen offset=$(( 366 * 86400000 ))
+  local id h o r code tip frozen offset=$(( 366 * 86400000 ))
   id=$(cat "$RUN/payment.id"); h=$(jq -r .height < "$RUN/payment-receipt.json")
-  note "R9: criterion 16: receipt retention 365 days, app-block time moved a year and a day (devnet clock offset)"
+  note "R9: criterion 16: app-block time moved a year and a day (devnet clock offset); the receipt stays provable"
   start_members a b c
   until_true 300 ledger_frozen && pass "the ledger recorded the freeze: $(api a info | jq -c '.exitMode | {frozen, frozenHeight}')" || fail "freeze not recorded"
   frozen=$(api a info | jq -r .exitMode.frozenHeight)
   r=$(receipt_route a "$id"); echo "$r" | sed "\$d" > "$RUN/receipt-before.json"
+  o=$(jq -r .proof.ordinal < "$RUN/receipt-before.json") # the saved receipt's position in its block
   note "    before: $(echo "$r" | sed "\$d" | jq -c '{found, status, height: .proof.height, ordinal: .proof.ordinal, stateHeight: .proof.stateHeight}') HTTP $(echo "$r" | tail -1)"
-  note "    ~ox/root/$h at the tip: $(state_proof a "$(ox_root_key "$h")" | jq -c '{presence, committedHeight}')"
   stop_members a b c
   EXTRA_APP_ARGS="-Dyano.app-chain.consensus.devnet-clock-offset-ms=$offset" start_members a b c
   grep -h 'devnet test clock offset' "$RUN/node-a.log" | tail -1 | cut -c1-220 | sed 's/^/    /' | tee -a "$EVIDENCE"
@@ -612,16 +612,15 @@ ret_prune() {
   until_true 300 bash -c "[ \$(curl -s $A/app-chain/status | jq -r .tipHeight) -gt $tip ]" || fail "no new block"
   note "    tip block: $(curl -s "$A/app-chain/blocks/$(committed_height)" | jq -c '{height, timestamp}' 2>/dev/null) (wall clock $(( $(date +%s) * 1000 )))"
   r=$(receipt_route a "$id"); code=$(echo "$r" | tail -1)
-  note "    id-only lookup: $(echo "$r" | sed "\$d" | jq -c '{found, status, used}') HTTP $code"
-  echo "$r" | sed "\$d" | jq -e '.status == "NOT_INDEXED"' >/dev/null && pass "the pruned receipt answers NOT_INDEXED by id (not an authenticated absence)" || fail "id lookup after pruning: $r"
-  r=$(receipt_route a "$id" "$h" 0); code=$(echo "$r" | tail -1)
-  note "    lookup by its saved height $h and ordinal 0: $(echo "$r" | sed "\$d" | jq -c .) HTTP $code"
-  [ "$code" = 410 ] && echo "$r" | sed "\$d" | jq -e '.error == "PRUNED" or .status == "PRUNED"' >/dev/null \
-    && pass "with the saved height and ordinal: 410 PRUNED" || fail "PRUNED lookup: $r"
-  note "    ~ox/root/$h at the tip: $(state_proof a "$(ox_root_key "$h")" | jq -c '{presence, committedHeight}'); at the frozen height $frozen: $(state_proof a "$(ox_root_key "$h")" "$frozen" | jq -c '{presence, committedHeight}')"
-  state_proof a "$(ox_root_key "$h")" | jq -e '.presence == "ABSENT"' >/dev/null && pass "the outcome leaf of height $h is pruned at the tip" || fail "leaf not pruned"
-  state_proof a "$(ox_root_key "$h")" "$frozen" | jq -e '.presence == "PRESENT"' >/dev/null \
-    && pass "the frozen height still proves it (exit proofs stay served from the frozen height)" || fail "frozen-height proof"
+  note "    id-only lookup: $(echo "$r" | sed "\$d" | jq -c '{found, status}') HTTP $code"
+  echo "$r" | sed "\$d" | jq -e '.status == "AVAILABLE"' >/dev/null && pass "a year and a day later the receipt is still proved by id" || fail "id lookup a year later: $r"
+  r=$(receipt_route a "$id" "$h" "$o"); code=$(echo "$r" | tail -1)
+  [ "$code" = 200 ] && echo "$r" | sed "\$d" | jq -e '.status == "AVAILABLE"' >/dev/null \
+    && pass "with the saved height and ordinal: AVAILABLE" || fail "saved-position lookup: $r"
+  note "    the entry of block $h at the tip: $(state_proof a "$(entry_key "$h")" | jq -c '{presence, committedHeight}'); at the frozen height $frozen: $(state_proof a "$(entry_key "$h")" "$frozen" | jq -c '{presence, committedHeight}')"
+  state_proof a "$(entry_key "$h")" | jq -e '.presence == "PRESENT"' >/dev/null && pass "the entry of block $h is in the tip's state" || fail "entry missing at the tip"
+  state_proof a "$(entry_key "$h")" "$frozen" | jq -e '.presence == "PRESENT"' >/dev/null \
+    && pass "the frozen height proves it too (exit proofs stay served from the frozen height)" || fail "frozen-height proof"
 }
 
 # F5 (D4): the members read the stores over HTTP (read-only file targets on a local static server) and lose them; the

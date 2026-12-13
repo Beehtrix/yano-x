@@ -1,0 +1,32 @@
+baseline: 5 test selections pass on the unmutated tree
+
+I11  KILLED        the entry key is derived from another height  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest --tests *HistoricalStateOnChainVerifierTest]
+I11  KILLED        the shared entry key, read by the message-root verifier, is another height's  [:sdk:proof-onchain:test --tests *BlockMessageRoot*]
+D1   KILLED        the decoder reads parentStateRoot from the wrong offset  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+D1   KILLED        the decoder reads outcomesRoot from the wrong offset  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+D2   KILLED        the decoder accepts an outcome count above 1,048,576  [:sdk:proof-onchain:test --tests *EntryDecodingVectorsTest]
+D2   KILLED        the decoder refuses an outcome count of exactly 1,048,576  [:sdk:proof-onchain:test --tests *EntryDecodingVectorsTest]
+D2   KILLED        the decoder accepts a non-zero outcomes root with no outcomes  [:sdk:proof-onchain:test --tests *EntryDecodingVectorsTest]
+D1   KILLED        the decoder accepts a message count above 10,000  [:sdk:proof-onchain:test --tests *EntryDecodingVectorsTest]
+D1   KILLED        the decoder refuses a message count of exactly 10,000  [:sdk:proof-onchain:test --tests *EntryDecodingVectorsTest]
+T5   KILLED        the outcome verifier ignores the expected source  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        the outcome verifier ignores the expected lookup key  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        the list root is not bound to the count (raw root compared)  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        the count is read from the entry's message count  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        the list root is bound to the effects domain  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        the record hash does not commit the claimed height  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   SURVIVED      control: a path shorter than the tree is accepted (the fold ends below the root)  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+I11  KILLED        the outcome verifier proves the entry of the next height  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   SURVIVED      control: the step side is not compared (hash order still binds it)  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   KILLED        a pass-through step may carry a sibling  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T5   SURVIVED      control: the ordinal is not bounded by the count (the record hash commits it)  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+D11  KILLED        the outcome reference validator reads only v1 datums  [:sdk:proof-onchain:test --tests *BlockOutcomeOnChainVerifierTest]
+T6   KILLED        the historical verifier derives entry(H) instead of entry(H+1)  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+T6   KILLED        the historical verifier trusts another field than parentStateRoot  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+T6   KILLED        the state proof is checked against the anchored root  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+T6   KILLED        the absence proof is checked against the anchored root  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+T6   KILLED        the historical reference validator does not fix the key  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+D11  KILLED        the historical reference validator reads only v1 datums  [:sdk:proof-onchain:test --tests *HistoricalStateOnChainVerifierTest]
+
+24 of 27 mutations killed by their tests; 3 expected survivors; 0 unexpected
+exit 0

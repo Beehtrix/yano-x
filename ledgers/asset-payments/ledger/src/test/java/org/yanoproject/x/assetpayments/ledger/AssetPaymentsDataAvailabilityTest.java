@@ -6,7 +6,7 @@ import org.yanoproject.x.assets.contracts.DomainStatusV1;
 import org.yanoproject.x.assets.contracts.Hash32;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings;
 import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings.Store;
 import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
@@ -30,7 +30,6 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.CHAIN;
  */
 class AssetPaymentsDataAvailabilityTest {
     static final String M = "machines.asset-payments.";
-    static final long DAY = 86_400_000L;
 
     static Map<String, String> with(Map<String, String> base, String... pairs) {
         Map<String, String> settings = new LinkedHashMap<>(base);
@@ -50,10 +49,9 @@ class AssetPaymentsDataAvailabilityTest {
         assertThat(defaults.dataAvailability()).isEqualTo(DataAvailability.DEFAULTS);
         assertThat(defaults.dataAvailability().mode()).isEqualTo(DataAvailability.Mode.MEMBER_RETENTION);
         assertThat(defaults.dataAvailability().checkpointIntervalBlocks()).isEqualTo(86_400);
-        assertThat(defaults.dataAvailability().receiptRetentionMs()).isEqualTo(OutcomeKeys.FOREVER);
         // Spelling the defaults out changes nothing: they are in the digest either way.
         Hash32 explicit = parse(with(PaymentsHarness.settings(), "data-availability.mode", "member-retention",
-                "data-availability.checkpoint-interval-blocks", "86400", "receipts.retention", "forever")).digest();
+                "data-availability.checkpoint-interval-blocks", "86400")).digest();
         assertThat(explicit).isEqualTo(defaults.digest());
         // Each setting changes the digest: chains that differ only here never share one.
         List<Hash32> digests = new ArrayList<>(List.of(defaults.digest()));
@@ -61,21 +59,17 @@ class AssetPaymentsDataAvailabilityTest {
         digests.add(parse(with(PaymentsHarness.settings(), "data-availability.mode", "none")).digest());
         digests.add(parse(with(PaymentsHarness.settings(), "data-availability.checkpoint-interval-blocks", "1000"))
                 .digest());
-        digests.add(parse(with(PaymentsHarness.settings(), "receipts.retention", "365")).digest());
-        digests.add(parse(with(PaymentsHarness.settings(), "receipts.retention", "366")).digest());
         assertThat(digests).doesNotHaveDuplicates();
     }
 
     @Test
     void genesisRefusesOutOfRangeSettingsAndNamesThem() {
-        for (String retention : List.of("364", "0", "-1", "365.5", "1y", "365d", "Forever", "")) {
-            if (retention.isEmpty()) continue; // empty means "not configured": the default applies
+        // ADR-071 D2: receipt retention is each node's storage tier, so the former genesis setting is refused.
+        for (String retention : List.of("forever", "365")) {
             assertThatThrownBy(() -> parse(with(PaymentsHarness.settings(), "receipts.retention", retention)))
                     .as(retention).isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining(M + "receipts.retention");
+                    .hasMessageContaining("unknown setting " + M + "receipts.retention");
         }
-        assertThat(parse(with(PaymentsHarness.settings(), "receipts.retention", "365")).dataAvailability()
-                .receiptRetentionMs()).isEqualTo(365 * DAY);
         assertThatThrownBy(() -> parse(with(PaymentsHarness.settings(),
                 "data-availability.checkpoint-interval-blocks", "999")))
                 .hasMessageContaining(M + "data-availability.checkpoint-interval-blocks");
@@ -90,45 +84,24 @@ class AssetPaymentsDataAvailabilityTest {
                 .hasMessageContaining("unknown setting " + M + "receipts.keep");
     }
 
-    /** D13: only the specified minima apply, plus the representation bound of milliseconds. */
+    /** D13: only the specified minimum applies. */
     @Test
-    void largeValuesAreAcceptedUpToWhatMillisecondsCanCount() {
+    void largeValuesAreAccepted() {
         assertThat(parse(with(PaymentsHarness.settings(), "data-availability.checkpoint-interval-blocks",
                 String.valueOf(Long.MAX_VALUE))).dataAvailability().checkpointIntervalBlocks())
                 .isEqualTo(Long.MAX_VALUE);
-        long maxDays = Long.MAX_VALUE / DAY;
-        assertThat(parse(with(PaymentsHarness.settings(), "receipts.retention", String.valueOf(maxDays)))
-                .dataAvailability().receiptRetentionMs()).isEqualTo(maxDays * DAY);
-        assertThat(parse(with(PaymentsHarness.settings(), "receipts.retention", "1000000")).dataAvailability()
-                .retentionText()).isEqualTo("1000000");
-        assertThatThrownBy(() -> parse(with(PaymentsHarness.settings(), "receipts.retention",
-                String.valueOf(maxDays + 1)))).hasMessageContaining("use forever");
-        assertThatThrownBy(() -> parse(with(PaymentsHarness.settings(), "receipts.retention",
-                "99999999999999999999"))).hasMessageContaining(M + "receipts.retention");
     }
 
     @Test
     void aComponentConfigurationCarriesTheSettings() {
-        Map<String, String> standalone = with(PaymentsHarness.settings(), "data-availability.mode", "none",
-                "receipts.retention", "400");
+        Map<String, String> standalone = with(PaymentsHarness.settings(), "data-availability.mode", "none");
         Map<String, Object> component = AssetPaymentsSettings.componentConfigurationOf(standalone);
         assertThat(component).containsEntry("data-availability.mode", "none")
-                .containsEntry("receipts.retention", "400")
-                .containsEntry("data-availability.checkpoint-interval-blocks", "");
+                .containsEntry("data-availability.checkpoint-interval-blocks", "")
+                .doesNotContainKey("receipts.retention");
     }
 
     // ------------------------------------------------------------------ retention and disclosure
-
-    @Test
-    void retentionIsTheGenesisSettingAndExitModeNeverPausesIt() {
-        PaymentsHarness forever = new PaymentsHarness(PaymentsHarness.settings());
-        assertThat(forever.machine.outcomeRetentionMs(forever.writer())).hasValue(OutcomeKeys.FOREVER);
-        PaymentsHarness year = new PaymentsHarness(with(PaymentsHarness.settings(), "receipts.retention", "365"));
-        assertThat(year.machine.outcomeRetentionMs(year.writer())).hasValue(365 * DAY);
-        // A recorded exit mode changes nothing: no exit reads receipts (G9).
-        year.writer().put(AssetPaymentsContract.exitModeKey(), new byte[] {1});
-        assertThat(year.machine.outcomeRetentionMs(year.writer())).hasValue(365 * DAY);
-    }
 
     @Test
     void theDisclosedSetIsExactlyWhatExitsNeed() {
@@ -157,7 +130,7 @@ class AssetPaymentsDataAvailabilityTest {
                 AssetPaymentsContract.forcedTransferKey(0), AssetPaymentsContract.laneFloorKey(id),
                 AssetPaymentsContract.issuerReceiptKey(id, id), AssetPaymentsContract.controlsKey(id),
                 AssetPaymentsContract.openVaultGateKey(), AssetPaymentsContract.activeQueuesKey(),
-                OutcomeKeys.rootKey(1))) {
+                FinalizedBlockMessageRootIndex.blockKey(1))) {
             assertThat(discloses(machine, redacted)).as(new String(redacted, StandardCharsets.US_ASCII)).isFalse();
         }
     }
@@ -365,7 +338,7 @@ class AssetPaymentsDataAvailabilityTest {
         var view = PaymentsViewQueries.DataAvailabilityView.decode(harness.query(
                 PaymentsViewQueries.DATA_AVAILABILITY, new byte[0]));
         assertThat(view).isEqualTo(new PaymentsViewQueries.DataAvailabilityView("member-retention",
-                "MEMBER_RETENTION", 86_400, "forever"));
+                "MEMBER_RETENTION", 86_400));
         assertThat(DataAvailability.Mode.NONE.label()).isEqualTo("OPERATORS_ONLY");
         assertThat(DataAvailability.Mode.PUBLISHED.meaning()).contains("every operator gone");
     }

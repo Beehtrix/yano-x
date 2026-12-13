@@ -35,16 +35,17 @@ public final class MessageProofVerifier {
             boolean identityBound = trust != null
                     && bundle.chainId().equals(trust.chainId())
                     && bundle.applicationIdentity().equals(trust.identity());
+            // ADR-071 D1, I11: the entry key is derived from the inclusion proof's height, never taken from the
+            // package; the key binds the height, so the entry value carries none.
             boolean blockBound = identityBound && verifyStateProof(
                     bundle.blockMessageRootProof(), trust,
                     FinalizedBlockMessageRootIndex.blockKey(
                             bundle.messageInclusionProof().blockHeight()));
             if (blockBound) {
-                var record = FinalizedBlockMessageRootIndex.decode(
+                var entry = FinalizedBlockMessageRootIndex.decode(
                         bundle.blockMessageRootProof().proof().value());
-                blockBound = record.height() == bundle.messageInclusionProof().blockHeight()
-                        && record.messageCount() == bundle.messageInclusionProof().leafCount()
-                        && Arrays.equals(record.messagesRoot(),
+                blockBound = entry.messageCount() == bundle.messageInclusionProof().leafCount()
+                        && Arrays.equals(entry.messagesRoot(),
                         bundle.messageInclusionProof().messagesRoot());
             }
 

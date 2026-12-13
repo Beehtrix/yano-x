@@ -24,8 +24,9 @@ Package `org.yanoproject.x.framework.proof`:
   before it reaches the upstream verifier.
 - `OutcomeProofVerifier`: `verifyFor` checks an outcome-record proof (ADR-059 D14)
   against the expected source and lookup key (and, for a saved receipt, height and
-  ordinal), the record's Merkle path, the `~ox/root/<height>` leaf, and that leaf's
-  state proof under a trusted root.
+  ordinal), the record's Merkle path to the outcome root of its block's entry (ADR-071
+  D2), and the entry's state proof under a trusted root, at the entry key it derives
+  from the record's height.
 - `TopicPolicyProofVerifier`: offline verification of `topic-policy-v1` proofs
   against a trusted parent root (`verify`, `verifyDigest`).
 

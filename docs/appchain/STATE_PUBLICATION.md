@@ -20,7 +20,7 @@ Yano is pre-release. `published` mode has passed unit, integration and self-test
 
 | | |
 |---|---|
-| Genesis settings | `machines.asset-payments.data-availability.mode`, `...data-availability.checkpoint-interval-blocks`, `...receipts.retention` |
+| Genesis settings | `machines.asset-payments.data-availability.mode`, `...data-availability.checkpoint-interval-blocks` |
 | Node settings | `anchor.publication.*` and `state-publication-stores.<type>.targets.<alias>.*`, node-local, never consensus |
 | Store plugins | `file` (demo only), `s3` (MinIO, RustFS, AWS), `ipfs` (Kubo), all of contribution kind `state-publication-store` |
 | What is published | One change set per anchor advance, and a checkpoint of the whole state every `K` blocks |
@@ -42,8 +42,8 @@ proofs come from differs.
 | `none` | Exits need an operator's proofs, or the user's own saved proofs for the frozen root. | `OPERATORS_ONLY` |
 
 The sentences in this table are the ones the ledger reports. The payments domain API returns them under
-`trust.dataAvailability` of `GET .../payments/info`: `mode`, `label`, `meaning`, `checkpointIntervalBlocks`,
-`receiptsRetention`, and `notices`. In `published` mode a node adds notices about its own stores:
+`trust.dataAvailability` of `GET .../payments/info`: `mode`, `label`, `meaning`, `checkpointIntervalBlocks`, and
+`notices`. In `published` mode a node adds notices about its own stores:
 
 | Notice | When |
 |---|---|
@@ -129,7 +129,7 @@ planning figures:
 |---|---|
 | Change set per anchor | at most about 21 MB |
 | Change-set growth while stores are down | about 1.4 GB a day (single-use markers do not dedupe across anchors) |
-| Receipts part of a checkpoint after 5 years | about 11 GB under `forever`; about 4.3 GB with 365-day retention |
+| Block entries in a checkpoint after 5 years | one redacted entry per block (ADR-071 D1): about 158 million at 1-second blocks |
 | Rest of a checkpoint | set by the number of accounts and live markers |
 
 The leader caps each change set at 1 GiB. After a long outage it anchors a lower height that fits and catches up
@@ -445,25 +445,24 @@ do not reuse them.
 ## Receipts
 
 Receipts are outcome records, not state. A receipt (`ReceiptV1`) is written for an accepted intent, and on a
-standalone chain also for a business `REJECTED`. For each block with receipts, the ledger writes one outcome root
-under the framework key `~ox/root/<height>`, and the node keeps each receipt body with its index row in a side column
-family (`app_outcomes`) of its `appchain-chainstate`. The ledger no
-longer writes `ap/receipt/` state. A receipt proof is the record, its Merkle path to the block's outcome root, and a
-state proof of `~ox/root/<height>` under a later root, normally the L1-anchored one. Receipts are not published:
-`~ox/` leaves are redacted in change sets and checkpoints, and the side store is never published.
+standalone chain also for a business `REJECTED`. Each block's outcome root and record count are fields of the block's
+permanent entry (`~yano/finalized-block-messages/v1/block/<height>`, ADR-071 D2), and the node keeps each receipt body
+with its index row in a side column family (`app_outcomes`) of its `appchain-chainstate`. The ledger writes no
+`ap/receipt/` state. A receipt proof is the record, its Merkle path to the block's outcome root, the block's entry,
+and a state proof of that entry under a later root, normally the L1-anchored one; the verifier derives the entry key
+from the record's height. Receipts are not published: block entries are redacted in change sets and checkpoints, and
+the side store is never published.
 
-- **Retention.** `machines.asset-payments.receipts.retention` is `forever` (the default) or a whole number of days, at
-  least 365. It is a genesis setting in the settings digest. With a number of days, pruning follows app-block
-  timestamps and removes a height's leaf, its queue entry and its side rows. Replay protection does not depend on
-  receipts: it rests on the single-use marker.
+- **Retention.** Entries are never deleted, so a saved receipt proof stays valid against its own anchor, and every
+  node keeps the records. How long a node keeps record bodies is its own storage tier, not a chain setting:
+  `receipts.retention` is refused. Replay protection does not depend on receipts: it rests on the single-use marker.
 - **Lookup.** `GET .../payments/receipts/{intentId}` is the one entry point. It proves the receipt under the latest
   anchored root, or under the committed root (labelled committed, not anchored) when the receipt is newer than the
   anchor.
-- **`NOT_INDEXED` is not `PRUNED`.** `found: false` with `status: NOT_INDEXED` means this node has no index row: it is
-  not an authenticated absence, because outcome roots cannot prove that a receipt never existed. The response says
-  whether the intent's single-use marker is still in state (`used`). `PRUNED` (HTTP 410) answers a request that names
-  a `height` and `ordinal` whose rows retention removed; a saved proof still verifies against its own anchor.
-  `STATE_PRUNED` (410) means the root's proofs were pruned on this node.
+- **`NOT_INDEXED`.** `found: false` with `status: NOT_INDEXED` means this node has no index row: it is not an
+  authenticated absence, because outcome roots cannot prove that a receipt never existed. The response says whether
+  the intent's single-use marker is still in state (`used`). `STATE_PRUNED` (410) means the root's proofs were pruned
+  on this node.
 - **Verify receipt and Save proof.** The payments client verifies the outcome proof itself and shows the outcome from
   the verified body. **Save proof** downloads the record and its proof (public data only) for evidence; it verifies
   later against its own anchor. The badge says **Verified on L1** only when the client resolved the anchor

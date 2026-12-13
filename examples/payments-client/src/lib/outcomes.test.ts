@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { RECEIPT_VECTORS as V } from '../test/receiptVectors';
 import { fromHex, toHex } from './hex';
 import { blake2b256, exclusionShapeAccepts, verifyMpfExclusion, verifyMpfInclusion } from './mpf';
-import { decodeOutcomeLeaf, decodeOutcomeRecord, heightOfRootKey, outcomeRootKey, verifyListPath,
-  verifyOutcomeProof, type OutcomeProofView } from './outcomes';
+import { blockEntryKey, decodeBlockEntry, decodeOutcomeRecord, verifyListPath, verifyOutcomeProof,
+  type OutcomeProofView } from './outcomes';
 
 const proofOf = (index: number) => V.receipts[index].response.proof as OutcomeProofView;
 
@@ -32,7 +32,8 @@ describe('outcome proofs (shared vectors with OutcomeProofVerifier)', () => {
   it('gives the Java reason for each binding refusal', () => {
     const byName = new Map(V.mutations.map((m) => [m.name, m]));
     for (const name of ['expected source', 'expected lookup key', 'expected height', 'expected ordinal',
-      'trusted root', 'state key height', 'count', 'state proof wire', 'state height below the record']) {
+      'trusted root', 'record height', 'count', 'state proof wire', 'state height below the record',
+      'block entry outcome root', 'block entry of another height']) {
       const mutation = byName.get(name)!;
       const verdict = verifyOutcomeProof(mutation.proof, mutation.expected, mutation.trustedRoot);
       expect(verdict.valid ? '' : verdict.reason, name).toBe(mutation.reason);
@@ -60,42 +61,55 @@ describe('outcome proofs (shared vectors with OutcomeProofVerifier)', () => {
       .toBe(false);
   });
 
-  it('decodes records and leaves strictly', () => {
+  it('decodes records and block entries strictly, and derives the entry key from the height', () => {
     const base = proofOf(2);
     const record = decodeOutcomeRecord(fromHex(base.recordCborHex));
     expect(record.source).toBe(V.source);
     expect(record.ordinal).toBe(2);
-    expect(decodeOutcomeLeaf(fromHex(base.outcomeRootCborHex)).count).toBe(5);
+    expect(decodeBlockEntry(fromHex(base.blockEntryCborHex)).outcomeCount).toBe(5);
     expect(() => decodeOutcomeRecord(fromHex(`${base.recordCborHex}00`))).toThrow();
-    expect(heightOfRootKey(outcomeRootKey(7))).toBe(7n);
-    expect(heightOfRootKey(outcomeRootKey(1n << 63n))).toBeNull();
-    expect(toHex(outcomeRootKey(record.height))).toBe(base.stateKeyHex);
-    expect(heightOfRootKey(fromHex(base.stateKeyHex).slice(1))).toBeNull();
+    expect(() => decodeBlockEntry(fromHex(`${base.blockEntryCborHex}00`))).toThrow();
+    // ADR-071 D1: "~yano/finalized-block-messages/v1/block/" || u64be(H), for 1, 2^32 and 2^63 - 1.
+    const prefix = toHex(new TextEncoder().encode('~yano/finalized-block-messages/v1/block/'));
+    expect(toHex(blockEntryKey(1))).toBe(`${prefix}0000000000000001`);
+    expect(toHex(blockEntryKey(1n << 32n))).toBe(`${prefix}0000000100000000`);
+    expect(toHex(blockEntryKey((1n << 63n) - 1n))).toBe(`${prefix}7fffffffffffffff`);
+    expect(() => blockEntryKey(0)).toThrow();
+    expect(() => blockEntryKey(1n << 63n)).toThrow();
+  });
+
+  it('keeps a leading U+FEFF in the source, so it never equals the source without it', () => {
+    // [1, 0, "\uFEFFpayments", h'01', h''] by hand: the text is EF BB BF followed by "payments" (11 bytes).
+    const bomSource = `8501006b efbbbf${toHex(new TextEncoder().encode('payments'))}410140`.replace(/ /g, '');
+    const record = decodeOutcomeRecord(fromHex(bomSource));
+    expect(record.source).toBe('\uFEFFpayments');
+    expect(record.source).not.toBe('payments');
+    expect(new TextEncoder().encode(record.source).length).toBe(11);
   });
 
   it('checks the path shape for every ordinal of a five-record block', () => {
     for (let i = 0; i < 5; i++) {
       const proof = proofOf(i);
-      const leaf = decodeOutcomeLeaf(fromHex(proof.outcomeRootCborHex));
+      const entry = decodeBlockEntry(fromHex(proof.blockEntryCborHex));
       const path = proof.merklePath.map((s) => ({ side: s.side as 'LEFT', sibling: fromHex(s.siblingHashHex) }));
       const hash = blake2b256(fromHex(proof.recordCborHex));
-      expect(verifyListPath(hash, i, 5, path, leaf.root)).toBe(true);
-      expect(verifyListPath(hash, i, 6, path, leaf.root)).toBe(false);
-      expect(verifyListPath(hash, (i + 1) % 5, 5, path, leaf.root)).toBe(false);
+      expect(verifyListPath(hash, i, 5, path, entry.outcomesRoot)).toBe(true);
+      expect(verifyListPath(hash, i, 6, path, entry.outcomesRoot)).toBe(false);
+      expect(verifyListPath(hash, (i + 1) % 5, 5, path, entry.outcomesRoot)).toBe(false);
     }
   });
 });
 
 describe('boundaries (E13, E21, E24)', () => {
-  it('keeps block times as bigint and refuses what Java refuses', () => {
+  it('keeps entry timestamps as bigint and refuses what Java refuses', () => {
     for (const c of V.boundaries.outcomes) {
       const verdict = verifyOutcomeProof(c.proof, { source: V.source, lookupKeyHex: c.lookupKeyHex }, c.trustedRoot);
       expect(verdict.valid, `${c.name}: ${verdict.valid ? '' : verdict.reason}`).toBe(c.valid);
-      if (verdict.valid) expect(typeof verdict.leaf.blockTimeMs).toBe('bigint');
+      if (verdict.valid) expect(typeof verdict.entry.timestampMs).toBe('bigint');
     }
     const at = V.boundaries.outcomes.find((c) => c.name === 'block time 9007199254740993')!;
     const verdict = verifyOutcomeProof(at.proof, { source: V.source, lookupKeyHex: at.lookupKeyHex }, at.trustedRoot);
-    expect(verdict.valid && verdict.leaf.blockTimeMs).toBe(9007199254740993n);
+    expect(verdict.valid && verdict.entry.timestampMs).toBe(9007199254740993n);
   });
 
   it('agrees with Java on an untagged step and on each exclusion shape rule', () => {
@@ -117,7 +131,7 @@ describe('boundaries (E13, E21, E24)', () => {
     const steps = Array.from({ length: 21 }, () => ({ side: 'PASS_THROUGH', siblingHashHex: '' }));
     for (const proof of [{ ...base, merklePath: steps }, { ...base, stateProofWireHex: 'ab'.repeat(1024 * 1024 + 1) },
       { ...base, recordCborHex: 'ab'.repeat(17 * 1024) }, { ...base, count: 1_048_577 }, { ...base, count: 0 },
-      { ...base, stateKeyHex: `${base.stateKeyHex}00` }, { ...base, stateRootHex: `${base.stateRootHex}00` },
+      { ...base, blockEntryCborHex: 'ab'.repeat(200) }, { ...base, stateRootHex: `${base.stateRootHex}00` },
       { ...base, merklePath: [{ side: 'LEFT', siblingHashHex: 'ab'.repeat(33) }] }]) {
       expect(verifyOutcomeProof(proof, expected, V.trustedRoot).valid).toBe(false);
     }
@@ -134,15 +148,15 @@ describe('MPF proofs', () => {
     }
   });
 
-  it('verifies the outcome leaf inclusion and refuses its absence', () => {
+  it('verifies the block entry inclusion at the derived key and refuses its absence', () => {
     const proof = proofOf(0);
     const root = fromHex(V.trustedRoot);
-    const key = fromHex(proof.stateKeyHex);
-    const value = fromHex(proof.outcomeRootCborHex);
+    const key = blockEntryKey(decodeOutcomeRecord(fromHex(proof.recordCborHex)).height);
+    const value = fromHex(proof.blockEntryCborHex);
     const wire = fromHex(proof.stateProofWireHex);
     expect(verifyMpfInclusion(root, key, value, wire)).toBe(true);
     expect(verifyMpfInclusion(root, key, value.slice(0, -1), wire)).toBe(false);
-    expect(verifyMpfInclusion(root, outcomeRootKey(9), value, wire)).toBe(false);
+    expect(verifyMpfInclusion(root, blockEntryKey(9), value, wire)).toBe(false);
     expect(verifyMpfExclusion(root, key, wire)).toBe(false);
     // Each byte of the wire matters, and nothing throws.
     for (let i = 0; i < wire.length; i++) {

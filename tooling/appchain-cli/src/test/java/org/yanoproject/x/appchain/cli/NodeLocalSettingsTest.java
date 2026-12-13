@@ -112,7 +112,9 @@ class NodeLocalSettingsTest {
         fixture.draftAndCards("supply", "devnet", OPERATORS, "orders=audit-log");
         Draft draft = Draft.parse(Files.readString(fixture.draft("supply")));
         // Settings that no longer exist, and a typo of a node-local one: no node would read them.
-        for (String removed : List.of("block.speculation", "block.proposal-format", "pool.max-mesages")) {
+        for (String removed : List.of("machines.finalized-block-message-root.enabled",
+                "machines.asset-payments.receipts.retention", "block.speculation",
+                "block.proposal-format", "pool.max-mesages")) {
             Files.writeString(fixture.draft("supply"), withSettings(draft, Map.of(removed, "x")).toYaml());
             var refused = fixture.run("seal", fixture.draft("supply").toString());
             assertThat(refused.exit()).as(removed).isEqualTo(CliException.FAILURE);

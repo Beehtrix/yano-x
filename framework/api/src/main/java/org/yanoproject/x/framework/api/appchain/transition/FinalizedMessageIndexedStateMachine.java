@@ -96,9 +96,6 @@ public final class FinalizedMessageIndexedStateMachine implements AppStateMachin
             AppMessage message, AdmissionContext context) {
         return delegate.validateForBlock(message, context);
     }
-    @Override public OptionalLong outcomeRetentionMs(AppStateReader committed) {
-        return delegate.outcomeRetentionMs(committed);
-    }
     @Override public List<DisclosureRule>
     publicStatePrefixes() {
         return delegate.publicStatePrefixes();

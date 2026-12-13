@@ -188,11 +188,15 @@ class AppChainCompactProposalClusterIntegrationTest {
         }
     }
 
-    /** A status section without its node-local entries: the MPF node cache's bound and counters (#172). */
+    /**
+     * A status section without its node-local entries: the MPF node cache's bound and counters (#172) and the MPF
+     * cost counters (ADR-071 M0).
+     */
     private static Object chainIdentity(Object section) {
-        if (section instanceof Map<?, ?> map && map.containsKey("mpfNodeCache")) {
+        if (section instanceof Map<?, ?> map && (map.containsKey("mpfNodeCache") || map.containsKey("mpfCost"))) {
             Map<Object, Object> copy = new LinkedHashMap<>(map);
             copy.remove("mpfNodeCache");
+            copy.remove("mpfCost");
             return copy;
         }
         return section;

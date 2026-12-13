@@ -81,7 +81,7 @@ class ObservationProfileGuardTest {
 
             assertThatThrownBy(() -> kernel.apply(machine(),
                     AppBlockExecutionContext.fromValidatedBlock(block),
-                    TestStateCommitments.writer(trie), ledger.fxReader()))
+                    TestStateCommitments.writer(trie), ledger.fxReader(), new byte[32]))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("disabled");
         }

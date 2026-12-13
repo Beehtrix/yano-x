@@ -27,7 +27,7 @@ class PortableProofBundleTest {
                 block, message.getMessageId()).orElseThrow();
         var trusted = new PortableProofBundle.TrustedBlock(
                 block.chainId(), block.height(), AppBlockCodec.blockHash(block),
-                block.messagesRoot(), PortableProofBundle.TrustedBlock.Source.CARDANO_ANCHOR);
+                block.messagesRoot(), 1, PortableProofBundle.TrustedBlock.Source.CARDANO_ANCHOR);
 
         var idOnly = new PortableProofBundle<>(proof).verify(trusted, null);
         assertThat(idOnly.finalization())
@@ -54,7 +54,7 @@ class PortableProofBundleTest {
         MessageInclusionProof proof = MessageInclusionProof.fromBlock(
                 block, message.getMessageId()).orElseThrow();
         var wrongBlock = new PortableProofBundle.TrustedBlock(
-                block.chainId(), block.height(), filled(90), block.messagesRoot(),
+                block.chainId(), block.height(), filled(90), block.messagesRoot(), 1,
                 PortableProofBundle.TrustedBlock.Source.CALLER_PINNED);
         AppMessage other = signedMessage("other".getBytes(StandardCharsets.UTF_8));
 
@@ -65,6 +65,32 @@ class PortableProofBundleTest {
         assertThat(result.content())
                 .isEqualTo(PortableProofBundle.ContentStatus.SUPPLIED_CONTENT_INVALID);
         assertThat(result.valid()).isFalse();
+    }
+
+    /**
+     * The last of three messages folds through the same path to the same root as a fourth of four (an odd level
+     * duplicates its last node): only the block's certified message count refuses position 4.
+     */
+    @Test
+    void theCertifiedMessageCountBoundsThePosition() {
+        List<AppMessage> messages = List.of(signedMessage("a".getBytes(StandardCharsets.UTF_8)),
+                signedMessage("b".getBytes(StandardCharsets.UTF_8)), signedMessage("c".getBytes(StandardCharsets.UTF_8)));
+        AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "portable-chain", 3, filled(1), 0, new byte[0], 123,
+                AppBlockCodec.messagesRoot(messages), filled(2), messages, filled(3), FinalityCert.empty());
+        var trusted = new PortableProofBundle.TrustedBlock(block.chainId(), block.height(),
+                AppBlockCodec.blockHash(block), block.messagesRoot(), 3,
+                PortableProofBundle.TrustedBlock.Source.CALLER_PINNED);
+        MessageInclusionProof last = MessageInclusionProof.fromBlock(block, messages.get(2).getMessageId())
+                .orElseThrow();
+        assertThat(new PortableProofBundle<>(last).verify(trusted, null).finalization())
+                .isEqualTo(PortableProofBundle.FinalizationStatus.VERIFIED);
+
+        MessageInclusionProof fourth = new MessageInclusionProof(MessageInclusionProof.SCHEMA_VERSION,
+                MessageInclusionProof.TREE_ID, last.chainId(), last.blockHeight(), last.blockHash(),
+                last.messagesRoot(), last.messageId(), 3, 4, last.siblings());
+        assertThat(fourth.verifiesRoot()).as("the same path folds at position 4 of 4").isTrue();
+        assertThat(new PortableProofBundle<>(fourth).verify(trusted, null).finalization())
+                .isEqualTo(PortableProofBundle.FinalizationStatus.INVALID);
     }
 
     private static AppMessage signedMessage() {

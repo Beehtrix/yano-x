@@ -2,6 +2,7 @@ package org.yanoproject.x.client;
 
 import com.bloxbean.cardano.client.crypto.config.CryptoConfiguration;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
 import org.yanoproject.x.framework.api.appchain.proof.ProofLabVocabulary;
 import org.yanoproject.x.framework.api.appchain.state.StateProofSubject;
@@ -48,9 +49,12 @@ public record PortableProofBundle<T>(
             TrustedBlock trustedBlock,
             ProofVerifier.TrustedStateRoot trustedStateRoot
     ) {
+        // The certified message count bounds the position: with an odd level duplicating its last node, a path for
+        // the last of three messages also folds as the fourth of four.
         boolean finalized = trustedBlock != null && messageProof.verifies(
                 trustedBlock.chainId(), trustedBlock.height(), trustedBlock.blockHash(),
-                trustedBlock.messagesRoot(), messageProof.messageId());
+                trustedBlock.messagesRoot(), messageProof.messageId())
+                && messageProof.leafCount() == trustedBlock.messageCount();
         ContentStatus content = suppliedMessage == null
                 ? ContentStatus.ID_ONLY
                 : validSuppliedMessage(suppliedMessage, messageProof)
@@ -95,17 +99,24 @@ public record PortableProofBundle<T>(
         }
     }
 
+    /**
+     * A block identity obtained independently of the proof-serving node.
+     *
+     * @param messageCount the block's certified message count; the inclusion proof's leaf count must equal it
+     */
     public record TrustedBlock(
             String chainId,
             long height,
             byte[] blockHash,
             byte[] messagesRoot,
+            int messageCount,
             Source source
     ) {
         public TrustedBlock {
             chainId = Objects.requireNonNull(chainId, "chainId");
             if (height <= 0 || blockHash == null || blockHash.length != 32
-                    || messagesRoot == null || messagesRoot.length != 32) {
+                    || messagesRoot == null || messagesRoot.length != 32
+                    || messageCount < 1 || messageCount > AppChainConfig.MAX_BLOCK_MESSAGES) {
                 throw new IllegalArgumentException("invalid trusted block identity");
             }
             blockHash = blockHash.clone();

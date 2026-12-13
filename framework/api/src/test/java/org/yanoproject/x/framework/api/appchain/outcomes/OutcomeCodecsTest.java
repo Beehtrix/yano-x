@@ -64,26 +64,10 @@ class OutcomeCodecsTest {
     }
 
     @Test
-    void rootLeafRoundTripsAndRefusesBadShapes() {
-        OutcomeRootV1 leaf = new OutcomeRootV1(new byte[32], 3, 1_700_000_000_000L);
-        assertThat(OutcomeRootV1.decode(leaf.encode())).isEqualTo(leaf);
-        assertThat(HEX.formatHex(leaf.encode())).startsWith("835820");
-        byte[] zeroCount = CanonicalCborWriter.encode(w -> w.writeArrayHeader(3).writeBytes(new byte[32])
-                .writeUint(0).writeUint(1));
-        assertThatThrownBy(() -> OutcomeRootV1.decode(zeroCount)).isInstanceOf(IllegalArgumentException.class);
-        byte[] shortRoot = CanonicalCborWriter.encode(w -> w.writeArrayHeader(3).writeBytes(new byte[31])
-                .writeUint(1).writeUint(1));
-        assertThatThrownBy(() -> OutcomeRootV1.decode(shortRoot)).isInstanceOf(IllegalArgumentException.class);
-    }
-
-    @Test
-    void keysAreReservedAndParseable() {
+    void theOutcomeKeyspaceIsReserved() {
         assertThat(OutcomeKeys.isReserved("~ox/anything".getBytes(StandardCharsets.UTF_8))).isTrue();
         assertThat(OutcomeKeys.isReserved("~fx/root".getBytes(StandardCharsets.UTF_8))).isFalse();
         assertThat(OutcomeKeys.isReserved("~ox".getBytes(StandardCharsets.UTF_8))).isFalse();
-        assertThat(OutcomeKeys.heightOfRootKey(OutcomeKeys.rootKey(42)).getAsLong()).isEqualTo(42);
-        assertThat(OutcomeKeys.heightOfRootKey(OutcomeKeys.queueKey(42))).isEmpty();
-        assertThat(OutcomeKeys.isReserved(OutcomeKeys.queueMetaKey())).isTrue();
         byte[] prefix = OutcomeKeys.reservedPrefix();
         prefix[0] = 0;
         assertThat(OutcomeKeys.reservedPrefix()).as("a defensive copy").startsWith((byte) '~');

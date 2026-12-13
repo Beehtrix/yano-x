@@ -9,7 +9,7 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationProfileV1
 import org.yanoproject.x.framework.api.appchain.observation.ObservationReporterMode;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndexedStateMachine;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndexedStateMachine;
 import org.yanoproject.x.framework.config.AppChainConfigParser;
 import org.yanoproject.x.framework.config.AppChainEffectsConfig;
@@ -183,7 +183,7 @@ public final class ObservationQualificationConfig {
         var config = AppChainConfigParser.parse(settings);
         int maxMessages = AppChainEffectsConfig.from(config).consensusProfile(config).maxBlockMessages();
         var identity = StateCommitmentIdentity.fromSettings(settings).withApplicationProfile(
-                FinalizedBlockMessageRootIndexedStateMachine.configuration(settings, maxMessages).digest());
+                FinalizedBlockMessageRootIndex.formatDigest());
         return FinalizedMessageIndexedStateMachine.configuration(settings, maxMessages)
                 .map(index -> identity.withApplicationProfile(index.digest())).orElse(identity);
     }

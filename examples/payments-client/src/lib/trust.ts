@@ -28,7 +28,6 @@ export interface TrustSummary {
   dataAvailability: string | null;
   meaning: string;
   notices: string[];
-  receiptsRetention: string | null;
   /** True when saved proofs are what the user's exits may rely on (every mode but PUBLISHED). */
   saveProofs: boolean;
 }
@@ -45,7 +44,6 @@ export function trustSummary(trust: TrustView | undefined | null): TrustSummary 
     dataAvailability: label,
     meaning: (typeof da?.meaning === 'string' && da.meaning) || (label ? DATA_AVAILABILITY_TEXT[label] ?? '' : ''),
     notices,
-    receiptsRetention: typeof da?.receiptsRetention === 'string' ? da.receiptsRetention : null,
     saveProofs: label !== 'PUBLISHED',
   };
 }

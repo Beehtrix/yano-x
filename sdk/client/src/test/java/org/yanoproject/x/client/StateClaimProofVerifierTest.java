@@ -27,7 +27,7 @@ class StateClaimProofVerifierTest {
     void recomputesProofFactAndClaimAndIgnoresEmbeddedVerdict() {
         byte[] key = FinalizedBlockMessageRootIndex.blockKey(7);
         byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(
-                7, filled(4), 3).canonicalBytes();
+                filled(4), 3, new byte[32], 0, 7_000L, filled(6)).canonicalBytes();
         MpfTrie trie = new MpfTrie(new MapNodeStore());
         trie.put(key, value);
         byte[] root = trie.getRootHash();

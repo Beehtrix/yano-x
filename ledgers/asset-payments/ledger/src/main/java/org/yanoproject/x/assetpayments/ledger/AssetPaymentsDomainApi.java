@@ -366,7 +366,6 @@ final class AssetPaymentsDomainApi implements DomainApi {
         field.put("notices", DataAvailability.notices(DataAvailability.Mode.of(da.mode()),
                 context.queryService().anchorPublication(chain.id()), lagging));
         field.put("checkpointIntervalBlocks", da.checkpointIntervalBlocks());
-        field.put("receiptsRetention", da.receiptsRetention());
         Map<String, Object> trust = new LinkedHashMap<>();
         trust.put("label", TRUST_LABEL);
         trust.put("dataAvailability", field);
@@ -575,10 +574,9 @@ final class AssetPaymentsDomainApi implements DomainApi {
      *   <li>no index row: {@code found=false}, {@code status=NOT_INDEXED}, which is not an authenticated absence
      *       (outcome roots cannot prove that a receipt never existed), and whether the intent's single-use marker is
      *       still in state ({@code used}), read at the same committed point;</li>
-     *   <li>{@code height} and {@code ordinal} (from a saved receipt) whose rows retention removed: 410
-     *       {@code PRUNED}; a saved proof still verifies against its own anchor. 410 {@code STATE_PRUNED} when the
-     *       root's proofs were pruned here, 409 {@code NO_ROOT} when this node has no block at the root;</li>
-     *   <li>a leaf whose unpruned rows are missing, or a record that is not this intent's receipt: the
+     *   <li>410 {@code STATE_PRUNED} when the root's proofs were pruned here, 409 {@code NO_ROOT} when this node has
+     *       no block at the root;</li>
+     *   <li>a block entry whose side-store rows are missing, or a record that is not this intent's receipt: the
      *       {@code INTEGRITY} failure, which the host maps to 500.</li>
      * </ul>
      */
@@ -623,8 +621,6 @@ final class AssetPaymentsDomainApi implements DomainApi {
                         + " absence");
                 yield ok(out);
             }
-            case PRUNED -> error(410, "PRUNED", "retention removed this receipt's rows on this node; a saved proof"
-                    + " still verifies against its own anchor");
             case STATE_PRUNED -> error(410, "STATE_PRUNED", "the proofs of the requested root were pruned on this"
                     + " node");
             case NOT_IN_ROOT -> error(409, "NOT_IN_ROOT", "the requested root precedes this receipt");
@@ -726,8 +722,7 @@ final class AssetPaymentsDomainApi implements DomainApi {
             path.add(Map.of("side", step.side().name(), "siblingHashHex", HEX.formatHex(step.siblingHash())));
         }
         view.put("merklePath", path);
-        view.put("outcomeRootCborHex", HEX.formatHex(proof.rootValue()));
-        view.put("stateKeyHex", HEX.formatHex(proof.stateKey()));
+        view.put("blockEntryCborHex", HEX.formatHex(proof.entryValue()));
         view.put("stateHeight", proof.stateHeight());
         view.put("stateRootHex", HEX.formatHex(proof.stateRoot()));
         view.put("stateProofWireHex", HEX.formatHex(proof.stateProofWire()));

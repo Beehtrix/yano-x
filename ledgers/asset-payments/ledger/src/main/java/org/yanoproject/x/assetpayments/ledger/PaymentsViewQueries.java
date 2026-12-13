@@ -42,7 +42,7 @@ import java.util.Set;
  * asset-payments/account    account_id(28)            -> [account_record / h'', [* [vault_id, exit_leaf / h'']],
  *                                                           [* [grant, [* [vault_id, used_u64]]]]]
  * asset-payments/intent-used intent_id(32)            -> [used_marker / h'']   (until the marker is pruned)
- * asset-payments/data-availability h''               -> [mode, label, checkpoint_interval_blocks, receipts_retention]
+ * asset-payments/data-availability h''               -> [mode, label, checkpoint_interval_blocks]
  *                                                           (ADR-059 D8g §9: genesis-derived only, so every member
  *                                                           answers alike; node-local notices are the domain API's)
  * asset-payments/intent-claim intent_id(32)           -> [claim_id / h'']   (accepted withdrawals only)
@@ -134,8 +134,7 @@ final class PaymentsViewQueries {
 
     private byte[] dataAvailability() {
         DataAvailability da = settings.dataAvailability();
-        return new DataAvailabilityView(da.mode().wire(), da.mode().label(), da.checkpointIntervalBlocks(),
-                da.retentionText()).encode();
+        return new DataAvailabilityView(da.mode().wire(), da.mode().label(), da.checkpointIntervalBlocks()).encode();
     }
 
     private byte[] account(AssetAccounts.Store state, byte[] accountId) {
@@ -386,20 +385,19 @@ final class PaymentsViewQueries {
      * ADR-059 D8g §9, D18 (r28): the data-availability field of the trust label, from genesis settings only, so the
      * committed query is deterministic. The notices about this node's own stores are added by the domain API.
      */
-    record DataAvailabilityView(String mode, String label, long checkpointIntervalBlocks, String receiptsRetention) {
+    record DataAvailabilityView(String mode, String label, long checkpointIntervalBlocks) {
         byte[] encode() {
             Array out = new Array();
             out.add(new UnicodeString(mode));
             out.add(new UnicodeString(label));
             out.add(AssetCbor.uint(checkpointIntervalBlocks));
-            out.add(new UnicodeString(receiptsRetention));
             return AssetCbor.encode(out);
         }
 
         static DataAvailabilityView decode(byte[] payload) {
-            List<DataItem> items = AssetCbor.decodeArray(payload, 4).getDataItems();
+            List<DataItem> items = AssetCbor.decodeArray(payload, 3).getDataItems();
             return new DataAvailabilityView(AssetCbor.text(items.get(0), 32), AssetCbor.text(items.get(1), 32),
-                    AssetCbor.uintLong(items.get(2)), AssetCbor.text(items.get(3), 24));
+                    AssetCbor.uintLong(items.get(2)));
         }
     }
 

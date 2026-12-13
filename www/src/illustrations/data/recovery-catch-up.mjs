@@ -222,7 +222,7 @@ export default {
         'Catch-up consensus context mismatch at height {} — rejecting', 'pausing catch-up at height {}'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',
       anchors: ['STALL_WINDOW_MS = 60_000', 'appears stalled: local tip {}, best peer tip {}',
-        'requestCatchUp(config.chainId(), tip + 1, tip + 50)', 'tip block hash does not recompute — corrupt or tampered ledger'] },
+        'requestCatchUp(chainId, tip + 1, tip + 50)', 'tip block hash does not recompute — corrupt or tampered ledger'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/SnapshotManifest.java',
       anchors: [' is not a trusted member key', 'Snapshot manifest signature verification FAILED',
         'Snapshot file hashes do not match the manifest', 'Restored state root does not match the manifest',

@@ -1,16 +1,18 @@
 /**
- * Outcome-proof verification (ADR-059 D14, §7 framework addition 15), byte for byte the Java
+ * Outcome-proof verification (ADR-059 D14, §7 framework addition 15; ADR-071 D2), byte for byte the Java
  * {@code OutcomeProofVerifier.verifyFor}: the shared vectors (receipt-proof-vectors-v1.json) hold its verdicts.
  *
  * A proof is an {@code OutcomeRecordV1} [height, ordinal, source, lookup-key, body], its Merkle path to the block's
- * outcome list root, the {@code ~ox/root/<height>} leaf value {@code OutcomeRootV1} [root, count, block-time-ms],
- * and an MPF state proof of that leaf under a state root. The checks, in order:
- *   1. the record and leaf decode canonically; the record's source and lookup key equal the expected ones, and its
- *      height equals the height named by the state key (and, for a saved receipt, the expected height and ordinal);
+ * outcome list root, the block's entry [1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs,
+ * parentStateRoot], and an MPF state proof of that entry under a state root. The checks, in order:
+ *   1. the record and entry decode canonically; the record's source and lookup key equal the expected ones (and, for
+ *      a saved receipt, the expected height and ordinal);
  *   2. the state root's height is not below the record's;
- *   3. ordinal < count, count equals the leaf's, and the path has exactly the shape of that ordinal and count and
- *      folds to the leaf's root (blake2b-256("yano:ox:list-root:v1" ‖ u32 count ‖ raw));
- *   4. the proof's state root is the trusted root, and the state proof verifies under it.
+ *   3. ordinal < count, count equals the entry's outcome count, and the path has exactly the shape of that ordinal
+ *      and count and folds to the entry's outcome root (blake2b-256("yano:ox:list-root:v1" ‖ u32 count ‖ raw));
+ *   4. the proof's state root is the trusted root, and the state proof verifies under it at the entry key this
+ *      verifier derives from the record's height, "~yano/finalized-block-messages/v1/block/" ‖ u64be(height): never a
+ *      key the proof names (ADR-071 I11).
  * The trusted root is the caller's: never the root a proof or a node names, unless the caller chose to trust it.
  */
 import { encode, readAll, type CborValue, type Item } from './cbor';
@@ -27,10 +29,14 @@ export const MAX_PATH_STEPS = 20;
 /** Java's canonical reader refuses an argument above 2^63 - 1 (a signed long). */
 export const MAX_LONG = (1n << 63n) - 1n;
 const MAX_RECORD_HEX = 2 * (MAX_BODY_BYTES + 512);
-const MAX_LEAF_HEX = 2 * 64;
+/** The longest canonical entry: three 34-byte strings and four integers of at most nine bytes, in a 1-byte head. */
+const MAX_ENTRY_BYTES = 1 + 1 + 3 * 34 + 3 * 9;
+const MAX_ENTRY_HEX = 2 * MAX_ENTRY_BYTES;
 const MAX_WIRE_HEX = 2 * 1024 * 1024;
+/** Java's AppChainConfig.MAX_BLOCK_MESSAGES. */
+export const MAX_BLOCK_MESSAGES = 10_000;
 const LIST_DOMAIN = new TextEncoder().encode('yano:ox:list-root:v1');
-const ROOT_PREFIX = new TextEncoder().encode('~ox/root/');
+const ENTRY_PREFIX = new TextEncoder().encode('~yano/finalized-block-messages/v1/block/');
 
 /** The proof fields both the receipts route and the framework outcome route name. */
 export interface OutcomeProofView {
@@ -39,8 +45,7 @@ export interface OutcomeProofView {
   recordCborHex: string;
   count: number;
   merklePath: { side: string; siblingHashHex: string }[];
-  outcomeRootCborHex: string;
-  stateKeyHex: string;
+  blockEntryCborHex: string;
   stateHeight: number;
   stateRootHex: string;
   stateProofWireHex: string;
@@ -63,14 +68,18 @@ export interface OutcomeRecord {
   body: Uint8Array;
 }
 
-export interface OutcomeLeaf {
-  root: Uint8Array;
-  count: number;
-  blockTimeMs: bigint;
+/** The per-block entry (ADR-071 D1–D3); the key binds the height, so the value carries none. */
+export interface BlockEntry {
+  messagesRoot: Uint8Array;
+  messageCount: number;
+  outcomesRoot: Uint8Array;
+  outcomeCount: number;
+  timestampMs: bigint;
+  parentStateRoot: Uint8Array;
 }
 
 export type OutcomeVerdict =
-  | { valid: true; record: OutcomeRecord; leaf: OutcomeLeaf; stateHeight: number; stateRootHex: string }
+  | { valid: true; record: OutcomeRecord; entry: BlockEntry; stateHeight: number; stateRootHex: string }
   | { valid: false; reason: string };
 
 const fail = (reason: string): OutcomeVerdict => ({ valid: false, reason });
@@ -128,33 +137,37 @@ export function decodeOutcomeRecord(bytes: Uint8Array): OutcomeRecord {
   return { height, ordinal, source, lookupKey, body };
 }
 
-/** Strict decode of an OutcomeRootV1 leaf value. */
-export function decodeOutcomeLeaf(bytes: Uint8Array): OutcomeLeaf {
-  const items = field(canonical(bytes, 64), 'array').items;
-  if (items.length !== 3) throw new Error('an outcome root has three fields');
-  const root = field(items[0], 'bytes').value;
-  if (root.length !== 32) throw new Error('outcome root must be 32 bytes');
-  const count = safe(field(items[1], 'uint').value, MAX_OUTCOMES_PER_BLOCK, 'count');
-  if (count < 1) throw new Error('outcome count out of range');
-  const blockTimeMs = long(field(items[2], 'uint').value, 'block time');
-  return { root, count, blockTimeMs };
+function digest(item: Item | undefined, what: string): Uint8Array {
+  const value = field(item, 'bytes').value;
+  if (value.length !== 32) throw new Error(`${what} must be 32 bytes`);
+  return value;
 }
 
-/** {@code ~ox/root/<height 8BE>}. */
-export function outcomeRootKey(height: number | bigint): Uint8Array {
-  const key = new Uint8Array(ROOT_PREFIX.length + 8);
-  key.set(ROOT_PREFIX);
-  new DataView(key.buffer).setBigUint64(ROOT_PREFIX.length, BigInt(height));
+/** Strict decode of a block entry, as Java's FinalizedBlockMessageRootIndex.decode refuses. */
+export function decodeBlockEntry(bytes: Uint8Array): BlockEntry {
+  const items = field(canonical(bytes, MAX_ENTRY_BYTES), 'array').items;
+  if (items.length !== 7) throw new Error('a block entry has seven fields');
+  if (field(items[0], 'uint').value !== 1n) throw new Error('block entry version must be 1');
+  const messagesRoot = digest(items[1], 'messages root');
+  const messageCount = safe(field(items[2], 'uint').value, MAX_BLOCK_MESSAGES, 'message count');
+  const outcomesRoot = digest(items[3], 'outcomes root');
+  const outcomeCount = safe(field(items[4], 'uint').value, MAX_OUTCOMES_PER_BLOCK, 'outcome count');
+  if (outcomeCount === 0 && outcomesRoot.some((value) => value !== 0)) {
+    throw new Error('a block without outcomes has a zero outcomes root');
+  }
+  const timestampMs = long(field(items[5], 'uint').value, 'timestamp');
+  const parentStateRoot = digest(items[6], 'parent state root');
+  return { messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs, parentStateRoot };
+}
+
+/** The entry key of {@code height}: "~yano/finalized-block-messages/v1/block/" ‖ uint64-be(height). */
+export function blockEntryKey(height: number | bigint): Uint8Array {
+  const value = BigInt(height);
+  if (value < 1n || value > MAX_LONG) throw new Error('block height must be 1 to 2^63 - 1');
+  const key = new Uint8Array(ENTRY_PREFIX.length + 8);
+  key.set(ENTRY_PREFIX);
+  new DataView(key.buffer).setBigUint64(ENTRY_PREFIX.length, value);
   return key;
-}
-
-/** The height a root key names, or null when it is not a root key (or names a height Java reads as < 1). */
-export function heightOfRootKey(key: Uint8Array): bigint | null {
-  if (key.length !== ROOT_PREFIX.length + 8) return null;
-  for (let i = 0; i < ROOT_PREFIX.length; i++) if (key[i] !== ROOT_PREFIX[i]) return null;
-  // Java reads the eight bytes as a signed long: the top bit set is a negative height, refused.
-  const height = new DataView(key.buffer, key.byteOffset).getBigInt64(ROOT_PREFIX.length);
-  return height >= 1n ? height : null;
 }
 
 // ------------------------------------------------------------------ the list commitment
@@ -206,8 +219,8 @@ export function verifyOutcomeProof(proof: unknown, expected: Expected, trustedRo
   const view = proof as Partial<OutcomeProofView> | null;
   if (!view || typeof view !== 'object' || !isHex(view.recordCborHex, MAX_RECORD_HEX) || !isInt(view.count)
     || view.count < 1 || view.count > MAX_OUTCOMES_PER_BLOCK || !Array.isArray(view.merklePath)
-    || view.merklePath.length > MAX_PATH_STEPS || !isHex(view.outcomeRootCborHex, MAX_LEAF_HEX)
-    || !isHex(view.stateKeyHex, 2 * (ROOT_PREFIX.length + 8)) || !isInt(view.stateHeight) || view.stateHeight < 0
+    || view.merklePath.length > MAX_PATH_STEPS || !isHex(view.blockEntryCborHex, MAX_ENTRY_HEX)
+    || !isInt(view.stateHeight) || view.stateHeight < 0
     || !isHex(view.stateRootHex, 64) || view.stateRootHex.length !== 64
     || !isHex(view.stateProofWireHex, MAX_WIRE_HEX)) {
     return fail('malformed proof view');
@@ -223,19 +236,17 @@ export function verifyOutcomeProof(proof: unknown, expected: Expected, trustedRo
     path.push({ side: entry.side as Side, sibling: fromHex(entry.siblingHashHex) });
   }
   let record: OutcomeRecord;
-  let leaf: OutcomeLeaf;
+  let entry: BlockEntry;
   try {
     record = decodeOutcomeRecord(fromHex(view.recordCborHex));
-    leaf = decodeOutcomeLeaf(fromHex(view.outcomeRootCborHex));
+    entry = decodeBlockEntry(fromHex(view.blockEntryCborHex));
   } catch (error) {
-    return fail(`malformed record or leaf: ${(error as Error).message}`);
+    return fail(`malformed record or block entry: ${(error as Error).message}`);
   }
   if (record.source !== expected.source) return fail('record source differs from the expected source');
   if (toHex(record.lookupKey) !== expected.lookupKeyHex.toLowerCase()) {
     return fail('record lookup key differs from the expected key');
   }
-  const stateKey = fromHex(view.stateKeyHex);
-  if (heightOfRootKey(stateKey) !== record.height) return fail('state key does not name the record\'s height');
   if (expected.height !== undefined && BigInt(expected.height) !== record.height) {
     return fail('record height differs from the expected height');
   }
@@ -243,18 +254,21 @@ export function verifyOutcomeProof(proof: unknown, expected: Expected, trustedRo
     return fail('record ordinal differs from the expected ordinal');
   }
   if (BigInt(view.stateHeight) < record.height) return fail('state root precedes the record\'s block');
-  if (view.count !== leaf.count || record.ordinal >= leaf.count) return fail('ordinal or count does not match the leaf');
-  if (!verifyListPath(blake2b256(fromHex(view.recordCborHex)), record.ordinal, leaf.count, path, leaf.root)) {
-    return fail('Merkle path does not fold to the leaf\'s outcome root');
+  if (view.count !== entry.outcomeCount || record.ordinal >= entry.outcomeCount) {
+    return fail('ordinal or count does not match the block entry');
+  }
+  if (!verifyListPath(blake2b256(fromHex(view.recordCborHex)), record.ordinal, entry.outcomeCount, path,
+    entry.outcomesRoot)) {
+    return fail('Merkle path does not fold to the block entry\'s outcome root');
   }
   if (view.stateRootHex !== trustedRootHex.toLowerCase()) {
     return fail('proof is for a different state root than the trusted one');
   }
-  if (!verifyMpfInclusion(fromHex(trustedRootHex), stateKey, fromHex(view.outcomeRootCborHex),
+  if (!verifyMpfInclusion(fromHex(trustedRootHex), blockEntryKey(record.height), fromHex(view.blockEntryCborHex),
     fromHex(view.stateProofWireHex))) {
-    return fail('state proof of the outcome root leaf does not verify');
+    return fail('state proof of the block entry does not verify');
   }
-  return { valid: true, record, leaf, stateHeight: view.stateHeight, stateRootHex: view.stateRootHex };
+  return { valid: true, record, entry, stateHeight: view.stateHeight, stateRootHex: view.stateRootHex };
 }
 
 function concat(left: Uint8Array, right: Uint8Array): Uint8Array {

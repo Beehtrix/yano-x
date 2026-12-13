@@ -264,7 +264,8 @@ describe('outcomes bound to the message', () => {
     // E15: an unindexed outcome is unavailable here, never "no receipt" or "not executed".
     expect(none).toMatchObject({ state: 'unknown', code: 'NOT_INDEXED', used: false });
     expect(none.text).toMatch(/not proof that none exists/);
-    expect(receiptOutcome(absent.intentId, height, { ...absent, status: 'PRUNED' }, RV.source).state)
+    // A status the receipt route does not answer is inconsistent, never read as a decision.
+    expect(receiptOutcome(absent.intentId, height, { ...absent, status: 'UNKNOWN_STATUS' }, RV.source).state)
       .toBe('inconsistent');
   });
 

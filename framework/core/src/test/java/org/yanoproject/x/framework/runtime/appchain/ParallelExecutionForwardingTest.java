@@ -6,7 +6,6 @@ import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndexedStateMachine;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndexedStateMachine;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode;
@@ -39,11 +38,9 @@ class ParallelExecutionForwardingTest {
     /** The wrappers in the order {@code AppLedgerRuntime} applies them to a resolved plugin machine. */
     private static AppStateMachine asTheRuntimeWrapsIt(AppStateMachine resolved) {
         AppStateMachine marked = AppLedgerRuntime.startupMarkedStateMachine(resolved, resolved.id());
-        AppStateMachine indexed = new FinalizedMessageIndexedStateMachine(marked,
+        return new FinalizedMessageIndexedStateMachine(marked,
                 FinalizedMessageIndexedStateMachine.configuration(
                         Map.of(FinalizedMessageIndexedStateMachine.ENABLED_SETTING, "true"), 100).orElseThrow());
-        return new FinalizedBlockMessageRootIndexedStateMachine(indexed,
-                FinalizedBlockMessageRootIndexedStateMachine.configuration(Map.of(), 100));
     }
 
     @Test

@@ -32,41 +32,55 @@ export interface BrowserMessageInclusionProof {
   siblings: string[];
 }
 
-export interface FinalizedBlockMessageRecord {
+/**
+ * The per-block entry (ADR-071 D1-D3) at "~yano/finalized-block-messages/v1/block/" || u64be(height). The key binds
+ * the height, so the value carries none: a caller proves the entry at the key it derives from the height it checks.
+ */
+export interface FinalizedBlockEntry {
   schemaVersion: 1;
-  height: number;
   messagesRoot: string;
   messageCount: number;
+  outcomesRoot: string;
+  outcomeCount: number;
+  timestampMs: number;
+  parentStateRoot: string;
 }
 
-/** Strict canonical CBOR decoder for [1, height, bytes32 messagesRoot, count]. */
-export function decodeFinalizedBlockMessageRecord(valueHex: string): FinalizedBlockMessageRecord {
-  if (!/^[0-9a-f]+$/.test(valueHex) || (valueHex.length & 1) !== 0 || valueHex.length > 256) {
-    throw new Error('Block-message record must be bounded canonical lowercase hex');
+/**
+ * Strict canonical CBOR decoder for
+ * [1, bytes32 messagesRoot, messageCount, bytes32 outcomesRoot, outcomeCount, timestampMs, bytes32 parentStateRoot].
+ */
+export function decodeFinalizedBlockEntry(valueHex: string): FinalizedBlockEntry {
+  if (!/^[0-9a-f]+$/.test(valueHex) || (valueHex.length & 1) !== 0 || valueHex.length > 512) {
+    throw new Error('Block entry must be bounded canonical lowercase hex');
   }
   const bytes = fromHex(valueHex);
   let offset = 0;
-  if (bytes[offset++] !== 0x84) throw new Error('Block-message record must be a four-field array');
-  const version = readUnsigned(bytes, () => offset, (next) => { offset = next; });
-  const height = readUnsigned(bytes, () => offset, (next) => { offset = next; });
-  if (bytes[offset++] !== 0x58 || bytes[offset++] !== 0x20 || offset + 32 > bytes.length) {
-    throw new Error('Block-message root must be a canonical 32-byte string');
+  const at = () => offset;
+  const move = (next: number) => { offset = next; };
+  if (bytes[offset++] !== 0x87) throw new Error('Block entry must be a seven-field array');
+  const version = readUnsigned(bytes, at, move);
+  const messagesRoot = readDigest(bytes, at, move);
+  const messageCount = readUnsigned(bytes, at, move);
+  const outcomesRoot = readDigest(bytes, at, move);
+  const outcomeCount = readUnsigned(bytes, at, move);
+  const timestampMs = readUnsigned(bytes, at, move);
+  const parentStateRoot = readDigest(bytes, at, move);
+  if (offset !== bytes.length || version !== 1 || messageCount > 10_000 || outcomeCount > 1_048_576
+    || (outcomeCount === 0 && outcomesRoot !== '00'.repeat(32))) {
+    throw new Error('Invalid finalized block entry');
   }
-  const messagesRoot = toHex(bytes.subarray(offset, offset + 32));
-  offset += 32;
-  const messageCount = readUnsigned(bytes, () => offset, (next) => { offset = next; });
-  if (offset !== bytes.length || version !== 1 || height < 1 || messageCount > 10_000) {
-    throw new Error('Invalid finalized block-message record');
-  }
-  return { schemaVersion: 1, height, messagesRoot, messageCount };
+  return { schemaVersion: 1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs,
+    parentStateRoot };
 }
 
-export function verifyMessageAgainstBlockRecord(
+/** The message path against a block entry proven at the key of the proof's height. */
+export function verifyMessageAgainstBlockEntry(
   proof: BrowserMessageInclusionProof,
-  record: FinalizedBlockMessageRecord
+  entry: FinalizedBlockEntry
 ): boolean {
-  return record.height === proof.blockHeight && record.messagesRoot === proof.messagesRoot
-    && record.messageCount === proof.leafCount && verifyMessageInclusionProof(proof);
+  return entry.messagesRoot === proof.messagesRoot && entry.messageCount === proof.leafCount
+    && verifyMessageInclusionProof(proof);
 }
 
 /** Strict release-matched browser verification of the ADR-037 compact path. */
@@ -180,24 +194,37 @@ function readUnsigned(
   setOffset: (offset: number) => void
 ): number {
   let offset = getOffset();
-  if (offset >= bytes.length) throw new Error('Truncated block-message record');
+  if (offset >= bytes.length) throw new Error('Truncated block entry');
   const head = bytes[offset++];
-  if ((head >> 5) !== 0) throw new Error('Block-message integer has the wrong CBOR type');
+  if ((head >> 5) !== 0) throw new Error('Block entry integer has the wrong CBOR type');
   const additional = head & 31;
   let value: bigint;
   if (additional < 24) value = BigInt(additional);
   else {
     const width = additional === 24 ? 1 : additional === 25 ? 2
       : additional === 26 ? 4 : additional === 27 ? 8 : 0;
-    if (width === 0 || offset + width > bytes.length) throw new Error('Invalid block-message integer');
+    if (width === 0 || offset + width > bytes.length) throw new Error('Invalid block entry integer');
     value = 0n;
     for (let index = 0; index < width; index++) value = (value << 8n) | BigInt(bytes[offset++]);
     const minimum = width === 1 ? 24n : 1n << BigInt((width / 2) * 8);
-    if (value < minimum) throw new Error('Non-canonical block-message integer');
+    if (value < minimum) throw new Error('Non-canonical block entry integer');
   }
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Block-message integer exceeds browser bounds');
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Block entry integer exceeds browser bounds');
   setOffset(offset);
   return Number(value);
+}
+
+function readDigest(
+  bytes: Uint8Array,
+  getOffset: () => number,
+  setOffset: (offset: number) => void
+): string {
+  const offset = getOffset();
+  if (bytes[offset] !== 0x58 || bytes[offset + 1] !== 0x20 || offset + 34 > bytes.length) {
+    throw new Error('Block entry digest must be a canonical 32-byte string');
+  }
+  setOffset(offset + 34);
+  return toHex(bytes.subarray(offset + 2, offset + 34));
 }
 
 function fromHex(value: string): Uint8Array {

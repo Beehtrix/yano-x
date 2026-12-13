@@ -234,7 +234,8 @@ export function anchorDatumRoot(datumHex: string, pins: AnchorPins): { height: b
     const genesis = bytes(2);
     const stateRoot = bytes(8);
     if (!chainId || !genesis || !stateRoot || stateRoot.length !== 32 || fields[6]?.kind !== 'uint') return null;
-    if (new TextDecoder().decode(chainId) !== pins.chainId || toHex(genesis) !== pins.genesisId) return null;
+    if (new TextDecoder('utf-8', { ignoreBOM: true }).decode(chainId) !== pins.chainId
+      || toHex(genesis) !== pins.genesisId) return null;
     return { height: (fields[6] as { value: bigint }).value, stateRoot: toHex(stateRoot) };
   } catch {
     return null;
@@ -284,9 +285,6 @@ export async function authenticateRoot(check: VerifiedCheck, l1Base: string, pin
 export function receiptErrorText(error: unknown): string {
   const code = error instanceof ApiError ? error.code : '';
   switch (code) {
-    case 'PRUNED':
-      return 'PRUNED: retention removed this receipt\'s rows on this node. A proof saved earlier still verifies'
-        + ' against its own anchor.';
     case 'STATE_PRUNED':
       return 'STATE_PRUNED: this node pruned the state proofs of the requested root; ask a node that keeps them.';
     case 'NO_ROOT':
@@ -294,7 +292,7 @@ export function receiptErrorText(error: unknown): string {
     case 'NOT_IN_ROOT':
       return 'NOT_IN_ROOT: the requested root precedes this receipt.';
     case 'INTEGRITY':
-      return 'INTEGRITY: the node holds an outcome leaf without its records, which is a fault on that node. Do not'
+      return 'INTEGRITY: the node holds a block entry without its outcome records, which is a fault on that node. Do not'
         + ' rely on its answers; report it to the operator.';
     default:
       return error instanceof Error ? `The receipt could not be read: ${error.message}` : 'The receipt could not be read.';
@@ -352,7 +350,7 @@ export function receiptBundle(chainId: string, source: string, view: ReceiptView
     root: check.root,
     proof: { recordCborHex: proof.recordCborHex, count: proof.count,
       merklePath: proof.merklePath.map((step) => ({ side: step.side, siblingHashHex: step.siblingHashHex })),
-      outcomeRootCborHex: proof.outcomeRootCborHex, stateKeyHex: proof.stateKeyHex, stateHeight: proof.stateHeight,
+      blockEntryCborHex: proof.blockEntryCborHex, stateHeight: proof.stateHeight,
       stateRootHex: proof.stateRootHex, stateProofWireHex: proof.stateProofWireHex,
       recordHeight: check.position.height.toString(), ordinal: check.position.ordinal },
     receipt: { action: check.receipt.action, outcome: check.receipt.outcome, reason: check.receipt.reason,

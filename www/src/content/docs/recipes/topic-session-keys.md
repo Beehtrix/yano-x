@@ -234,7 +234,7 @@ height `h`):
 | `messageProof` | `GET /messages/<id>/proof` |
 | `policyProof` | `GET /topics/proof?topic=<topic>&height=<h>`, the `proof` that `resolve --json` prints |
 | `additionalStateProofs` | `[{keyHex, presence, valueHex, proofWireHex}]` from `GET /state/proof/<keyHex>?height=<h-1>` for `~yano/topics/v1/used/<write statement hash>`, and also `~yano/topics/v1/revoked/<delegationHash>` for a delegated write and `~yano/topics/v1/schema/<hash>` when the policy has a schema |
-| `trusted-block.json` | `{chainId, profile, genesisId, height, blockHash, messagesRoot, parentStateRoot, timestamp}`: block `h` from a source you trust, `parentStateRoot` from block `h-1`, `profile` and `genesisId` from `GET /state/identity` |
+| `trusted-block.json` | `{chainId, profile, genesisId, height, blockHash, messagesRoot, messageCount, parentStateRoot, timestamp}`: block `h` from a source you trust (`messageCount` is its number of messages), `parentStateRoot` from block `h-1`, `profile` and `genesisId` from `GET /state/identity` |
 
 `verify` refuses a bundle that leaves any of these out. A success reports the
 writer kind, the signers or issuer, and `availability: NOT_PROVEN`: it proves

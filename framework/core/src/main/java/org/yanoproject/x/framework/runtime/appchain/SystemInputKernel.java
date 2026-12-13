@@ -9,7 +9,6 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationTopics;
 import org.yanoproject.x.framework.api.appchain.topics.TopicCommandRules;
 
 import java.util.Objects;
-import java.util.OptionalLong;
 
 /**
  * Single deterministic framework pipeline shared by production and
@@ -64,13 +63,20 @@ final class SystemInputKernel {
     }
 
     Result apply(AppStateMachine machine, AppBlockExecutionContext context,
-                 AppStateWriter state, FxKernel.FxReader reader) {
-        return apply(machine, context, state, reader, null);
+                 AppStateWriter state, FxKernel.FxReader reader, byte[] parentStateRoot) {
+        return apply(machine, context, state, reader, null, parentStateRoot);
     }
 
+    /**
+     * Applies one block's system inputs and machine.
+     *
+     * @param parentStateRoot header H−1's state root, the root the candidate {@code state} starts from (the genesis
+     *                        state root for H = 1); it goes into the block's entry (ADR-071 D3)
+     */
     Result apply(AppStateMachine machine, AppBlockExecutionContext context,
                  AppStateWriter state, FxKernel.FxReader reader,
-                 ObservationKernel.Reader observationReader) {
+                 ObservationKernel.Reader observationReader, byte[] parentStateRoot) {
+        Objects.requireNonNull(parentStateRoot, "parentStateRoot");
         AppBlock block = context.block();
         long height = block.height();
         block.messages().forEach(message -> {
@@ -89,13 +95,11 @@ final class SystemInputKernel {
                 }
             }
         });
-        // ADR-059 addition 15: the retention is read from the parent state, before any write of this kernel.
-        OptionalLong retention = outcomes.retention(machine, state);
         consensusProfileGuard.apply(height, state);
         observationProfileGuard.apply(height, state);
         AppBlockExecutionContext topicContext = topics != null ? topics.beforeMachine(context, state) : context;
         // ADR-059 addition 15: its own step around the machine, on the effects-enabled and -disabled paths alike.
-        OutcomeKernel.Block outcomeBlock = outcomes.begin(machine, topicContext, state, retention);
+        OutcomeKernel.Block outcomeBlock = outcomes.begin(machine, topicContext);
         AppBlockExecutionContext machineContext = outcomeBlock.context();
         FxKernel.Result effectResult;
         ObservationKernel.Result observationResult;
@@ -111,7 +115,10 @@ final class SystemInputKernel {
             effectResult = effects.apply(machine, machineContext, state, reader, session);
             observationResult = session.finish();
         }
-        Result result = new Result(effectResult, observationResult, outcomeBlock.finish(state));
+        OutcomeKernel.Result outcomeResult = outcomeBlock.finish();
+        // ADR-071 D1: the block's entry, after the outcome step, past the application writer guard.
+        BlockEntryKernel.write(block, outcomeResult, parentStateRoot, state);
+        Result result = new Result(effectResult, observationResult, outcomeResult);
         if (topics != null) {
             topics.afterMachine(height, block.timestamp(), state);
         }

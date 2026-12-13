@@ -365,8 +365,7 @@
           "label" : "MEMBER_RETENTION",
           "meaning" : "Exits work while one member organization survives and serves proofs, or with the user's own saved proofs for the frozen root.",
           "notices" : [ ],
-          "checkpointIntervalBlocks" : 86400,
-          "receiptsRetention" : "forever"
+          "checkpointIntervalBlocks" : 86400
         }
       }
     },

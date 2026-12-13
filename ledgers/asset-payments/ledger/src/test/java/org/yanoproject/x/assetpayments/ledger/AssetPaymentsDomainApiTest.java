@@ -484,8 +484,8 @@ class AssetPaymentsDomainApiTest {
         assertThat(receipt.path("status").asText()).isEqualTo("AVAILABLE");
         assertThat(receipt.path("source").asText()).isEqualTo(AssetPaymentsContract.STATE_MACHINE_ID);
         assertThat(receipt.path("proof").path("height").asLong()).isEqualTo(ledger.height - 1);
-        assertThat(receipt.path("proof").path("stateKeyHex").asText()).isEqualTo(HEX.formatHex(
-                org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys.rootKey(ledger.height - 1)));
+        assertThat(receipt.path("proof").path("blockEntryCborHex").asText()).isEqualTo(HEX.formatHex(
+                ledger.entry(ledger.height - 1).canonicalBytes()));
         var record = org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1.decode(
                 HEX.parseHex(receipt.path("proof").path("recordCborHex").asText()));
         assertThat(record.lookupKey()).isEqualTo(intentId(transfer).bytes());
@@ -498,17 +498,14 @@ class AssetPaymentsDomainApiTest {
         assertThat(absent.path("status").asText()).isEqualTo("NOT_INDEXED");
         assertThat(absent.path("used").asBoolean()).isFalse();
         assertThat(absent.has("proof")).isFalse();
-        // PRUNED only with a saved receipt's height and ordinal; an id-only lookup stays NOT_INDEXED.
+        // A saved receipt's height and ordinal find the same record: every node keeps the rows (ADR-071 D2).
         long saved = receipt.path("proof").path("height").asLong();
-        ledger.prunedOutcomeHeights.add(saved);
-        assertThat(call(AssetPaymentsDomainApi.RECEIPT, DomainHttpMethod.GET, "receipts/x",
+        JsonNode bySaved = call(AssetPaymentsDomainApi.RECEIPT, DomainHttpMethod.GET, "receipts/x",
                 Map.of("intent_id", intentId(transfer).hex()), Map.of("height", List.of(String.valueOf(saved)),
-                        "ordinal", List.of("0")), null, 410).path("error").asText()).isEqualTo("PRUNED");
-        JsonNode idOnly = get(AssetPaymentsDomainApi.RECEIPT, "receipts/x", Map.of("intent_id",
-                intentId(transfer).hex()));
-        assertThat(idOnly.path("status").asText()).isEqualTo("NOT_INDEXED");
-        assertThat(idOnly.path("used").asBoolean()).isTrue();
-        ledger.prunedOutcomeHeights.clear();
+                        "ordinal", List.of(receipt.path("proof").path("ordinal").asText())), null, 200);
+        assertThat(bySaved.path("status").asText()).isEqualTo("AVAILABLE");
+        assertThat(bySaved.path("proof").has("blockEntryCborHex")).isTrue();
+        assertThat(bySaved.path("proof").has("stateKeyHex")).isFalse();
 
         JsonNode sessions = get(AssetPaymentsDomainApi.SESSIONS, "accounts/x/sessions",
                 Map.of("account_id", HEX.formatHex(alice.accountId())));
@@ -1557,7 +1554,7 @@ class AssetPaymentsDomainApiTest {
         // The committed view itself carries no node-local text.
         assertThat(PaymentsViewQueries.DataAvailabilityView.decode(ledger.query(
                 PaymentsViewQueries.DATA_AVAILABILITY, new byte[0]))).isEqualTo(
-                new PaymentsViewQueries.DataAvailabilityView("published", "PUBLISHED", 86_400, "forever"));
+                new PaymentsViewQueries.DataAvailabilityView("published", "PUBLISHED", 86_400));
     }
 
     /** The intent id of the latest receipt the ledger emitted. */
@@ -1569,7 +1566,7 @@ class AssetPaymentsDomainApiTest {
     void aDedicatedOnlyInfoPayloadIsByteForByteWhatItWasBeforeTheOpenVault() throws Exception {
         // The INFO view bytes of this chain after its first block: unchanged in shape since e122cb507 (before ADR-065
         // OV4); re-pinned at ADR-059 r28, whose settings digest (inside the domain record) always carries the
-        // data-availability settings.
+        // data-availability settings, and at ADR-071 M1, which removed receipts.retention from that digest.
         String baseline = new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(
                 "src/test/resources/asset-payments/info-dedicated-only-r28.hex"))).strip();
         ledger.block(T0);

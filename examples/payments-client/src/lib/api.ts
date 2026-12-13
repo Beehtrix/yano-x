@@ -459,7 +459,6 @@ export interface TrustView {
     meaning: string;
     notices: string[];
     checkpointIntervalBlocks?: number;
-    receiptsRetention?: string;
   };
 }
 

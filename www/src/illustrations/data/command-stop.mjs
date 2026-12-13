@@ -177,7 +177,7 @@ export default {
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
       anchors: ['In-memory (lost on restart, by design): the pending pool', 'not expired'] },
     { repo: 'yano-x', path: 'docs/appchain/submission.md',
-      anchors: ['**429**', 'The local pending pool is full; the message was not relayed',
+      anchors: ['**429**', 'or is full; the message was not relayed',
         'Application admission is unavailable, the chain is stopped/paused, or this node is not a member at the next height'] },
     { repo: 'yano-x', path: 'docs/appchain/DECLARATIVE_BINDINGS_CLI.md',
       anchors: ['Component ingress topics default to `<id>.command.v1`'] },

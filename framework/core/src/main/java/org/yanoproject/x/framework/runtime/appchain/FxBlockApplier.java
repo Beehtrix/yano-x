@@ -13,7 +13,6 @@ import org.yanoproject.x.framework.runtime.appchain.parallel.ExecutionPath;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
 
 import java.util.List;
-import java.util.OptionalLong;
 
 /**
  * Apply-and-commit one block through the FxKernel pipeline against a ledger —
@@ -38,25 +37,28 @@ final class FxBlockApplier {
     static Applied applyAndCommit(AppLedgerStore store, FxKernel kernel,
                                   AppStateMachine machine, AppBlock block) {
         // The effects-only pipeline still runs the shared outcome step (ADR-059 addition 15).
-        OutcomeKernel outcomes = new OutcomeKernel();
-        return applyAndCommit(store, (candidateMachine, context, state, fxReader, observationReader) -> {
-            OptionalLong retention = outcomes.retention(candidateMachine, state);
-            OutcomeKernel.Block outcomeBlock = outcomes.begin(candidateMachine, context, state, retention);
-            FxKernel.Result effects = kernel.apply(candidateMachine, outcomeBlock.context(), state, fxReader);
-            return new SystemInputKernel.Result(effects, ObservationKernel.Result.NONE, outcomeBlock.finish(state));
-        }, machine, block);
+        return applyAndCommit(store, effectsOnly(kernel), machine, block);
     }
 
     /** The effects-only pipeline under the node's parallel block executor (ADR-067 M2). */
     static Applied applyAndCommit(AppLedgerStore store, FxKernel kernel, AppStateMachine machine, AppBlock block,
                                   ParallelBlockExecution parallel) {
+        return applyAndCommit(store, effectsOnly(kernel), machine, block, parallel);
+    }
+
+    /**
+     * The effects-only pipeline: the outcome step around the effects kernel, then the block's entry (ADR-059
+     * addition 15, ADR-071 D1), as {@link SystemInputKernel} runs them.
+     */
+    private static Kernel effectsOnly(FxKernel kernel) {
         OutcomeKernel outcomes = new OutcomeKernel();
-        return applyAndCommit(store, (candidateMachine, context, state, fxReader, observationReader) -> {
-            OptionalLong retention = outcomes.retention(candidateMachine, state);
-            OutcomeKernel.Block outcomeBlock = outcomes.begin(candidateMachine, context, state, retention);
+        return (candidateMachine, context, state, fxReader, observationReader, parentStateRoot) -> {
+            OutcomeKernel.Block outcomeBlock = outcomes.begin(candidateMachine, context);
             FxKernel.Result effects = kernel.apply(candidateMachine, outcomeBlock.context(), state, fxReader);
-            return new SystemInputKernel.Result(effects, ObservationKernel.Result.NONE, outcomeBlock.finish(state));
-        }, machine, block, parallel);
+            OutcomeKernel.Result outcomeResult = outcomeBlock.finish();
+            BlockEntryKernel.write(context.block(), outcomeResult, parentStateRoot, state);
+            return new SystemInputKernel.Result(effects, ObservationKernel.Result.NONE, outcomeResult);
+        };
     }
 
     static Applied applyAndCommit(AppLedgerStore store, SystemInputKernel kernel,
@@ -155,7 +157,7 @@ final class FxBlockApplier {
                 context = context.withParallelExecutor(executor);
             }
             SystemInputKernel.Result result = kernel.apply(
-                    machine, context, candidate, reader, store.observationReader());
+                    machine, context, candidate, reader, store.observationReader(), baseRoot);
             if (executor != null && executor.aborted()) {
                 throw new ParallelExecutionAbortedException("a parallel run of block " + block.height() + " aborted");
             }
@@ -206,6 +208,7 @@ final class FxBlockApplier {
                                        AppBlockExecutionContext context,
                                        AppStateWriter state,
                                        FxKernel.FxReader reader,
-                                       ObservationKernel.Reader observationReader);
+                                       ObservationKernel.Reader observationReader,
+                                       byte[] parentStateRoot);
     }
 }

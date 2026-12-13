@@ -3,9 +3,8 @@ package org.yanoproject.x.framework.api.appchain.outcomes;
 import java.util.Objects;
 
 /**
- * A node's answer to an outcome-proof request. An integrity failure (a leaf in the requested root's state whose
- * side-store rows are missing although retention has not pruned them) is never a status: the node raises it as an
- * error.
+ * A node's answer to an outcome-proof request. An integrity failure (an entry in the requested root's state whose
+ * side-store rows are missing) is never a status: the node raises it as an error.
  *
  * @param status what the node found
  * @param proof  the proof, present only for {@link Status#AVAILABLE}
@@ -21,12 +20,7 @@ public record OutcomeProofLookup(Status status, OutcomeProof proof) {
          * outcome roots cannot prove that a record never existed.
          */
         NOT_INDEXED,
-        /**
-         * Only for a request that names the record's height and ordinal (from a saved receipt): retention has
-         * already pruned that block's side-store rows on this node.
-         */
-        PRUNED,
-        /** The record exists, but the requested state root precedes its block, so it cannot hold its leaf. */
+        /** The record exists, but the requested state root precedes its block, so it cannot hold its entry. */
         NOT_IN_ROOT,
         /** No committed block at the requested root height. */
         NO_ROOT,

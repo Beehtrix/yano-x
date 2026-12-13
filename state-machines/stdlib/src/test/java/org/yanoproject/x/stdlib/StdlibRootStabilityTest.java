@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * outcome commitments existed. The golden roots were computed on 08dc9b36e with this exact corpus.
  */
 class StdlibRootStabilityTest {
-    static final String AUTHENTICATED_MAP_GOLDEN = "ed29e311b42572ca015c42eba5e3f0985c20e4e4c1efe446c54f2e854a24c461";
+    static final String AUTHENTICATED_MAP_GOLDEN = "5986534986d3cf36412df5a2e5fac4df3972f50a9922f021a32fbb297b99d316";
 
     @Test
     void authenticatedMapRootsAreUnchanged() {

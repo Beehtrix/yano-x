@@ -4488,7 +4488,7 @@ public final class AppChainEngine implements AutoCloseable {
                 machineContext = machineContext.withParallelExecutor(parallelExecutor);
             }
             systemInputs[0] = systemInputKernel.apply(
-                    stateMachine, machineContext, machineState, fxReader, observationReader);
+                    stateMachine, machineContext, machineState, fxReader, observationReader, baseRoot);
             if (parallelExecutor != null && parallelExecutor.aborted()) {
                 // D7: latched, so a machine that caught the abort cannot keep this attempt.
                 throw new ParallelExecutionAbortedException("a parallel run of block " + block.height() + " aborted");

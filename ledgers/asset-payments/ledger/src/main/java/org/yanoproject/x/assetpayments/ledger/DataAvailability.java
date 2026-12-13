@@ -1,6 +1,5 @@
 package org.yanoproject.x.assetpayments.ledger;
 
-import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings;
 
 import java.util.ArrayList;
@@ -10,17 +9,18 @@ import java.util.Optional;
 import java.util.OptionalLong;
 
 /**
- * ADR-059 r28 (D8g §7 and §9, D14, D18): a chain's data-availability mode and receipt retention, pinned in genesis,
- * and the node startup checks and trust-label field that follow from them.
+ * ADR-059 r28 (D8g §7 and §9, D14, D18): a chain's data-availability mode, pinned in genesis, and the node startup
+ * checks and trust-label field that follow from it. Receipts are outcome records whose list root lives in each
+ * block's permanent entry (ADR-071 D2); how long a node keeps their bodies is its own storage tier, not a genesis
+ * setting, so {@code receipts.*} keys are refused.
  *
  * <pre>
  * machines.asset-payments.data-availability.mode (member-retention)       published, member-retention or none
  * machines.asset-payments.data-availability.checkpoint-interval-blocks    K, at least 1,000 (86,400); used in
  *                                                                          published only
- * machines.asset-payments.receipts.retention (forever)                     forever, or whole days, at least 365
  * </pre>
  *
- * <p>All three always enter the settings digest, their defaults included, so two chains that differ only here never
+ * <p>Both always enter the settings digest, their defaults included, so two chains that differ only here never
  * share a digest, and a default can never change underneath a running chain. This departs on purpose from the "only
  * when present" convention of {@code forced.*}: these settings define the trust label and the state layout.
  *
@@ -34,28 +34,21 @@ import java.util.OptionalLong;
  *
  * @param mode                     the data-availability mode
  * @param checkpointIntervalBlocks {@code K}: checkpoints fall at roots where {@code floor(n / K) > floor(s / K)}
- * @param receiptRetentionMs       {@link OutcomeKeys#FOREVER}, or the receipts' retention in milliseconds
  */
-record DataAvailability(Mode mode, long checkpointIntervalBlocks, long receiptRetentionMs) {
+record DataAvailability(Mode mode, long checkpointIntervalBlocks) {
     static final String MODE = "data-availability.mode";
     static final String CHECKPOINT_INTERVAL = "data-availability.checkpoint-interval-blocks";
-    static final String RECEIPTS_RETENTION = "receipts.retention";
-    static final String FOREVER = "forever";
     static final long DEFAULT_CHECKPOINT_INTERVAL_BLOCKS = 86_400;
     static final long MIN_CHECKPOINT_INTERVAL_BLOCKS = 1_000;
-    static final long MIN_RETENTION_DAYS = 365;
-    /** The most days whose milliseconds a {@code long} holds; only this representation bound applies. */
-    static final long MAX_RETENTION_DAYS = Long.MAX_VALUE / 86_400_000L;
-    static final long DAY_MS = 86_400_000L;
     /** The Cardano mainnet address network id; a domain pinned to it is a mainnet domain (D8g §7). */
     static final int MAINNET_NETWORK_ID = 1;
 
-    /** The defaults: {@code member-retention}, a checkpoint interval of 86,400 blocks, and receipts kept forever. */
+    /** The defaults: {@code member-retention} and a checkpoint interval of 86,400 blocks. */
     static final DataAvailability DEFAULTS = new DataAvailability(Mode.MEMBER_RETENTION,
-            DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, OutcomeKeys.FOREVER);
+            DEFAULT_CHECKPOINT_INTERVAL_BLOCKS);
 
     /** Every setting key this record reads, relative to {@code machines.asset-payments.}. */
-    static final List<String> KEYS = List.of(MODE, CHECKPOINT_INTERVAL, RECEIPTS_RETENTION);
+    static final List<String> KEYS = List.of(MODE, CHECKPOINT_INTERVAL);
 
     /** The modes, each with its wire name, its trust-label value and its one sentence of meaning (D18). */
     enum Mode {
@@ -119,21 +112,16 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks, long receiptRe
             throw new IllegalArgumentException(AssetPaymentsSettings.PREFIX + CHECKPOINT_INTERVAL
                     + " must be at least " + MIN_CHECKPOINT_INTERVAL_BLOCKS + " blocks");
         }
-        if (receiptRetentionMs != OutcomeKeys.FOREVER && (receiptRetentionMs % DAY_MS != 0
-                || receiptRetentionMs / DAY_MS < MIN_RETENTION_DAYS
-                || receiptRetentionMs / DAY_MS > MAX_RETENTION_DAYS)) {
-            throw new IllegalArgumentException(AssetPaymentsSettings.PREFIX + RECEIPTS_RETENTION
-                    + " must be forever or whole days, at least " + MIN_RETENTION_DAYS);
-        }
     }
 
-    /** Reads the three settings from the ledger's own {@code machines.asset-payments.*} suffixes. */
+    /** Reads the two settings from the ledger's own {@code machines.asset-payments.*} suffixes. */
     static DataAvailability parse(Map<String, String> settings) {
         for (String key : settings.keySet()) {
             // A misspelt key would otherwise silently leave the default in force.
             if ((key.startsWith("data-availability.") || key.startsWith("receipts.")) && !KEYS.contains(key)) {
                 throw new IllegalArgumentException("unknown setting " + AssetPaymentsSettings.PREFIX + key
-                        + "; the data-availability settings are " + KEYS);
+                        + "; the data-availability settings are " + KEYS + " (receipt retention is each node's"
+                        + " storage tier, not a chain setting)");
             }
         }
         Mode mode = Mode.of(text(settings, MODE, Mode.MEMBER_RETENTION.wire()));
@@ -145,25 +133,7 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks, long receiptRe
             throw new IllegalArgumentException(AssetPaymentsSettings.PREFIX + CHECKPOINT_INTERVAL
                     + " must be a whole number of blocks, at least " + MIN_CHECKPOINT_INTERVAL_BLOCKS, invalid);
         }
-        return new DataAvailability(mode, blocks, retention(text(settings, RECEIPTS_RETENTION, FOREVER)));
-    }
-
-    private static long retention(String value) {
-        if (FOREVER.equals(value)) return OutcomeKeys.FOREVER;
-        String refusal = AssetPaymentsSettings.PREFIX + RECEIPTS_RETENTION + " must be forever, or a whole number of"
-                + " days of at least " + MIN_RETENTION_DAYS + " (such as 365), got '" + value + "'";
-        if (!value.matches("[0-9]+")) throw new IllegalArgumentException(refusal);
-        long days;
-        try {
-            days = Long.parseLong(value);
-        } catch (NumberFormatException beyondLong) {
-            throw new IllegalArgumentException(refusal + ": too large", beyondLong);
-        }
-        if (days < MIN_RETENTION_DAYS) throw new IllegalArgumentException(refusal);
-        if (days > MAX_RETENTION_DAYS) {
-            throw new IllegalArgumentException(refusal + ": more days than milliseconds can count; use forever");
-        }
-        return days * DAY_MS;
+        return new DataAvailability(mode, blocks);
     }
 
     private static String text(Map<String, String> settings, String key, String fallback) {
@@ -173,13 +143,7 @@ record DataAvailability(Mode mode, long checkpointIntervalBlocks, long receiptRe
 
     /** The settings-digest fields, always present, defaults included. */
     List<String> digestFields() {
-        return List.of(MODE + "=" + mode.wire(), CHECKPOINT_INTERVAL + "=" + checkpointIntervalBlocks,
-                RECEIPTS_RETENTION + "=" + retentionText());
-    }
-
-    /** {@code forever}, or the retention in whole days. */
-    String retentionText() {
-        return receiptRetentionMs == OutcomeKeys.FOREVER ? FOREVER : String.valueOf(receiptRetentionMs / DAY_MS);
+        return List.of(MODE + "=" + mode.wire(), CHECKPOINT_INTERVAL + "=" + checkpointIntervalBlocks);
     }
 
     // ------------------------------------------------------------------ node startup (framework addition 12)

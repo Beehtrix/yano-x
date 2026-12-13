@@ -64,6 +64,39 @@ class MessageProofVerifierCertificateTest {
         }
     }
 
+    /**
+     * I15, one field at a time: the evidence block and its hash stay fixed, and the inclusion proof names the same
+     * block hash with another height, messages root or leaf count. Each binding alone refuses the certificate.
+     */
+    @Test
+    void certificateEvidenceBindsTheProofsHeightRootAndCountNotOnlyItsBlockHash() {
+        AppMessage target = message(1);
+        AppBlock block = signedBlock(5, filled(9), List.of(target, message(2), message(3)));
+        MessageInclusionProof proven = MessageInclusionProof.fromBlock(block, target.getMessageId()).orElseThrow();
+        EvidenceBundle evidence = evidence(target, block);
+        assertThat(MessageProofVerifier.verify(proofPackage(target, proven, evidence), trust()).accepted()).isTrue();
+
+        MessageInclusionProof otherHeight = with(proven, 6, proven.messagesRoot(), proven.leafCount());
+        MessageInclusionProof otherRoot = with(proven, 5, filled(4), proven.leafCount());
+        // Four leaves fold the same path to the same root as three (the last node is duplicated), so only the
+        // count binding tells them apart.
+        MessageInclusionProof otherCount = with(proven, 5, proven.messagesRoot(), 4);
+        assertThat(otherCount.verifiesRoot()).isTrue();
+        for (MessageInclusionProof mismatch : List.of(otherHeight, otherRoot, otherCount)) {
+            var result = MessageProofVerifier.verify(proofPackage(target, mismatch, evidence), trust());
+            assertThat(result.finalityEvidence()).as("height %d, count %d", mismatch.blockHeight(),
+                    mismatch.leafCount()).isEqualTo(ProofLabVocabulary.FinalityEvidence.UNVERIFIED);
+            assertThat(result.accepted()).isFalse();
+        }
+    }
+
+    /** The same proof with another height, messages root or leaf count, and the same block hash and path. */
+    private static MessageInclusionProof with(MessageInclusionProof proof, long height, byte[] root, int count) {
+        return new MessageInclusionProof(MessageInclusionProof.SCHEMA_VERSION, MessageInclusionProof.TREE_ID,
+                proof.chainId(), height, proof.blockHash(), root, proof.messageId(), proof.messageIndex(), count,
+                proof.siblings());
+    }
+
     private static MessageProofPackageV1 proofPackage(AppMessage target, MessageInclusionProof inclusion,
                                                       EvidenceBundle evidence) {
         return new MessageProofPackageV1(MessageProofPackageV1.SCHEMA, CHAIN, IDENTITY, target.getMessageId(),

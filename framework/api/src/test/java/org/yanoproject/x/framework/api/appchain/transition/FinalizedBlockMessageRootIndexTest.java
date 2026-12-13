@@ -3,171 +3,143 @@ package org.yanoproject.x.framework.api.appchain.transition;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.UnsignedInteger;
+import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.bloxbean.cardano.yaci.core.util.CborSerializationUtil;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.yanoproject.x.framework.api.appchain.AppBlock;
-import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfileCommitment;
-import org.yanoproject.x.framework.api.appchain.AppChainInfo;
-import org.yanoproject.x.framework.api.appchain.AppStateMachine;
-import org.yanoproject.x.framework.api.appchain.AppStateWriter;
-import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
-import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+/**
+ * ADR-071 D1–D3: the per-block entry's key and value. T2: the Java encoder reproduces the independent vectors
+ * ({@code adr071/entry_vectors.py}, Python {@code hashlib.blake2b} and a hand-written CBOR encoder) byte for byte;
+ * T4 (off-chain half): the literal key of heights 1, 2, 2^32 and 2^63 - 1.
+ */
 class FinalizedBlockMessageRootIndexTest {
+    private static final HexFormat HEX = HexFormat.of();
+
     @Test
-    void defaultSelectionIsEnabledAndExplicitDisablementChangesIdentity() {
-        var enabled = FinalizedBlockMessageRootIndexedStateMachine.configuration(Map.of(), 20);
-        var disabled = FinalizedBlockMessageRootIndexedStateMachine.configuration(Map.of(
-                FinalizedBlockMessageRootIndexedStateMachine.ENABLED_SETTING, "false"), 20);
-        assertThat(enabled.enabled()).isTrue();
-        assertThat(disabled.enabled()).isFalse();
-        assertThat(enabled.digest()).isNotEqualTo(disabled.digest());
-        assertThatThrownBy(() -> FinalizedBlockMessageRootIndexedStateMachine.configuration(Map.of(
-                FinalizedBlockMessageRootIndexedStateMachine.MAX_MESSAGES_SETTING, "21"), 20))
+    void theJavaEncoderReproducesEveryIndependentVector() throws IOException {
+        JsonNode vectors = vectors();
+        assertThat(vectors.path("vectors")).hasSize(8);
+        for (JsonNode vector : vectors.path("vectors")) {
+            String name = vector.path("name").asText();
+            long height = vector.path("height").asLong();
+            int count = vector.path("messageCount").asInt();
+            List<AppMessage> messages = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                messages.add(message(Blake2bUtil.blake2bHash256(("adr071-message-" + height + "-" + i)
+                        .getBytes(StandardCharsets.US_ASCII))));
+            }
+            byte[] messagesRoot = AppBlockCodec.messagesRoot(messages);
+            assertThat(HEX.formatHex(messagesRoot)).as(name).isEqualTo(vector.path("messagesRoot").asText());
+
+            List<byte[]> hashes = new ArrayList<>();
+            for (JsonNode record : vector.path("outcomeRecords")) {
+                hashes.add(OutcomeRecordV1.decode(HEX.parseHex(record.asText())).hash());
+            }
+            byte[] outcomesRoot = OutcomeKeys.outcomesRoot(hashes);
+            assertThat(HEX.formatHex(outcomesRoot)).as(name).isEqualTo(vector.path("outcomesRoot").asText());
+
+            var entry = new FinalizedBlockMessageRootIndex.BlockRecord(messagesRoot, count, outcomesRoot,
+                    hashes.size(), vector.path("timestampMs").asLong(),
+                    HEX.parseHex(vector.path("parentStateRoot").asText()));
+            assertThat(HEX.formatHex(entry.canonicalBytes())).as(name).isEqualTo(vector.path("entry").asText());
+            assertThat(FinalizedBlockMessageRootIndex.decode(entry.canonicalBytes())).isEqualTo(entry);
+            assertThat(HEX.formatHex(FinalizedBlockMessageRootIndex.blockKey(height))).as(name)
+                    .isEqualTo(vector.path("entryKey").asText());
+        }
+    }
+
+    @Test
+    void theLiteralKeyOfEveryVectorHeight() throws IOException {
+        for (JsonNode key : vectors().path("keys")) {
+            long height = Long.parseUnsignedLong(key.path("height").asText());
+            assertThat(HEX.formatHex(FinalizedBlockMessageRootIndex.blockKey(height)))
+                    .as("height %s", key.path("height").asText()).isEqualTo(key.path("entryKey").asText());
+        }
+        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.blockKey(0))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void writesOneStrictCanonicalRecordPerBlockAndConfigOnlyOnce() {
-        var config = FinalizedBlockMessageRootIndex.Config.primary(true, 10);
-        var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(), config);
-        MapWriter writer = new MapWriter(0);
-        AppBlock first = block(1, List.of(message(1), message(2), message(3)));
-        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(first), writer);
-
-        assertThat(writer.values).hasSize(2);
-        assertThat(writer.get(FinalizedBlockMessageRootIndex.configKey()))
-                .contains(config.canonicalBytes());
-        var decoded = FinalizedBlockMessageRootIndex.decode(writer.get(
-                FinalizedBlockMessageRootIndex.blockKey(1)).orElseThrow());
-        assertThat(decoded.height()).isEqualTo(1);
-        assertThat(decoded.messageCount()).isEqualTo(3);
-        assertThat(decoded.messagesRoot()).isEqualTo(first.messagesRoot());
-
-        writer.height = 1;
-        AppBlock empty = block(2, List.of());
-        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(empty), writer);
-        assertThat(writer.values).hasSize(3);
-        var emptyRecord = FinalizedBlockMessageRootIndex.decode(writer.get(
-                FinalizedBlockMessageRootIndex.blockKey(2)).orElseThrow());
-        assertThat(emptyRecord.messageCount()).isZero();
-        assertThat(emptyRecord.messagesRoot()).isEqualTo(AppBlockCodec.messagesRoot(List.of()));
-    }
-
-    @Test
-    void reservedLiteralKeysSitUnderTheFrameworkPrefix() {
+    void theKeyIsTheLiteralPrefixAndTheHeightUnderTheReservedPrefix() {
         byte[] key = FinalizedBlockMessageRootIndex.blockKey(258);
         byte[] prefix = "~yano/finalized-block-messages/v1/block/".getBytes(StandardCharsets.US_ASCII);
-        assertThat(Arrays.copyOf(key, prefix.length)).isEqualTo(prefix);
+        assertThat(Arrays.copyOf(key, prefix.length)).isEqualTo(prefix)
+                .isEqualTo(FinalizedBlockMessageRootIndex.keyPrefix());
         assertThat(Arrays.copyOfRange(key, prefix.length, key.length))
                 .isEqualTo(new byte[] {0, 0, 0, 0, 0, 0, 1, 2});
-        assertThat(FinalizedBlockMessageRootIndex.configKey())
-                .isEqualTo("~yano/finalized-block-messages/v1/config".getBytes(StandardCharsets.US_ASCII));
         assertThat(AppChainConsensusProfileCommitment.isReserved(key)).isTrue();
-        assertThat(AppChainConsensusProfileCommitment.isReserved(FinalizedBlockMessageRootIndex.configKey())).isTrue();
     }
 
     @Test
-    void applicationTransitionLeavesTheIndexToTheFramework() {
-        var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(),
-                FinalizedBlockMessageRootIndex.Config.primary(true, 10));
-        MapWriter writer = new MapWriter(0);
-        indexed.apply(AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1)))),
-                writer, AppEffectEmitter.rejecting("none"));
-        assertThat(writer.values).isEmpty();
-    }
+    void decodingRefusesEveryOtherShape() {
+        byte[] root = new byte[32];
+        Array legacy = new Array();
+        legacy.add(new UnsignedInteger(1));
+        legacy.add(new UnsignedInteger(9));
+        legacy.add(new ByteString(root));
+        legacy.add(new UnsignedInteger(1));
+        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.decode(CborSerializationUtil.serialize(legacy)))
+                .as("the four-field record with a height").isInstanceOf(IllegalArgumentException.class);
 
-    @Test
-    void disabledProfileAddsNoStateAndPublishesNoSubject() {
-        var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(),
-                FinalizedBlockMessageRootIndex.Config.primary(false, 10));
-        MapWriter writer = new MapWriter(0);
-        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1)))), writer);
-        assertThat(writer.values).isEmpty();
-        assertThat(indexed.capabilityManifest().crossCutting().getFirst().enabled()).isFalse();
-        assertThat(indexed.capabilityManifest().proofSubjects()).isEmpty();
-    }
-
-    @Test
-    void rejectsDuplicateHeightRestartDriftAndMalformedRecords() {
-        var config = FinalizedBlockMessageRootIndex.Config.primary(true, 10);
-        var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(), config);
-        MapWriter writer = new MapWriter(0);
-        var context = AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1))));
-        indexed.indexBlock(context, writer);
-        assertThatThrownBy(() -> indexed.indexBlock(context, writer)).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("already exists");
-
-        MapWriter retained = new MapWriter(5);
-        retained.put(FinalizedBlockMessageRootIndex.configKey(),
-                FinalizedBlockMessageRootIndex.Config.primary(true, 9).canonicalBytes());
-        assertThatThrownBy(() -> indexed.init(retained,
-                new AppChainInfo("chain", "00".repeat(32), 1)))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("incompatible");
-
-        Array wrongRoot = new Array();
-        wrongRoot.add(new UnsignedInteger(1));
-        wrongRoot.add(new UnsignedInteger(1));
-        wrongRoot.add(new ByteString(new byte[31]));
-        wrongRoot.add(new UnsignedInteger(1));
-        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.decode(
-                CborSerializationUtil.serialize(wrongRoot)))
+        var entry = new FinalizedBlockMessageRootIndex.BlockRecord(filled(1), 1, root, 0, 10, filled(2));
+        byte[] bytes = entry.canonicalBytes();
+        byte[] trailing = Arrays.copyOf(bytes, bytes.length + 1);
+        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.decode(trailing))
                 .isInstanceOf(IllegalArgumentException.class);
+        byte[] version = bytes.clone();
+        version[1] = 2;
+        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.decode(version))
+                .isInstanceOf(IllegalArgumentException.class);
+        // A non-minimal timestamp head (uint8 head for the value 10) is not the canonical entry.
+        byte[] nonCanonical = HEX.parseHex(HEX.formatHex(bytes).replace("000a5820", "00180a5820"));
+        assertThat(nonCanonical).isNotEqualTo(bytes);
+        assertThatThrownBy(() -> FinalizedBlockMessageRootIndex.decode(nonCanonical))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new FinalizedBlockMessageRootIndex.BlockRecord(filled(1), 1, filled(3), 0, 10,
+                filled(2))).as("no outcomes, but a root").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new FinalizedBlockMessageRootIndex.BlockRecord(filled(1), 1, root, 0, 10,
+                new byte[31])).isInstanceOf(IllegalArgumentException.class);
     }
 
-    private static AppStateMachine noop() {
-        return new AppStateMachine() {
-            @Override public String id() { return "noop"; }
-            @Override public void apply(AppBlockExecutionContext context, AppStateWriter writer,
-                                        AppEffectEmitter effects) { }
-        };
+    @Test
+    void theFormatDigestIsFixed() {
+        assertThat(FinalizedBlockMessageRootIndex.formatDigest()).hasSize(32)
+                .isEqualTo(FinalizedBlockMessageRootIndex.formatDigest());
     }
 
-    private static AppBlock block(long height, List<AppMessage> messages) {
-        return new AppBlock(AppBlock.BLOCK_VERSION, "chain", height, new byte[32], 0,
-                new byte[0], 10, AppBlockCodec.messagesRoot(messages), new byte[32], messages,
-                new byte[32], FinalityCert.empty());
+    static JsonNode vectors() throws IOException {
+        try (InputStream in = FinalizedBlockMessageRootIndexTest.class.getResourceAsStream(
+                "/adr071/entry-vectors-v1.json")) {
+            return new ObjectMapper().readTree(in);
+        }
     }
 
-    private static AppMessage message(int marker) {
-        byte[] id = new byte[32]; id[0] = (byte) marker;
+    private static AppMessage message(byte[] id) {
         return AppMessage.builder().version(1).messageId(id).chainId("chain").topic("records")
                 .sender(new byte[32]).body(new byte[]{1}).authProof(new byte[0]).build();
     }
 
-    private static final class MapWriter implements AppStateWriter {
-        private final Map<Key, byte[]> values = new LinkedHashMap<>();
-        private long height;
-        private MapWriter(long height) { this.height = height; }
-        @Override public void put(byte[] key, byte[] value) {
-            values.put(new Key(key.clone()), value.clone());
-        }
-        @Override public void delete(byte[] key) { values.remove(new Key(key)); }
-        @Override public Optional<byte[]> get(byte[] key) {
-            byte[] value = values.get(new Key(key));
-            return value == null ? Optional.empty() : Optional.of(value.clone());
-        }
-        @Override public byte[] stateRoot() { return new byte[32]; }
-        @Override public long committedHeight() { return height; }
-    }
-
-    private record Key(byte[] value) {
-        @Override public boolean equals(Object other) {
-            return other instanceof Key key && Arrays.equals(value, key.value);
-        }
-        @Override public int hashCode() { return Arrays.hashCode(value); }
+    private static byte[] filled(int value) {
+        byte[] bytes = new byte[32];
+        Arrays.fill(bytes, (byte) value);
+        return bytes;
     }
 }
