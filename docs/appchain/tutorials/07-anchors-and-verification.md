@@ -103,8 +103,8 @@ done
 curl -s "$API/status" | jq '.anchor | {bootstrapped, lastAnchoredHeight, lastAnchorTx, lagBlocks}'
 ```
 
-`status` shows the chain's anchoring as `led by alice`, with the number of
-anchors and the last anchored height. All members independently reconcile the authenticated script UTxO from their
+`status` shows the chain's anchoring as `led by alice`, with the last
+anchored height, for example `led by alice, last anchored height 118`. All members independently reconcile the authenticated script UTxO from their
 own L1 view. Node-local “confirmed since restart” counters may differ after a
 restart; the durable anchored height, transaction, and lag should converge.
 

@@ -245,9 +245,10 @@ final class StatusCommand {
             if (status == null) continue;
             JsonNode anchor = status.path("anchor");
             if (leads(anchor)) {
-                long count = anchor.path("anchoredCount").asLong(0);
-                return "led by " + member.name() + (count > 0 ? ", " + count + " anchored (last height "
-                        + anchor.path("lastAnchoredHeight").asLong() + ")" : " (waiting for the first anchor)");
+                // lastAnchoredHeight is durable; anchoredCount counts this node session only.
+                long height = anchor.path("lastAnchoredHeight").asLong(0);
+                return "led by " + member.name() + (height > 0 ? ", last anchored height " + height
+                        : " (waiting for the first anchor)");
             }
         }
         return "not set up";

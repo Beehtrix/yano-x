@@ -145,6 +145,15 @@ final class ScriptAnchorService {
     private static final long RESUBMIT_AFTER_MS = 120_000;
     /** Co-sign round deadline before falling back to the responsive subset. */
     private static final long COSIGN_ROUND_TIMEOUT_MS = 30_000;
+    /** Wait before the next round after a round that ended without a submission. */
+    private static final long ROUND_RETRY_BACKOFF_MS = COSIGN_ROUND_TIMEOUT_MS;
+    /** Yano's ledger-validation rejection, read by name: the runtime is not on this module's API. */
+    private static final String YANO_VALIDATION_EXCEPTION =
+            "org.yanoproject.runtime.blockproducer.TransactionValidationException";
+    /** Yano's collecting ledger rule; its detail lists the constructors it collected. */
+    private static final String COLLECT_ERRORS = "CollectErrors";
+    private static final java.util.regex.Pattern CONSTRUCTOR_NAME =
+            java.util.regex.Pattern.compile("[A-Z][A-Za-z0-9]{0,47}");
     /** Bounded scan prevents ordinary outputs sent to the script address hiding the thread NFT. */
     private static final int ANCHOR_UTXO_PAGE_SIZE = 200;
     private static final int ANCHOR_UTXO_MAX_PAGES = 50;
@@ -237,6 +246,15 @@ final class ScriptAnchorService {
      */
     private volatile LongFunction<byte[]> canonicalHashAtSlot = slot -> null;
     private volatile long lastAnchorAttemptAt;
+    /**
+     * Round clock time after which the next round is due because the last one ended without a submission; 0 when
+     * none is owed. It adds a retry only; the count and time triggers are unchanged.
+     */
+    private volatile long retryNotBeforeMs;
+    /** The thread output the failed round spent; the retry is owed only while it is still the thread output. */
+    private volatile String retryAnchorInput;
+    /** The thread output the current round spends. */
+    private volatile String roundAnchorInput;
     private volatile String lastError;
     /** Session-local committed-view observations; never interpreted as cluster state. */
     private volatile long observedAnchorCount;
@@ -827,6 +845,7 @@ final class ScriptAnchorService {
                     log.warn("Script-anchor tx {} not observed on L1 within {}ms — restarting co-sign",
                             submit.txHash(), RESUBMIT_AFTER_MS);
                     pendingSubmit = null;
+                    armRoundRetry(); // cleared if the restarted round submits
                     AnchorPublicationGate submitGate = publication;
                     if (submitGate != null) {
                         // G11: re-plan, so the heartbeat and pin-expiry rules apply to the retry.
@@ -887,9 +906,21 @@ final class ScriptAnchorService {
                                 >= anchorConfig.maxIntervalMinutes() * 60_000
                         : true;
             }
+            long retryAt = retryNotBeforeMs;
+            if (retryAt != 0 && anchorMovedFrom(retryAnchorInput)) {
+                // The anchor moved since the failure (a late confirmation, a heartbeat, a rollback): nothing is owed.
+                retryNotBeforeMs = 0L;
+                retryAt = 0L;
+            }
+            boolean dueByRetry = retryAt != 0 && roundClock.getAsLong() >= retryAt;
+            if (dueByRetry) {
+                // Re-arm first, so a retry that starts no round is tried again only after the backoff.
+                armRoundRetry();
+            }
+            boolean due = dueByCount || dueByTime || dueByRetry;
             if (gate != null) {
-                startPublishedRound(gate, dueByCount || dueByTime, tip, lastAnchored);
-            } else if (dueByCount || dueByTime) {
+                startPublishedRound(gate, due, tip, lastAnchored);
+            } else if (due) {
                 startCosignRound(null);
             }
             return null;
@@ -1053,6 +1084,7 @@ final class ScriptAnchorService {
                 cosign.signatures().put(selfHex, memberSigner.sign(built.bodyHash()));
             }
             pendingCosign = cosign;
+            roundAnchorInput = outpointKey(built.anchorUtxo());
             lastAnchorAttemptAt = System.currentTimeMillis();
             diffuser.accept(TOPIC_SIGN, built.requestBody());
             log.info("Script-anchor co-sign round started: app blocks {}..{}, signers={}, bodyHash={}",
@@ -1077,6 +1109,7 @@ final class ScriptAnchorService {
         }
         Set<String> responsive = new TreeSet<>(cosign.signatures().keySet());
         pendingCosign = null;
+        armRoundRetry(); // cleared if the subset round below submits
         int threshold = signerProfile().threshold();
         if (responsive.size() >= threshold) {
             log.warn("Script-anchor co-sign round timed out with {}/{} signatures — retrying with "
@@ -1084,7 +1117,7 @@ final class ScriptAnchorService {
             startCosignRound(responsive);
         } else {
             lastError = "Co-sign round timed out below threshold (" + responsive.size()
-                    + "/" + threshold + ") — will retry next tick";
+                    + "/" + threshold + ") — will retry next round";
             log.warn("Script-anchor: {}", lastError);
             AnchorPublicationGate gate = publication;
             RoundPlan plan = roundPlan;
@@ -1118,6 +1151,7 @@ final class ScriptAnchorService {
             String assembledHash = TransactionUtil.getTxHash(tx);
             if (!assembledHash.equals(HexUtil.encodeHexString(cosign.bodyHash()))) {
                 pendingCosign = null;
+                armRoundRetry();
                 lastError = "Assembled tx hash differs from co-signed body hash — round aborted";
                 log.error("Script-anchor: {} (assembled={}, signed={})", lastError,
                         assembledHash, HexUtil.encodeHexString(cosign.bodyHash()));
@@ -1127,14 +1161,149 @@ final class ScriptAnchorService {
             pendingCosign = null;
             pendingSubmit = new PendingSubmit(cosign.fromHeight(), cosign.toHeight(), txHash,
                     roundClock.getAsLong());
+            retryNotBeforeMs = 0L;
             lastError = null;
             lastCosignRefusal = null;
             log.info("Script-anchor tx submitted: {} (app blocks {}..{}, {} member witnesses)",
                     txHash, cosign.fromHeight(), cosign.toHeight(), cosign.signatures().size());
         } catch (Throwable failure) {
             pendingCosign = null;
+            armRoundRetry();
             recordFailure("assemble/submit", failure);
+            String rejection = validationRejection(failure);
+            if (rejection != null) {
+                logWarnSafely("Script-anchor submit rejected by ledger validation (rules: {})", rejection);
+            }
         }
+    }
+
+    /**
+     * After a round that ended without a submission, the next tick may start a fresh round against the current tip
+     * and UTxO view once the backoff has passed, instead of waiting for every-blocks or the time trigger.
+     */
+    private void armRoundRetry() {
+        retryAnchorInput = roundAnchorInput;
+        retryNotBeforeMs = roundClock.getAsLong() + ROUND_RETRY_BACKOFF_MS;
+    }
+
+    /** Whether the thread output is visible and is no longer {@code spent}; false while the view is unavailable. */
+    private boolean anchorMovedFrom(String spent) {
+        if (spent == null)
+            return false;
+        try {
+            Utxo current = findAnchorUtxo(ledger.metaBytes(META_SCRIPT_POLICY_ID), ledger.metaBytes(META_SCRIPT_HASH));
+            return current != null && !spent.equals(outpointKey(current));
+        } catch (RuntimeException unavailable) {
+            return false; // keep the retry; the round itself reports the view
+        }
+    }
+
+    private static String outpointKey(Utxo utxo) {
+        return utxo.outpoint().txHash().toLowerCase(Locale.ROOT) + "#" + utxo.outpoint().index();
+    }
+
+    /**
+     * The rule identifiers of a Yano ledger-validation rejection (for example {@code OutsideValidityIntervalUTxO}),
+     * short and bounded, or null for any other failure. A collecting rule ({@code CollectErrors}) also names the
+     * constructors it collected, for example {@code CollectErrors[TimeTranslationPastHorizon]}. Rejection text is not
+     * copied: a validation listener may supply it, so only constructor-shaped names are taken from it. Read by class
+     * name so this module needs no runtime dependency.
+     */
+    static String validationRejection(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 4; depth++, current = current.getCause()) {
+            if (!YANO_VALIDATION_EXCEPTION.equals(current.getClass().getName()))
+                continue;
+            try {
+                if (!(current.getClass().getMethod("getErrors").invoke(current) instanceof List<?> errors)
+                        || errors.isEmpty())
+                    return null;
+                StringBuilder out = new StringBuilder();
+                int shown = 0;
+                for (Object error : errors) {
+                    if (shown == 3) {
+                        out.append(", +").append(errors.size() - shown).append(" more");
+                        break;
+                    }
+                    if (error == null)
+                        continue;
+                    Object rule = error.getClass().getMethod("rule").invoke(error);
+                    if (shown > 0)
+                        out.append(", ");
+                    out.append(ruleIdentifier(rule));
+                    if (COLLECT_ERRORS.equals(rule)) {
+                        out.append(collectedNames(error.getClass().getMethod("message").invoke(error)));
+                    }
+                    shown++;
+                }
+                return shown == 0 ? null : out.toString();
+            } catch (ReflectiveOperationException | RuntimeException unreadable) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The constructors a {@code CollectErrors} rejection collected, as {@code [A|B|C|+N]}: its detail is a
+     * {@code "; "}-separated list whose entries start with a constructor ({@code BadTranslation} names the inner one
+     * next). At most three per collecting rule (so at most nine in a summary of three rules), each a
+     * constructor-shaped name of up to 48 characters, anything else {@code ?}. The detail is scanned by index, and
+     * only the first 128 characters of a shown entry are copied.
+     */
+    private static String collectedNames(Object message) {
+        String detail = String.valueOf(message);
+        int start = 0;
+        int colon = detail.indexOf(": ");
+        if (colon > 0 && detail.startsWith("." + COLLECT_ERRORS, colon - COLLECT_ERRORS.length() - 1))
+            start = colon + 2;
+        StringBuilder out = new StringBuilder("[");
+        int shown = 0;
+        int omitted = 0;
+        while (true) {
+            int end = detail.indexOf("; ", start);
+            int stop = end < 0 ? detail.length() : end;
+            while (start < stop && detail.charAt(start) == ' ')
+                start++;
+            if (end < 0 && start == stop && shown + omitted > 0)
+                break; // a trailing separator ends the list; it names no entry
+            if (shown < 3) {
+                String entry = detail.substring(start, Math.min(stop, start + 128)).trim();
+                int space = entry.indexOf(' ');
+                String name = space < 0 ? entry : entry.substring(0, space);
+                if (name.equals("BadTranslation") && space >= 0) {
+                    String rest = entry.substring(space + 1);
+                    int next = rest.indexOf(' ');
+                    name = next < 0 ? rest : rest.substring(0, next);
+                }
+                if (shown > 0)
+                    out.append('|');
+                out.append(CONSTRUCTOR_NAME.matcher(name).matches() ? name : "?");
+                shown++;
+            } else {
+                omitted++;
+            }
+            if (end < 0)
+                break;
+            start = end + 2;
+        }
+        if (omitted > 0)
+            out.append("|+").append(omitted);
+        return out.append(']').toString();
+    }
+
+    /** A rule name kept to identifier characters (anything else becomes '?'): its first 64, then "..." if longer. */
+    private static String ruleIdentifier(Object rule) {
+        String text = String.valueOf(rule);
+        StringBuilder out = new StringBuilder(Math.min(text.length(), 67));
+        for (int i = 0; i < text.length() && out.length() < 64; i++) {
+            char c = text.charAt(i);
+            out.append(c < 128 && (Character.isLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == ':')
+                    ? c : '?');
+        }
+        if (text.length() > 64)
+            out.append("...");
+        return out.toString();
     }
 
     private record BuiltAdvance(Transaction tx, byte[] bodyBytes, byte[] bodyHash, byte[] requestBody,

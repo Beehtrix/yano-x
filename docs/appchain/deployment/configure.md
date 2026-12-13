@@ -437,8 +437,7 @@ restarts the node with anchoring on. On
 a devnet only the **lead** can anchor, and the lead's devnet funds the wallet.
 On a public network, fund the wallet only with what you are willing to spend
 on fees: its balance is the spending limit. Afterwards `status` shows the
-chain's anchoring as, for example, `led by alice, 12 anchored (last height
-118)`. See [anchors and verification](../tutorials/07-anchors-and-verification.md).
+chain's anchoring as, for example, `led by alice, last anchored height 118`. See [anchors and verification](../tutorials/07-anchors-and-verification.md).
 
 ## Optional: protect topics
 
