@@ -12,6 +12,7 @@ import org.yanoproject.x.composite.contracts.BindingExpressionV1;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch;
@@ -29,6 +30,8 @@ import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -112,6 +115,21 @@ class DeclarativeCompositeProviderTest {
     }
 
     @Test
+    void aReplacementOfAConfigurationPinnedComponentMustKeepItsConfiguration() {
+        var changed = new Context(pinned(1), pinned(5));
+        changed.configurationIds.addAll(List.of("aa", "bb"));
+        assertThatThrownBy(() -> new DeclarativeCompositeProvider().create(changed))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("component records generations at heights 1 and 5 have different"
+                        + " asset-payments settings")
+                .hasMessageContaining("could not restart");
+        var kept = new Context(pinned(1), pinned(5));
+        kept.configurationIds.addAll(List.of("aa", "aa"));
+        assertThatCode(() -> new DeclarativeCompositeProvider().create(kept)).doesNotThrowAnyException();
+        assertThat(kept.constructions).isEqualTo(2);
+    }
+
+    @Test
     void componentSettingsAreIsolatedFromNodeSettingsAndNestedResolution() {
         var fixture = new Context(document(1, "records.v1"));
         new DeclarativeCompositeProvider().create(fixture);
@@ -164,8 +182,16 @@ class DeclarativeCompositeProviderTest {
                 List.of(), BindingIrV1.Limits.DEFAULT, generation);
     }
 
+    /** A generation of a component whose machine pins its configuration at creation. */
+    private static BindingIrV1 pinned(long fromHeight) {
+        return new BindingIrV1(List.of(new BindingIrV1.Component("records", "asset-payments", "records.v1", Map.of(),
+                0, fromHeight)), List.of(), BindingIrV1.Limits.DEFAULT, fromHeight);
+    }
+
     private static final class Context implements AppStateMachineContext {
         private final Map<String, String> settings = new LinkedHashMap<>();
+        /** The manifest configuration id of each construction in turn; the default manifest when empty. */
+        private final Deque<String> configurationIds = new ArrayDeque<>();
         private int constructions;
         private AppStateMachineContext child;
         Context(BindingIrV1... documents) {
@@ -192,8 +218,16 @@ class DeclarativeCompositeProviderTest {
             return Optional.of((id, context) -> {
                 constructions++;
                 child = context;
+                String configurationId = configurationIds.poll();
                 return new AppStateMachine() {
-                    @Override public String id() { return "ordered-log"; }
+                    // The production contract: the resolver returns the machine it was asked for.
+                    @Override public String id() { return id; }
+                    @Override public AppCapabilityManifest capabilityManifest() {
+                        if (configurationId == null) return AppCapabilityManifest.application(id);
+                        return AppCapabilityManifest.builder(id, "1.0.0").component(new AppCapabilityManifest.Component(
+                                id, "1.0.0", configurationId, "application/v1", List.of(), List.of(),
+                                AppCapabilityManifest.Origin.INTRINSIC)).build();
+                    }
                     @Override public Optional<TransitionKernel<?, ?>> transitionKernel() {
                         return Optional.of(new OrderedLogKernel());
                     }

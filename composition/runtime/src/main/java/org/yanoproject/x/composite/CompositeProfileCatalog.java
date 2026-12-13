@@ -1,5 +1,6 @@
 package org.yanoproject.x.composite;
 
+import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 
 import java.util.ArrayList;
@@ -17,6 +18,13 @@ import java.util.Set;
 /** Immutable digest-keyed set of executable composite profiles owned by one bundle. */
 public final class CompositeProfileCatalog {
     public static final int MAX_ENTRIES = 64;
+    /**
+     * The machines whose state is pinned to their whole configuration when it is created: {@code init} refuses state
+     * written under any other, and every generation of a catalog runs {@code init} at startup. Each names that
+     * configuration as its manifest components' {@code configurationId}. asset-payments writes its settings digest
+     * into the domain record (ADR-059 D14).
+     */
+    static final Set<String> CONFIGURATION_PINNED_MACHINES = Set.of("asset-payments");
 
     private final Map<String, Entry> entries;
     private final Map<ComponentGeneration, ComponentProduct> componentProducts;
@@ -44,6 +52,7 @@ public final class CompositeProfileCatalog {
         Map<ComponentGeneration, ComponentProduct> components = new LinkedHashMap<>();
         Map<String, String> namespaceCompatibility = new LinkedHashMap<>();
         Map<WorkflowIdentity, WorkflowProduct> workflows = new LinkedHashMap<>();
+        Map<String, PinnedConfiguration> pinnedConfigurations = new LinkedHashMap<>();
         for (Entry entry : sortedEntries) {
             if (governedResultDrainBlocks == null) {
                 entry.profile().validateEffectBudget(frameworkMaxEffectsPerBlock);
@@ -79,6 +88,7 @@ public final class CompositeProfileCatalog {
                             "catalog represents one component generation inconsistently: "
                                     + descriptor.generation());
                 }
+                requirePinnedConfiguration(pinnedConfigurations, descriptor, product);
             }
             for (int index = 0; index < entry.workflows().size(); index++) {
                 WorkflowDescriptor descriptor = entry.profile().workflows().get(index);
@@ -97,6 +107,32 @@ public final class CompositeProfileCatalog {
         this.entries = Collections.unmodifiableMap(new LinkedHashMap<>(byDigest));
         this.componentProducts = Collections.unmodifiableMap(new LinkedHashMap<>(components));
         this.workflowProducts = Collections.unmodifiableMap(new LinkedHashMap<>(workflows));
+    }
+
+    /**
+     * Refuses a generation of a {@link #CONFIGURATION_PINNED_MACHINES} component whose configuration differs from
+     * another generation of the same component id. Such a replacement executes on a fresh node, but its {@code init}
+     * refuses the state the other generation created, so the chain could not restart once that state existed.
+     */
+    private static void requirePinnedConfiguration(Map<String, PinnedConfiguration> pinned,
+                                                   ComponentDescriptor descriptor,
+                                                   AppStateMachine product) {
+        String machineId = product.id();
+        if (!CONFIGURATION_PINNED_MACHINES.contains(machineId)) return;
+        PinnedConfiguration configuration = new PinnedConfiguration(descriptor.fromHeight(),
+                product.capabilityManifest().components().stream()
+                        .map(AppCapabilityManifest.Component::configurationId).toList());
+        PinnedConfiguration first = pinned.putIfAbsent(descriptor.componentId(), configuration);
+        if (first != null && !first.configurationIds().equals(configuration.configurationIds())) {
+            throw new IllegalArgumentException("component " + descriptor.componentId() + " generations at heights "
+                    + Math.min(first.fromHeight(), configuration.fromHeight()) + " and "
+                    + Math.max(first.fromHeight(), configuration.fromHeight()) + " have different " + machineId
+                    + " settings: its state is pinned to the settings it was created with, so the node could not"
+                    + " restart; a replacement generation must keep the same settings");
+        }
+    }
+
+    private record PinnedConfiguration(long fromHeight, List<String> configurationIds) {
     }
 
     public Optional<Entry> find(byte[] digest) {

@@ -9,6 +9,8 @@ import org.yanoproject.x.assets.contracts.ClaimKind;
 import org.yanoproject.x.assets.contracts.ClaimLeafV1;
 import org.yanoproject.x.assets.contracts.Hash32;
 import org.yanoproject.x.assets.contracts.PayoutConfirmation;
+import org.yanoproject.x.composite.CompositeProfileCatalog;
+import org.yanoproject.x.composite.CompositeStateMachine;
 import org.yanoproject.x.composite.bindings.DeclarativeCompositeProvider;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
@@ -180,6 +182,65 @@ class AssetPaymentsComponentReviewTest {
         });
     }
 
+    /**
+     * A replacement payments generation with other settings would execute on a fresh node, but its {@code init}
+     * refuses the domain record the first generation wrote, so the chain could not restart: the catalog is refused.
+     */
+    @Test
+    void aReplacementGenerationWithOtherSettingsIsRefusedAtConstruction() {
+        Map<String, String> settings = AssetPaymentsCompositeTest.chainSettings();
+        Map<String, Object> configuration = AssetPaymentsSettings.componentConfigurationOf(settings);
+        BindingIrV1.Component genesis = generation(configuration, 1);
+        Map<String, Object> changed = new LinkedHashMap<>(configuration);
+        changed.put("exit-delay-ms", String.valueOf(48L * 3_600_000));
+        AppStateMachineResolver resolver = (id, context) -> new AssetPaymentsStateMachineProvider().create(context);
+        assertThatThrownBy(() -> new DeclarativeCompositeProvider().create(context(settings, resolver,
+                document(genesis), document(generation(changed, 5)))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("component payments generations at heights 1 and 5 have different"
+                        + " asset-payments settings");
+        assertThat(new DeclarativeCompositeProvider().create(context(settings, resolver, document(genesis),
+                document(generation(configuration, 5))))).isNotNull();
+    }
+
+    /**
+     * A domain bundle may assemble each entry on its own and build the catalog itself: the catalog refuses the
+     * replacement with other settings there too, and accepts one with the same settings.
+     */
+    @Test
+    void independentlyAssembledEntriesAreCheckedByTheCatalog() {
+        Map<String, String> settings = AssetPaymentsCompositeTest.chainSettings();
+        Map<String, Object> configuration = AssetPaymentsSettings.componentConfigurationOf(settings);
+        Map<String, Object> changed = new LinkedHashMap<>(configuration);
+        changed.put("exit-delay-ms", String.valueOf(48L * 3_600_000));
+        AppStateMachineResolver resolver = (id, context) -> new AssetPaymentsStateMachineProvider().create(context);
+        BindingIrV1 genesis = document(generation(configuration, 1));
+        BindingIrV1 kept = document(generation(configuration, 5));
+        BindingIrV1 other = document(generation(changed, 5));
+        AppStateMachineContext host = context(settings, resolver, genesis);
+        int maxEffects = host.consensusProfile().orElseThrow().effectsMaxPerBlock();
+        CompositeProfileCatalog.Entry first = DeclarativeCompositeProvider.entry(host, genesis);
+        assertThatThrownBy(() -> new CompositeProfileCatalog(
+                List.of(first, DeclarativeCompositeProvider.entry(host, other)), maxEffects))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("component payments generations at heights 1 and 5 have different"
+                        + " asset-payments settings");
+        CompositeProfileCatalog catalog = new CompositeProfileCatalog(
+                List.of(first, DeclarativeCompositeProvider.entry(host, kept)), maxEffects);
+        assertThat(CompositeStateMachine.create(context(settings, resolver, genesis, kept), catalog,
+                first.profile().digest())).isNotNull();
+    }
+
+    private static BindingIrV1.Component generation(Map<String, Object> configuration, long fromHeight) {
+        BindingIrV1.Component zero = AssetPaymentsCompositeTest.paymentsComponent(configuration, List.of());
+        return new BindingIrV1.Component(zero.id(), zero.machineId(), zero.ingressTopic(), zero.configuration(), 1,
+                fromHeight, List.of(), Map.of(), zero.ownedTopics());
+    }
+
+    private static BindingIrV1 document(BindingIrV1.Component component) {
+        return new BindingIrV1(List.of(component), List.of(), BindingIrV1.Limits.DEFAULT, component.fromHeight());
+    }
+
     private static AppStateMachine construct(Map<String, String> settings, List<String> owned) {
         Map<String, Object> configuration = AssetPaymentsSettings.componentConfigurationOf(settings);
         BindingIrV1.Component zero = AssetPaymentsCompositeTest.paymentsComponent(configuration, List.of(), owned);
@@ -191,12 +252,26 @@ class AssetPaymentsComponentReviewTest {
 
     private static AppStateMachineContext context(Map<String, String> chain, BindingIrV1.Component component,
                                                   AppStateMachineResolver resolver) {
-        BindingIrV1 document = new BindingIrV1(List.of(component), List.of(), BindingIrV1.Limits.DEFAULT, 1);
+        return context(chain, resolver,
+                new BindingIrV1(List.of(component), List.of(), BindingIrV1.Limits.DEFAULT, 1));
+    }
+
+    /** The genesis document first; any further documents form a governed catalog. */
+    private static AppStateMachineContext context(Map<String, String> chain, AppStateMachineResolver resolver,
+                                                  BindingIrV1... documents) {
         Map<String, String> settings = new LinkedHashMap<>();
         chain.forEach((key, value) -> {
             if (!key.startsWith("machines.")) settings.put(key, value);
         });
-        settings.put(DeclarativeCompositeProvider.IR_SETTING, HexFormat.of().formatHex(document.encode()));
+        settings.put(DeclarativeCompositeProvider.IR_SETTING, HexFormat.of().formatHex(documents[0].encode()));
+        if (documents.length > 1) {
+            settings.put("membership.mode", "governed");
+            settings.put("machines.composite.profile-mode", "governed");
+        }
+        for (int index = 1; index < documents.length; index++) {
+            settings.put("machines.composite.binding-ir-catalog[" + (index - 1) + "]",
+                    HexFormat.of().formatHex(documents[index].encode()));
+        }
         return new AppStateMachineContext() {
             @Override public String chainId() { return CHAIN; }
             @Override public Map<String, String> settings() { return Map.copyOf(settings); }
