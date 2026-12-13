@@ -33,7 +33,7 @@ Resources and specifications:
 
 - `META-INF/yano/contribution-kinds/org.yanoproject.x.framework.api.json`: the X
   contribution kinds (`app-state-machine`, `authenticated-map-validator`,
-  `sequencer-mode`, `membership-handoff-gate`, `l1-observer`, `l1-epoch-observer`,
+  `sequencer-mode`, `membership-handoff-gate`, `genesis-derivation`, `l1-observer`, `l1-epoch-observer`,
   `observation-provider`,
   `signer-provider`, `finalized-sink`, `domain-api`, `local-read-model`). Yano has
   no built-in knowledge of these kinds (ADR-064 D3).

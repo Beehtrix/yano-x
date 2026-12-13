@@ -159,7 +159,8 @@ class AssetReconciliationTaskTest {
                 java.util.HexFormat.of().parseHex("d87a8180"), null));
         world.spend("62".repeat(32) + "#3");
         world.put(AssetSettlementTasksTest.utxo("7e".repeat(32), 0, enterprise(SHARD_HASH), 2_000_000,
-                AssetSettlementTasksTest.asset(SHARD_POLICY, "03", 1),
+                AssetSettlementTasksTest.asset(SHARD_POLICY,
+                        "03" + java.util.HexFormat.of().formatHex(VAULT_HASH), 1),
                 AssetSettlementTasksTest.serialize(ConstrPlutusData.of(0, BigIntPlutusData.of(1),
                         BigIntPlutusData.of(3), BytesPlutusData.of(filled(32, 0x99)))), null));
         ReconciliationTask task = task(products(Map.of()));

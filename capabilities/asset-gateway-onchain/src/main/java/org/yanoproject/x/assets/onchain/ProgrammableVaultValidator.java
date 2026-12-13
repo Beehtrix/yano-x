@@ -298,8 +298,8 @@ public final class ProgrammableVaultValidator {
                 && claimsPaid(claims, outputs, shardIndex)
                 && ProgrammableVaultLib.allAccepted(vaults, assetPolicyId, assetName)
                 && ProgrammableVaultLib.foreignInputs(tx.inputs(), vault, shardThreadPolicyId).equals(BigInteger.ONE)
-                && Builtins.equalsByteString(ProgrammableVaultLib.shardInserts(tx, shardThreadPolicyId, shardIndex),
-                joinedIds(claims))
+                && Builtins.equalsByteString(ProgrammableVaultLib.shardInserts(tx, shardThreadPolicyId, shardIndex,
+                ownHash), joinedIds(claims))
                 && ProgrammableVaultLib.continuationValid(outputs, count, vaults, vault, ownHash, exitDelegateHash,
                 sumQuantity(claims), sumLovelace(claims), idsData(claims), count,
                 ProgrammableVaultLib.maxIds(maxInlineDatumBytes), continuationFloor, assetPolicyId, assetName);
@@ -424,7 +424,7 @@ public final class ProgrammableVaultValidator {
                 && ProgrammableVaultLib.foreignInputs(tx.inputs(), vault, shardThreadPolicyId).equals(BigInteger.ONE)
                 && ProgrammableVaultLib.vaultOutputs(tx.outputs(), vault, ownHash, exitDelegateHash, 0)
                 && Builtins.equalsByteString(ProgrammableVaultLib.shardInserts(tx, shardThreadPolicyId,
-                sweep.shardIndex()), claimId);
+                sweep.shardIndex(), ownHash), claimId);
     }
 
     /** The quantity of the last entry, which must be {@code [h'', h'', lovelace]}; -1 otherwise. */

@@ -19,6 +19,8 @@ dependencies {
     testImplementation project(':sdk:proof-contracts')
     // The built transactions are evaluated against the compiled, parameterized validators (julc VM).
     testImplementation project(':capabilities:asset-gateway-onchain')
+    // ADR-072 T1: the anchor thread policy and validator v2, for julc's applyParams path.
+    testImplementation project(':framework:cardano-onchain')
     testImplementation libs.julc.vm.java
     testImplementation libs.julc.cardano.client.lib
     testImplementation "org.julclang:julc-core:${libs.versions.julc.get()}"
@@ -67,6 +69,16 @@ tasks.named('processResources', ProcessResources) {
         include 'ForcedInboxValidator.plutus.json', 'ExitModeThreadValidator.plutus.json'
         into 'META-INF/yano/asset-gateway/escape-hatch-templates'
     }
+    // ADR-072 D3: the one-shot policies GatewayDerivation applies to the seed transaction's outputs 0 and 1, and the
+    // anchor validator v2, so seal, join and node start derive the whole gateway from the committed envelopes.
+    from(rootProject.file('capabilities/asset-gateway-onchain/src/main/resources/META-INF/plutus')) {
+        include 'ExitModeThreadPolicy.plutus.json'
+        into 'META-INF/yano/asset-gateway/derivation-templates'
+    }
+    from(rootProject.file('framework/cardano-onchain/src/main/resources/META-INF/plutus')) {
+        include 'AnchorThreadPolicy.plutus.json', 'AnchorValidatorV2.plutus.json'
+        into 'META-INF/yano/asset-gateway/derivation-templates'
+    }
 }
 
 java {
@@ -96,8 +108,26 @@ tasks.register('verifyAssetGatewayCardanoSupportArtifact') {
     }
 }
 
+// ADR-072 T1: the derivation vectors' ids (GatewayDomain, VaultId, OpenVaultId) recomputed by the independent Python
+// implementation; GatewayDerivationVectorsTest checks the same file against julc's applyParams.
+tasks.register('verifyGatewayDerivationVectors', Exec) {
+    group = 'verification'
+    description = 'Verifies the ADR-072 derivation vectors\' ids with the independent Python implementation'
+    def gateway = project(':capabilities:asset-gateway-contracts').projectDir
+    commandLine 'python3', '-I',
+            new File(gateway, 'scripts/verify-asset-gateway-vectors.py'),
+            new File(gateway, 'src/main/resources/META-INF/yano/contracts/asset-gateway/v1/golden-vectors.properties'),
+            '--derivation',
+            file('src/test/resources/asset-gateway/gateway-derivation-vectors.properties')
+}
+
 tasks.named('check') {
     dependsOn tasks.named('verifyAssetGatewayCardanoSupportArtifact')
+    dependsOn tasks.named('verifyGatewayDerivationVectors')
+}
+
+tasks.named('test') {
+    finalizedBy tasks.named('verifyGatewayDerivationVectors')
 }
 
 tasks.withType(Test).configureEach {

@@ -1,0 +1,61 @@
+# ADR-072 T13: docs/appchain/deployment/payments-chain.md (PR #218, docs/payments-chain-ceremony at 505ea9902)
+# executed word for word on Yaci DevKit from a clean distribution, by an agent that had not seen the implementation.
+# Ports: node 13981-13983, HTTP 7781-7783, client 5191. Part A sections 1-14, then Part B through a withdrawal PAID.
+# Distribution: yano-x-jvm-0.1.0-pre6.zip from feat/adr-072-m4b + #214. Sections 2-14 ran on the build before
+# 56c7cf314 (settlement windows inside the sealed horizon bound); section 12 (both gateway role commands and the
+# restart of every node) was re-run with the build at 56c7cf314 (sha256 ddafe0236170b14a...), which paid both claims.
+#
+# Verdict: Part A and Part B through PAID succeeded by following the text.
+# Final state: three members at height 138, same state root, gateway ready, one manifest digest 4abdfec1...8031.
+#
+# Discrepancies found and fixed in the guide (docs/payments-chain-ceremony 9464b464a):
+#  1. section 9: anchor refuses while a member is offline ("carol cannot be reached and may be leading anchoring")
+#  2. section 11: verify on a node still syncing DevKit reports "FAILED seed transaction ... is not on L1"
+#  3. section 12 / Part B: the owner waits about 12 minutes after a restart before it builds Accept or Settle
+#  4. Part B: the Gateway block is in the Ledger tab, shown after registering
+#  6-10. samples refreshed from this run (prepare, seal, anchor, deploy, verify, status, payments/info, manifest);
+#     the derivation digest identifies the derivation (version and templates), not the deployment
+# Fixed in this branch: 5. the browser drill checked the Gateway block before registering (f0f6fb983)
+# Not changed (minor product wording, listed for follow-up): "every 1 blocks" / "after 1 more blocks" in anchor's
+# output; the draft YAML written by new mentions "(ADR-072 D2)"; the client dev server listens on localhost only.
+# Environment note: this host's system temp directory is very large; a node start lists java.io.tmpdir. The run used
+# JAVA_OPTS=-Djava.io.tmpdir=<scratch> for carol after a stalled start; unrelated to the guide.
+#
+# Timings: anchor 71 s; gateway deploy 70 s; verify about 2 s per node once caught up; deposit to CREDITED 8 s;
+# withdrawal to PAID 711 s (the owner's wait after the section 12 restart, then 17 s for Accept, Settle, confirm).
+#
+# Real outputs (no keys):
+## seal
+  chain fingerprint d579-6d2c-ece9-3913-5f05-5659-73a0-d720
+  pay gateway:
+    gateway domain 4d2dffeb58a9aa25f45d76c55a2c8e07e3e8ed4364de0bfeff2110065b67c7f2 on network magic 42, genesis 5b2dc73bd85520a41c10c6ad1d7b8589f68ff4ddc94b43d566d8d9bd7e943c5c
+    seed transaction e3846c4d…7f89 with 3 seed outputs (0 anchor, 1 exit-mode thread, then the shards)
+    vault ADA (lovelace) addr_test1wp0uzjpjvuxdl58809htp24me68htsua0aa0t9gk0lqzqacu2larv, shard 5a89f3d1f90b20a6d34284320b54013d64658317e95383785120da47 from e3846c4d…7f89#2
+    timeouts: heartbeat 259200000 ms, forced deadline 259200000 ms, max pause 604800000 ms, exit delay 21600000 ms
+## gateway deploy
+  exit-mode-thread ddcf2bb074e483302a488f36b84e980ccf04417c96d6859b0b3ea0910f74faa6
+  shards-0 a51e91583e38c48890a501ebcc2a9c77969ca0fab550e95b018fbc0a240e3ada
+  reference-vault-0 a795eeb585cecddaf6dc14ff8b26a5aa16147d2b103cd3076881dc6e0c57ddf0
+  reference-shard-0 1543dc48f7057b37b56251afb59d4fbdbf3d318c5e3ea122159816e70d0a0680
+  floor-0 e00e5c7f18f8b59a7ee69d58428f2ad67747dfe7c03b4e51cd42555ee2a2d65e
+## status
+  chain pay            height 13     members agree  members 3, 2 signatures  anchoring: led by alice, last anchored height 12
+        gateway: ready  manifest {alice=4abdfec1ab2c6bdf5b50f9b19f70c029a673ad01117b2b4b56936d4619cb8031, bob=…, carol=…}  roles {alice=co-signs, bob=relayer, carol=owner}
+## payments/info .gateway (alice)
+  {"ready": true, "unmet": {}, "depositsOffered": true, "roles": {"exitRelayer": false, "owner": false}, "manifest": {"digest": "4abdfec1ab2c6bdf5b50f9b19f70c029a673ad01117b2b4b56936d4619cb8031", "path": "payments/deployment"}}
+## Part B: the browser drill (payments client, DevKit wallet account 2), on the second build
+23:00:38
+23:00:38 
+23:00:38 Running 1 test using 1 worker
+23:00:38 
+23:00:46 DEPOSIT L1 tx 7f1b9f5484…924dd7a4e8#0
+23:00:50 CLAIM SETTLING after 1 s
+23:12:40 CLAIM PAID after 711 s
+23:12:40 CLAIM withdrawal-edf4eba612a5d82ece6a13a04433ed3db4677f4214dba1b043c8d8c8b75585a5 5 ADAto addr_test1qr…ac2hfqk0za93 · reserved at height 65PAIDReservedSettlingPaidL1 payout 5fe2965d71a3985226c23ac09e690eb787a8990d6f6a509e2f774438ea7e3947claim edf4eb…5585a5
+23:12:40   ✓  1 gateway.spec.ts:26:5 › deposit into the real vault, withdraw, and see the L1 payout (12.0m)
+23:12:41 
+23:12:41   Slow test file: gateway.spec.ts (12.0m)
+23:12:41   Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+23:12:41   1 passed (12.0m)
+exit=0
+23:12:41

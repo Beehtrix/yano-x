@@ -155,7 +155,12 @@ validator programmable_vault(
                 lib.all_accepted(vaults, asset_policy_id, asset_name),
                 lib.foreign_inputs(self.inputs, vault, shard_thread_policy_id) == 1,
                 builtin.equals_bytearray(
-                  lib.shard_inserts(self, shard_thread_policy_id, shard_index),
+                  lib.shard_inserts(
+                    self,
+                    shard_thread_policy_id,
+                    shard_index,
+                    own_hash,
+                  ),
                   joined_ids(claims),
                 ),
                 lib.continuation_valid(
@@ -439,6 +444,7 @@ validator programmable_vault(
                           self,
                           shard_thread_policy_id,
                           builtin.un_i_data(field(fields, 8)),
+                          own_hash,
                         ),
                         claim_id,
                       ),

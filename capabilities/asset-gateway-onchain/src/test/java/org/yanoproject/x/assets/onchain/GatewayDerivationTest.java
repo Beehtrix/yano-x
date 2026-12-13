@@ -17,7 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * ADR-059 D4: every script of a domain and a vault is derived from the committed templates in one acyclic order. Each
  * step uses only hashes computed before it: the exit-mode policy, then the forced inbox (whose policy id is its
- * script hash), then the exit-mode validator, then per vault the shard policy, the vault and last the shard.
+ * script hash), then the exit-mode validator, then per vault the shard (its own thread policy, from its seed) and the
+ * vault, which pins the shard's hash.
  */
 class GatewayDerivationTest extends GatewayTestBase {
     private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
@@ -48,41 +49,39 @@ class GatewayDerivationTest extends GatewayTestBase {
                 anchor[0], anchor[1], anchor[2], anchor[3], anchor[4], anchor[5], anchor[6], PlutusData.bytes(inbox),
                 PlutusData.integer(HEARTBEAT), PlutusData.integer(FORCED_DEADLINE), PlutusData.integer(MAX_PAUSE),
                 PlutusData.bytes(FORCED_PREFIX), PlutusData.bytes(STATUS_KEY)));
-        // Steps 4-7: per vault.
-        byte[] shardPolicy = hash(template("AssetShardThreadPolicy").applyParams(
-                PlutusData.bytes(filled(0x02, 32)), PlutusData.integer(0)));
+        // Steps 4-5: per vault, the shard (its own thread policy) from its seed, then the vault, which pins it.
+        byte[] shard = hash(template("AssetShardValidator").applyParams(PlutusData.bytes(filled(0x02, 32)),
+                PlutusData.integer(0)));
         PlutusData[] vaultParams = vaultParams(TOKEN);
-        vaultParams[12] = PlutusData.bytes(shardPolicy);
+        vaultParams[12] = PlutusData.bytes(shard);
         vaultParams[13] = PlutusData.bytes(exitPolicy);
         vaultParams[14] = PlutusData.bytes(exitValidator);
         byte[] vault = hash(template("AssetVaultValidator").applyParams(vaultParams));
-        byte[] shard = hash(template("AssetShardValidator").applyParams(PlutusData.bytes(shardPolicy),
-                PlutusData.bytes(vault)));
 
-        for (byte[] h : new byte[][] {exitPolicy, inbox, exitValidator, shardPolicy, vault, shard}) {
+        for (byte[] h : new byte[][] {exitPolicy, inbox, exitValidator, shard, vault}) {
             assertThat(h).hasSize(28);
         }
-        assertThat(new String[] {hex(exitPolicy), hex(inbox), hex(exitValidator), hex(shardPolicy), hex(vault),
-                hex(shard)}).doesNotHaveDuplicates();
+        assertThat(new String[] {hex(exitPolicy), hex(inbox), hex(exitValidator), hex(shard), hex(vault)})
+                .doesNotHaveDuplicates();
 
-        // A second vault of the same domain shares the domain scripts and gets its own shard policy and shard.
-        byte[] adaShardPolicy = hash(template("AssetShardThreadPolicy").applyParams(
-                PlutusData.bytes(filled(0x03, 32)), PlutusData.integer(0)));
+        // A second vault of the same domain shares the domain scripts and gets its own shard.
+        byte[] adaShard = hash(template("AssetShardValidator").applyParams(PlutusData.bytes(filled(0x03, 32)),
+                PlutusData.integer(0)));
         PlutusData[] adaParams = vaultParams(org.yanoproject.x.assets.contracts.AssetId.ADA);
-        adaParams[12] = PlutusData.bytes(adaShardPolicy);
+        adaParams[12] = PlutusData.bytes(adaShard);
         adaParams[13] = PlutusData.bytes(exitPolicy);
         adaParams[14] = PlutusData.bytes(exitValidator);
         byte[] adaVault = hash(template("AssetVaultValidator").applyParams(adaParams));
         assertThat(adaVault).isNotEqualTo(vault);
-        assertThat(hash(template("AssetShardValidator").applyParams(PlutusData.bytes(adaShardPolicy),
-                PlutusData.bytes(adaVault)))).isNotEqualTo(shard);
+        assertThat(adaShard).isNotEqualTo(shard);
         // The vault id the vault computes on chain is the contract's.
         assertThat(GatewayIds.vaultId(DOMAIN, TOKEN, 0)).isEqualTo(TOKEN_VAULT);
     }
 
     /**
-     * ADR-065 D1/D14: the open vault's exit delegate {@code e} derives first from the open vault's parameters, the
-     * open vault takes {@code e}'s hash last, and its shard takes the open vault's hash; for either backend (D15).
+     * ADR-065 D1/D14: the open vault's shard derives from its seed, the exit delegate {@code e} from the open vault's
+     * parameters (the shard's hash among them), and the open vault takes {@code e}'s hash last; for either backend
+     * (D15).
      */
     @Test
     void theOpenVaultDerivesInTheAdrOrderForBothBackends() throws Exception {
@@ -98,26 +97,24 @@ class GatewayDerivationTest extends GatewayTestBase {
                 anchor[0], anchor[1], anchor[2], anchor[3], anchor[4], anchor[5], anchor[6], PlutusData.bytes(inbox),
                 PlutusData.integer(HEARTBEAT), PlutusData.integer(FORCED_DEADLINE), PlutusData.integer(MAX_PAUSE),
                 PlutusData.bytes(FORCED_PREFIX), PlutusData.bytes(STATUS_KEY)));
-        // Step 4: the open vault's own one-shot shard thread policy.
-        byte[] shardPolicy = hash(template("AssetShardThreadPolicy").applyParams(
-                PlutusData.bytes(filled(0x04, 32)), PlutusData.integer(0)));
+        // Step 4: the open vault's own shard, its own one-shot thread policy.
+        byte[] shard = hash(template("AssetShardValidator").applyParams(PlutusData.bytes(filled(0x04, 32)),
+                PlutusData.integer(0)));
         PlutusData[] params = OpenVaultTestBase.openParams(16, 8);
-        params[9] = PlutusData.bytes(shardPolicy);
+        params[9] = PlutusData.bytes(shard);
         params[10] = PlutusData.bytes(exitPolicy);
         params[11] = PlutusData.bytes(exitValidator);
         java.util.List<String> vaults = new java.util.ArrayList<>();
         for (String suffix : new String[] {"", "Aiken"}) {
-            // Step 5: e, then the open vault with e's hash last; step 7: the shard.
+            // Step 5: e, then the open vault with e's hash last.
             byte[] delegate = hash(template("OpenVaultExitDelegate" + suffix).applyParams(params));
             byte[] vault = hash(template("OpenVaultValidator" + suffix).applyParams(
                     OpenVaultTestBase.withDelegateHash(params, delegate)));
-            byte[] shard = hash(template("AssetShardValidator").applyParams(PlutusData.bytes(shardPolicy),
-                    PlutusData.bytes(vault)));
             for (byte[] h : new byte[][] {delegate, vault, shard}) {
                 assertThat(h).hasSize(28);
             }
-            assertThat(new String[] {hex(exitPolicy), hex(inbox), hex(exitValidator), hex(shardPolicy), hex(delegate),
-                    hex(vault), hex(shard)}).doesNotHaveDuplicates();
+            assertThat(new String[] {hex(exitPolicy), hex(inbox), hex(exitValidator), hex(shard), hex(delegate),
+                    hex(vault)}).doesNotHaveDuplicates();
             vaults.add(hex(vault));
         }
         // The backend is part of the pinned script identity (D15): the two open vaults have different hashes.

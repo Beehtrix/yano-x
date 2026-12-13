@@ -78,6 +78,11 @@ final class PaymentsViewQueries {
     static final String INTENT_CLAIM = "asset-payments/intent-claim";
     /** ADR-059 D8g R3: the {@code forced/<requestId>} record of a forced-withdrawal request, or empty. */
     static final String FORCED = "asset-payments/forced";
+    /**
+     * ADR-072 D6: each dedicated vault's unmet readiness gates ({@code NOT_BOOTSTRAPPED}, {@code NOT_ANCHORED},
+     * {@code THREAD_NOT_PLACED}), from the facts the ledger committed; an empty list is a ready vault.
+     */
+    static final String READINESS = "asset-payments/readiness";
     static final int MAX_CLAIM_SCAN = 2_048;
     static final int MAX_CLAIMS_PER_PAGE = 64;
     static final int MAX_BATCH_SCAN = 64;
@@ -109,6 +114,7 @@ final class PaymentsViewQueries {
             case INTENT_CLAIM ->
                     Optional.of(single(state.get(AssetPaymentsContract.intentClaimKey(Hash32.of(request)))));
             case FORCED -> Optional.of(single(state.get(AssetPaymentsContract.forcedKey(Hash32.of(request)))));
+            case READINESS -> Optional.of(readiness(state));
             // ADR-065 D13 and ADR-066 D9: the open-vault and asset-control views, each from this one snapshot.
             default -> controls.query(path, request, state).or(() -> openVault.query(path, request, state));
         };
@@ -250,6 +256,44 @@ final class PaymentsViewQueries {
     private PayoutConfirmation layout() {
         return new PayoutConfirmation(AssetPaymentsContract.PREFIX, settings.payoutObserverId().orElse("payouts"),
                 settings.domainId(), settings.exitDelayMs(), vaultId -> Optional.empty());
+    }
+
+    /** ADR-072 D6: [[[vaultId, [unmet gate, ...]], ...]] for every dedicated vault, in the settings' order. */
+    private byte[] readiness(AssetAccounts.Store state) {
+        PaymentsRecords.OpenVaultGateV1 gate = state.get(AssetPaymentsContract.openVaultGateKey())
+                .map(PaymentsRecords.OpenVaultGateV1::decode).orElse(PaymentsRecords.OpenVaultGateV1.NONE);
+        boolean threadPlaced = state.get(AssetPaymentsContract.readyThreadKey()).isPresent();
+        Array entries = new Array();
+        for (RegistryEntryV1 vault : settings.vaults()) {
+            Array unmet = new Array();
+            if (state.get(AssetPaymentsContract.readyShardsKey(vault.vaultId())).isEmpty()) {
+                unmet.add(new UnicodeString("NOT_BOOTSTRAPPED"));
+            }
+            if (!gate.anchored()) unmet.add(new UnicodeString("NOT_ANCHORED"));
+            if (!threadPlaced) unmet.add(new UnicodeString("THREAD_NOT_PLACED"));
+            Array entry = new Array();
+            entry.add(AssetCbor.bstr(vault.vaultId().bytes()));
+            entry.add(unmet);
+            entries.add(entry);
+        }
+        Array out = new Array();
+        out.add(entries);
+        return AssetCbor.encode(out);
+    }
+
+    /** The {@link #READINESS} view: each dedicated vault's unmet gates, empty when it is ready. */
+    static java.util.Map<Hash32, List<String>> decodeReadiness(byte[] payload) {
+        java.util.Map<Hash32, List<String>> out = new java.util.LinkedHashMap<>();
+        DataItem entries = AssetCbor.decodeArray(payload, 1).getDataItems().getFirst();
+        for (DataItem item : AssetCbor.array(entries, 0, AssetPaymentsContract.MAX_VAULTS).getDataItems()) {
+            List<DataItem> entry = AssetCbor.array(item, 2, 2).getDataItems();
+            List<String> unmet = new ArrayList<>();
+            for (DataItem code : AssetCbor.array(entry.get(1), 0, 3).getDataItems()) {
+                unmet.add(AssetCbor.text(code, 32));
+            }
+            out.put(Hash32.of(AssetCbor.bytes(entry.get(0), 32, 32)), List.copyOf(unmet));
+        }
+        return out;
     }
 
     private static byte[] single(Optional<byte[]> value) {

@@ -3,6 +3,7 @@ package org.yanoproject.x.assets.cardano.gateway;
 import com.bloxbean.cardano.client.address.Address;
 import org.yanoproject.x.assets.cardano.support.VaultAddresses;
 import org.yanoproject.x.assets.cardano.support.settlement.OpenVaultBackend;
+import org.yanoproject.x.assets.cardano.support.settlement.ResolvedOutput;
 import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.GatewayIds;
 import org.yanoproject.x.assets.contracts.Hash32;
@@ -24,9 +25,10 @@ import static org.yanoproject.x.assets.cardano.gateway.SettingsValues.required;
  * <pre>
  * open-vault.script-hash    56 lowercase hex: the open vault script (the backend's script for the genesis parameters)
  * open-vault.address        canonical bech32 enterprise script address of that hash
- * open-vault.shard-policy   56 lowercase hex: the open vault's own one-shot shard thread policy (D1)
- * open-vault.shard-address  canonical bech32 enterprise address of AssetShardValidator(shard-policy, script-hash) of
- *                           the observer's shard-backend (the payout and bootstrap observers check the derivation)
+ * open-vault.shard-policy   56 lowercase hex: the open vault's own shard script hash, AssetShardValidator(seed) of
+ *                           the observer's shard-backend, which is its own one-shot thread policy (D1)
+ * open-vault.shard-address  canonical bech32 enterprise address of shard-policy
+ * open-vault.shard-seed     txhash#index: the shard's seed; the shard-backend's shard of it must be shard-policy
  * open-vault.backend        aiken (default) | julc (D15)
  * </pre>
  *
@@ -35,9 +37,10 @@ import static org.yanoproject.x.assets.cardano.gateway.SettingsValues.required;
  * never changes it (I51).
  */
 record OpenVaultObserverSettings(Hash32 openVaultId, byte[] scriptHash, String address, byte[] shardPolicyId,
-                                 String shardAddress, OpenVaultBackend backend) {
+                                 String shardAddress, ResolvedOutput.Outpoint shardSeed, OpenVaultBackend backend) {
     static final String PREFIX = "open-vault.";
-    static final Set<String> KEYS = Set.of("script-hash", "address", "shard-policy", "shard-address", "backend");
+    static final Set<String> KEYS = Set.of("script-hash", "address", "shard-policy", "shard-address", "shard-seed",
+            "backend");
 
     OpenVaultObserverSettings {
         scriptHash = scriptHash.clone();
@@ -61,8 +64,7 @@ record OpenVaultObserverSettings(Hash32 openVaultId, byte[] scriptHash, String a
     /**
      * The block, or empty when the settings name no {@code open-vault.*} key.
      *
-     * @param shardBackend the observer's nullifier-shard backend, when it has one: the shard address must then be that
-     *                     backend's shard of the open vault
+     * @param shardBackend the observer's nullifier-shard backend, when it has one
      */
     static Optional<OpenVaultObserverSettings> parse(Map<String, String> settings, Hash32 domainId, int networkId,
                                                      Optional<ShardBackend> shardBackend) {
@@ -89,17 +91,23 @@ record OpenVaultObserverSettings(Hash32 openVaultId, byte[] scriptHash, String a
             throw new IllegalArgumentException(PREFIX + "shard-address must be an enterprise script address", invalid);
         }
         String shardAddress = VaultAddresses.requireEnterpriseScript(shardAddressSetting, shardHash, networkId);
+        if (!Arrays.equals(shardPolicy, shardHash)) {
+            // Carrier-token provenance: the shard script is its own thread policy.
+            throw new IllegalArgumentException(PREFIX + "shard-address must be the enterprise address of "
+                    + PREFIX + "shard-policy, the shard script's own hash");
+        }
+        // The shard is the native shard of its seed, for the observer's backend (either, without one).
+        ResolvedOutput.Outpoint shardSeed = ShardBackend.parseSeed(settings.get(PREFIX + "shard-seed"),
+                PREFIX + "shard-seed");
         if (shardBackend.isPresent()) {
-            byte[] derived = shardBackend.get().derive(shardPolicy, scriptHash, networkId).scriptHash();
-            if (!Arrays.equals(derived, shardHash)) {
-                throw new IllegalArgumentException(PREFIX + "shard-address is not the " + shardBackend.get().id()
-                        + " shard of open-vault.shard-policy and open-vault.script-hash (expected script hash "
-                        + HexFormat.of().formatHex(derived) + "; check shard-backend)");
-            }
+            shardBackend.get().requireDerived(shardSeed, false, networkId, shardHash, PREFIX + "shard-address");
+        } else if (java.util.Arrays.stream(ShardBackend.values()).noneMatch(candidate -> Arrays.equals(
+                candidate.derive(shardSeed, false, networkId).scriptHash(), shardHash))) {
+            throw new IllegalArgumentException(PREFIX + "shard-address is not a shard of " + PREFIX + "shard-seed");
         }
         OpenVaultBackend backend = OpenVaultBackend.parse(settings.get(PREFIX + "backend"));
         return Optional.of(new OpenVaultObserverSettings(GatewayIds.openVaultId(domainId), scriptHash, address,
-                shardPolicy, shardAddress, backend));
+                shardPolicy, shardAddress, shardSeed, backend));
     }
 
     /** The identity fields of the block, after the observer's own. */
@@ -109,6 +117,7 @@ record OpenVaultObserverSettings(Hash32 openVaultId, byte[] scriptHash, String a
         fields.put(PREFIX + "address", address);
         fields.put(PREFIX + "shard-policy", shardPolicyHex());
         fields.put(PREFIX + "shard-address", shardAddress);
+        fields.put(PREFIX + "shard-seed", shardSeed.toString());
         fields.put(PREFIX + "backend", backend.id());
     }
 }

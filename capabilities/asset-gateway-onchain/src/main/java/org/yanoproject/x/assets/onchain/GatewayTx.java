@@ -30,8 +30,10 @@ public final class GatewayTx {
 
     /**
      * V11: the datum of the single reference input that carries the exit-mode thread token (policy
-     * {@code threadPolicyId}, empty name) at exactly the enterprise address of {@code threadScriptHash}, when that
-     * datum is a well-formed {@code ExitModeV1}; otherwise {@code Constr 9 []}.
+     * {@code threadPolicyId}, named {@code threadScriptHash}) at exactly the enterprise address of
+     * {@code threadScriptHash}, when that datum is a well-formed {@code ExitModeV1}; otherwise {@code Constr 9 []}.
+     * The thread policy mints its one token only at the enterprise address of the script its name names, so the name
+     * binds the thread to its script (carrier-token provenance).
      */
     public static PlutusData exitModeDatum(JulcList<TxInInfo> references, byte[] threadPolicyId,
                                            byte[] threadScriptHash) {
@@ -50,7 +52,7 @@ public final class GatewayTx {
         TxInInfo input = inputs.head();
         TxOut out = input.resolved();
         JulcList<TxInInfo> rest = threadInputs(inputs.tail(), threadPolicyId, threadScriptHash);
-        return ValuesLib.assetOf(out.value(), threadPolicyId, Builtins.emptyByteString()).equals(BigInteger.ONE)
+        return ValuesLib.assetOf(out.value(), threadPolicyId, threadScriptHash).equals(BigInteger.ONE)
                 && GatewayCodec.isEnterpriseScript(out.address().toPlutusData(), threadScriptHash)
                 ? rest.prepend(input) : rest;
     }

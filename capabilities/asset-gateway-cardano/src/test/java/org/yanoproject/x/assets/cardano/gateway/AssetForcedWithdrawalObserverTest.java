@@ -76,6 +76,8 @@ import static org.yanoproject.x.assets.cardano.gateway.SettlementFixtures.tx;
 class AssetForcedWithdrawalObserverTest {
     static final SlotConfig SLOTS = new SlotConfig(0, 0, 1_000);
     static final byte[] EXIT_POLICY = filled(28, 0x72);
+    /** The thread validator's hash: the thread token's name and the thread address (carrier-token provenance). */
+    static final byte[] EXIT_HASH = filled(28, 0x73);
     static final byte[] REQUESTER = filled(28, 0xa7);
     static final String REQUESTER_ADDRESS = AddressProvider.getEntAddress(Credential.fromKey(REQUESTER),
             Networks.testnet()).getAddress();
@@ -230,8 +232,9 @@ class AssetForcedWithdrawalObserverTest {
     /** The R2 exit-mode burn: spends the inbox output with the thread in EXIT, refunding the requester. */
     byte[] burnInExitMode(Minted minted) throws Exception {
         String thread = HexFormat.of().formatHex(filled(32, 0xe7));
-        utxo(thread, 0, SettlementFixtures.ALICE, 2_000_000, List.of(new com.bloxbean.cardano.client.api.model.Amount(
-                HexFormat.of().formatHex(EXIT_POLICY), BigInteger.ONE)), HexFormat.of().formatHex(
+        utxo(thread, 0, SettlementFixtures.enterprise(EXIT_HASH), 2_000_000, List.of(
+                new com.bloxbean.cardano.client.api.model.Amount(HexFormat.of().formatHex(EXIT_POLICY)
+                        + HexFormat.of().formatHex(EXIT_HASH), BigInteger.ONE)), HexFormat.of().formatHex(
                 ConstrPlutusData.of(1, BytesPlutusData.of(filled(32, 0x5f)), BigIntPlutusData.of(3),
                         BigIntPlutusData.of(5)).serializeToBytes()));
         String fee = HexFormat.of().formatHex(filled(32, 0xfe));

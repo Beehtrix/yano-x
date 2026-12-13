@@ -301,13 +301,16 @@ final class NodeL1View {
     /** The exit-mode thread as one complete read establishes it (ADR-065 Q30). */
     enum ThreadMode { NORMAL, EXIT, UNKNOWN }
 
-    /** The pinned exit-mode thread: its validator's enterprise address and its token (policy, empty name). */
+    /**
+     * The pinned exit-mode thread: its validator's enterprise address and its token (policy, named with the
+     * validator's hash).
+     */
     record ThreadPins(byte[] address, AssetId token) {
         static ThreadPins of(int addressNetworkId, byte[] scriptHash, byte[] policyId) {
             byte[] address = new byte[29];
             address[0] = (byte) (0x70 | addressNetworkId);
             System.arraycopy(scriptHash, 0, address, 1, 28);
-            return new ThreadPins(address, AssetId.of(policyId, new byte[0]));
+            return new ThreadPins(address, AssetId.of(policyId, scriptHash));
         }
 
         static ThreadPins of(VaultPins pins) {

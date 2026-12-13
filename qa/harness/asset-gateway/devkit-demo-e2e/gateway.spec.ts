@@ -39,6 +39,13 @@ test('deposit into the real vault, withdraw, and see the L1 payout', async ({ pa
     await page.getByTestId('review-sign').click();
     await expect(registration).toHaveText(/^Registered/, { timeout: 120_000 });
   }
+  // ADR-072 D8: once registered, the Ledger tab's Gateway block shows the gateway ready and the manifest digest the
+  // node serves (MANIFEST_DIGEST, the digest of the ceremony's manifest file, when given).
+  await page.getByTestId('tab-ledger').click();
+  await expect(page.getByTestId('gateway-ready')).toHaveText('ready');
+  if (process.env.MANIFEST_DIGEST) {
+    await expect(page.getByTestId('manifest-digest')).toContainText(process.env.MANIFEST_DIGEST);
+  }
 
   const before = await available(page);
   await page.getByTestId('action-deposit').click();

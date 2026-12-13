@@ -692,6 +692,30 @@ public final class PaymentsRecords {
     }
 
     /**
+     * Gateway readiness gates: {@code ap/ready/thread} and {@code ap/ready/shards/<VaultId>}, {@code [1, tx_id]}: the
+     * L1 transaction of the finalized, verified fact (the exit-mode thread's placement, or a dedicated vault's shard
+     * bootstrap). Written once.
+     */
+    public record ReadyFactV1(Hash32 txId) {
+        public ReadyFactV1 {
+            Objects.requireNonNull(txId, "tx id");
+        }
+
+        public byte[] encode() {
+            Array array = new Array();
+            array.add(AssetCbor.uint(1));
+            array.add(AssetCbor.bstr(txId.bytes()));
+            return AssetCbor.encode(array);
+        }
+
+        public static ReadyFactV1 decode(byte[] bytes) {
+            List<DataItem> items = AssetCbor.decodeArray(bytes, 2).getDataItems();
+            if (AssetCbor.uintLong(items.get(0)) != 1) throw AssetCbor.malformed("ready fact version");
+            return new ReadyFactV1(Hash32.of(AssetCbor.bytes(items.get(1), 32, 32)));
+        }
+    }
+
+    /**
      * ADR-065 D16, 059-D8g §3: {@code ap/exit-mode}, {@code [1, tx_id, frozen_root, frozen_height, frozen_at_ms,
      * height]}: the finalized {@code asset-exit-mode-v1} observation and the app height that recorded it. Written once;
      * from then on the ledger refuses every intent, reservation and credit.

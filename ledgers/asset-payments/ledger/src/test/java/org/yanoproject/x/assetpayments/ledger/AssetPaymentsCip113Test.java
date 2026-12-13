@@ -26,7 +26,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.yanoproject.x.assetpayments.ledger.AssetPaymentsStateMachineTest.EXPIRY;
 import static org.yanoproject.x.assetpayments.ledger.AssetPaymentsStateMachineTest.OWNER;
+import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.MEMBERS;
+import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.MEMBERSHIP;
 import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.OBSERVER;
+import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.profile;
 import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.T0;
 import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.USDM_VAULT;
 import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.envelope;
@@ -83,7 +86,7 @@ class AssetPaymentsCip113Test {
                 "domain.genesis-id")) {
             settings.put("observers." + WIRING + "." + key, settings.get("observers." + OBSERVER + "." + key));
         }
-        return settings;
+        return OpenVaultFixture.mirror(settings);
     }
 
     @Test
@@ -131,6 +134,24 @@ class AssetPaymentsCip113Test {
         assertThat(ledger.depositRecord(datum.depositId(USDM_VAULT)).orElseThrow().status())
                 .isEqualTo(DepositRecordV1.Status.CREDITED);
         ledger.checkInvariants();
+    }
+
+    /** Gateway readiness gates: a CIP-113 vault credits only once its shards, the anchor and the thread are verified. */
+    @Test
+    void aCip113VaultCreditsOnlyOnceTheGatewayIsReady() {
+        PaymentsHarness ledger = new PaymentsHarness(settings(), profile(1), MEMBERSHIP, false);
+        OpenVaultFixture.Chain facts = new OpenVaultFixture.Chain(ledger);
+        ledger.block(T0, register(alice));
+        ProgrammableDepositDatumV1 early = datum(0x13);
+        ledger.block(T0 + 1_000, deposit(0x24, early, List.of(outpoint(0x13)), 0L, List.of(outpoint(0xa0)), 100));
+        assertThat(ledger.balance(USDM_VAULT, alice)).isZero();
+        assertThat(ledger.depositRecord(early.depositId(USDM_VAULT)).orElseThrow().status())
+                .isEqualTo(DepositRecordV1.Status.UNCREDITED);
+        ledger.block(T0 + 2_000, facts.threadPlaced(), facts.shardBootstrap(1, USDM_VAULT),
+                facts.anchor(true, MEMBERS, 2), facts.anchor(false, MEMBERS, 2));
+        ProgrammableDepositDatumV1 ready = datum(0x14);
+        ledger.block(T0 + 3_000, deposit(0x25, ready, List.of(outpoint(0x14)), 0L, List.of(outpoint(0xa0)), 100));
+        assertThat(ledger.balance(USDM_VAULT, alice)).isEqualTo(BigInteger.valueOf(100));
     }
 
     @Test
@@ -210,7 +231,7 @@ class AssetPaymentsCip113Test {
             settings.put(o + "2." + suffix, settings.get(o + "1." + suffix));
         }
         overrides.forEach((key, value) -> settings.put(two + key, value));
-        return settings;
+        return OpenVaultFixture.mirror(settings);
     }
 
     /** Codex P1-5, Fable P3-2: one deployment per domain; its vaults agree on wiring version 0. */

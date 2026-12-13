@@ -52,9 +52,13 @@ class OpenVaultViewsAgreementTest {
     final Set<String> seen = new TreeSet<>();
     Chain chain;
 
+    /**
+     * The chain starts with no readiness facts, so every gate is reached through the observations that meet it; the
+     * frozen reference, which predates the readiness gates, is not run (PaymentsHarness).
+     */
     @BeforeEach
     void setUp() {
-        chain = new Chain(new PaymentsHarness(openSettings()));
+        chain = new Chain(new PaymentsHarness(openSettings(), profile(1), MEMBERSHIP, false));
         chain.block(chain.register(alice), chain.register(bob));
     }
 
@@ -103,7 +107,10 @@ class OpenVaultViewsAgreementTest {
         agree(alice, small.depositId(), true, "NOT_BOOTSTRAPPED");
         chain.block(chain.shardBootstrap());
         agree(alice, small.depositId(), true, "NOT_ANCHORED");
-        chain.block(chain.anchor(true, MEMBERS, 2), chain.anchor(false, MEMBERS, 2));
+        chain.block(chain.anchor(true, MEMBERS, 2), chain.anchor(false, MEMBERS, 2),
+                chain.shardBootstrap(1, USDM_VAULT));
+        agree(alice, small.depositId(), true, "THREAD_NOT_PLACED");
+        chain.block(chain.threadPlaced());
         chain.govern(new PaymentsGovernanceV1.AssetStatusChange(NEWT_LANE, AssetStatus.DEPOSITS_PAUSED));
         agree(alice, small.depositId(), true, "DEPOSITS_PAUSED");
         chain.govern(new PaymentsGovernanceV1.AssetStatusChange(NEWT_LANE, AssetStatus.ACTIVE));
@@ -153,7 +160,8 @@ class OpenVaultViewsAgreementTest {
     void theCreditProbeMatchesWhatAdmissionRecords() {
         chain.list(NEWT, "NEWT");
         // Held: listed but not creditable, or not listed at all.
-        assertThat(probe(NEWT_LANE, alice)).containsExactly("LANE_NOT_FUNDED", "NOT_BOOTSTRAPPED", "NOT_ANCHORED");
+        assertThat(probe(NEWT_LANE, alice)).containsExactly("LANE_NOT_FUNDED", "NOT_BOOTSTRAPPED", "NOT_ANCHORED",
+                "THREAD_NOT_PLACED");
         assertThat(probe(TOKE_LANE, alice)).containsExactly("LANE_NOT_LISTED");
         Observed held = chain.deposit(alice, Map.of(NEWT, BigInteger.TEN));
         Observed unlisted = chain.deposit(alice, Map.of(TOKE, BigInteger.TEN));
@@ -163,6 +171,8 @@ class OpenVaultViewsAgreementTest {
         // Credited: every gate open.
         chain.block(chain.topUp(NEWT_LANE, FLOOR).message());
         chain.openGate();
+        assertThat(probe(NEWT_LANE, alice)).containsExactly("THREAD_NOT_PLACED");
+        chain.block(chain.threadPlaced());
         assertThat(probe(NEWT_LANE, alice)).isEmpty();
         Observed credited = chain.deposit(alice, Map.of(NEWT, BigInteger.TEN));
         chain.block(credited.message());
@@ -185,7 +195,10 @@ class OpenVaultViewsAgreementTest {
         Observed over = chain.deposit(alice, Map.of(NEWT, BigInteger.ONE));
         chain.block(over.message());
         assertThat(chain.record(over.depositId()).reason()).isEqualTo(Reason.BALANCE_OVERFLOW);
-        // A dedicated vault: credited, then paused.
+        // A dedicated vault: recorded as paused before its shards are verified, credited after, then paused.
+        assertThat(probe(USDM_VAULT, alice)).containsExactly("NOT_BOOTSTRAPPED");
+        assertThat(chain.record(dedicatedDeposit(alice)).reason()).isEqualTo(Reason.DEPOSITS_PAUSED);
+        chain.block(chain.shardBootstrap(1, USDM_VAULT));
         assertThat(probe(USDM_VAULT, alice)).isEmpty();
         Hash32 dedicatedCredited = dedicatedDeposit(alice);
         assertThat(chain.record(dedicatedCredited).status()).isEqualTo(DepositRecordV1.Status.CREDITED);
@@ -256,8 +269,11 @@ class OpenVaultViewsAgreementTest {
         assertThat(refusal).contains("openVaultRecord(");
         Matcher released = Pattern.compile("Optional\\.of\\(\"([A-Z_]+)\"\\)").matcher(refusal);
         while (released.find()) codes.add(released.group(1));
-        Matcher gate = Pattern.compile("return \"([A-Z_]+)\";").matcher(body(source, "    String creditGate("));
-        while (gate.find()) codes.add(gate.group(1));
+        assertThat(body(source, "    String creditGate(")).contains("return readiness(");
+        for (String gates : List.of("    String creditGate(", "    String readiness(")) {
+            Matcher gate = Pattern.compile("return \"([A-Z_]+)\";").matcher(body(source, gates));
+            while (gate.find()) codes.add(gate.group(1));
+        }
         Matcher credit = Pattern.compile("DepositAdmission\\.Reason\\.([A-Z_]+)")
                 .matcher(body(source, "    Optional<DepositAdmission.Reason> refuseCredit("));
         while (credit.find()) codes.add(credit.group(1));

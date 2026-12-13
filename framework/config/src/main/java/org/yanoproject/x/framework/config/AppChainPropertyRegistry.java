@@ -42,6 +42,8 @@ public final class AppChainPropertyRegistry {
             dynamic("sinks.", "extension/sinks", "External finalized-data sinks"),
             dynamic("zk.", "extension/zk", "Zero-knowledge circuits and verification"),
             dynamic("machines.", "extension/state-machines", "State-machine configuration"),
+            dynamic("gateway.", "extension/genesis-derivations",
+                    "A genesis-derivation plan, such as the asset gateway's deployment plan (ADR-072 D2)"),
             dynamicFull("state.", OWNER_CORE,
                     "Consensus-bound authenticated-state generation identity"),
             dynamic("sequencer.", "extension/sequencer", "Sequencer strategies"),

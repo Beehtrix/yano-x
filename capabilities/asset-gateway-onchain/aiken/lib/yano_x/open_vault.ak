@@ -481,18 +481,19 @@ pub fn merge_valid(
   }
 }
 
-/// The ids that inputs carrying the thread token named `[shard_index]`
-/// insert, concatenated in redeemer order.
+/// The ids that inputs carrying the thread token named
+/// `[shard_index] ‖ vault_hash` insert, concatenated in redeemer order.
 pub fn shard_inserts(
   tx: Transaction,
   shard_policy: ByteArray,
   shard_index: Int,
+  vault_hash: ByteArray,
 ) -> ByteArray {
   shard_inserts_in(
     tx,
     tx.inputs,
     shard_policy,
-    builtin.cons_bytearray(shard_index, #""),
+    builtin.cons_bytearray(shard_index, vault_hash),
   )
 }
 

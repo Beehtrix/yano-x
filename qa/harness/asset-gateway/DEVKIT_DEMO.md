@@ -7,38 +7,31 @@ with a real L1 payout transaction. It is for QA and demos only. Every key is a f
 
 ## Topology
 
-The topology is the M4 drill cluster (`m4-lib.sh`), with DevKit's cardano-node as L1 instead of a Yano devnet:
+`devkit-demo.sh` sets the chain up with the standard commands only (ADR-072 D10), as
+[Run a payments chain](../../../docs/appchain/deployment/payments-chain.md) describes, with three operators on one
+machine:
 
 | Node | HTTP | N2N | Role |
 |---|---|---|---|
-| A | 7480 | 13750 | app-chain proposer and anchor leader (script anchoring v2); the client's node |
-| B | 7481 | 13751 | member and non-owner exit relayer |
-| C | 7482 | 13752 | member and settlement owner: it builds, co-signs and submits `Accept` and `Settle` |
+| alice | 7480 | 13750 | the lead: `gateway prepare`, `anchor`, `gateway deploy`; the client's node |
+| bob | 7481 | 13751 | member and exit relayer (`gateway role relayer`) |
+| carol | 7482 | 13752 | member and settlement owner (`gateway role owner`): it builds `Accept` and `Settle` |
 
-- The members' threshold is 2 of 3, as in the M4 drills.
-- All three members are L1 clients of DevKit (`localhost:3001`, magic 42). They use DevKit's four genesis files,
-  copied from the container `node1-yaci-cli-1`.
-- The anchor profile's slot zero is pinned to DevKit's `systemStart`, with 1-second slots, and so is the executor's
-  slot clock.
-- The anchor and payout validity windows are 120 slots (2 minutes), well inside the L1 time horizon.
-- The demo anchors every app block (`ANCHOR_EVERY=1`). Deposits are accepted, and withdrawals settled, only at an
-  anchored height.
+- The threshold is 2 of 3 (`--threshold majority`).
+- The plan has an ADA vault and a vault for the drill token (`USDM`, the drill's 32-byte asset name, minted by the
+  harness issuer). `gateway deploy` creates the vaults, their reference scripts, the nullifier shards and the
+  exit-mode thread.
+- The exit delay is the 6-hour minimum (`EXIT_DELAY_MS`), so an unsettled claim can be exited the same day.
+- The demo anchors every app block, and a quiet chain every 2 minutes (`ANCHOR_EVERY`, `ANCHOR_MAX_MIN`). Deposits
+  are accepted, and withdrawals settled, only at an anchored height.
 
-The deployment includes:
-
-- an ADA vault and a token vault, both on the julc shard backend;
-- their reference scripts;
-- the 2 × 16 nullifier-shard threads and the exit-mode thread;
-- a 2 ADA floor top-up per vault.
-
-The hub wallet is funded from DevKit's faucet (`/local-cluster/api/addresses/topup`). Up to 100 test tokens
-(`USDM`, the drill's 32-byte asset name) go to DevKit wallet accounts 0 and 1, so the token vault can be tried too.
-No account is registered: users register from the browser.
+The operators' fees come from DevKit's faucet (`gateway prepare`, `anchor`, `gateway role`). Up to 100 test tokens
+go to DevKit wallet accounts 0 and 1 (`TOKEN_TO`), so the token vault can be tried too. No account is registered:
+users register from the browser.
 
 ## Run it
 
-Build the distribution and unpack it, then start the demo. No `-PuseMavenLocal` is needed, because the pinned Yano
-snapshot resolves from the BloxBean snapshot repository.
+Build the distribution and unpack it, then start the demo:
 
 ```bash
 ./gradlew :distribution:jvm:yanoXJvmDistZip -PskipSigning=true -x test
@@ -47,29 +40,30 @@ export DIST=$(ls -d /tmp/gw-dist/yano-x-jvm-*) RUN=/tmp/gw-demo
 qa/harness/asset-gateway/devkit-demo.sh start
 ```
 
-The first `start` takes about 4 minutes:
+The first `start` runs the ceremony and took about 12 minutes on a long-running DevKit:
 
-- it builds the `GatewayDevnet` tool into `$RUN/tool`;
-- the three nodes sync DevKit's chain for the first time (about 90k blocks, about 1.5 minutes);
-- it funds, derives, publishes and bootstraps the gateway;
-- it restarts the nodes with the payments chain.
+1. `new --network devkit --gateway`, `request` ×3, `gateway prepare`, `seal`, `join --expect-fingerprint` ×3;
+2. `start` ×3 (the nodes' first sync of DevKit's chain is most of the time);
+3. `anchor`, `gateway deploy`, `gateway verify` ×3;
+4. `gateway role owner` and `relayer`, a restart, `status --wait live`;
+5. `gateway manifest` into `$RUN/manifest/`, which `GatewayDevnet import-manifest` records in `$RUN/gw` for the
+   API-level drills.
 
-It prints the URLs at the end. The deployment, with every transaction hash, is recorded in
-`$RUN/gw/deploy.properties`. The node logs are `$RUN/node-{a,b,c}.log`.
+It prints the URLs at the end. The ceremony's files are in `$RUN` (the draft, `paydemo.chain`, the deploy record),
+each operator's node directory is `$RUN/{alice,bob,carol}`, and the node logs are in their `logs/`.
 
 Commands:
 
 ```bash
-qa/harness/asset-gateway/devkit-demo.sh status   # L1 tip, app height and anchor per node; the withdrawal claims
-qa/harness/asset-gateway/devkit-demo.sh stop     # stops the nodes; the deployment stays in RUN
-qa/harness/asset-gateway/devkit-demo.sh start    # restarts the same deployment (catches up with DevKit in seconds)
+qa/harness/asset-gateway/devkit-demo.sh status   # yano-appchain status on each member
+qa/harness/asset-gateway/devkit-demo.sh stop     # stops the nodes; the chain stays in RUN
+qa/harness/asset-gateway/devkit-demo.sh start    # restarts the same chain (catches up with DevKit in seconds)
 qa/harness/asset-gateway/devkit-demo.sh urls
 qa/harness/asset-gateway/devkit-demo.sh reset    # stops the nodes and deletes RUN; vault funds stay on DevKit
 ```
 
-After a restart, the owner builds nothing until its L1 tip is past the TTL of its last submitted transaction, which
-takes at most 2 minutes. A fresh deployment after `reset` can reuse the same DevKit. The script raises the anchor
-seed above any change an earlier deployment left in the anchor wallet.
+The release-QA test `appchain-payments-gateway` (`qa/harness/appchain-payments-gateway.sh`) runs this demo on its own
+ports and drives deposits, a transfer, a withdrawal and a restart through `GatewayDevnet`.
 
 ## The client
 
@@ -94,7 +88,7 @@ These times come from the drill below:
   3. the payout observer commits the confirmation.
 - **The first withdrawal after a deposit:** that deposit must first be accepted into vault custody (an `Accept` at an
   anchored height), and the next `Accept` pass runs within 15 seconds.
-- **On an idle chain** the anchor heartbeat is `ANCHOR_MAX_MIN` plus the validity window, 4 minutes in all.
+- **On an idle chain** the anchor heartbeat is `ANCHOR_MAX_MIN` plus the anchor validity window.
 - **With `ANCHOR_EVERY=4`** (the M4 setting), a withdrawal on a quiet chain waits for that heartbeat and took
   112 seconds.
 
@@ -125,5 +119,5 @@ The M4 tool reads and drives the same deployment:
 GW_DIR=$RUN/gw GW_L1=http://localhost:7480/api/v1/ GW_APP=http://localhost:7480/api/v1/app-chain/ $RUN/tool/gw claims
 ```
 
-It also offers `balance`, `deposit-record` and the other commands in `gw help`. Its drill wallets (`user1`..`user12`)
-are funded on DevKit too.
+It also offers `balance`, `deposit-record` and the other commands in `gw help`. Fund a drill wallet (`user1`..`user12`;
+`gw address user1` prints its address) from DevKit's faucet before it registers or deposits.

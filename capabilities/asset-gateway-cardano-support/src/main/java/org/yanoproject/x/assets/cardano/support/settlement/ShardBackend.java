@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.regex.Matcher;
@@ -13,9 +14,13 @@ import java.util.regex.Pattern;
 
 /**
  * The two interchangeable nullifier-shard validators (ADR-059 D8c, r23). Both enforce the same rules on the same
- * datum, redeemer and parameters {@code (shardThreadPolicyId, vaultScriptHash)}; they differ only in their compiled
- * bytes, so the shard script hash and address depend on the backend. A deployment selects one with
- * {@code shard-backend}, and the choice is part of every member's pinned identity.
+ * datum, redeemer and parameters {@code (seedTxId, seedIndex)}; they differ only in their compiled bytes, so the shard
+ * script hash and address depend on the backend. A deployment selects one with {@code shard-backend}, and the choice
+ * is part of every member's pinned identity.
+ *
+ * <p>Carrier-token provenance: a shard script is its own one-shot thread policy, so its hash is the shard thread
+ * policy id the vault pins, the shards' enterprise address, and the policy of the tokens {@code [i] ‖ vaultScriptHash}
+ * it mints there with the empty root.
  *
  * <ul>
  *   <li>{@link #JULC} (default): {@code AssetShardValidator}, julc-compiled, with Yano X's copy of the MPF library.</li>
@@ -93,20 +98,75 @@ public enum ShardBackend {
     }
 
     /**
-     * The shard script of a vault (D4 step 7): this backend's template applied to {@code (shardPolicyId,
-     * vaultScriptHash)}, its Plutus V3 hash and its enterprise address on {@code addressNetworkId}.
+     * The shard script of a vault (D4 step 4): this backend's template applied to its bootstrap seed outpoint
+     * {@code (seedTxId, seedIndex)}, its Plutus V3 hash (also the shard thread policy id) and its enterprise address
+     * on {@code addressNetworkId}.
      */
-    public ShardScript derive(byte[] shardPolicyId, byte[] vaultScriptHash, int addressNetworkId) {
-        if (shardPolicyId == null || shardPolicyId.length != 28) {
-            throw new IllegalArgumentException("shard policy id must be 28 bytes");
+    public ShardScript derive(byte[] seedTxId, long seedIndex, int addressNetworkId) {
+        return derive(template(), seedTxId, seedIndex, addressNetworkId);
+    }
+
+    /**
+     * The shard binding variant of a CIP-113 vault (ADR-061 D5): this backend's {@code ProgrammableShardValidator}
+     * applied to its seed outpoint; it binds to the withdrawal of the custody script its tokens name instead of a
+     * vault input. The native shard is unchanged.
+     */
+    public ShardScript deriveProgrammable(byte[] seedTxId, long seedIndex, int addressNetworkId) {
+        byte[] loaded = programmableTemplate;
+        if (loaded == null) programmableTemplate = loaded = load(programmableResource);
+        return derive(loaded, seedTxId, seedIndex, addressNetworkId);
+    }
+
+    /**
+     * The shard script of the seed {@code seed}: the CIP-113 binding variant when {@code programmable}, the native
+     * shard otherwise. The custody type and this backend select the template, so a pin of another kind or backend differs.
+     */
+    public ShardScript derive(ResolvedOutput.Outpoint seed, boolean programmable, int addressNetworkId) {
+        Objects.requireNonNull(seed, "shard seed");
+        return programmable ? deriveProgrammable(seed.txId().bytes(), seed.index(), addressNetworkId)
+                : derive(seed.txId().bytes(), seed.index(), addressNetworkId);
+    }
+
+    /**
+     * Startup's check of a pinned shard: {@code shardScriptHash} must be this backend's shard (native or the CIP-113
+     * variant) of {@code seed}; otherwise an {@link IllegalArgumentException} naming {@code field}.
+     */
+    public void requireDerived(ResolvedOutput.Outpoint seed, boolean programmable, int addressNetworkId,
+                               byte[] shardScriptHash, String field) {
+        byte[] derived = derive(seed, programmable, addressNetworkId).scriptHash();
+        if (!Arrays.equals(derived, shardScriptHash)) {
+            throw new IllegalArgumentException(field + " is not the " + id + (programmable ? " CIP-113" : " native")
+                    + " shard of its seed " + seed + " (expected " + HexFormat.of().formatHex(derived)
+                    + "; check shard-backend, the custody type and the seed)");
         }
-        if (vaultScriptHash == null || vaultScriptHash.length != 28) {
-            throw new IllegalArgumentException("vault script hash must be 28 bytes");
+    }
+
+    /** A shard seed setting, {@code <tx hash>#<index>}. */
+    public static ResolvedOutput.Outpoint parseSeed(String value, String field) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+        String trimmed = value.trim();
+        int hash = trimmed.indexOf('#');
+        try {
+            if (hash != 64) throw new IllegalArgumentException("not an outpoint");
+            int index = Integer.parseInt(trimmed.substring(hash + 1));
+            if (index < 0 || index > 65_535) throw new IllegalArgumentException("index");
+            return new ResolvedOutput.Outpoint(org.yanoproject.x.assets.contracts.Hash32.ofHex(
+                    trimmed.substring(0, hash)), index);
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException(field + " must be <tx hash>#<index>", invalid);
         }
+    }
+
+    private ShardScript derive(byte[] template, byte[] seedTxId, long seedIndex, int addressNetworkId) {
+        if (seedTxId == null || seedTxId.length != 32) {
+            throw new IllegalArgumentException("seed transaction id must be 32 bytes");
+        }
+        if (seedIndex < 0) throw new IllegalArgumentException("seed index is non-negative");
         if (addressNetworkId < 0 || addressNetworkId > 15) {
             throw new IllegalArgumentException("address network id is 0..15");
         }
-        byte[] flat = FlatTemplates.applyBytes(template(), shardPolicyId, vaultScriptHash);
+        byte[] flat = FlatTemplates.applyData(template, FlatTemplates.cborBytes(seedTxId),
+                FlatTemplates.cborUnsigned(seedIndex));
         byte[] hash = scriptHash(flat);
         byte[] address = new byte[29];
         address[0] = (byte) (0x70 | addressNetworkId);
@@ -114,24 +174,22 @@ public enum ShardBackend {
         return new ShardScript(this, flat, hash, address);
     }
 
-    /**
-     * The shard binding variant of a CIP-113 vault (ADR-061 D5, D2 step 7): this backend's
-     * {@code ProgrammableShardValidator} applied to {@code (shardPolicyId, custodyScriptHash)}, which binds to the
-     * custody script's withdrawal instead of a vault input. The native shard is unchanged.
-     */
-    public ShardScript deriveProgrammable(byte[] shardPolicyId, byte[] custodyScriptHash, int addressNetworkId) {
-        if (shardPolicyId == null || shardPolicyId.length != 28 || custodyScriptHash == null
-                || custodyScriptHash.length != 28 || addressNetworkId < 0 || addressNetworkId > 15) {
-            throw new IllegalArgumentException("shard policy id and custody hash are 28 bytes, network 0..15");
+    /** The thread token name of shard {@code shardIndex} of the vault {@code vaultScriptHash}: {@code [i] ‖ V}. */
+    public static byte[] shardTokenName(int shardIndex, byte[] vaultScriptHash) {
+        if (shardIndex < 0 || shardIndex > 15) throw new IllegalArgumentException("shard index is 0..15");
+        if (vaultScriptHash == null || vaultScriptHash.length != 28) {
+            throw new IllegalArgumentException("vault script hash must be 28 bytes");
         }
-        byte[] loaded = programmableTemplate;
-        if (loaded == null) programmableTemplate = loaded = load(programmableResource);
-        byte[] flat = FlatTemplates.applyBytes(loaded, shardPolicyId, custodyScriptHash);
-        byte[] hash = scriptHash(flat);
-        byte[] address = new byte[29];
-        address[0] = (byte) (0x70 | addressNetworkId);
-        System.arraycopy(hash, 0, address, 1, 28);
-        return new ShardScript(this, flat, hash, address);
+        byte[] name = new byte[29];
+        name[0] = (byte) shardIndex;
+        System.arraycopy(vaultScriptHash, 0, name, 1, 28);
+        return name;
+    }
+
+    /** The shard index a thread token name {@code [i] ‖ vaultScriptHash} names, or -1 for any other name. */
+    public static int shardIndexOf(byte[] name, byte[] vaultScriptHash) {
+        if (name == null || name.length != 29 || (name[0] & 0xff) > 15) return -1;
+        return Arrays.equals(name, 1, 29, vaultScriptHash, 0, vaultScriptHash.length) ? name[0] & 0xff : -1;
     }
 
     /** The Plutus V3 script hash: {@code blake2b-224(0x03 ‖ CBOR bytes(flat))}. */

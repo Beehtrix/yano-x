@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { addressToBech32 } from './bech32';
-import { canonicalJson, deploymentOf, manifestPin, pinnedView, slotAt, timeOfSlot, type Manifest } from './deployment';
+import { canonicalJson, deploymentOf, documentPin, manifestPin, pinnedView, withDocumentVaults, slotAt, timeOfSlot, type Manifest } from './deployment';
 import { toHex } from './hex';
 import { enterprise, rewardAddr } from '../test/txfixture';
 
@@ -58,6 +59,45 @@ describe('reading the deployment manifest', () => {
 });
 
 describe('the manifest pin', () => {
+  it('finds a node\'s digest in what the builder serves for its manifest (ADR-072 D8: the client\'s link pin)', () => {
+    // Written by the builder's GatewayManifestTest: ExitManifestV1 as the node builds it, its digest, and the builder's
+    // /api/manifest answer for it (without its moving L1 tip).
+    const vector = JSON.parse(readFileSync(new URL('../../../builder/src/test/resources/gateway-manifest-pin-v1.json',
+      import.meta.url), 'utf8')) as { digest: string; manifest: Manifest; served: Manifest };
+    expect(manifestPin(vector.manifest)).toBe(vector.digest);
+    expect(documentPin(vector.served)).toBe(vector.digest);
+    expect(manifestPin(vector.served)).not.toBe(vector.digest);
+    // The node's document names every address and credential the builder's allow lists flatten.
+    const full = deploymentOf(vector.served);
+    const document = deploymentOf(vector.served, true);
+    expect([...document.scriptAddresses].sort()).toEqual([...full.scriptAddresses].sort());
+    expect([...document.withdrawalScriptHashes]).toEqual([...full.withdrawalScriptHashes]);
+    expect(document.inboxAddress).toBe(full.inboxAddress);
+    // With a link pin, an address the builder adds outside the document is not read.
+    const extra = toHex(enterprise('ee'.repeat(28), 0, true));
+    const injected = { ...vector.served, allowLists: { scriptOutputAddresses: [extra] } };
+    expect(documentPin(injected)).toBe(vector.digest);
+    expect(deploymentOf(injected, true).scriptAddresses.has(extra)).toBe(false);
+    expect(deploymentOf(injected).scriptAddresses.has(extra)).toBe(true);
+    // and the vault picker offers only the vaults the document names.
+    const named = (vector.manifest.dedicatedVaults as { vaultId: string }[]).map((v) => v.vaultId).sort();
+    const forged = { ...vector.served, vaults: [...(vector.served.vaults as unknown[]), { vaultId: '00'.repeat(32),
+      kind: 'DEDICATED' }] };
+    expect((withDocumentVaults(forged).vaults as { vaultId: string }[]).map((v) => v.vaultId).sort()).toEqual(named);
+  });
+
+  it('takes a vault kind from the document list that names the vault, not from the builder entry', () => {
+    const vector = JSON.parse(readFileSync(new URL('../../../builder/src/test/resources/gateway-manifest-pin-v1.json',
+      import.meta.url), 'utf8')) as { digest: string; manifest: Manifest; served: Manifest };
+    const dedicated = (vector.manifest.dedicatedVaults as { vaultId: string }[])[0].vaultId;
+    const cip113 = 'c1'.repeat(32);
+    const served = { ...vector.served, cip113Vaults: [{ vaultId: cip113 }],
+      vaults: [{ vaultId: dedicated, kind: 'CIP113' }, { vaultId: cip113, kind: 'DEDICATED' }] };
+    const kinds = Object.fromEntries((withDocumentVaults(served).vaults as { vaultId: string; kind: string }[])
+      .map((v) => [v.vaultId, v.kind]));
+    expect(kinds).toEqual({ [dedicated]: 'DEDICATED', [cip113]: 'CIP113' });
+  });
+
   const served = { format: 'yano-x-exit-manifest/v1', networkId: 0, chainId: 'gw-1',
     vaults: [{ kind: 'DEDICATED', vaultId: '11'.repeat(32) }], programmableLogicBaseScriptHash: 'f0'.repeat(28) };
 

@@ -24,9 +24,9 @@ import java.util.Optional;
  * ADR-059 {@code anchored-claim-vault-v1}: one vault script per registered asset (D8).
  *
  * <p><b>Parameters</b> (D4 step 5, applied in declaration order): the {@code VaultId} fields (the vault id is
- * computed on chain from them), the address network id, the pinned anchor identity, the shard thread policy id (never
- * the shard's script hash), the exit-mode thread policy id and script hash, the pinned key prefixes and the profile
- * parameters.
+ * computed on chain from them), the address network id, the pinned anchor identity, the shard script hash (which is
+ * also the shard thread policy; the token of shard {@code i} is {@code [i] ‖ vaultHash}, carrier-token provenance), the
+ * exit-mode thread policy id and script hash, the pinned key prefixes and the profile parameters.
  *
  * <p><b>Redeemers</b> (one action per transaction, V13):
  * <ul>
@@ -339,7 +339,7 @@ public final class AssetVaultValidator {
                 && claimsPaid(claims, outputs, shardIndex)
                 && vaultsAccepted(vaults)
                 && foreignInputs(tx.inputs(), ownHash).equals(BigInteger.ONE)
-                && Builtins.equalsByteString(shardInserts(tx, shardIndex), joinedIds(claims))
+                && Builtins.equalsByteString(shardInserts(tx, shardIndex, ownHash), joinedIds(claims))
                 && continuationValid(outputs, count, ownHash, vaults, sumQuantity(claims), sumLovelace(claims),
                 idsData(claims), continuationFloor);
     }
@@ -444,12 +444,12 @@ public final class AssetVaultValidator {
     }
 
     /**
-     * The ids that inputs carrying the thread token named {@code [shardIndex]} insert, concatenated in redeemer
-     * order; with exactly one shard input ({@link #foreignInputs}) that is the one shard's insert list. The shard
-     * validator proves each id absent and inserts it.
+     * The ids that inputs carrying the thread token named {@code [shardIndex] ‖ vaultHash} insert, concatenated in
+     * redeemer order; with exactly one shard input ({@link #foreignInputs}) that is the one shard's insert list. The
+     * shard validator proves each id absent and inserts it.
      */
-    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex) {
-        byte[] name = Builtins.consByteString(shardIndex.longValue(), Builtins.emptyByteString());
+    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex, byte[] vaultHash) {
+        byte[] name = Builtins.consByteString(shardIndex.longValue(), vaultHash);
         return shardInsertsIn(tx, tx.inputs(), name);
     }
 
@@ -524,7 +524,7 @@ public final class AssetVaultValidator {
                 Builtins.constrData(4, Builtins.mkCons(Builtins.bData(claimId), Builtins.mkNilData())))
                 && foreignInputs(tx.inputs(), ownHash).equals(BigInteger.ONE)
                 && GatewayTx.outputsWithCredential(tx.outputs(), ownHash) == 0
-                && Builtins.equalsByteString(shardInserts(tx, sweep.shardIndex()), claimId);
+                && Builtins.equalsByteString(shardInserts(tx, sweep.shardIndex(), ownHash), claimId);
     }
 
     /**
@@ -677,7 +677,7 @@ public final class AssetVaultValidator {
                 GatewayCodec.exitLeaf(exit.holderKeyHash(), vaultId, amount, lovelace))
                 && MpfOnChainVerifier.verifyInclusion(proof, GatewayTx.frozenRoot(mode))
                 && Builtins.indexByteString(escapeId, 31) % 16 == exit.shardIndex().longValue()
-                && Builtins.equalsByteString(shardInserts(tx, exit.shardIndex()), escapeId)
+                && Builtins.equalsByteString(shardInserts(tx, exit.shardIndex(), ownHash), escapeId)
                 && vaultsAccepted(vaults)
                 && foreignInputs(tx.inputs(), ownHash).equals(BigInteger.ONE)
                 && outputs.size() > 1

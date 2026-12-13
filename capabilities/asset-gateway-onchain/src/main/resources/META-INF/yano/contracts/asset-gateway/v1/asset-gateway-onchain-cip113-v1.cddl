@@ -80,6 +80,7 @@ programmable_deposit_datum_v1 = #6.121([
 ; ---------------------------------------------------------------------------
 ; Shard binding variant (D5)
 ; ---------------------------------------------------------------------------
-; ProgrammableShardValidator(shard_thread_policy_id, h): asset-gateway-onchain-v1's
-; shard with one predicate replaced: Script(h) is among the withdrawals (the custody
-; handler ran) instead of an input with h as its payment credential.
+; ProgrammableShardValidator(seed): asset-gateway-onchain-v1's shard with one predicate
+; replaced: Script(h) is among the withdrawals (the custody handler ran), h being the
+; custody script its token [i] || h names, instead of an input with h as its payment
+; credential.

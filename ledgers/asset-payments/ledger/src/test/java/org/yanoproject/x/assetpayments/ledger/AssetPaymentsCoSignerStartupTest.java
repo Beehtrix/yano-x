@@ -65,6 +65,10 @@ class AssetPaymentsCoSignerStartupTest {
         AppStateMachineProvider payments = new AssetPaymentsStateMachineProvider();
         // The deposit observer the settings configure, as the installed gateway bundle provides it.
         L1ObserverProvider deposits = new AssetVaultDepositObserverProvider();
+        // The readiness observers every chain configures stand in as observers that report nothing: this test is
+        // about the startup checks, and their real settings need the deployment's script pins.
+        List<String> others = List.of("asset-vault-payout-v1", "asset-exit-mode-v1", "asset-forced-withdrawal-v1",
+                "asset-shard-bootstrap-v1", "asset-anchor-v1");
         PluginProviderRegistry registry = new PluginProviderRegistry() {
             @Override
             public <P> Optional<P> find(Class<P> type, String selector) {
@@ -74,18 +78,57 @@ class AssetPaymentsCoSignerStartupTest {
                 if (type == L1ObserverProvider.class && AssetVaultDepositObserverProvider.TYPE.equals(selector)) {
                     return Optional.of(type.cast(deposits));
                 }
+                if (type == L1ObserverProvider.class && others.contains(selector)) {
+                    return Optional.of(type.cast(silent(selector)));
+                }
                 return Optional.empty();
             }
 
             @Override
             public <P> List<String> names(Class<P> type) {
-                return type == L1ObserverProvider.class ? List.of(AssetVaultDepositObserverProvider.TYPE)
-                        : List.of(AssetPaymentsContract.STATE_MACHINE_ID);
+                if (type != L1ObserverProvider.class) return List.of(AssetPaymentsContract.STATE_MACHINE_ID);
+                List<String> names = new java.util.ArrayList<>(List.of(AssetVaultDepositObserverProvider.TYPE));
+                names.addAll(others);
+                return names;
             }
         };
         node = new AppChainSubsystem(config, 42, null, null, tempDir.resolve("ledger").toString(), null, registry,
                 LoggerFactory.getLogger(AssetPaymentsCoSignerStartupTest.class));
         return node;
+    }
+
+    /** An observer provider of {@code type} whose observers report nothing. */
+    static L1ObserverProvider silent(String type) {
+        return new L1ObserverProvider() {
+            @Override
+            public String type() {
+                return type;
+            }
+
+            @Override
+            public org.yanoproject.x.framework.api.appchain.l1view.L1ObserverConsensusIdentity consensusIdentity(
+                    String observerId, Map<String, String> settings) {
+                return new org.yanoproject.x.framework.api.appchain.l1view.L1ObserverConsensusIdentity(1,
+                        type + "-claim", 1, type.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public org.yanoproject.x.framework.api.appchain.l1view.L1Observer create(String observerId,
+                                                                                    Map<String, String> settings) {
+                return new org.yanoproject.x.framework.api.appchain.l1view.L1Observer() {
+                    @Override
+                    public String observerId() {
+                        return observerId;
+                    }
+
+                    @Override
+                    public List<org.yanoproject.x.framework.api.appchain.l1view.L1Observation> observe(long slot,
+                            byte[] blockHash, com.bloxbean.cardano.yaci.core.model.Block block) {
+                        return List.of();
+                    }
+                };
+            }
+        };
     }
 
     static Throwable root(Throwable failure) {

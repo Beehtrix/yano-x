@@ -151,13 +151,15 @@ The custody assumption (a threshold of members) is unchanged.
 
 - A genesis may configure **at most one** open vault, next to its dedicated vaults. A chain without
   one is unchanged (G5, I55).
-- The open vault has its own script, its own enterprise address, its own one-shot shard thread
-  policy and its own 16 nullifier shards, bootstrapped and gated exactly as 059-D8c requires.
-- The shard validator is unchanged: `AssetShardValidator(openShardThreadPolicyId,
-  openVaultScriptHash)`, either 059-D8c backend.
-- Derivation order (059-D4): steps 1–3 unchanged; step 4 adds the open vault's shard thread policy;
-  step 5 the open vault's parameters (D3), and, under the D14 layout, the exit delegate before it;
-  step 6 its hash and enterprise address; step 7 its shard validator and address. The order stays
+- The open vault has its own script, its own enterprise address, its own shard script (its own
+  one-shot thread policy) and its own 16 nullifier shards, bootstrapped and gated exactly as
+  059-D8c requires.
+- The shard validator is the native one: `AssetShardValidator(seed)`, either 059-D8c backend
+  *(r19)*. Its tokens are `[i] ‖ openVaultScriptHash`.
+- Derivation order (059-D4, r30): steps 1–3 unchanged; step 4 adds the open vault's shard script,
+  from its seed, whose hash is `openShardThreadPolicyId`; step 5 the open vault's parameters (D3),
+  and, under the D14 layout, the exit delegate before it; step 6 its hash and enterprise address;
+  step 7 the shard tokens `[i] ‖ openVaultScriptHash`, minted by the shard script. The order stays
   acyclic.
 
 ### D2. Lanes and identifiers
@@ -1110,3 +1112,6 @@ three observers producing identical claims on two nodes at different ledger heig
   `forced.*` is required with an open vault, and that the remaining deployment caveat is 059-D8g §7's
   data availability; the devnet D18 drill step passed. No script changes.
 - **r18** (2026-12-01): status Proposed → Accepted, by the maintainer. No design change.
+- **r19** (2026-12-11): follows ADR-059 r30 (carrier-token provenance). The open vault's shard is
+  its own one-shot thread policy, from its seed, with tokens `[i] ‖ openVaultScriptHash`; the
+  derivation steps 4 and 7 are updated. The open vault's parameter list is unchanged.

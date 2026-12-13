@@ -43,6 +43,8 @@ dependencies {
     testImplementation libs.cardano.client.core
     // Live receipt-parity tests boot the real host subsystem, unlike the lightweight offline CLI.
     integrationTestImplementation project(':framework:cardano')
+    // ADR-072 T2-T4: GatewayPlanSealIT re-derives the sealed gateway with the support library.
+    integrationTestImplementation project(':capabilities:asset-gateway-cardano-support')
     integrationTestRuntimeOnly(rootProject.ext.yanoModule('yano-runtime'))
     // Recipe generation over the governed fixtures is a shared test helper (BindingRecipe).
     integrationTestImplementation sourceSets.test.output
@@ -229,6 +231,21 @@ tasks.register('regenerateStudioFixtures', JavaExec) {
         systemProperty 'yano.test.appchain-cli',
                 packagedCliProject.layout.buildDirectory.file('install/yano-appchain/bin/yano-appchain').get().asFile.absolutePath
         systemProperty 'yano.test.binding-bundles', bindingBundles.collect {
+            it.get().archiveFile.get().asFile.absolutePath
+        }.join(File.pathSeparator)
+    }
+}
+
+// ADR-072 T2-T4: the gateway's genesis derivation and the payments ledger, from their published bundle shape.
+tasks.named('integrationTest') {
+    def gatewayBundles = [':ledgers:asset-payments:ledger', ':capabilities:asset-gateway-cardano']
+            .collect { project(it).tasks.named('shadowJar') }
+    dependsOn gatewayBundles
+    // The bundles are read from a system property, so they are declared as inputs: a changed bundle reruns the test.
+    inputs.files(gatewayBundles.collect { it.flatMap { jar -> jar.archiveFile } })
+            .withPropertyName('gatewayBundles').withNormalizer(ClasspathNormalizer)
+    doFirst {
+        systemProperty 'yano.test.gateway-bundles', gatewayBundles.collect {
             it.get().archiveFile.get().asFile.absolutePath
         }.join(File.pathSeparator)
     }

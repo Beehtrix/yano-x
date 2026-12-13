@@ -68,8 +68,9 @@ function hash28(value: unknown): string | null {
  * {@link PIN_EXCLUDED_FIELDS}. Those fields (the builder's L1 tip, its node list, its version) are telemetry: shown,
  * and used for the clock when the manifest has no slot configuration, but never searched for addresses or credentials.
  */
-export function deploymentOf(served: Manifest): Deployment {
-  const manifest = pinnedView(served);
+export function deploymentOf(served: Manifest, documentOnly = false): Deployment {
+  // With a link's pin (ADR-072 D8), only the node's document is pinned, so only it is read.
+  const manifest = documentOnly ? documentView(served) : pinnedView(served);
   const networkId = Number(manifest.networkId);
   if (!Number.isInteger(networkId) || networkId < 0 || networkId > 15) throw new Error('the manifest has no network id');
   const deployment: Deployment = {
@@ -174,6 +175,50 @@ export function canonicalJson(value: unknown): string {
  */
 export function manifestPin(manifest: Manifest): string {
   return toHex(sha256(new TextEncoder().encode(canonicalJson(pinnedView(manifest)))));
+}
+
+/**
+ * Top-level fields the builder derives from the deployment manifest and adds to what it serves (its trust label, its
+ * flattened allow lists, the vault list it offers). They are not in the document a node publishes.
+ */
+export const BUILDER_DERIVED_FIELDS = ['trustLabel', 'allowLists', 'programmableLogicBaseScriptHash', 'vaults'];
+
+/**
+ * ADR-072 D8: the served manifest as the node's document, without the builder's telemetry and derived fields. A node's
+ * `payments/deployment` digest, which the payments client links as `?manifestPin=`, is the sha256 of its canonical
+ * JSON ({@link documentPin}); with such a pin the page reads the deployment only from this view, so nothing the
+ * builder adds can widen it.
+ */
+export function documentView(manifest: Manifest): Manifest {
+  return Object.fromEntries(Object.entries(pinnedView(manifest))
+    .filter(([key]) => !BUILDER_DERIVED_FIELDS.includes(key)));
+}
+
+/**
+ * The served manifest with its builder-derived vault list cut to the vaults the node's document names (its dedicated
+ * and CIP-113 vaults), each with the kind of the document list that names it: under a link pin, the vault picker
+ * offers nothing the pinned document does not name, and a builder's entry cannot change how a vault is treated.
+ */
+export function withDocumentVaults(served: Manifest): Manifest {
+  const kinds = new Map<string, string>();
+  for (const [list, kind] of [[served.dedicatedVaults, 'DEDICATED'], [served.cip113Vaults, 'CIP113']] as const) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const id = record(entry)?.vaultId;
+      if (typeof id === 'string') kinds.set(id.toLowerCase(), kind);
+    }
+  }
+  const vaults = Array.isArray(served.vaults) ? served.vaults.flatMap((entry) => {
+    const id = record(entry)?.vaultId;
+    const kind = typeof id === 'string' ? kinds.get(id.toLowerCase()) : undefined;
+    return kind ? [{ ...record(entry), kind }] : [];
+  }) : [];
+  return { ...served, vaults };
+}
+
+/** The digest a node publishes for the manifest the builder serves: the pin of {@link documentView}. */
+export function documentPin(manifest: Manifest): string {
+  return toHex(sha256(new TextEncoder().encode(canonicalJson(documentView(manifest)))));
 }
 
 /** The served manifest without {@link PIN_EXCLUDED_FIELDS}: what the pin hashes and all that deploymentOf reads. */

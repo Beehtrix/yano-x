@@ -5,6 +5,7 @@ import com.bloxbean.cardano.yaci.core.model.TransactionBody;
 import com.bloxbean.cardano.yaci.core.model.TransactionOutput;
 import org.yanoproject.x.assets.cardano.support.ObserverIdentity;
 import org.yanoproject.x.assets.cardano.support.ValidTransactions;
+import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.GatewayDatums;
 import org.yanoproject.x.assets.contracts.Hash32;
 import org.yanoproject.x.assets.contracts.ShardBootstrapObservationV1;
@@ -24,12 +25,14 @@ import java.util.Optional;
 /**
  * The shard bootstrap observer {@code asset-shard-bootstrap-v1} (ADR-059 D8c, D8h §3). For every phase-2-valid
  * transaction that mints a configured vault's one-shot shard thread policy it reports whether the bootstrap is
- * verified: the mint is exactly the 16 names {@code 0x00..0x0F} at +1, every output holding a token of the policy holds
- * exactly that one token at quantity 1 and no other native asset, sits at the vault's pinned shard address and carries
- * {@code ShardDatumV1(1, i, 32 zero bytes)} for its own name {@code [i]} (judged on the decoded datum), and all 16
- * shards have their output. The policy enforces all of this except the address, which it cannot pin, so a rejected
- * bootstrap is one that sent a token elsewhere; it is reported, never silent. The policy is one-shot, so the only
- * authentic mint is the seed-spending one, and the minting transaction itself is the thread authentication.
+ * verified: the mint is exactly the 16 names {@code [i] ‖ vaultScriptHash}, {@code i} in {@code 0x00..0x0F}, at +1,
+ * every output holding a token of the policy holds exactly that one token at quantity 1 and no other native asset,
+ * sits at the vault's pinned shard address and carries {@code ShardDatumV1(1, i, 32 zero bytes)} for its own index
+ * {@code i} (judged on the decoded datum), and all 16 shards have their output. The shard script is its own thread
+ * policy and enforces the address and the datum (carrier-token provenance); the observer also checks that the tokens
+ * name this vault and that every shard has its output. A rejected bootstrap is reported, never silent. The policy is
+ * one-shot, so the only authentic mint is the seed-spending one, and the minting transaction itself is the thread
+ * authentication.
  *
  * <p>{@code eventOrdinal} is the vault's index in the settings. ADR-065: with an {@code open-vault} block it also
  * verifies the open vault's 16 shards, reported under {@code OpenVaultId} with {@code eventOrdinal}
@@ -74,7 +77,8 @@ final class AssetShardBootstrapObserver implements L1Observer {
                 try {
                     List<L1Tx.Token> minted = L1Tx.tokensOf(transaction.getMint(), vault.shardPolicyHex());
                     if (minted == null || minted.isEmpty()) continue;
-                    claim = verify(vault.vaultId(), vault.shardPolicyHex(), vault.shardAddress(), minted,
+                    claim = verify(vault.vaultId(), vault.shardPolicyHex(), vault.shardAddress(), vault.scriptHash(),
+                            minted,
                             transaction.getOutputs(), txId, slot, blockId);
                 } catch (RuntimeException unreadable) {
                     continue; // deterministic on every member; never a halt (I2)
@@ -89,7 +93,8 @@ final class AssetShardBootstrapObserver implements L1Observer {
                 try {
                     List<L1Tx.Token> minted = L1Tx.tokensOf(transaction.getMint(), open.shardPolicyHex());
                     if (minted == null || minted.isEmpty()) continue;
-                    claim = verify(open.openVaultId(), open.shardPolicyHex(), open.shardAddress(), minted,
+                    claim = verify(open.openVaultId(), open.shardPolicyHex(), open.shardAddress(), open.scriptHash(),
+                            minted,
                             transaction.getOutputs(), txId, slot, blockId);
                 } catch (RuntimeException unreadable) {
                     continue;
@@ -102,9 +107,10 @@ final class AssetShardBootstrapObserver implements L1Observer {
     }
 
     private ShardBootstrapObservationV1 verify(Hash32 vaultId, String shardPolicyHex, String shardAddress,
-                                               List<L1Tx.Token> minted, List<TransactionOutput> outputs, Hash32 txId,
-                                               long slot, Hash32 blockId) {
-        Reason reason = exactMint(minted) ? Reason.NONE : Reason.MINT_NOT_EXACT;
+                                               byte[] vaultScriptHash, List<L1Tx.Token> minted,
+                                               List<TransactionOutput> outputs, Hash32 txId, long slot,
+                                               Hash32 blockId) {
+        Reason reason = exactMint(minted, vaultScriptHash) ? Reason.NONE : Reason.MINT_NOT_EXACT;
         Long[] shards = new Long[ShardBootstrapObservationV1.SHARDS];
         for (int index = 0; index < outputs.size() && reason == Reason.NONE; index++) {
             TransactionOutput output = outputs.get(index);
@@ -114,7 +120,7 @@ final class AssetShardBootstrapObserver implements L1Observer {
                 reason = Reason.NOT_ONE_TOKEN;
             } else if (!tokens.isEmpty()) {
                 L1Tx.Token token = tokens.getFirst();
-                int name = token.name().length == 1 ? token.name()[0] & 0xff : -1;
+                int name = ShardBackend.shardIndexOf(token.name(), vaultScriptHash);
                 Optional<GatewayDatums.ShardDatum> datum = GatewayDatums.shardDatum(
                         L1Tx.inlineDatum(output.getInlineDatum()));
                 List<L1Tx.Token> all = L1Tx.tokens(output.getAmounts());
@@ -137,13 +143,13 @@ final class AssetShardBootstrapObserver implements L1Observer {
                 reason, reason == Reason.NONE ? List.of(shards) : List.of());
     }
 
-    /** Exactly the names {@code 0x00..0x0F}, each once, at +1. */
-    private static boolean exactMint(List<L1Tx.Token> minted) {
+    /** Exactly the names {@code [i] ‖ vaultScriptHash} for {@code i} in {@code 0..15}, each once, at +1. */
+    private static boolean exactMint(List<L1Tx.Token> minted, byte[] vaultScriptHash) {
         boolean[] seen = new boolean[ShardBootstrapObservationV1.SHARDS];
         for (L1Tx.Token token : minted) {
-            if (token.name().length != 1 || !BigInteger.ONE.equals(token.quantity())) return false;
-            int name = token.name()[0] & 0xff;
-            if (name > 15 || seen[name]) return false;
+            int name = ShardBackend.shardIndexOf(token.name(), vaultScriptHash);
+            if (name < 0 || !BigInteger.ONE.equals(token.quantity())) return false;
+            if (seen[name]) return false;
             seen[name] = true;
         }
         return minted.size() == ShardBootstrapObservationV1.SHARDS;

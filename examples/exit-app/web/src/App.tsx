@@ -11,7 +11,7 @@ import { useNow } from './hooks';
 import { paymentKeyHash } from './lib/address';
 import { createBuilder, type Exit } from './lib/api';
 import { loadConfig, normalizeBuilderUrl, saveBuilder, type AppConfig } from './lib/config';
-import { deploymentOf, manifestPin } from './lib/deployment';
+import { deploymentOf, documentPin, manifestPin, withDocumentVaults } from './lib/deployment';
 import type { FlowInput, FlowOptions } from './lib/flow';
 import { fromHex, toHex } from './lib/hex';
 import { KIND_LABELS } from './lib/kinds';
@@ -69,14 +69,19 @@ function Main({ config, onBuilderUrl }: { config: AppConfig; onBuilderUrl: (url:
   // The served manifest's pin; a builder serving another manifest than the site pins is refused outright.
   const pin = useMemo(() => (manifest.data ? manifestPin(manifest.data) : null), [manifest.data]);
   const pinMismatch = !!config.manifestPin && !!pin && pin !== config.manifestPin;
+  // ADR-072 D8: a link's pin is the digest the user's own node publishes for its manifest document. It can only add a
+  // refusal, and with it the deployment is read from that document alone.
+  const documentDigest = useMemo(() => (manifest.data ? documentPin(manifest.data) : null), [manifest.data]);
+  const linkPinMismatch = !!config.linkPin && !!documentDigest && documentDigest !== config.linkPin;
+  const refused = pinMismatch || linkPinMismatch;
   const deployment = useMemo(() => {
-    if (pinMismatch) return null;
+    if (refused) return null;
     try {
-      return manifest.data ? deploymentOf(manifest.data) : null;
+      return manifest.data ? deploymentOf(manifest.data, !!config.linkPin) : null;
     } catch {
       return null;
     }
-  }, [manifest.data, pinMismatch]);
+  }, [manifest.data, refused, config.linkPin]);
   const discover = useQuery({
     queryKey: ['discover', config.builderUrl, state?.discoveryAddresses, accountIds, claimIds, snapshot?.name,
       snapshot?.size],
@@ -131,7 +136,7 @@ function Main({ config, onBuilderUrl }: { config: AppConfig; onBuilderUrl: (url:
 
       <BuilderSetting config={config} onChange={onBuilderUrl} />
       <BuilderWarnings config={config} />
-      <TrustPanel manifest={pinMismatch ? null : manifest.data} />
+      <TrustPanel manifest={refused ? null : manifest.data} />
 
       {manifest.error ? <ErrorBox data-testid="manifest-error">Cannot load the deployment from the builder:{' '}
         {errorText(manifest.error)}</ErrorBox>
@@ -139,6 +144,11 @@ function Main({ config, onBuilderUrl }: { config: AppConfig; onBuilderUrl: (url:
           this site pins, so it is refused. Pinned: <span className="break-all font-mono">{config.manifestPin}</span>;
           served: <span className="break-all font-mono">{pin}</span>. Use this site's builder, or a builder for the
           same deployment.</ErrorBox>
+        : linkPinMismatch ? <ErrorBox data-testid="link-pin-mismatch">This builder serves a different manifest than
+          the link expects, so it is refused. The link expects:{' '}
+          <span className="break-all font-mono">{config.linkPin}</span>; the builder serves:{' '}
+          <span className="break-all font-mono">{documentDigest}</span>. Open the exit app again from your payments node's link,
+          or use a builder for the deployment the link names.</ErrorBox>
         : manifest.data && !deployment ? <ErrorBox>The builder's manifest has no usable network id.</ErrorBox>
           : !manifest.data || !deployment ? <Skeleton className="h-40" />
             : (
@@ -146,7 +156,7 @@ function Main({ config, onBuilderUrl }: { config: AppConfig; onBuilderUrl: (url:
                 <div className="space-y-4">
                   <DeploymentPanel manifest={manifest.data} status={status.data} statusError={errorText(status.error)}
                     deployment={deployment} builderUrl={config.builderUrl} now={now} pin={pin}
-                    pinned={!!config.manifestPin} />
+                    pinned={!!config.manifestPin} nodeDigest={documentDigest} linkPinned={!!config.linkPin} />
                   <SnapshotPanel snapshot={snapshot} onSnapshot={setSnapshot} accountIds={accountIds}
                     onAccountIds={setAccountIds} claimIds={claimIds} onClaimIds={setClaimIds} />
                 </div>
@@ -157,7 +167,8 @@ function Main({ config, onBuilderUrl }: { config: AppConfig; onBuilderUrl: (url:
                   <HelpVaultPanel exits={exits} status={status.data} connected={!!state} now={now}
                     onAct={(exit) => setFlow({ action: exit.action, exit, title: `Help the vault: ${KIND_LABELS[exit.kind] ?? exit.kind}` })} />
                   {mode !== 'EXIT' || (exits ?? []).some((e) => e.kind === 'FORCED_BURN') ? (
-                    <ForcedPanel manifest={manifest.data} deployment={deployment} keys={state?.keys ?? null}
+                    <ForcedPanel manifest={config.linkPin ? withDocumentVaults(manifest.data) : manifest.data}
+                      deployment={deployment} keys={state?.keys ?? null}
                       extraAccountIds={accountIds} now={now} onAct={setFlow} accounts={discover.data?.accounts}
                       releases={mode === 'EXIT' ? [] : (exits ?? []).filter((e) => e.kind === 'FORCED_RELEASE')}
                       burns={(exits ?? []).filter((e) => e.kind === 'FORCED_BURN')} />

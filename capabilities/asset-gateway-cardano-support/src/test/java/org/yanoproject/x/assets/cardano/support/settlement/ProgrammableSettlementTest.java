@@ -281,8 +281,8 @@ class ProgrammableSettlementTest {
                 Optional.of(new byte[] {(byte) 0xd8, 0x7a, (byte) 0x81, (byte) 0x80}), Optional.empty()));
         ShardMirror mirror = new ShardMirror(shard);
         ResolvedOutput shardIn = world.add(new ResolvedOutput(outpoint(0x62, shard), world.shard.address(),
-                BigInteger.valueOf(2_000_000), ProgrammableWorld.assets(AssetId.of(PayoutWorld.SHARD_POLICY,
-                new byte[] {(byte) shard}), 1), Optional.of(ProgrammableVaultTxAssemblerTest.shardDatum(shard,
+                BigInteger.valueOf(2_000_000), ProgrammableWorld.assets(world.pins().shardToken(shard), 1),
+                        Optional.of(ProgrammableVaultTxAssemblerTest.shardDatum(shard,
                 mirror.root())), Optional.empty()));
         List<ClaimLeafV1> claims = new ArrayList<>();
         for (int i = 0; i < k; i++) {

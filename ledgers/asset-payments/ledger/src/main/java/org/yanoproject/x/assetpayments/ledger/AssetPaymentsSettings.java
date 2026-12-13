@@ -75,9 +75,14 @@ import java.util.Set;
  * vaults.N.asset, vaults.N.script-hash, vaults.N.address                  the fixed vault set (I29), N = 0, 1, ...
  *                                                                         contiguous; distinct addresses, no other keys
  * vaults.N.status (ACTIVE), vaults.N.ticker (""), vaults.N.decimals (0), vaults.N.active-from-slot (0)
- * exit-mode-observer-id                                                  optional (required with an open vault): the
- *                                                                         asset-exit-mode-v1 observer whose finalized
- *                                                                         observation freezes the ledger (ADR-065 D16)
+ * exit-mode-observer-id                                                  required: the asset-exit-mode-v1 observer
+ *                                                                         whose finalized observations place the
+ *                                                                         exit-mode thread (a readiness gate) and
+ *                                                                         freeze the ledger (ADR-065 D16); it needs
+ *                                                                         forced.* (FW2), which needs a payout observer
+ * anchor-observer-id, shard-bootstrap-observer-id                        required: the asset-anchor-v1 and
+ *                                                                         asset-shard-bootstrap-v1 observers whose
+ *                                                                         facts open the readiness gates
  * open-vault.*                                                           ADR-065: at most one open vault (below)
  * forced.*                                                               ADR-059 D8g: the forced-withdrawal inbox
  *                                                                         (below)
@@ -145,12 +150,15 @@ import java.util.Set;
  *                                                                         min-UTxO of a last-holder continuation at
  *                                                                         the byte-cost bound
  * open-vault.coins-per-utxo-byte-bound (6465)                            1.5 x today's 4310 lovelace per byte
- * open-vault.shard-bootstrap-observer-id, open-vault.anchor-observer-id  required; their facts feed the credit gate
  * open-vault.lanes.N.asset, .ticker, .decimals (0), .status (ACTIVE)     genesis lanes, N = 0, 1, ... contiguous
  * </pre>
- * A genesis with an open vault requires a payout observer and configured {@code asset-vault-deposit-v1},
- * {@code asset-vault-payout-v1}, {@code asset-shard-bootstrap-v1}, {@code asset-anchor-v1} and
- * {@code asset-exit-mode-v1} observers (D5 "all four are required").
+ * A genesis with an open vault requires configured {@code asset-vault-deposit-v1} and {@code asset-vault-payout-v1}
+ * observers (D5), beside the anchor, shard-bootstrap and exit-mode observers every chain configures.
+ *
+ * <p><b>Gateway readiness gates.</b> The ledger credits a deposit, to a dedicated vault or a lane, and a claim of a
+ * held deposit, only once the gateway's L1 setup is verified by finalized observations: the anchor bootstrap carrying
+ * the genesis membership and threshold, then a first advance under it (059-D8b); the shards of the deposit's vault
+ * (the open vault's for a lane); and the exit-mode thread placed with {@code NORMAL} at its validator.
  *
  * When the chain also configures {@code observers.<deposit-observer-id>.*}, its type must be
  * {@code asset-vault-deposit-v1} and its domain, vault and {@code min-stability-depth} settings must
@@ -166,7 +174,8 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
                              long retireAfterWindDownMs, DatumBounds depositDatumBounds,
                              Optional<String> wiringObserverId, Optional<String> exitModeObserverId,
                              Optional<OpenVault> openVault, Optional<Forced> forced, long issuerMaxTtlMs,
-                             Optional<String> componentId, DataAvailability dataAvailability) {
+                             Optional<String> componentId, DataAvailability dataAvailability,
+                             String anchorObserverId, String shardBootstrapObserverId) {
     /** ADR-066 D3 (r14): the issuer commands' expiry window, default 24 h, at most 7 d. */
     static final long DEFAULT_ISSUER_MAX_TTL_MS = 24L * 3_600_000;
     static final long MAX_ISSUER_MAX_TTL_MS = 7L * 24 * 3_600_000;
@@ -258,8 +267,7 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
     /** ADR-065 D6: the genesis byte-cost bound, 1.5 x today's 4310 lovelace per byte. */
     static final long DEFAULT_COINS_PER_UTXO_BYTE_BOUND = 6_465;
     private static final Set<String> OPEN_VAULT_SETTINGS = Set.of("script-hash", "address", "shard-policy",
-            "shard-address", "backend", "max-lanes", "continuation-floor", "coins-per-utxo-byte-bound",
-            "shard-bootstrap-observer-id", "anchor-observer-id");
+            "shard-address", "backend", "max-lanes", "continuation-floor", "coins-per-utxo-byte-bound");
     private static final Set<String> LANE_SETTINGS = Set.of("asset", "ticker", "decimals", "status");
     /** The mean Cardano L1 block interval; the retirement window is measured in multiples of it per depth. */
     static final long L1_BLOCK_INTERVAL_MS = 20_000;
@@ -324,8 +332,8 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
             "forced.observer-id", "forced.deadline-ms", "forced.heartbeat-timeout-ms", "controls.issuer-max-ttl-ms",
             "open-vault.script-hash", "open-vault.address", "open-vault.shard-policy", "open-vault.shard-address",
             "open-vault.backend", "open-vault.max-lanes", "open-vault.continuation-floor",
-            "open-vault.coins-per-utxo-byte-bound", "open-vault.shard-bootstrap-observer-id",
-            "open-vault.anchor-observer-id", DataAvailability.MODE, DataAvailability.CHECKPOINT_INTERVAL);
+            "open-vault.coins-per-utxo-byte-bound", "shard-bootstrap-observer-id", "anchor-observer-id",
+            DataAvailability.MODE, DataAvailability.CHECKPOINT_INTERVAL);
 
     /**
      * ADR-066 D8, framework item 2: the configuration a payments component commits in its composite profile. Every
@@ -608,14 +616,18 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
                     + "deposit-observer-id (ADR-061 I48)");
         }
         String exitModeId = optional(settings, "exit-mode-observer-id", "");
+        // Gateway readiness gates: no vault credits a deposit before the gateway's L1 setup is verified, the anchor
+        // (anchor-observer-id), each vault's shards (shard-bootstrap-observer-id) and the exit-mode thread
+        // (exit-mode-observer-id), so every chain reads all three.
+        String anchorId = required(settings, "anchor-observer-id");
+        String bootstrapId = required(settings, "shard-bootstrap-observer-id");
+        if (exitModeId.isEmpty()) {
+            throw new IllegalArgumentException(PREFIX + "exit-mode-observer-id is required: deposits are credited only"
+                    + " once the exit-mode thread is placed (gateway readiness gates)");
+        }
         Optional<OpenVault> openVault = openVault(settings, all, networkId, domainId, vaults);
-        if (openVault.isPresent()) {
-            if (payoutId.isEmpty()) {
-                throw new IllegalArgumentException(PREFIX + "an open vault needs payout-observer-id (ADR-065 D5)");
-            }
-            if (exitModeId.isEmpty()) {
-                throw new IllegalArgumentException(PREFIX + "an open vault needs exit-mode-observer-id (ADR-065 D5)");
-            }
+        if (openVault.isPresent() && payoutId.isEmpty()) {
+            throw new IllegalArgumentException(PREFIX + "an open vault needs payout-observer-id (ADR-065 D5)");
         }
         Optional<Forced> forced = forced(settings, minDepth, timing);
         // ADR-066 D1: a refusal by a control must always be escapable, so controls need the configured escape hatch.
@@ -656,10 +668,8 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
         wiringId.ifPresent(ids::add);
         if (!exitModeId.isEmpty()) ids.add(exitModeId);
         forced.ifPresent(inbox -> ids.add(inbox.observerId()));
-        openVault.ifPresent(open -> {
-            ids.add(open.shardBootstrapObserverId());
-            ids.add(open.anchorObserverId());
-        });
+        ids.add(bootstrapId);
+        ids.add(anchorId);
         if (new HashSet<>(ids).size() != ids.size()) {
             throw new IllegalArgumentException(PREFIX + "the observer ids this ledger reads must be distinct");
         }
@@ -669,7 +679,7 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
                 payoutId.isEmpty() ? Optional.empty() : Optional.of(payoutId), ttl, minDepth, exitDelay, vaults,
                 minAdaPayout, payoutLovelaceCap, settlement, retireAfter, datumBounds(all, observerId), wiringId,
                 exitModeId.isEmpty() ? Optional.empty() : Optional.of(exitModeId), openVault, forced, issuerTtl,
-                componentId, DataAvailability.parse(settings));
+                componentId, DataAvailability.parse(settings), anchorId, bootstrapId);
         checkExecutorLayout(all, componentId);
         checkExecutorVaults(all, chainId, domainId, vaults);
         checkExecutorAnchorApplication(all, componentId);
@@ -688,17 +698,20 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
             checkExitModeObserver(all, exitModeId);
             checkForcedExecutor(all, inbox);
         });
+        // Gateway readiness gates: the credit gate reads the anchor, shard-bootstrap and exit-mode observers' facts on
+        // every chain, so all three are defined, the anchor one watching the chain's pinned anchor, the bootstrap one
+        // this domain's vaults (ADR-065 O8) and the exit-mode one the thread the vault scripts take.
+        checkObserverType(all, anchorId, ANCHOR_OBSERVER_TYPE, true);
+        checkPinnedAnchor(all, anchorId);
+        checkObserverType(all, bootstrapId, SHARD_BOOTSTRAP_OBSERVER_TYPE, true);
+        parsed.checkObserver(all, bootstrapId, SHARD_BOOTSTRAP_OBSERVER_TYPE);
+        checkShardBootstrapObserver(all, bootstrapId);
+        checkObserverType(all, exitModeId, EXIT_MODE_OBSERVER_TYPE, true);
+        checkExitModeObserver(all, exitModeId);
         openVault.ifPresent(open -> {
             // ADR-065 D5 (r5, F24): the credit gate and the freeze read these observers' facts, so all are required.
             checkObserverType(all, observerId, OBSERVER_TYPE, true);
             checkObserverType(all, payoutId, PAYOUT_OBSERVER_TYPE, true);
-            checkObserverType(all, exitModeId, EXIT_MODE_OBSERVER_TYPE, true);
-            checkObserverType(all, open.shardBootstrapObserverId(), SHARD_BOOTSTRAP_OBSERVER_TYPE, true);
-            checkObserverType(all, open.anchorObserverId(), ANCHOR_OBSERVER_TYPE, true);
-            checkPinnedAnchor(all, open.anchorObserverId());
-            // ADR-065 O8: the bootstrap observer watches this domain's vaults and this open vault's shards.
-            parsed.checkObserver(all, open.shardBootstrapObserverId(), SHARD_BOOTSTRAP_OBSERVER_TYPE);
-            checkExitModeObserver(all, exitModeId);
             parsed.checkExecutor(all, open);
         });
         return parsed;
@@ -1096,8 +1109,9 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
             throw new IllegalArgumentException(PREFIX + o + "continuation-floor " + floor + " is below the min-UTxO "
                     + minimum + " of a last-holder lane continuation at " + bound + " lovelace per byte (ADR-065 D6)");
         }
-        String bootstrapId = required(settings, o + "shard-bootstrap-observer-id");
-        String anchorId = required(settings, o + "anchor-observer-id");
+        // The gateway readiness gates read the chain's anchor and shard-bootstrap observers (top-level settings).
+        String bootstrapId = required(settings, "shard-bootstrap-observer-id");
+        String anchorId = required(settings, "anchor-observer-id");
 
         List<PaymentsRecords.RegistryEntryV1> lanes = new ArrayList<>();
         Set<AssetId> assets = new HashSet<>();
@@ -1252,6 +1266,37 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
         }
     }
 
+    /** The shard pins a settling node's executor and the shard-bootstrap observer both carry for a dedicated vault. */
+    private static final List<String> SHARD_PINS = List.of("shard-policy-id", "shard-seed");
+
+    /**
+     * Gateway readiness gates: when this node settles, the shard-bootstrap observer whose facts open a dedicated vault's
+     * shard gate watches the shards the executor settles with: for each executor vault, the observer's vault of the
+     * same asset carries the same {@code shard-policy-id} and {@code shard-seed} (hex compared case-insensitively).
+     */
+    private static void checkShardBootstrapObserver(Map<String, String> all, String observerId) {
+        String observer = "observers." + observerId + ".vaults.";
+        // Vaults are matched by asset, parsed (so hex case does not matter), not by the configured text.
+        Map<AssetId, Integer> watched = new HashMap<>();
+        for (int index = 0; all.containsKey(observer + index + ".asset"); index++) {
+            watched.put(asset(trimmed(all.get(observer + index + ".asset")), observer + index + ".asset"), index);
+        }
+        for (int index = 0; all.containsKey(EXECUTOR + "vaults." + index + ".asset"); index++) {
+            String e = EXECUTOR + "vaults." + index + ".";
+            Integer own = watched.get(asset(trimmed(all.get(e + "asset")), e + "asset"));
+            if (own == null) continue; // checkObserver binds the observer's vaults to this genesis
+            for (String key : SHARD_PINS) {
+                String pinned = trimmed(all.get(e + key));
+                if (pinned == null) continue; // the executor refuses a vault without its shard pins
+                String seen = trimmed(all.get(observer + own + "." + key));
+                if (seen == null || !seen.equalsIgnoreCase(pinned)) {
+                    throw new IllegalArgumentException(observer + own + "." + key + " must equal " + e + key
+                            + ", the shards this node settles with (gateway readiness gates)");
+                }
+            }
+        }
+    }
+
     /**
      * ADR-065 Q3 (O1): when this node settles, its executor's open vault is this genesis' open vault: the same script,
      * address, shard pins and backend (an omitted backend is {@code aiken} on both sides, Q4), and the same
@@ -1378,6 +1423,16 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
         return "~l1/" + depositObserverId;
     }
 
+    /** Gateway readiness gates: the anchor observer's topic, whose facts open the anchor gate. */
+    String anchorTopic() {
+        return "~l1/" + anchorObserverId;
+    }
+
+    /** Gateway readiness gates: the shard-bootstrap observer's topic, whose facts verify each vault's shards. */
+    String shardBootstrapTopic() {
+        return "~l1/" + shardBootstrapObserverId;
+    }
+
     /** ADR-065 D16: the exit-mode topic, or empty when no exit-mode observer is configured. */
     Optional<String> exitModeTopic() {
         return exitModeObserverId.map(id -> "~l1/" + id);
@@ -1403,10 +1458,8 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
         wiringTopic().ifPresent(topics::add);
         exitModeTopic().ifPresent(topics::add);
         forced.ifPresent(inbox -> topics.add(inbox.topic()));
-        openVault.ifPresent(open -> {
-            topics.add(open.shardBootstrapTopic());
-            topics.add(open.anchorTopic());
-        });
+        topics.add(shardBootstrapTopic());
+        topics.add(anchorTopic());
         return List.copyOf(topics);
     }
 
@@ -1440,6 +1493,9 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
         wiringObserverId.ifPresent(id -> fields.add("cip113.wiring-observer-id=" + id));
         // ADR-065 (I55): the freeze observer and the open vault join the digest only when configured.
         exitModeObserverId.ifPresent(id -> fields.add("exit-mode-observer-id=" + id));
+        // Gateway readiness gates: the observers whose facts open the credit gate.
+        fields.add("anchor-observer-id=" + anchorObserverId);
+        fields.add("shard-bootstrap-observer-id=" + shardBootstrapObserverId);
         // ADR-066 D8: a component's id decides its scripts' key prefixes; a standalone digest is unchanged.
         componentId.ifPresent(id -> fields.add("component-id=" + id));
         // ADR-059 D8g (I55): the forced inbox joins the digest only when configured.
@@ -1457,8 +1513,6 @@ record AssetPaymentsSettings(String chainId, int addressNetworkId, long networkM
             fields.add("open-vault.max-lanes=" + open.maxLanes());
             fields.add("open-vault.continuation-floor=" + open.continuationFloor());
             fields.add("open-vault.coins-per-utxo-byte-bound=" + open.coinsPerUtxoByteBound());
-            fields.add("open-vault.shard-bootstrap-observer-id=" + open.shardBootstrapObserverId());
-            fields.add("open-vault.anchor-observer-id=" + open.anchorObserverId());
             for (PaymentsRecords.RegistryEntryV1 lane : open.lanes()) {
                 fields.add("open-vault.lane=" + HexFormat.of().formatHex(lane.encode()));
             }

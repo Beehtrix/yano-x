@@ -38,7 +38,7 @@ final class DedicatedVaults {
     }
 
     static byte[] hash(AssetId asset, ProofKeyLayout layout, int maxSettle, int maxExit, long floor, long maxPause) {
-        return hash(asset, "a2".repeat(28), layout, maxSettle, maxExit, floor, maxPause);
+        return hash(asset, AssetSettlementTasksTest.SHARD_POLICY, layout, maxSettle, maxExit, floor, maxPause);
     }
 
     static byte[] hash(AssetId asset, String shardPolicy, ProofKeyLayout layout, int maxSettle, int maxExit, long floor,
@@ -96,8 +96,7 @@ final class DedicatedVaults {
                 Integer.parseInt(config.getOrDefault("max-exit-batch", "8")),
                 new BigInteger(config.getOrDefault("continuation-floor", "2000000")), 6 * HOUR, 30 * DAY,
                 Long.parseLong(config.getOrDefault("max-pause-ms", String.valueOf(7 * DAY)))));
-        byte[] shard = org.yanoproject.x.assets.cardano.support.settlement.ShardBackend.JULC.derive(
-                hex(config.get("vaults.0.shard-policy-id")), vault, 0).scriptHash();
+        byte[] shard = hex(config.get("vaults.0.shard-policy-id"));
         Map<String, String> out = new java.util.LinkedHashMap<>(config);
         out.put("vaults.0.script-hash", HexFormat.of().formatHex(vault));
         out.put("vaults.0.address", enterprise(vault));

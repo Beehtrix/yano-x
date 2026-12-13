@@ -2,7 +2,9 @@ import type { Info } from '../lib/api';
 import { formatUnits } from '../lib/amounts';
 import { assetIdText, factOf, laneState, listingBadge, listingText, short, vaultLabel, vaultStatus } from '../lib/display';
 import { laneIdMismatch } from '../lib/lanes';
+import { exitAppHref, hostedExitApp, manifestDigest } from '../lib/gateway';
 import { trustSummary } from '../lib/trust';
+import { usePayments } from '../state';
 import { Badge, Facts, Mono } from '../ui';
 import { ProofCheck } from './common';
 import { ControlLabels, IssuerControls } from './Controls';
@@ -25,6 +27,7 @@ export function LedgerPanel({ info }: { info: Info }) {
           : 'not recorded'] as [string, string]] : []),
       ]} />
       <TrustPanel info={info} />
+      <DeploymentPanel info={info} />
       {info.openVault && (
         <div className="space-y-2" data-testid="open-vault">
           <div className="text-sm font-semibold">Open vault</div>
@@ -80,7 +83,10 @@ export function LedgerPanel({ info }: { info: Info }) {
                     <Mono className="block text-[11px]" title={vault.vaultId}>{short(vault.vaultId, 8)}</Mono>
                     <Mono className="block max-w-[220px] break-all text-[10px]">{vault.address}</Mono>
                   </td>
-                  <td className="px-3 py-2"><ProofCheck fact={factOf(vault.proof, info.committed)} label="Verify" /></td>
+                  <td className="px-3 py-2">{vault.proof
+                    ? <ProofCheck fact={factOf(vault.proof, info.committed)} label="Verify" />
+                    : <span className="text-xs text-faint" data-testid="registry-not-ready">not ready yet
+                      {vault.unmet?.length ? ` (${vault.unmet.join(', ')})` : ''}</span>}</td>
                 </tr>
               );
             })}
@@ -111,6 +117,41 @@ export function TrustPanel({ info }: { info: Info }) {
         <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber" data-testid="trust-notices">
           {trust.notices.map((notice) => <li key={notice}>{notice}</li>)}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * ADR-072 D8: the gateway's readiness and this node's deployment manifest. The digest is what operators compare in
+ * `status`; the exit app opened from here refuses a builder that serves any other manifest.
+ */
+export function DeploymentPanel({ info }: { info: Info }) {
+  const { config } = usePayments();
+  const gateway = info.gateway;
+  if (!gateway || (!gateway.manifest && gateway.ready && Object.keys(gateway.unmet).length === 0
+    && !info.vaults.some((vault) => vault.ready !== undefined))) return null;
+  const digest = manifestDigest(gateway);
+  const href = config?.exitAppUrl && hostedExitApp(config.exitAppUrl) ? exitAppHref(config.exitAppUrl, digest) : '';
+  return (
+    <div className="space-y-2 rounded-xl border border-line bg-surface-2 p-3" data-testid="deployment">
+      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">Gateway
+        <Badge tone={gateway.ready ? 'accent' : 'amber'} data-testid="gateway-ready">
+          {gateway.ready ? 'ready' : 'not ready'}</Badge>
+        <Badge tone={gateway.depositsOffered ? 'accent' : 'amber'} data-testid="gateway-deposits">
+          {gateway.depositsOffered ? 'this node offers deposits' : 'this node offers no deposits yet'}</Badge>
+      </div>
+      {!gateway.depositsOffered && gateway.depositsNotOffered && (
+        <p className="text-xs text-muted" data-testid="gateway-deposits-reason">{gateway.depositsNotOffered}</p>)}
+      {digest ? (
+        <p className="text-xs text-muted" data-testid="manifest-digest">Deployment manifest{' '}
+          <Mono title={digest}>{digest}</Mono>
+          {href && <>{' '}<a href={href} target="_blank" rel="noopener noreferrer" data-testid="manifest-exit-link"
+            className="font-medium text-accent-strong hover:underline">Exit app pinned to this manifest</a></>}
+        </p>
+      ) : (
+        <p className="text-xs text-muted" data-testid="manifest-digest-none">This node serves no deployment manifest
+          yet.</p>
       )}
     </div>
   );

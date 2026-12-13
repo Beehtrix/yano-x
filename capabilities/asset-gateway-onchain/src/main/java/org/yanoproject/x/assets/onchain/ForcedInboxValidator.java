@@ -27,7 +27,7 @@ import java.util.Optional;
  *
  * <p><b>Mint</b>, redeemer {@code Constr 0 []} (request): exactly one token, named
  * {@code requestId = blake2b-256("forced\0" ‖ [txId, index])} of the transaction's first (smallest) spent input, at
- * +1, in the one output that carries this policy, at the exact inbox address, holding no other token of this policy,
+ * +1, in the one output that carries this policy, at the exact inbox address, holding lovelace and that token only,
  * with a well-formed {@code ForcedWithdrawalV1} inline datum whose {@code postedAtMs} equals the validity upper bound,
  * the validity window being at most {@code maxMintWindowMs}, and whose {@code requesterKeyHash} signs. Redeemer
  * {@code Constr 1 []} (burn): every entry of this policy is -1 and names a spent inbox token; nothing is minted.
@@ -38,9 +38,10 @@ import java.util.Optional;
  * transaction spends no script input other than this inbox's own, so another inbox (another domain's policy) cannot
  * count the same refund output. Redeemer {@code Constr 0 [proof]}: the
  * referenced v2 anchor's root includes {@code forcedKeyPrefix ‖ requestId} (the request was processed). Redeemer
- * {@code Constr 1 []}: the exit-mode thread, authenticated by its policy and the empty token name, is {@code EXIT}.
- * The inbox cannot pin the exit-mode address (that validator takes this policy id); the token is one-shot and the
- * domain's bootstrap check pins its address.
+ * {@code Constr 1 []}: the exit-mode thread is {@code EXIT}: a reference input holding exactly one token of the
+ * thread policy, at the enterprise script address its name names. The inbox cannot pin the exit-mode hash (that
+ * validator takes this policy id); the thread policy mints its one token only at the address its name names, and
+ * the exit-mode validator keeps it there.
  */
 @MultiValidator
 public final class ForcedInboxValidator {
@@ -97,6 +98,7 @@ public final class ForcedInboxValidator {
         return Builtins.lengthOfByteString(gatewayDomainId) == 32
                 && GatewayCodec.isEnterpriseScript(inbox.address().toPlutusData(), policy)
                 && Builtins.nullList(Builtins.tailList(policyTokens(Builtins.unMapData(inbox.value()), policy)))
+                && Builtins.nullList(Builtins.tailList(Builtins.tailList(Builtins.unMapData(inbox.value()))))
                 && postedAtMs.signum() >= 0
                 && postedAtMs.equals(upper)
                 && lower.signum() >= 0
@@ -212,14 +214,24 @@ public final class ForcedInboxValidator {
                 ? rest.add(GatewayTx.lovelaceOf(out.value())) : rest;
     }
 
-    /** A reference input holds the exit-mode thread token (empty name) and an {@code EXIT} datum. */
+    /**
+     * A reference input holds exactly one token of the exit-mode thread policy, sits at the enterprise script address
+     * whose hash is that token's name (carrier-token provenance), and carries an {@code EXIT} datum.
+     */
     private static boolean exitMode(JulcList<TxInInfo> references) {
         if (references.isEmpty()) {
             return false;
         }
         TxOut out = references.head().resolved();
-        return (ValuesLib.assetOf(out.value(), exitModeThreadPolicyId, Builtins.emptyByteString())
-                .equals(BigInteger.ONE)
+        PlutusData tokens = policyTokens(Builtins.unMapData(out.value()), exitModeThreadPolicyId);
+        if (Builtins.nullList(tokens)) {
+            return exitMode(references.tail());
+        }
+        PlutusData token = Builtins.headList(tokens);
+        return (Builtins.nullList(Builtins.tailList(tokens))
+                && Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE)
+                && GatewayCodec.isEnterpriseScript(out.address().toPlutusData(),
+                Builtins.unBData(Builtins.fstPair(token)))
                 && Builtins.constrTag(GatewayTx.exitModeShape(GatewayTx.inlineDatum(out.datum()))) == 1)
                 || exitMode(references.tail());
     }

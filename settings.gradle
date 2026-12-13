@@ -30,6 +30,7 @@ def yanoXModules = [
         ':ledgers:asset-payments:ledger': 'ledgers/asset-payments/ledger',
         ':capabilities:authenticated-map-validators': 'capabilities/authenticated-map-validators',
         ':tooling:appchain-formats': 'tooling/appchain-formats',
+        ':tooling:appchain-gateway': 'tooling/appchain-gateway',
         ':tooling:devtools': 'tooling/devtools',
         ':tooling:appchain-cli': 'tooling/appchain-cli',
         ':tooling:deployment': 'tooling/deployment',

@@ -309,7 +309,10 @@ class AssetPaymentsStateMachineTest {
         defaultObserver.remove("observers." + OBSERVER + ".min-stability-depth"); // the observer's default is 1
         assertThatThrownBy(() -> PaymentsHarness.machine(defaultObserver)).hasMessageContaining("min-stability-depth");
         Map<String, String> deep = new HashMap<>(PaymentsHarness.settings());
-        deep.put("observers." + OBSERVER + ".min-stability-depth", "50");
+        for (String observer : List.of(OBSERVER, OpenVaultFixture.PAYOUTS, OpenVaultFixture.BOOTSTRAP,
+                OpenVaultFixture.FORCED)) {
+            deep.put("observers." + observer + ".min-stability-depth", "50");
+        }
         deep.put("machines.asset-payments.min-stability-depth", "50");
         assertThatThrownBy(() -> PaymentsHarness.machine(deep, java.util.Optional.of(PaymentsHarness.profile(49))))
                 .hasMessageContaining("l1.stability-depth");

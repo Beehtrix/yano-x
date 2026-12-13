@@ -62,12 +62,17 @@ public final class EscapeHatchScripts {
 
     /** The hash of {@code ExitModeThreadValidator} for these parameters. */
     public static byte[] exitModeHash(Parameters p) {
+        return ShardBackend.scriptHash(exitModeFlat(p));
+    }
+
+    /** The applied {@code ExitModeThreadValidator} program for these parameters (flat). */
+    public static byte[] exitModeFlat(Parameters p) {
         VaultPins.Anchor a = p.anchor();
-        return ShardBackend.scriptHash(FlatTemplates.applyData(exitMode(), b(p.exitPolicyId()),
+        return FlatTemplates.applyData(exitMode(), b(p.exitPolicyId()),
                 b(a.threadPolicyId()), b(a.threadAssetName()), b(a.scriptHash()), b(a.genesisId()),
                 b(a.applicationId()), b(a.commitmentProfile()), b(a.formatFingerprint()), b(p.inboxPolicyId()),
                 i(p.heartbeatTimeoutMs()), i(p.forcedDeadlineMs()), i(p.maxPauseMs()), b(p.forcedKeyPrefix()),
-                b(p.domainStatusKey())));
+                b(p.domainStatusKey()));
     }
 
     /**

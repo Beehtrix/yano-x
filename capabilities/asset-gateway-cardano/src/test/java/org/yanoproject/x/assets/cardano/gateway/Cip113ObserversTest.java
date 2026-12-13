@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * ADR-061 §10 P4, observer side: the {@code asset-cip113-wiring-v1} observer, the deposit observer's raw facts for a
@@ -166,10 +167,8 @@ class Cip113ObserversTest {
 
     // ------------------------------------------------------------------ payouts
 
-    @Test
-    void aBalanceExitIsReadFromTheCustodysRewardRedeemer() {
-        byte[] shardPolicy = filled(0x71);
-        ShardBackend.ShardScript shard = ShardBackend.JULC.deriveProgrammable(shardPolicy, H, 0);
+    /** The payout settings of one CIP-113 vault whose shard pins are {@code shard}'s, seeded at {@code 00..00#0}. */
+    private Map<String, String> payoutSettings(ShardBackend.ShardScript shard) {
         Map<String, String> settings = domain();
         settings.put("vaults.0.asset", POLICY + ".5553444d");
         settings.put("vaults.0.script-hash", HexFormat.of().formatHex(H));
@@ -177,9 +176,30 @@ class Cip113ObserversTest {
         settings.put("vaults.0.custody", "cip113");
         settings.put("vaults.0.cip113.plb-hash", HexFormat.of().formatHex(PLB));
         settings.put("vaults.0.cip113.exit-delegate-hash", HexFormat.of().formatHex(filled(0x5e)));
-        settings.put("vaults.0.shard-policy-id", HexFormat.of().formatHex(shardPolicy));
+        settings.put("vaults.0.shard-policy-id", HexFormat.of().formatHex(shard.scriptHash()));
         settings.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(shard.scriptHash()));
         settings.put("vaults.0.shard-address", new Address(shard.address()).toBech32());
+        settings.put("vaults.0.shard-seed", "00".repeat(32) + "#0");
+        return settings;
+    }
+
+    /** The custody type drives the shard derivation: a CIP-113 vault pinned with the native shard of its seed fails. */
+    @Test
+    void aCip113VaultPinnedWithTheNativeShardOfItsSeedIsRefused() {
+        Map<String, String> nativeShard = payoutSettings(ShardBackend.JULC.derive(new byte[32], 0, 0));
+        assertThatThrownBy(() -> new AssetVaultPayoutObserver("payouts", nativeShard))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("CIP-113 shard");
+        assertThatThrownBy(() -> new AssetShardBootstrapObserver("bootstrap", nativeShard))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("CIP-113 shard");
+        new AssetVaultPayoutObserver("payouts", payoutSettings(ShardBackend.JULC.deriveProgrammable(new byte[32], 0,
+                0)));
+    }
+
+    @Test
+    void aBalanceExitIsReadFromTheCustodysRewardRedeemer() {
+        ShardBackend.ShardScript shard = ShardBackend.JULC.deriveProgrammable(new byte[32], 0, 0);
+        byte[] shardPolicy = shard.scriptHash();
+        Map<String, String> settings = payoutSettings(shard);
         AssetVaultPayoutObserver observer = new AssetVaultPayoutObserver("payouts", settings);
         Hash32 vaultId = GatewayIds.vaultId(GatewayIds.domainId(0, 42, "payments-1", Hash32.ofHex("6c".repeat(32)),
                 "asset-payments", "anchored-claim-vault-v1", 1), org.yanoproject.x.assets.contracts.AssetId.ofHex(
@@ -196,7 +216,8 @@ class Cip113ObserversTest {
                 SettlementFixtures.constr(1, SettlementFixtures.list(SettlementFixtures.bytes(escape.bytes())))))
                 .build());
         outputs.add(TransactionOutput.builder().address(new Address(shard.address()).toBech32()).amounts(List.of(
-                lovelace(2_000_000), token(HexFormat.of().formatHex(shardPolicy), new byte[] {(byte) shardIndex}, 1)))
+                lovelace(2_000_000), token(HexFormat.of().formatHex(shardPolicy),
+                ShardBackend.shardTokenName(shardIndex, H), 1)))
                 .inlineDatum("d87983010058200000000000000000000000000000000000000000000000000000000000000000").build());
         Map<String, BigInteger> withdrawals = new LinkedHashMap<>();
         withdrawals.put(rewardAccount(H), BigInteger.ZERO);

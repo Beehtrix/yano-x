@@ -12,8 +12,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * ADR-066 D8 item 3, standalone unchanged: the test worlds' scripts applied with the standalone layout are the script
  * hashes these worlds had before the layout existed (recorded at 4090f8470, where the prefixes were literals), and a
- * composite component's are different scripts. The julc scripts' hashes were re-recorded when the julc backends moved
- * to julc 0.1.0-pre22, with the layout code unchanged; the Aiken open vault's are the 4090f8470 values.
+ * composite component's are different scripts. The hashes were re-recorded when the julc backends moved to julc
+ * 0.1.0-pre22 and again when the thread and shard token names were bound to their scripts (carrier-token
+ * provenance), with the layout code unchanged.
  */
 class StandaloneLayoutPinsTest {
     private static final HexFormat HEX = HexFormat.of();
@@ -21,20 +22,20 @@ class StandaloneLayoutPinsTest {
     @Test
     void theStandaloneLayoutAppliesTheScriptsItAlwaysApplied() {
         assertThat(HEX.formatHex(new PayoutWorld(PayoutWorld.TOKEN, ShardBackend.JULC).vaultHash))
-                .isEqualTo("be93fd6d10f98a2df6ca675dbdcfc45e26610e694e5a16459e88b8e8");
+                .isEqualTo("d11fd71c79dc71ce5d2a8129f2ed9e64daf79ffcb3ecf7af325574cd");
         assertThat(HEX.formatHex(new PayoutWorld(AssetId.ADA, ShardBackend.AIKEN).vaultHash))
-                .isEqualTo("dbc8d21a0992e6a956e86194adbc6204004b7cd6af0ad73fdd90f275");
+                .isEqualTo("4a9f976f707c098d299627e5eca75de5d70a77413db29d40a50d4103");
         OpenVaultWorld julc = new OpenVaultWorld(OpenVaultBackend.JULC);
-        assertThat(HEX.formatHex(julc.vaultHash)).isEqualTo("e2717b51c3a73e8b213a86a78fe55cf879c4d14ff94dcd8469892208");
+        assertThat(HEX.formatHex(julc.vaultHash)).isEqualTo("afd857dc9d6afa5715bd2bac464281b7f9be67b0d6f4945f0a5fe87e");
         assertThat(HEX.formatHex(julc.delegateHash))
-                .isEqualTo("bb8385b02a98d05b1194f1267c61926e16bc2b9dcc7639da2235a819");
+                .isEqualTo("c068926a5bbaa6b7e9538e4d2e6fece253cc64a613fd874daa3833a6");
         OpenVaultWorld aiken = new OpenVaultWorld(OpenVaultBackend.AIKEN);
         assertThat(HEX.formatHex(aiken.vaultHash))
-                .isEqualTo("21b4b16acd3f348d3725c746a0028f820c6d00b8dea8815313be531d");
+                .isEqualTo("363fe724bf8bc925c5584b9bf7be430d4396f6312c75b28ed9cc87b0");
         assertThat(HEX.formatHex(aiken.delegateHash))
-                .isEqualTo("b3d99f86a430ca9c1dc19b5626a72dee4cf17d982617fd27dcb51e46");
+                .isEqualTo("4695e08e0207514f1447c14f75fdc8c0bcaec9c0915e1ce696814bef");
         assertThat(HEX.formatHex(ForcedRequestsTest.INBOX_HASH))
-                .isEqualTo("d658b66dfd7ebc7728c1dc1c3e9dfbcbe72658abd188c8a4b177bf3f");
+                .isEqualTo("6dfaad1ca16fb353e9cf570853e14d1cf93e8d932666229ddedfcc2f");
         // The worlds' key constants are the standalone layout.
         assertThat(PayoutWorld.CLAIM_PREFIX).isEqualTo("ap/claim/".getBytes());
         assertThat(OpenVaultWorld.EXIT_PREFIX).isEqualTo("ap/x/".getBytes());
@@ -46,7 +47,7 @@ class StandaloneLayoutPinsTest {
     void aCompositeComponentAppliesOtherScripts() {
         ProofKeyLayout layout = ProofKeyLayout.composite("payments");
         assertThat(HEX.formatHex(new PayoutWorld(PayoutWorld.TOKEN, ShardBackend.JULC, layout).vaultHash))
-                .isNotEqualTo("be93fd6d10f98a2df6ca675dbdcfc45e26610e694e5a16459e88b8e8");
+                .isNotEqualTo("d11fd71c79dc71ce5d2a8129f2ed9e64daf79ffcb3ecf7af325574cd");
         assertThat(JulcScriptAdapter.scriptHash(ForcedRequestsTest.inbox(layout)))
                 .isNotEqualTo(HEX.formatHex(ForcedRequestsTest.INBOX_HASH));
     }

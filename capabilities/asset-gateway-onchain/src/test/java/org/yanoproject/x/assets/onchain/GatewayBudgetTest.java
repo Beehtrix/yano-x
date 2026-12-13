@@ -225,7 +225,7 @@ class GatewayBudgetTest extends OpenVaultTestBase {
                 quantity += 1;
             }
             tx.spend(new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                    lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                    lovelace(2_000_000).merge(shardToken(shard)),
                     new OutputDatum.OutputDatumInline(shardDatum(shard, inserts.before())), Optional.empty())),
                     inserts.redeemer());
             tx.spend(keyInput(FEE_REF, 50_000_000L), null);
@@ -233,7 +233,7 @@ class GatewayBudgetTest extends OpenVaultTestBase {
             tx.output(out(vaultAddress(), assetValue(TOKEN, lovelace - 1_200_000, quantity - 250),
                     continuationDatum(List.of(escape))));
             tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH),
-                    lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                    lovelace(2_000_000).merge(shardToken(shard)),
                     shardDatum(shard, inserts.after())));
             tx.reference(exitModeInput(exitMode(state.root())));
             tx.signer(new PubKeyHash(holderKey));
@@ -322,11 +322,11 @@ class GatewayBudgetTest extends OpenVaultTestBase {
                 PlutusData.bytes(filled(0xa3, 28)), PlutusData.integer(NOW - FORCED_DEADLINE - HOUR));
         Tx tx = new Tx();
         tx.spend(new TxInInfo(ref(0x64, 0), new TxOut(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 new OutputDatum.OutputDatumInline(normalMode()), Optional.empty())), redeemer);
         tx.spend(keyInput(FEE_REF, 5_000_000L), null);
         tx.output(out(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 PlutusData.constr(1, PlutusData.bytes(state.root()), PlutusData.integer(120),
                         PlutusData.integer(NOW - HOUR))));
         tx.reference(anchorInput(anchorDatum(2, state.root(), 120, MEMBERS, THRESHOLD, NOW - HOUR)));
@@ -349,7 +349,7 @@ class GatewayBudgetTest extends OpenVaultTestBase {
     @Test
     void scriptSizes() {
         for (Class<?> type : List.of(AssetVaultValidator.class, AssetShardValidator.class,
-                AssetShardThreadPolicy.class, ExitModeThreadPolicy.class, ExitModeThreadValidator.class,
+                ExitModeThreadPolicy.class, ExitModeThreadValidator.class,
                 ForcedInboxValidator.class)) {
             Program template = program(type);
             int size = org.julclang.clientlib.JulcScriptAdapter.fromProgram(template).getCborHex().length() / 2;

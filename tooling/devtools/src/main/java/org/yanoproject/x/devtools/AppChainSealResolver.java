@@ -47,6 +47,22 @@ public final class AppChainSealResolver {
          * @return 64 lowercase hex characters
          */
         String genesisId(String chainId, Map<String, String> settings, JsonNode composite);
+
+        /**
+         * Receives what a plugin genesis derivation derived for a planned chain (ADR-072 D3), for the operator to read
+         * out and compare: the contribution's name and its summary lines.
+         */
+        default void derived(String chainId, String derivation, List<String> summary) {
+        }
+
+        /** A one-line note for the operator about a check seal could not make for the chain. */
+        default void warning(String chainId, String message) {
+        }
+
+        /** The L1 network magic a plan is derived with: a public network's, or DevKit's from its genesis (D7). */
+        default java.util.OptionalLong networkMagic(String network) {
+            return AppChainGenesisDerivations.networkMagic(network);
+        }
     }
 
     public record ChainRequest(

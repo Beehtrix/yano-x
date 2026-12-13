@@ -114,7 +114,7 @@ class AssetPaymentsOpenVaultTest {
                 .digest());
         for (String missing : List.of("observers." + ANCHOR + ".type", "observers." + BOOTSTRAP + ".type",
                 "observers." + EXIT + ".type", "machines.asset-payments.exit-mode-observer-id",
-                "machines.asset-payments.open-vault.anchor-observer-id",
+                "machines.asset-payments.anchor-observer-id", "machines.asset-payments.shard-bootstrap-observer-id",
                 "observers." + OBSERVER + ".open-vault.script-hash")) {
             Map<String, String> settings = openSettings();
             settings.remove(missing);
@@ -306,13 +306,13 @@ class AssetPaymentsOpenVaultTest {
     @Test
     void aHeartbeatAtTheBootstrapHeightNeverOpensTheAnchorGate() {
         start();
-        chain.block(chain.shardBootstrap(), chain.anchor(true, 5, MEMBERS, 2));
+        chain.block(chain.shardBootstrap(), chain.anchor(true, 2, MEMBERS, 2));
         assertThat(PaymentsRecords.OpenVaultGateV1.decode(chain.ledger.get(AssetPaymentsContract.openVaultGateKey())
-                .orElseThrow()).anchorBootstrapHeight()).isEqualTo(5);
+                .orElseThrow()).anchorBootstrapHeight()).isEqualTo(2);
         // Re-published anchors at the bootstrap height (or below) carry the members but are no advance.
-        chain.block(chain.anchor(false, 5, MEMBERS, 2), chain.anchor(false, 4, MEMBERS, 2));
+        chain.block(chain.anchor(false, 2, MEMBERS, 2), chain.anchor(false, 1, MEMBERS, 2));
         assertThat(anchored()).isFalse();
-        chain.block(chain.anchor(false, 6, MEMBERS, 2));
+        chain.block(chain.anchor(false, 3, MEMBERS, 2));
         assertThat(anchored()).isTrue();
     }
 
@@ -327,7 +327,7 @@ class AssetPaymentsOpenVaultTest {
                         handedOff.stream().map(HexFormat.of()::formatHex).toList(), 3);
         chain = new Chain(new PaymentsHarness(openSettings(), profile(1), changing));
         start();                                                                   // height 1
-        chain.block(chain.shardBootstrap(), chain.anchor(true, 5, MEMBERS, 2));    // height 2
+        chain.block(chain.shardBootstrap(), chain.anchor(true, 2, MEMBERS, 2));    // height 2
         chain.block(chain.anchor(false, 6, handedOff, 3));                         // height 3: B, the current epoch
         assertThat(anchored()).isFalse();
         chain.block(chain.anchor(false, 7, MEMBERS, 3));                           // A with B's threshold
@@ -347,7 +347,7 @@ class AssetPaymentsOpenVaultTest {
                 };
         assertThatThrownBy(() -> new AssetPaymentsStateMachineProvider().create(context))
                 .hasMessageContaining("membership");
-        // A chain without an open vault still starts without one.
+        // Gateway readiness gates: a chain without an open vault reads the genesis membership for its anchor gate too.
         org.yanoproject.x.framework.api.appchain.AppStateMachineContext plain =
                 new org.yanoproject.x.framework.api.appchain.AppStateMachineContext() {
                     @Override public String chainId() { return CHAIN; }
@@ -355,7 +355,8 @@ class AssetPaymentsOpenVaultTest {
                     @Override public Optional<org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile>
                             consensusProfile() { return Optional.of(profile(1)); }
                 };
-        assertThat(new AssetPaymentsStateMachineProvider().create(plain)).isNotNull();
+        assertThatThrownBy(() -> new AssetPaymentsStateMachineProvider().create(plain))
+                .hasMessageContaining("membership");
     }
 
     @Test
@@ -616,8 +617,10 @@ class AssetPaymentsOpenVaultTest {
         AssetDepositClaimV1 claim = new AssetDepositClaimV1(depositId, USDM_VAULT, tx, 0, 1_000, Hash32.of(L1_BLOCK),
                 VaultOutputShape.DEPOSIT, new AssetDepositClaimV1.Account(carol.accountId()), BigInteger.TEN,
                 BigInteger.valueOf(1_500_000), 0, Hash32.of(filled(32, 0xee)));
-        chain.block(deposit(new L1Observation(OBSERVER, new L1Observation.TransactionAnchor(tx.bytes()), 0, 1_000,
+        List<Message> messages = new ArrayList<>(List.of(chain.anchorIfNeeded()));
+        messages.add(deposit(new L1Observation(OBSERVER, new L1Observation.TransactionAnchor(tx.bytes()), 0, 1_000,
                 L1_BLOCK, claim.encode())));
+        chain.block(messages.toArray(Message[]::new));
         assertThat(chain.record(depositId).reason()).isEqualTo(Reason.UNKNOWN_BENEFICIARY);
         chain.block(chain.register(carol));
         IntentEnvelopeV1 release = chain.release(carol, depositId);
@@ -1145,13 +1148,13 @@ class AssetPaymentsOpenVaultTest {
         Observed open = chain.deposit(alice, of(NEWT, 5));
         IntentEnvelopeV1 claim = chain.claim(alice, open.depositId());
         Map<String, byte[]> before = new TreeMap<>(chain.ledger.state);
-        chain.block(open.message(), chain.owner(alice, claim), chain.shardBootstrap(), chain.anchor(true, MEMBERS, 2));
+        // The anchor and shard-bootstrap inputs are every chain's (gateway readiness gates); the open vault's are not.
+        chain.block(open.message(), chain.owner(alice, claim));
         assertThat(changed(before, chain.ledger.state)).isEmpty();
         assertThat(chain.ledger.state.keySet()).noneMatch(key -> {
             String ascii = new String(HexFormat.of().parseHex(key), java.nio.charset.StandardCharsets.ISO_8859_1);
             return ascii.startsWith("ap/lanes") || ascii.startsWith("ap/lane-floor/") || ascii.startsWith("ap/held/")
-                    || ascii.startsWith("ap/active-queues") || ascii.startsWith("ap/open-vault-gate")
-                    || ascii.startsWith("ap/exit-mode");
+                    || ascii.startsWith("ap/active-queues") || ascii.startsWith("ap/exit-mode");
         });
     }
 }

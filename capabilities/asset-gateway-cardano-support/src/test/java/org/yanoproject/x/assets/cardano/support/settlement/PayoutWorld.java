@@ -81,7 +81,12 @@ final class PayoutWorld {
     static final byte[] ANCHOR_POLICY = filled(28, 0x51);
     static final byte[] ANCHOR_NAME = "payments-1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ANCHOR_HASH = filled(28, 0x52);
-    static final byte[] SHARD_POLICY = filled(28, 0x71);
+    /** The shard's seed; the shard script is its own thread policy (carrier-token provenance). */
+    static final byte[] SHARD_SEED = filled(32, 0x71);
+    /** The julc shard's hash, which is its thread policy id. */
+    static final byte[] SHARD_POLICY = ShardBackend.JULC.derive(SHARD_SEED, 0, 0).scriptHash();
+    /** The shard seed as an outpoint, as the pins carry it. */
+    static final ResolvedOutput.Outpoint SHARD_SEED_OUTPOINT = new ResolvedOutput.Outpoint(Hash32.of(SHARD_SEED), 0);
     static final byte[] EXIT_POLICY = filled(28, 0x72);
     static final byte[] EXIT_HASH = filled(28, 0x73);
     static final byte[] APPLICATION = "asset-payments".getBytes(StandardCharsets.US_ASCII);
@@ -169,25 +174,24 @@ final class PayoutWorld {
         this.exitPrefix = layout.exitKeyPrefix();
         this.statusKey = layout.domainStatusKey();
         this.vaultId = GatewayIds.vaultId(DOMAIN, asset, 0);
+        Program shardProgram = template(backend == ShardBackend.AIKEN ? "AssetShardValidatorAiken"
+                : "AssetShardValidator").applyParams(PlutusData.bytes(SHARD_SEED), PlutusData.integer(0));
+        shardScript = JulcScriptAdapter.fromProgram(shardProgram);
+        shardHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(shardProgram));
         vaultProgram = template("AssetVaultValidator").applyParams(PlutusData.bytes(DOMAIN.bytes()),
                 PlutusData.bytes(asset.policyId()), PlutusData.bytes(asset.assetName()), PlutusData.integer(0),
                 PlutusData.integer(0), PlutusData.bytes(ANCHOR_POLICY), PlutusData.bytes(ANCHOR_NAME),
                 PlutusData.bytes(ANCHOR_HASH), PlutusData.bytes(GENESIS.bytes()), PlutusData.bytes(anchorApplication),
-                PlutusData.bytes(PROFILE), PlutusData.bytes(FINGERPRINT), PlutusData.bytes(SHARD_POLICY),
+                PlutusData.bytes(PROFILE), PlutusData.bytes(FINGERPRINT), PlutusData.bytes(shardHash),
                 PlutusData.bytes(EXIT_POLICY), PlutusData.bytes(EXIT_HASH), PlutusData.bytes(claimPrefix),
                 PlutusData.bytes(layout.depositKeyPrefix()), PlutusData.bytes(exitPrefix), PlutusData.bytes(statusKey),
                 PlutusData.integer(16), PlutusData.integer(8), PlutusData.integer(FLOOR),
                 PlutusData.integer(6 * HOUR), PlutusData.integer(30 * DAY), PlutusData.integer(MAX_PAUSE));
         vaultScript = JulcScriptAdapter.fromProgram(vaultProgram);
         vaultHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(vaultProgram));
-        Program shardProgram = template(backend == ShardBackend.AIKEN ? "AssetShardValidatorAiken"
-                : "AssetShardValidator").applyParams(PlutusData.bytes(SHARD_POLICY),
-                PlutusData.bytes(vaultHash));
-        shardScript = JulcScriptAdapter.fromProgram(shardProgram);
-        shardHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(shardProgram));
-        pins = new VaultPins(vaultId, asset, 0, vaultHash, cat(new byte[] {0x70}, vaultHash), SHARD_POLICY, shardHash,
-                cat(new byte[] {0x70}, shardHash), new VaultPins.Anchor(ANCHOR_POLICY, ANCHOR_NAME, ANCHOR_HASH,
-                GENESIS.bytes(), anchorApplication, PROFILE, FINGERPRINT), EXIT_POLICY, EXIT_HASH, claimPrefix,
+        pins = new VaultPins(vaultId, asset, 0, vaultHash, cat(new byte[] {0x70}, vaultHash), shardHash, shardHash,
+                cat(new byte[] {0x70}, shardHash), SHARD_SEED_OUTPOINT, new VaultPins.Anchor(ANCHOR_POLICY, ANCHOR_NAME,
+                ANCHOR_HASH, GENESIS.bytes(), anchorApplication, PROFILE, FINGERPRINT), EXIT_POLICY, EXIT_HASH, claimPrefix,
                 layout.depositKeyPrefix(), statusKey, BigInteger.valueOf(FLOOR), 16, 8, MAX_PAUSE, backend);
 
         // Accepted custody: one continuation with plenty of the asset and lovelace, and a floor top-up.
@@ -204,7 +208,7 @@ final class PayoutWorld {
         state.put(statusKey, new DomainStatusV1(DomainStatusV1.Status.ACTIVE, 50, 0, EXIT_DELAY).encode());
         anchor = add(anchorOutput(outpoint(0x63, 0), state.root(), anchorHeight));
         exitMode = add(new ResolvedOutput(outpoint(0x64, 0), cat(new byte[] {0x70}, EXIT_HASH),
-                BigInteger.valueOf(2_000_000), assets(AssetId.of(EXIT_POLICY, new byte[0]), 1),
+                BigInteger.valueOf(2_000_000), assets(AssetId.of(EXIT_POLICY, EXIT_HASH), 1),
                 Optional.of(new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}), Optional.empty()));
         vaultRef = add(new ResolvedOutput(outpoint(0x65, 0), FEE_ADDRESS, BigInteger.valueOf(60_000_000),
                 new TreeMap<>(), Optional.empty(), Optional.of(new ResolvedOutput.ReferenceScript(vaultHash,

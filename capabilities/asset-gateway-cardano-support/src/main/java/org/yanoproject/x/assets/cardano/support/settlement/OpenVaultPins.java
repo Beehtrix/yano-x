@@ -16,12 +16,14 @@ import java.util.Objects;
  *
  * @param scriptHash      the open vault's script hash, the selected backend's script for the parameters
  * @param address         the exact enterprise address of {@code scriptHash} (raw bytes)
- * @param shardScriptHash the shard script {@code AssetShardValidator(shardPolicyId, scriptHash)} of
- *                        {@code shardBackend}
+ * @param shardScriptHash the shard script {@code AssetShardValidator(shardSeed)} of {@code shardBackend}, its own
+ *                        thread policy, so equal to {@code shardPolicyId} (checked here)
+ * @param shardSeed       the shard's seed outpoint
  * @param exitKeyPrefix   the exit-leaf key prefix a {@code BalanceExit} proves under (D16)
  */
 public record OpenVaultPins(VaultPins.Open open, int addressNetworkId, byte[] scriptHash, byte[] address,
-                            byte[] shardPolicyId, byte[] shardScriptHash, byte[] shardAddress, VaultPins.Anchor anchor,
+                            byte[] shardPolicyId, byte[] shardScriptHash, byte[] shardAddress,
+                            ResolvedOutput.Outpoint shardSeed, VaultPins.Anchor anchor,
                             byte[] exitModePolicyId, byte[] exitModeScriptHash, byte[] claimKeyPrefix,
                             byte[] depositKeyPrefix, byte[] exitKeyPrefix, byte[] domainStatusKey,
                             BigInteger continuationFloor, int maxSettleBatch, int maxExitBatch, long maxPauseMs,
@@ -42,6 +44,12 @@ public record OpenVaultPins(VaultPins.Open open, int addressNetworkId, byte[] sc
         depositKeyPrefix = depositKeyPrefix.clone();
         exitKeyPrefix = exitKeyPrefix.clone();
         domainStatusKey = domainStatusKey.clone();
+        if (!Arrays.equals(shardPolicyId, shardScriptHash)) {
+            throw new IllegalArgumentException("the shard script is its own thread policy: the open vault's shard"
+                    + " policy id is its shard script hash");
+        }
+        shardBackend.requireDerived(Objects.requireNonNull(shardSeed, "shard seed"), false, addressNetworkId,
+                shardScriptHash, "open-vault shard script hash");
         if (address.length != 29 || (address[0] & 0xff) != (0x70 | addressNetworkId)
                 || !Arrays.equals(Arrays.copyOfRange(address, 1, 29), scriptHash)) {
             throw new IllegalArgumentException("the open-vault address is the enterprise address of its script hash");
@@ -64,7 +72,7 @@ public record OpenVaultPins(VaultPins.Open open, int addressNetworkId, byte[] sc
     /** The pins of {@code lane} (D12): this open vault with {@code vaultId = laneId(lane)}. */
     public VaultPins lane(AssetId lane) {
         return VaultPins.openLane(open, lane, addressNetworkId, scriptHash, address, shardPolicyId, shardScriptHash,
-                shardAddress, anchor, exitModePolicyId, exitModeScriptHash, claimKeyPrefix, depositKeyPrefix,
+                shardAddress, shardSeed, anchor, exitModePolicyId, exitModeScriptHash, claimKeyPrefix, depositKeyPrefix,
                 domainStatusKey, continuationFloor, maxSettleBatch, maxExitBatch, maxPauseMs, shardBackend);
     }
 

@@ -1,7 +1,7 @@
 /**
  * The public explorer end to end, without a wallet: the overview's blocks and transactions, a block page, a
  * transaction page with its receipt proof verified, an account page, and search by height, account id and address.
- * Needs e2e/devkit-node.sh running with some activity on the chain (run payments.spec.ts first on a fresh chain).
+ * Needs the gateway from qa/harness/asset-gateway/devkit-demo.sh running with some activity on the chain (run payments.spec.ts first on a fresh chain).
  */
 import { expect, test } from '@playwright/test';
 import { accountIdBech32 } from '../src/lib/ids';
@@ -10,7 +10,7 @@ import { accountIdBech32 } from '../src/lib/ids';
 const ACCOUNT_ID = /^acct_test1[02-9ac-hj-np-z]{51}$/;
 const ACCOUNT_URL = /#\/explorer\/account\/acct_test1[02-9ac-hj-np-z]{51}$/;
 
-const NODE = process.env.PAYMENTS_NODE_URL ?? 'http://localhost:7470';
+const NODE = process.env.PAYMENTS_NODE_URL ?? 'http://localhost:7480';
 const DEVKIT = process.env.DEVKIT_WALLET_URL ?? 'http://localhost:10000';
 
 async function reachable(url: string): Promise<boolean> {

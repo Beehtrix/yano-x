@@ -9,7 +9,7 @@ import { ACCOUNT, accountControls, CONTROLLED_USDM, INFO, USDM } from '../test/f
 import { BalanceCard } from './Balances';
 import { ForcedTransfers, HoldBanner, IssuerControls, KycLine } from './Controls';
 import { ISSUER_VECTORS } from '../test/issuerVectors';
-import { LedgerPanel } from './Ledger';
+import { DeploymentPanel, LedgerPanel } from './Ledger';
 
 const payments = vi.hoisted(() => ({
   api: { chainId: 'c' } as unknown, info: undefined as unknown,
@@ -27,6 +27,48 @@ const balance: Balance = { ...CONTROLLED_USDM, available: '5000000', minAdaCredi
   reservedMinAda: '0', proof };
 const view: AccountView = { accountId: ACCOUNT.accountId, committed: INFO.committed, registered: true,
   balances: [balance], proof };
+
+describe('the gateway deployment panel (ADR-072 D8)', () => {
+  const digest = 'ab'.repeat(32);
+
+  it('shows readiness, this node\'s deposit offer and its manifest digest, with an exit link pinned to it', () => {
+    payments.info = { ...INFO, gateway: { ready: true, unmet: {}, depositsOffered: true, roles: { owner: true },
+      manifest: { digest, path: 'payments/deployment' } } };
+    render(<DeploymentPanel info={payments.info as typeof INFO} />);
+    expect(screen.getByTestId('gateway-ready').textContent).toBe('ready');
+    expect(screen.getByTestId('gateway-deposits').textContent).toBe('this node offers deposits');
+    expect(screen.getByTestId('manifest-digest').textContent).toContain(digest);
+    expect(screen.getByTestId('manifest-exit-link').getAttribute('href'))
+      .toBe(`https://exit.example/help?manifestPin=${digest}`);
+  });
+
+  it('says why this node offers no deposits yet, and that it serves no manifest', () => {
+    const info = { ...INFO, gateway: { ready: false, unmet: { ['11'.repeat(32)]: ['NOT_BOOTSTRAPPED'] },
+      depositsOffered: false, depositsNotOffered: 'reference scripts not verified', roles: null, manifest: null } };
+    render(<DeploymentPanel info={info} />);
+    expect(screen.getByTestId('gateway-ready').textContent).toBe('not ready');
+    expect(screen.getByTestId('gateway-deposits-reason').textContent).toBe('reference scripts not verified');
+    expect(screen.getByTestId('manifest-digest-none')).toBeTruthy();
+    expect(screen.queryByTestId('manifest-exit-link')).toBeNull();
+  });
+
+  it('lists a gateway vault that is not ready without its proof, and says what it waits for', () => {
+    const notReady = { ...INFO.vaults[0], ready: false, unmet: ['NOT_BOOTSTRAPPED'], address: undefined as never,
+      proof: undefined, depositsEnabled: false };
+    const info = { ...INFO, vaults: [notReady, ...INFO.vaults.slice(1)], gateway: { ready: false,
+      unmet: { [notReady.vaultId]: ['NOT_BOOTSTRAPPED'] }, depositsOffered: true, roles: null, manifest: null } };
+    payments.info = info;
+    render(<LedgerPanel info={info} />);
+    expect(screen.getByTestId('registry-not-ready').textContent).toMatch(/not ready yet\s*\(NOT_BOOTSTRAPPED\)/);
+    expect(screen.getByTestId('gateway-ready').textContent).toBe('not ready');
+  });
+
+  it('shows nothing on a chain without a gateway plan', () => {
+    render(<DeploymentPanel info={{ ...INFO, gateway: { ready: true, unmet: {}, depositsOffered: true, roles: null,
+      manifest: null } }} />);
+    expect(screen.queryByTestId('deployment')).toBeNull();
+  });
+});
 
 describe('a controlled asset\'s balance card (ADR-066 D9)', () => {
   it('shows the issuer\'s powers in plain words and each authority\'s M-of-N', () => {
@@ -48,6 +90,19 @@ describe('a controlled asset\'s balance card (ADR-066 D9)', () => {
     expect(screen.getByTestId('badge-paused')).toBeTruthy();
     expect(screen.getByTestId('restriction-notice').textContent).toMatch(/frozen this account for this asset.*paused/);
     expect(screen.getByTestId('escape-note').textContent).toMatch(/never block deposits, forced withdrawals or exits/);
+    expect(screen.getByTestId('exit-app-link').getAttribute('href')).toBe('https://exit.example/help');
+  });
+
+  it('links the exit app pinned to the node\'s deployment manifest (ADR-072 D8)', () => {
+    const digest = 'ab'.repeat(32);
+    payments.info = { ...INFO, gateway: { ready: true, unmet: {}, depositsOffered: true, roles: null,
+      manifest: { digest, path: 'payments/deployment' } } };
+    render(<HoldBanner view={accountControls({ held: true })} />);
+    expect(screen.getByTestId('exit-app-link').getAttribute('href'))
+      .toBe(`https://exit.example/help?manifestPin=${digest}`);
+    payments.info = { ...INFO, gateway: undefined };
+    cleanup();
+    render(<HoldBanner view={accountControls({ held: true })} />);
     expect(screen.getByTestId('exit-app-link').getAttribute('href')).toBe('https://exit.example/help');
   });
 

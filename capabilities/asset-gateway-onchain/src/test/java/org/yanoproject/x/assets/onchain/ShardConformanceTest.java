@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * ADR-059 D8c: the per-vault nullifier shard validator {@code (shardThreadPolicyId, vaultScriptHash)} and the per-vault
- * one-shot {@code ShardThreadPolicy}.
+ * ADR-059 D8c: the per-vault nullifier shard, one multi-purpose script parameterized by its seed: its one-shot thread
+ * mint and its spend.
  */
 class ShardConformanceTest extends GatewayTestBase {
     private static final int SHARD = 6;
@@ -42,7 +42,7 @@ class ShardConformanceTest extends GatewayTestBase {
     }
 
     private static Value threadValue() {
-        return lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {SHARD}, 1));
+        return lovelace(2_000_000).merge(shardToken(SHARD));
     }
 
     @Test
@@ -265,23 +265,44 @@ class ShardConformanceTest extends GatewayTestBase {
         rejected(shard(), tx.spending(shardRef(SHARD)));
     }
 
-    // ---- ShardThreadPolicy
+    // ---- The thread mint: the shard script is its own one-shot thread policy (carrier-token provenance)
 
-    private static Program threadPolicy() {
-        return program(AssetShardThreadPolicy.class, PlutusData.bytes(filled(0x6e, 32)), PlutusData.integer(1));
+    /** Every shard program that mints: both backends of the native shard and of the CIP-113 binding variant. */
+    private static List<Program> minters() {
+        return List.of(shard(), aikenShard(), ProgrammableTestBase.programmableShard(),
+                ProgrammableTestBase.aikenProgrammableShard());
     }
 
+    /** {@code tx}'s mint is accepted by every shard program, or by none, as {@code valid} says. */
+    private void mint(Tx tx, boolean valid) {
+        PlutusData context = tx.minting(SHARD_POLICY, PlutusData.integer(0));
+        for (Program program : minters()) {
+            if (valid) {
+                ok(program, context);
+            } else {
+                rejected(program, context);
+            }
+        }
+    }
+
+    /** The bootstrap: the seed spent and {@code names} tokens {@code [i] ‖ VAULT_HASH} minted into fresh shards. */
     private static Tx bootstrap(int names, long quantity, boolean seed) {
         Tx tx = new Tx();
         tx.spend(keyInput(seed ? ref(0x6e, 1) : ref(0x6e, 2), 30_000_000L), null);
         Value mint = Value.zero();
         for (int i = 0; i < names; i++) {
-            Value one = token(SHARD_POLICY, new byte[] {(byte) i}, quantity);
+            Value one = token(SHARD_POLICY, shardName(i, VAULT_HASH), quantity);
             mint = mint.merge(one);
             tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH), lovelace(2_000_000).merge(one),
                     shardDatum(i, new byte[32])));
         }
         tx.mint = mint;
+        return tx;
+    }
+
+    /** {@code tx} with output {@code index} replaced by {@code out}. */
+    private static Tx withOutput(Tx tx, int index, TxOut out) {
+        tx.outputs.set(index, out);
         return tx;
     }
 
@@ -295,21 +316,119 @@ class ShardConformanceTest extends GatewayTestBase {
         }
         together.outputs.set(0, out(GatewayFixtures.scriptAddress(SHARD_HASH), merged, shardDatum(0, new byte[32])));
         together.outputs.remove(1);
-        rejected(threadPolicy(), together.minting(SHARD_POLICY, PlutusData.integer(0)));
+        mint(together, false);
 
         Tx wrongIndex = bootstrap(16, 1, true);
         TxOut third = wrongIndex.outputs.get(3);
-        wrongIndex.outputs.set(3, out(third.address(), third.value(), shardDatum(4, new byte[32])));
-        rejected(threadPolicy(), wrongIndex.minting(SHARD_POLICY, PlutusData.integer(0)));
+        mint(withOutput(wrongIndex, 3, out(third.address(), third.value(), shardDatum(4, new byte[32]))), false);
 
         Tx seeded = bootstrap(16, 1, true);
         TxOut first = seeded.outputs.get(0);
-        seeded.outputs.set(0, out(first.address(), first.value(), shardDatum(0, filled(0x01, 32))));
-        rejected(threadPolicy(), seeded.minting(SHARD_POLICY, PlutusData.integer(0)));
+        mint(withOutput(seeded, 0, out(first.address(), first.value(), shardDatum(0, filled(0x01, 32)))), false);
 
-        Tx datumless = bootstrap(16, 1, true);
-        datumless.outputs.set(0, out(first.address(), first.value(), null));
-        rejected(threadPolicy(), datumless.minting(SHARD_POLICY, PlutusData.integer(0)));
+        mint(withOutput(bootstrap(16, 1, true), 0, out(first.address(), first.value(), null)), false);
+    }
+
+    @Test
+    void theShardMintsExactlySixteenTokensOnceFromItsSeed() {
+        mint(bootstrap(16, 1, true), true);
+        mint(bootstrap(16, 1, false), false);
+        mint(bootstrap(15, 1, true), false);
+        mint(bootstrap(17, 1, true), false);
+        mint(bootstrap(16, 2, true), false);
+        Tx burn = bootstrap(0, 1, true);
+        burn.mint = token(SHARD_POLICY, shardName(0, VAULT_HASH), -1);
+        mint(burn, false);
+    }
+
+    @Test
+    void theShardTokensAreMintedOnlyAtTheShardScript() {
+        Tx key = bootstrap(16, 1, true);
+        TxOut first = key.outputs.get(0);
+        mint(withOutput(key, 0, out(GatewayFixtures.ledgerAddress(GatewayFixtures.enterpriseKeyAddress(
+                filled(0xd1, 28))), first.value(), shardDatum(0, new byte[32]))), false);
+        mint(withOutput(bootstrap(16, 1, true), 0, out(GatewayFixtures.scriptAddress(OTHER_SCRIPT), first.value(),
+                shardDatum(0, new byte[32]))), false);
+        mint(withOutput(bootstrap(16, 1, true), 0, out(GatewayFixtures.scriptAddressWithStake(SHARD_HASH,
+                filled(0x99, 28)), first.value(), shardDatum(0, new byte[32]))), false);
+    }
+
+    /** Each fresh shard holds lovelace and its one token only, with no reference script; both backends agree. */
+    @Test
+    void theShardCarriersHoldOnlyTheirTokenAndNoReferenceScript() {
+        Tx extra = bootstrap(16, 1, true);
+        TxOut first = extra.outputs.get(0);
+        mint(withOutput(extra, 0, new TxOut(first.address(), first.value().merge(token(filled(0x7c, 28),
+                new byte[] {1}, 1)), first.datum(), Optional.empty())), false);
+        Tx script = bootstrap(16, 1, true);
+        mint(withOutput(script, 0, new TxOut(first.address(), first.value(), first.datum(),
+                Optional.of(new org.julclang.ledger.ScriptHash(filled(0x5b, 28))))), false);
+    }
+
+    /** A seed-spending mint of one token per name, each into a fresh shard at the shard address. */
+    private static Tx bootstrapNamed(List<byte[]> names) {
+        Tx tx = new Tx();
+        tx.spend(keyInput(ref(0x6e, 1), 30_000_000L), null);
+        Value mint = Value.zero();
+        for (byte[] name : names) {
+            Value one = token(SHARD_POLICY, name, 1);
+            mint = mint.merge(one);
+            tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH), lovelace(2_000_000).merge(one),
+                    shardDatum(name[0], new byte[32])));
+        }
+        tx.mint = mint;
+        return tx;
+    }
+
+    @Test
+    void theShardTokensNameOneVault() {
+        List<byte[]> honest = new ArrayList<>();
+        List<byte[]> bare = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            honest.add(shardName(i, VAULT_HASH));
+            bare.add(new byte[] {(byte) i});
+        }
+        mint(bootstrapNamed(honest), true);
+        // The one-byte names, which name no vault.
+        mint(bootstrapNamed(bare), false);
+        // Two vaults in one mint.
+        List<byte[]> mixed = new ArrayList<>(honest);
+        mixed.set(15, shardName(15, OTHER_VAULT_HASH));
+        mint(bootstrapNamed(mixed), false);
+        // A name longer than [i] ‖ V.
+        List<byte[]> longer = new ArrayList<>(honest);
+        longer.set(0, GatewayFixtures.concat(shardName(0, VAULT_HASH), new byte[] {0}));
+        mint(bootstrapNamed(longer), false);
+    }
+
+    /** The bootstrap's shard 6, then a first insert through a vault spend. */
+    @Test
+    void aMintedShardTakesItsFirstInsertAtItsVault() {
+        Tx bootstrap = bootstrap(16, 1, true);
+        mint(bootstrap, true);
+        TxOut minted = bootstrap.outputs.get(SHARD);
+        ShardTrie trie = new ShardTrie(SHARD);
+        Inserts inserts = trie.plan(List.of(shardId(SHARD, 600)));
+        Tx tx = new Tx();
+        tx.spend(new TxInInfo(shardRef(SHARD), minted), inserts.redeemer());
+        tx.spend(new TxInInfo(VAULT_REF, new TxOut(vaultAddress(), lovelace(9_000_000),
+                new OutputDatum.OutputDatumInline(continuationDatum(List.of())), Optional.empty())),
+                PlutusData.constr(0));
+        tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH), minted.value(), shardDatum(SHARD, inserts.after())));
+        ok(shard(), tx.spending(shardRef(SHARD)));
+        ok(aikenShard(), tx.spending(shardRef(SHARD)));
+    }
+
+    @Test
+    void theContinuationKeepsTheTokenName() {
+        for (byte[] name : new byte[][] {shardName(SHARD, OTHER_VAULT_HASH), new byte[] {SHARD}}) {
+            Tx renamed = shardSpend(new ShardTrie(SHARD), 1, VAULT_HASH);
+            TxOut next = renamed.outputs.get(0);
+            renamed.outputs.set(0, new TxOut(next.address(), lovelace(2_000_000).merge(token(SHARD_POLICY, name, 1)),
+                    next.datum(), Optional.empty()));
+            rejected(shard(), renamed.spending(shardRef(SHARD)));
+            rejected(aikenShard(), renamed.spending(shardRef(SHARD)));
+        }
     }
 
     /** P2-10, P3-13: the continuation keeps at least the spent lovelace and carries no reference script. */
@@ -332,15 +451,4 @@ class ShardConformanceTest extends GatewayTestBase {
         rejected(shard(), script.spending(shardRef(SHARD)));
     }
 
-    @Test
-    void theThreadPolicyMintsExactlySixteenTokensOnceFromItsSeed() {
-        ok(threadPolicy(), bootstrap(16, 1, true).minting(SHARD_POLICY, PlutusData.integer(0)));
-        rejected(threadPolicy(), bootstrap(16, 1, false).minting(SHARD_POLICY, PlutusData.integer(0)));
-        rejected(threadPolicy(), bootstrap(15, 1, true).minting(SHARD_POLICY, PlutusData.integer(0)));
-        rejected(threadPolicy(), bootstrap(17, 1, true).minting(SHARD_POLICY, PlutusData.integer(0)));
-        rejected(threadPolicy(), bootstrap(16, 2, true).minting(SHARD_POLICY, PlutusData.integer(0)));
-        Tx burn = bootstrap(0, 1, true);
-        burn.mint = token(SHARD_POLICY, new byte[] {0}, -1);
-        rejected(threadPolicy(), burn.minting(SHARD_POLICY, PlutusData.integer(0)));
-    }
 }

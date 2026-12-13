@@ -9,16 +9,15 @@ with `-Dyano.regenerate.plutus=true`). The on-chain ABI (datums and redeemers) i
 
 | Script | Purpose | Parameters (D4 order) |
 |---|---|---|
-| `ExitModeThreadPolicy` | one-shot thread token (empty name) | seed outpoint |
+| `ExitModeThreadPolicy` | one-shot thread token, named with the hash of the script it is minted into (the thread validator) | seed outpoint |
 | `ForcedInboxValidator` | request token policy and inbox address, one script (mint + spend) | domain id, anchor identity, exit-mode policy id, forced key prefix, mint window |
 | `ExitModeThreadValidator` | `NORMAL` → `EXIT(frozenRoot, height, atMs)`, terminal | exit-mode policy id, anchor identity, inbox policy id, heartbeat / forced-deadline / max-pause timeouts, forced key prefix, status key |
-| `AssetShardThreadPolicy` | 16 shard thread tokens per vault, one-shot | seed outpoint |
-| `AssetVaultValidator` | one vault per asset | `VaultId` fields, address network id, anchor identity, shard thread policy id, exit-mode policy id and script hash, claim / deposit / exit key prefixes, status key, profile (batch caps, floor, exit-delay bounds, max pause) |
-| `AssetShardValidator` | one of a vault's 16 nullifier threads (julc shard backend, the default) | shard thread policy id, vault script hash |
-| `AssetShardValidatorAiken` | the same shard, Aiken backend (`aiken/validators/asset_shard.ak`, r23) | shard thread policy id, vault script hash |
+| `AssetVaultValidator` | one vault per asset | `VaultId` fields, address network id, anchor identity, shard thread policy id (the shard script hash), exit-mode policy id and script hash, claim / deposit / exit key prefixes, status key, profile (batch caps, floor, exit-delay bounds, max pause) |
+| `AssetShardValidator` | a vault's 16 nullifier threads (julc shard backend, the default): one script, its own one-shot thread policy, whose tokens `[i] ‖ vaultScriptHash` it mints only at its own address with the empty root | seed outpoint |
+| `AssetShardValidatorAiken` | the same shard, Aiken backend (`aiken/validators/asset_shard.ak`, r23) | seed outpoint |
 | `ProgrammableVaultExitDelegate` | `e`, the EXIT-only actions of a CIP-113 vault (ADR-061 D2) | the vault's, then the pinned PLB hash and `maxInlineDatumBytes` |
 | `ProgrammableVaultValidator` | `h`, the custody script of a CIP-113 vault (ADR-061 D2, D5) | the same as `e`, then `e`'s hash |
-| `ProgrammableShardValidator` | the shard binding variant of a CIP-113 vault (ADR-061 D5) | shard thread policy id, `h` |
+| `ProgrammableShardValidator` | the shard binding variant of a CIP-113 vault (ADR-061 D5); tokens `[i] ‖ h` | seed outpoint |
 | `ProgrammableVaultExitDelegateAiken`, `ProgrammableVaultValidatorAiken`, `ProgrammableShardValidatorAiken` | the same three scripts, Aiken backend (`aiken/validators/programmable_vault_exit.ak`, `programmable_vault.ak`, `programmable_shard.ak`, ADR-061 D3) | as their julc twins |
 | `OpenVaultExitDelegate` | `e`, the EXIT-only actions of the open vault (ADR-065 D14) | `AssetVaultValidator`'s without `assetPolicyId`, `assetName` and `vaultOrdinal` |
 | `OpenVaultValidator` | the open vault: one spend script for any native token, in lanes (ADR-065 D3) | the same as `e`, then `e`'s hash |
@@ -140,8 +139,8 @@ pins them to golden vectors computed outside the code under test. The ABI is
 - **Two backends (D15).** `OpenVaultValidator`/`OpenVaultExitDelegate` (julc) and `open_vault.ak`/`open_vault_exit.ak`
   (Aiken, sharing `aiken/lib/yano_x/open_vault.ak`) take the same parameters in the same order and read Data
   positionally alike. The Aiken pair is smaller (11,152 against 14,123 applied bytes for the open vault, julc
-  0.1.0-pre22) and is the default. The open vault's shard is the ordinary
-  `AssetShardValidator(openShardThreadPolicyId, openVaultScriptHash)`.
+  0.1.0-pre22) and is the default. The open vault's shard is the ordinary `AssetShardValidator(seed)`, whose
+  tokens name the open vault.
 
 `OpenVaultPayoutConformanceTest`, `OpenVaultAcceptRefundConformanceTest` and `OpenVaultDelegationConformanceTest` run
 each case of ADR-065 §10's on-chain list (1-14) on both backends and require the same verdict from each script;
@@ -163,7 +162,7 @@ the backend.
   their Plutus Data, as the julc script reads them, so both accept the same encodings.
 
 A deployment selects the backend with the gateway setting `shard-backend` (`asset-gateway-cardano` README); the
-shard thread policy and the vault are the same under either. `AssetShardBackendDifferentialTest` runs both backends
+vault is the same under either, and the shard script, its own thread policy, differs. `AssetShardBackendDifferentialTest` runs both backends
 on the same transactions (honest inserts at 26 trie sizes and 6 batch sizes covering every terminal proof shape,
 the conformance proof shapes, systematic and random proof changes, lenient encodings, and every transaction-shape
 rule) and fails on any differing verdict. Their costs are in [`BUDGETS.md`](BUDGETS.md).

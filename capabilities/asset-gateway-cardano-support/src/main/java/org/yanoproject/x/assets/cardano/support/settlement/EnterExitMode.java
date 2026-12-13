@@ -68,7 +68,7 @@ public final class EnterExitMode {
     /**
      * The exit-mode thread validator's parameters (D4 step 3.3) that the builder checks off chain.
      *
-     * @param exitPolicyId     the thread token's policy (the token's name is empty)
+     * @param exitPolicyId     the thread token's policy (the token is named with {@code exitScriptHash})
      * @param exitScriptHash   the thread validator's hash, the thread address's payment credential
      * @param inboxPolicyId    the forced inbox's policy id, which is also its script hash (one script, two purposes)
      * @param addressNetworkId the network id of the continuation's enterprise address
@@ -115,6 +115,11 @@ public final class EnterExitMode {
         @Override
         public byte[] domainStatusKey() {
             return domainStatusKey.clone();
+        }
+
+        /** The thread token: named with the thread validator's hash (carrier-token provenance). */
+        public AssetId threadToken() {
+            return AssetId.of(exitPolicyId, exitScriptHash);
         }
 
         /** The thread's one enterprise script address. */
@@ -325,7 +330,7 @@ public final class EnterExitMode {
         ResolvedOutput thread = context.thread();
         PlutusData exitDatum = ConstrPlutusData.of(1, BytesPlutusData.of(frozen.frozenRoot().bytes()),
                 BigIntPlutusData.of(frozen.frozenHeight()), BigIntPlutusData.of(frozen.frozenAtMs()));
-        AssetId token = AssetId.of(pins.exitPolicyId(), new byte[0]);
+        AssetId token = pins.threadToken();
         TransactionOutput continuation = PayoutTxBuilder.output(pins.threadAddress(), thread.lovelace(),
                 Map.of(token, BigInteger.ONE), exitDatum);
         BigInteger min = PayoutTxBuilder.coveredMinAda(continuation, pp);
@@ -421,7 +426,7 @@ public final class EnterExitMode {
 
     private static void requireNormalThread(Pins pins, ResolvedOutput thread) {
         boolean pinned = thread.sameAddress(pins.threadAddress())
-                && thread.quantityOf(AssetId.of(pins.exitPolicyId(), new byte[0])).equals(BigInteger.ONE);
+                && thread.quantityOf(pins.threadToken()).equals(BigInteger.ONE);
         if (!pinned) throw new UserExits.Refused("the output is not this domain's exit-mode thread");
         UserExits.Mode mode = UserExits.mode(thread);
         if (mode.exit()) {

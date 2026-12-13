@@ -6,6 +6,7 @@ import com.bloxbean.cardano.yaci.core.model.TransactionOutput;
 import org.yanoproject.x.assets.cardano.support.ObserverIdentity;
 import org.yanoproject.x.assets.cardano.support.ValidTransactions;
 import org.yanoproject.x.assets.contracts.ExitModeObservationV1;
+import org.yanoproject.x.assets.contracts.ExitThreadPlacementV1;
 import org.yanoproject.x.assets.contracts.Hash32;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observer;
@@ -23,19 +24,27 @@ import java.util.Objects;
  * The exit-mode observer {@code asset-exit-mode-v1} (ADR-059 D8g §3, ADR-065 D5, D16). For every phase-2-valid
  * transaction that does not mint the pinned thread policy it reports each output that
  * <ul>
- *   <li>holds exactly one token of the pinned exit-mode thread policy, with the empty name, at quantity 1;</li>
+ *   <li>holds exactly one token of the pinned exit-mode thread policy, named with the pinned thread validator's
+ *       hash, at quantity 1;</li>
  *   <li>sits at an enterprise address whose payment credential is the pinned thread validator;</li>
  *   <li>carries the inline datum {@code EXIT(frozenRoot, frozenHeight, frozenAtMs)}, decoded strictly
  *       ({@code Constr 1} of exactly a 32-byte root and two unsigned integers).</li>
  * </ul>
- * The policy is one-shot and its token never leaves the thread validator, whose only spend is {@code EnterExitMode}
- * from {@code NORMAL}, so such an output is the domain's freeze ({@link ExitModeObservationV1}); exit mode is terminal,
- * and the consumer records the first finalized one. A {@code NORMAL} thread, a look-alike without the token, or a
- * token elsewhere is never reported. {@code eventOrdinal} is the thread output's index. It is a pure function of the
- * block: it reads no ledger state (I51) and never throws on L1 content.
+ * The policy is one-shot, mints its token only at the enterprise address of the script the token's name names, and
+ * the token never leaves the thread validator, whose only spend is {@code EnterExitMode} from {@code NORMAL}, so such
+ * an output is the domain's freeze ({@link ExitModeObservationV1}); exit mode is terminal, and the consumer records
+ * the first finalized one. A look-alike without the token, a token under another name, or a token elsewhere is never
+ * reported.
+ *
+ * <p>Gateway readiness gates: in the transaction that mints the pinned thread policy it reports the thread's placement
+ * ({@link ExitThreadPlacementV1}): the output holding exactly that one token, named with the pinned thread validator's
+ * hash, at quantity 1, at that validator's enterprise address, with the inline datum exactly {@code NORMAL}. The payments
+ * ledger credits no deposit before it. A thread minted under another name or elsewhere is never placed.
+ * {@code eventOrdinal} is the thread output's index. It is a pure function of the block: it reads no ledger state
+ * (I51) and never throws on L1 content.
  */
 final class AssetExitModeObserver implements L1Observer {
-    static final String IDENTITY_TAG = "yano-x-asset-exit-mode-observer-v1";
+    static final String IDENTITY_TAG = "yano-x-asset-exit-mode-observer-v2";
     private static final int ENTERPRISE_SCRIPT_TYPE = 7;
 
     private final String observerId;
@@ -74,40 +83,59 @@ final class AssetExitModeObserver implements L1Observer {
             Hash32 txId = L1Tx.txId(transaction.getTxHash());
             if (txId == null || transaction.getOutputs() == null) continue;
             List<L1Tx.Token> minted = L1Tx.tokensOf(transaction.getMint(), settings.policyHex());
-            if (minted == null || !minted.isEmpty()) continue; // the bootstrap mints a NORMAL thread
+            if (minted == null) continue;
+            boolean bootstrap = !minted.isEmpty(); // the bootstrap mints and places a NORMAL thread
             List<TransactionOutput> outputs = transaction.getOutputs();
             for (int index = 0; index < outputs.size(); index++) {
-                ExitModeObservationV1 claim;
+                byte[] claim;
                 try {
-                    claim = claim(outputs.get(index), index, txId, slot, blockId);
+                    claim = bootstrap ? placement(outputs.get(index), index, txId, slot, blockId)
+                            : claim(outputs.get(index), index, txId, slot, blockId);
                 } catch (RuntimeException unreadable) {
                     counters.count("unreadable");
                     continue; // deterministic on every member; never a halt (I2)
                 }
                 if (claim == null) continue;
-                counters.count("exit");
-                observations.add(L1Observation.transaction(observerId, txId.bytes(), index, slot, blockHash,
-                        claim.encode()));
+                counters.count(bootstrap ? "placed" : "exit");
+                observations.add(L1Observation.transaction(observerId, txId.bytes(), index, slot, blockHash, claim));
             }
         }
         return List.copyOf(observations);
     }
 
-    private ExitModeObservationV1 claim(TransactionOutput output, int index, Hash32 txId, long slot, Hash32 blockId) {
-        if (output == null || output.getAddress() == null) return null;
-        List<L1Tx.Token> tokens = L1Tx.tokensOf(output.getAmounts(), settings.policyHex());
-        if (tokens == null || tokens.size() != 1) return null;
-        L1Tx.Token token = tokens.getFirst();
-        if (token.name().length != 0 || !BigInteger.ONE.equals(token.quantity())) return null;
-        byte[] address = L1Tx.addressBytes(output.getAddress());
-        if (address == null || address.length != 29 || ((address[0] & 0xff) >>> 4) != ENTERPRISE_SCRIPT_TYPE
-                || !Arrays.equals(Arrays.copyOfRange(address, 1, 29), settings.scriptHash())) {
-            return null;
-        }
+    private byte[] claim(TransactionOutput output, int index, Hash32 txId, long slot, Hash32 blockId) {
+        if (!holdsThread(output)) return null;
         Optional<ExitDatum> exit = decodeExit(L1Tx.inlineDatum(output.getInlineDatum()));
         if (exit.isEmpty()) return null; // NORMAL, or anything that is not a well-formed EXIT
         return new ExitModeObservationV1(txId, index, slot, blockId, exit.get().frozenRoot(),
-                exit.get().frozenHeight(), exit.get().frozenAtMs());
+                exit.get().frozenHeight(), exit.get().frozenAtMs()).encode();
+    }
+
+    /** The placement of the thread a bootstrap mints: the thread output with exactly {@code NORMAL}. */
+    private byte[] placement(TransactionOutput output, int index, Hash32 txId, long slot, Hash32 blockId) {
+        if (!holdsThread(output)) return null;
+        if (!org.yanoproject.x.assets.cardano.support.settlement.ExitModeDatums.isNormal(
+                L1Tx.inlineDatum(output.getInlineDatum()))) {
+            return null;
+        }
+        return new ExitThreadPlacementV1(txId, index, slot, blockId).encode();
+    }
+
+    /**
+     * Exactly one token of the pinned policy, named with the pinned thread validator's hash, at quantity 1, at that
+     * validator's enterprise address.
+     */
+    private boolean holdsThread(TransactionOutput output) {
+        if (output == null || output.getAddress() == null) return false;
+        List<L1Tx.Token> tokens = L1Tx.tokensOf(output.getAmounts(), settings.policyHex());
+        if (tokens == null || tokens.size() != 1) return false;
+        L1Tx.Token token = tokens.getFirst();
+        if (!Arrays.equals(token.name(), settings.scriptHash()) || !BigInteger.ONE.equals(token.quantity())) {
+            return false;
+        }
+        byte[] address = L1Tx.addressBytes(output.getAddress());
+        return address != null && address.length == 29 && ((address[0] & 0xff) >>> 4) == ENTERPRISE_SCRIPT_TYPE
+                && Arrays.equals(Arrays.copyOfRange(address, 1, 29), settings.scriptHash());
     }
 
     /** A strictly decoded {@code EXIT(frozenRoot, frozenHeight, frozenAtMs)} datum. */

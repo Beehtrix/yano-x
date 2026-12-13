@@ -276,7 +276,7 @@ describe('held deposits (ADR-065 D8, D9, D13)', () => {
   it('refuses a claim the ledger would reject, in exit mode, or under a lane id that is not the token\'s', async () => {
     for (const [ctxInfo, held, reason] of [
       [OPEN_INFO, HELD_UNLISTED, /LANE_NOT_LISTED/],
-      [{ ...OPEN_INFO, exitMode: { frozen: true, proof: NEWT.proof } }, HELD_NEWT, /exit mode/],
+      [{ ...OPEN_INFO, exitMode: { frozen: true, proof: NEWT.proof! } }, HELD_NEWT, /exit mode/],
       [OPEN_INFO, { ...HELD_NEWT, laneId: 'ab'.repeat(32) }, /lane id that is not this token/],
       // W1: the id signed must be the id of the output reviewed, and a record must be known.
       [OPEN_INFO, { ...HELD_NEWT, depositId: 'ab'.repeat(32) }, /not the id of the output shown/],

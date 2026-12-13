@@ -51,6 +51,7 @@ class AssetPaymentsComponentReviewTest {
     @Test
     void aComponentWithoutTheEscapeHatchIsRefused() {
         Map<String, String> settings = new LinkedHashMap<>(AssetPaymentsPayoutTest.settings());
+        settings.keySet().removeIf(key -> key.startsWith(M + "forced."));
         settings.put(M + "component-id", "payments");
         assertThatThrownBy(() -> AssetPaymentsSettings.parse(CHAIN, settings))
                 .hasMessageContaining("a composite payments component needs the escape hatch");

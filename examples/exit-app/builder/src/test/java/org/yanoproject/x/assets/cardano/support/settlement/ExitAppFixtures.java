@@ -308,7 +308,7 @@ public final class ExitAppFixtures {
                     Optional.empty()));
             for (int shard = 0; shard < 16; shard++) {
                 w.add(new ResolvedOutput(outpoint(0x62, shard), w.shard.address(), BigInteger.valueOf(2_000_000),
-                        ProgrammableWorld.assets(AssetId.of(PayoutWorld.SHARD_POLICY, new byte[] {(byte) shard}), 1),
+                        ProgrammableWorld.assets(w.pins().shardToken(shard), 1),
                         Optional.of(ProgrammableVaultTxAssemblerTest.shardDatum(shard, new ShardMirror(shard).root())),
                         Optional.empty()));
             }

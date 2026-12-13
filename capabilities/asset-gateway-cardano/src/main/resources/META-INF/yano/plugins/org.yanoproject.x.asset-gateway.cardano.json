@@ -46,6 +46,11 @@
       "provider": "org.yanoproject.x.assets.cardano.gateway.AssetSettlementExecutorFactory"
     },
     {
+      "kind": "genesis-derivation",
+      "name": "asset-gateway",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetGatewayGenesisDerivationProvider"
+    },
+    {
       "kind": "membership-handoff-gate",
       "name": "asset-anchor-handoff-v1",
       "provider": "org.yanoproject.x.assets.cardano.gateway.AnchorHandoffGateProvider"

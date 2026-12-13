@@ -75,7 +75,7 @@ public final class AppChainConfigParser {
     public static final String STATE_PUBLICATION_STORES_PREFIX = "state-publication-stores.";
 
     private static final List<String> DYNAMIC_PREFIXES = List.of(
-            "sinks.", "zk.", "machines.", "state.", "sequencer.", "membership.",
+            "sinks.", "zk.", "machines.", "gateway.", "state.", "sequencer.", "membership.",
             "observation.", "observations.", "consensus.", "observers.", "transport.", "effects.", "capabilities.",
             "block-time.", "storage.", ANCHOR_PROFILE_PREFIX, TopicChainSettings.PREFIX, ANCHOR_PUBLICATION_PREFIX,
             STATE_PUBLICATION_STORES_PREFIX);

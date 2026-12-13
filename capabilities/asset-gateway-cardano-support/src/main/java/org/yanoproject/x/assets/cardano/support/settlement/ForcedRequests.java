@@ -67,7 +67,7 @@ public final class ForcedRequests {
      * @param maxMintWindowMs  the longest validity window of a request mint
      * @param forcedKeyPrefix  the record key prefix, {@code ap/forced/} for a standalone ledger
      * @param anchor           the pinned anchor identity a recorded burn references
-     * @param exitPolicyId     the exit-mode thread's policy (empty token name)
+     * @param exitPolicyId     the exit-mode thread's policy (the token is named with the thread validator's hash)
      */
     public record Pins(byte[] inboxPolicyId, int addressNetworkId, long maxMintWindowMs, byte[] forcedKeyPrefix,
                        VaultPins.Anchor anchor, byte[] exitPolicyId) {
@@ -366,7 +366,7 @@ public final class ForcedRequests {
             }
             case InExitMode exit -> {
                 ResolvedOutput thread = exit.thread();
-                if (!thread.quantityOf(AssetId.of(pins.exitPolicyId(), new byte[0])).equals(BigInteger.ONE)) {
+                if (!isThread(thread, pins.exitPolicyId())) {
                     throw new UserExits.Refused("the output is not this domain's exit-mode thread");
                 }
                 if (!UserExits.mode(thread).exit()) {
@@ -512,5 +512,19 @@ public final class ForcedRequests {
         byte[] out = Arrays.copyOf(left, left.length + right.length);
         System.arraycopy(right, 0, out, left.length, right.length);
         return out;
+    }
+
+    /**
+     * The inbox's exit-mode rule: exactly one token of {@code exitPolicyId}, at quantity 1, at the enterprise script
+     * address whose hash is that token's name (carrier-token provenance). The inbox cannot pin the thread validator's
+     * hash, which takes the inbox's policy id.
+     */
+    static boolean isThread(ResolvedOutput thread, byte[] exitPolicyId) {
+        List<Map.Entry<AssetId, BigInteger>> tokens = thread.assets().entrySet().stream()
+                .filter(entry -> Arrays.equals(entry.getKey().policyId(), exitPolicyId)).toList();
+        if (tokens.size() != 1 || !BigInteger.ONE.equals(tokens.getFirst().getValue())) return false;
+        byte[] address = thread.address();
+        return address.length == 29 && ((address[0] & 0xff) >>> 4) == 7
+                && Arrays.equals(Arrays.copyOfRange(address, 1, 29), tokens.getFirst().getKey().assetName());
     }
 }

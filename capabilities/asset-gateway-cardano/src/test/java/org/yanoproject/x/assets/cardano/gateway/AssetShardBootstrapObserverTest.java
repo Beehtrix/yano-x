@@ -28,7 +28,7 @@ class AssetShardBootstrapObserverTest {
 
     static List<Amount> mint() {
         List<Amount> mint = new ArrayList<>();
-        for (int i = 0; i < 16; i++) mint.add(shardToken(USDM_SHARD_POLICY, i));
+        for (int i = 0; i < 16; i++) mint.add(shardToken(USDM_SHARD_POLICY, USDM_HASH, i));
         return mint;
     }
 
@@ -38,7 +38,7 @@ class AssetShardBootstrapObserverTest {
         outputs.add(output(ALICE, null, lovelace(50_000_000)));
         for (int i = 15; i >= 0; i--) {
             TransactionOutput shard = output(USDM_SHARD, shardDatum(i, new byte[32]), lovelace(1_200_000),
-                    shardToken(USDM_SHARD_POLICY, i));
+                    shardToken(USDM_SHARD_POLICY, USDM_HASH, i));
             outputs.add(i == 5 ? edit.apply(shard) : shard);
         }
         return tx(hashByte, mint, outputs.toArray(TransactionOutput[]::new));
@@ -66,15 +66,19 @@ class AssetShardBootstrapObserverTest {
     @Test
     void aBootstrapThatBreaksARuleIsReportedRejected() {
         assertThat(observeOne(bootstrap(0x92, mint(), shard -> output(BOB, shardDatum(5, new byte[32]),
-                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, 5)))).reason()).isEqualTo(Reason.WRONG_ADDRESS);
+                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, USDM_HASH,
+                        5)))).reason()).isEqualTo(Reason.WRONG_ADDRESS);
         assertThat(observeOne(bootstrap(0x93, mint(), shard -> output(USDM_SHARD, shardDatum(5, filled(32, 1)),
-                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, 5)))).reason()).isEqualTo(Reason.BAD_DATUM);
+                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, USDM_HASH,
+                        5)))).reason()).isEqualTo(Reason.BAD_DATUM);
         assertThat(observeOne(bootstrap(0x94, mint(), shard -> output(USDM_SHARD, shardDatum(6, new byte[32]),
-                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, 5)))).reason()).isEqualTo(Reason.BAD_DATUM);
+                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, USDM_HASH,
+                        5)))).reason()).isEqualTo(Reason.BAD_DATUM);
         assertThat(observeOne(bootstrap(0x95, mint(), shard -> output(USDM_SHARD, null, lovelace(1_200_000),
-                shardToken(USDM_SHARD_POLICY, 5)))).reason()).isEqualTo(Reason.BAD_DATUM);
+                shardToken(USDM_SHARD_POLICY, USDM_HASH, 5)))).reason()).isEqualTo(Reason.BAD_DATUM);
         assertThat(observeOne(bootstrap(0x96, mint(), shard -> output(USDM_SHARD, shardDatum(5, new byte[32]),
-                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, 5), shardToken(USDM_SHARD_POLICY, 4))))
+                lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, USDM_HASH, 5), shardToken(USDM_SHARD_POLICY,
+                        USDM_HASH, 4))))
                 .reason()).isEqualTo(Reason.NOT_ONE_TOKEN);
         assertThat(observeOne(bootstrap(0x97, mint(), shard -> output(USDM_SHARD, shardDatum(5, new byte[32]),
                 lovelace(1_200_000)))).reason()).isEqualTo(Reason.MISSING_SHARD);
@@ -90,7 +94,7 @@ class AssetShardBootstrapObserverTest {
     @Test
     void aShardOutputHoldingAForeignTokenIsRejected() {
         ShardBootstrapObservationV1 claim = observeOne(bootstrap(0x9d, mint(), shard -> output(USDM_SHARD,
-                shardDatum(5, new byte[32]), lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, 5),
+                shardDatum(5, new byte[32]), lovelace(1_200_000), shardToken(USDM_SHARD_POLICY, USDM_HASH, 5),
                 token("ab".repeat(28), new byte[] {1}, 1))));
         assertThat(claim.status()).isEqualTo(ShardBootstrapObservationV1.Status.REJECTED);
         assertThat(claim.reason()).isEqualTo(Reason.NOT_ONE_TOKEN);

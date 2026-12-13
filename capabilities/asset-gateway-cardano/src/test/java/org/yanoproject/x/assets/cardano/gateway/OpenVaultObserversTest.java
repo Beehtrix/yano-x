@@ -76,9 +76,9 @@ import static org.yanoproject.x.assets.cardano.gateway.SettlementFixtures.tx;
 class OpenVaultObserversTest {
     static final byte[] OPEN_HASH = filled(28, 0x0e);
     static final String OPEN_VAULT = enterprise(OPEN_HASH);
-    static final String OPEN_SHARD_POLICY = "a9".repeat(28);
-    static final String OPEN_SHARD = enterprise(ShardBackend.JULC.derive(HexFormat.of().parseHex(OPEN_SHARD_POLICY),
-            OPEN_HASH, 0).scriptHash());
+    static final String OPEN_SHARD_SEED = SettlementFixtures.seed(0xa9);
+    static final String OPEN_SHARD_POLICY = SettlementFixtures.shardPolicy(0xa9);
+    static final String OPEN_SHARD = enterprise(HexFormat.of().parseHex(OPEN_SHARD_POLICY));
     static final AssetId LANE_A = AssetId.ofHex("7a".repeat(28), "55534454");
     static final AssetId LANE_B = AssetId.ofHex("7b".repeat(28), "45555254");
     static final AssetId STRAY = AssetId.ofHex("7c".repeat(28), "4a554e4b");
@@ -94,6 +94,7 @@ class OpenVaultObserversTest {
         out.put("open-vault.address", OPEN_VAULT);
         out.put("open-vault.shard-policy", OPEN_SHARD_POLICY);
         out.put("open-vault.shard-address", OPEN_SHARD);
+        out.put("open-vault.shard-seed", OPEN_SHARD_SEED);
         out.put("open-vault.backend", "aiken");
         return out;
     }
@@ -115,8 +116,9 @@ class OpenVaultObserversTest {
     /**
      * I55: without the block, each observer's identity bytes are exactly those built before ADR-065. The digests were
      * computed on the parent commit of this change, whose observers had no open-vault code. The payout and bootstrap
-     * digests were re-recorded when the julc shard moved to julc 0.1.0-pre22: their settings pin the julc shard's script
-     * hash ({@code SettlementFixtures.shardHash}), and only that hash changed.
+     * digests were re-recorded when the julc shard moved to julc 0.1.0-pre22, and again when the shard script became
+     * its own thread policy (carrier-token provenance): their settings pin the shard's script hash
+     * ({@code SettlementFixtures.shardHash}), and only that hash changed.
      */
     @Test
     void identitiesWithoutAnOpenVaultAreTheirPreAdr065Bytes() {
@@ -129,8 +131,8 @@ class OpenVaultObserversTest {
     }
 
     static final String PINNED_DEPOSIT = "0d16390454945351098b8395e838131651d9c27e9dfc42487116e6e57d9df492";
-    static final String PINNED_PAYOUT = "3790fcbc26436b2792eda6b4c14d0061ddd04b40ae29bdb4bf1fca0827a3b13f";
-    static final String PINNED_BOOTSTRAP = "07facf1449334e3812ef6dbd53bac8993573c60e4b4b8037a63b1f2b8d0fac46";
+    static final String PINNED_PAYOUT = "2634b16065b234b765f87013c281fd6e5823e5d872fd78d18447b25343b49fd4";
+    static final String PINNED_BOOTSTRAP = "f11515e253ad6a5f6435d86ffcfa5ef100b08256f40720f226a7cb0320d3e416";
 
     @Test
     void theOpenVaultBlockIsPartOfEachObserversIdentity() {
@@ -162,6 +164,27 @@ class OpenVaultObserversTest {
         wrongShard.put("open-vault.shard-address", SettlementFixtures.USDM_SHARD);
         assertThatThrownBy(() -> new AssetVaultPayoutObserver("payouts", wrongShard))
                 .isInstanceOf(IllegalArgumentException.class);
+        // The open shard is the native shard of its seed: another seed, or the other shard backend, is refused,
+        // with the observer's backend and, for the deposit observer, under either backend.
+        Map<String, String> otherSeed = withOpenVault(shardSettings());
+        otherSeed.put("open-vault.shard-seed", SettlementFixtures.seed(0xaa));
+        assertThatThrownBy(() -> new AssetVaultPayoutObserver("payouts", otherSeed))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("shard of its seed");
+        Map<String, String> otherSeedDeposits = withOpenVault(depositSettings());
+        otherSeedDeposits.put("open-vault.shard-seed", SettlementFixtures.seed(0xaa));
+        assertThatThrownBy(() -> new AssetVaultDepositObserver("deposits", otherSeedDeposits))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not a shard of");
+        byte[] aikenShard = ShardBackend.AIKEN.derive(ShardBackend.parseSeed(OPEN_SHARD_SEED, "seed"), false, 0)
+                .scriptHash();
+        Map<String, String> aikenPins = withOpenVault(shardSettings());
+        aikenPins.put("open-vault.shard-policy", HexFormat.of().formatHex(aikenShard));
+        aikenPins.put("open-vault.shard-address", enterprise(aikenShard));
+        assertThatThrownBy(() -> new AssetVaultPayoutObserver("payouts", aikenPins))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("julc native shard");
+        Map<String, String> aikenPinsDeposits = withOpenVault(depositSettings());
+        aikenPinsDeposits.put("open-vault.shard-policy", HexFormat.of().formatHex(aikenShard));
+        aikenPinsDeposits.put("open-vault.shard-address", enterprise(aikenShard));
+        new AssetVaultDepositObserver("deposits", aikenPinsDeposits);
         Map<String, String> wrongAddress = withOpenVault(depositSettings());
         wrongAddress.put("open-vault.address", SettlementFixtures.USDM_VAULT);
         assertThatThrownBy(() -> new AssetVaultDepositObserver("deposits", wrongAddress))
@@ -317,7 +340,7 @@ class OpenVaultObserversTest {
                 output(OPEN_VAULT, new LaneContinuationV1(LANE_A_ID, List.of(leaf.claimId())).encode(),
                         lovelace(5_000_000), of(LANE_A, 900)),
                 output(OPEN_SHARD, shardDatum(shard, filled(32, 3)), lovelace(1_200_000),
-                        shardToken(OPEN_SHARD_POLICY, shard)));
+                        shardToken(OPEN_SHARD_POLICY, OPEN_HASH, shard)));
         List<L1Observation> observations = observePayout(body, spends(openSettleRedeemer(shard, LANE_A,
                 leaf.claimId()), shardRedeemer(leaf.claimId())));
         assertThat(observations).singleElement().satisfies(observation -> {
@@ -339,7 +362,7 @@ class OpenVaultObserversTest {
         TransactionBody body = tx(0x32, List.of(),
                 output(BOB, new SweepPaidV1(claimId).encode(), lovelace(2_000_000), of(LANE_A, 3), of(STRAY, 4)),
                 output(OPEN_SHARD, shardDatum(2, filled(32, 4)), lovelace(1_200_000),
-                        shardToken(OPEN_SHARD_POLICY, 2)));
+                        shardToken(OPEN_SHARD_POLICY, OPEN_HASH, 2)));
         List<L1Observation> observations = observePayout(body, spends(constr(2), shardRedeemer(claimId)));
         PayoutObservationV1 claim = (PayoutObservationV1) PayoutClaimV1.decode(observations.getFirst().claim());
         assertThat(claim.source()).isEqualTo(PayoutObservationV1.Source.SWEEP_PAID);
@@ -359,7 +382,7 @@ class OpenVaultObserversTest {
                 output(OPEN_VAULT, new LaneContinuationV1(LANE_A_ID, List.of(escape)).encode(), lovelace(3_000_000),
                         of(LANE_A, 60)),
                 output(OPEN_SHARD, shardDatum(shard, filled(32, 5)), lovelace(1_200_000),
-                        shardToken(OPEN_SHARD_POLICY, shard)));
+                        shardToken(OPEN_SHARD_POLICY, OPEN_HASH, shard)));
         byte[] redeemer = constr(7, bytes(holder), bytes(ALICE_KEY), integer(40), integer(1_000_000),
                 bytes(raw(ALICE)), emptyProof(), integer(shard), laneData(LANE_A));
         List<L1Observation> observations = observePayout(body, spends(redeemer, shardRedeemer(escape)));
@@ -381,7 +404,7 @@ class OpenVaultObserversTest {
                 output(SettlementFixtures.USDM_VAULT, SettlementFixtures.continuation(first, second),
                         lovelace(5_000_000), SettlementFixtures.usdm(875)),
                 output(SettlementFixtures.USDM_SHARD, shardDatum(3, filled(32, 0x99)), lovelace(1_200_000),
-                        shardToken(SettlementFixtures.USDM_SHARD_POLICY, 3)));
+                        shardToken(SettlementFixtures.USDM_SHARD_POLICY, SettlementFixtures.USDM_HASH, 3)));
         Witnesses witnesses = spends(SettlementFixtures.settleRedeemer(3, first, second),
                 SettlementFixtures.followRedeemer(), shardRedeemer(first, second));
         List<L1Observation> plain = new AssetVaultPayoutObserver("payouts", shardSettings()).observe(SLOT, BLOCK_HASH,
@@ -448,8 +471,8 @@ class OpenVaultObserversTest {
         List<com.bloxbean.cardano.yaci.core.model.Amount> mint = new ArrayList<>();
         for (int shard = 0; shard < 16; shard++) {
             outputs.add(output(OPEN_SHARD, shardDatum(shard, new byte[32]), lovelace(1_200_000),
-                    shardToken(OPEN_SHARD_POLICY, shard)));
-            mint.add(shardToken(OPEN_SHARD_POLICY, shard));
+                    shardToken(OPEN_SHARD_POLICY, OPEN_HASH, shard)));
+            mint.add(shardToken(OPEN_SHARD_POLICY, OPEN_HASH, shard));
         }
         TransactionBody body = tx(0x41, mint, outputs.toArray(TransactionOutput[]::new));
         List<L1Observation> observations = new AssetShardBootstrapObserver("bootstrap",
@@ -479,7 +502,7 @@ class OpenVaultObserversTest {
     }
 
     static com.bloxbean.cardano.yaci.core.model.Amount thread() {
-        return token(HexFormat.of().formatHex(EXIT_POLICY), new byte[0], 1);
+        return token(HexFormat.of().formatHex(EXIT_POLICY), EXIT_HASH, 1);
     }
 
     static byte[] exitDatum(byte[] root, long height, long at) {
@@ -500,10 +523,16 @@ class OpenVaultObserversTest {
                 lovelace(2_000_000)));
         TransactionBody malformed = tx(0x56, List.of(), output(THREAD, constr(1, bytes(filled(31, 1)), integer(1),
                 integer(1)), lovelace(2_000_000), thread()));
+        // Carrier-token provenance: a token of the thread policy under another name at the thread address (one minted
+        // at another script, or with the empty name) is not the thread.
+        TransactionBody otherName = tx(0x57, List.of(), output(THREAD, exitDatum(filled(32, 0x44), 77, 1),
+                lovelace(2_000_000), token(HexFormat.of().formatHex(EXIT_POLICY), filled(28, 0x5a), 1)));
+        TransactionBody emptyName = tx(0x58, List.of(), output(THREAD, exitDatum(filled(32, 0x44), 77, 1),
+                lovelace(2_000_000), token(HexFormat.of().formatHex(EXIT_POLICY), new byte[0], 1)));
         Witnesses none = Witnesses.builder().build();
         List<L1Observation> observations = observer.observe(SLOT, BLOCK_HASH, block(List.of(),
-                List.of(enter, normal, elsewhere, minted, noToken, malformed), List.of(none, none, none, none, none,
-                        none)));
+                List.of(enter, normal, elsewhere, minted, noToken, malformed, otherName, emptyName), List.of(none,
+                        none, none, none, none, none, none, none)));
         assertThat(observations).singleElement().satisfies(observation -> {
             ExitModeObservationV1 claim = ExitModeObservationV1.decode(observation.claim());
             assertThat(claim.txId()).isEqualTo(Hash32.of(filled(32, 0x51)));
@@ -520,5 +549,42 @@ class OpenVaultObserversTest {
         unknown.put("exit-mode.address", THREAD);
         assertThatThrownBy(() -> new AssetExitModeObserver("exit-mode", unknown))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * Gateway readiness gates: the transaction that mints the thread reports its placement when the token, named with
+     * the pinned thread validator's hash, sits at that validator's enterprise address with exactly {@code NORMAL}; a
+     * thread minted under another name, elsewhere, or with any other datum is never placed, and a spend never is.
+     */
+    @Test
+    void theExitModeObserverReportsTheThreadPlacedWithNormalByItsMint() {
+        AssetExitModeObserver observer = new AssetExitModeObserver("exit-mode", exitSettings());
+        TransactionBody placed = tx(0x61, List.of(thread()), output(ALICE, null, lovelace(5_000_000)),
+                output(THREAD, constr(0), lovelace(2_000_000), thread()));
+        TransactionBody elsewhere = tx(0x62, List.of(thread()), output(ALICE, constr(0), lovelace(2_000_000),
+                thread()));
+        TransactionBody otherName = tx(0x63, List.of(token(HexFormat.of().formatHex(EXIT_POLICY), filled(28, 0x5a), 1)),
+                output(THREAD, constr(0), lovelace(2_000_000), token(HexFormat.of().formatHex(EXIT_POLICY),
+                        filled(28, 0x5a), 1)));
+        TransactionBody notNormal = tx(0x64, List.of(thread()), output(THREAD, constr(0, integer(1)),
+                lovelace(2_000_000), thread()));
+        TransactionBody exitAtMint = tx(0x65, List.of(thread()), output(THREAD, exitDatum(filled(32, 0x44), 1, 1),
+                lovelace(2_000_000), thread()));
+        TransactionBody spent = tx(0x66, List.of(), output(THREAD, constr(0), lovelace(2_000_000), thread()));
+        Witnesses none = Witnesses.builder().build();
+        List<L1Observation> observations = observer.observe(SLOT, BLOCK_HASH, block(List.of(),
+                List.of(placed, elsewhere, otherName, notNormal, exitAtMint, spent),
+                List.of(none, none, none, none, none, none)));
+        assertThat(observations).singleElement().satisfies(observation -> {
+            org.yanoproject.x.assets.contracts.ExitThreadPlacementV1 claim =
+                    org.yanoproject.x.assets.contracts.ExitThreadPlacementV1.decode(observation.claim());
+            assertThat(claim.txId()).isEqualTo(Hash32.of(filled(32, 0x61)));
+            assertThat(claim.outputIndex()).isEqualTo(1);
+            assertThat(observation.eventOrdinal()).isEqualTo(1);
+            assertThatThrownBy(() -> ExitModeObservationV1.decode(observation.claim()))
+                    .isInstanceOf(IllegalArgumentException.class);
+        });
+        // A phase-2-invalid mint places nothing.
+        assertThat(observer.observe(SLOT, BLOCK_HASH, block(List.of(0), List.of(placed), List.of(none)))).isEmpty();
     }
 }

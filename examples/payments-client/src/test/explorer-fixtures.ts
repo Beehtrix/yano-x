@@ -1,5 +1,5 @@
 /**
- * Explorer fixtures captured from a DevKit devnet chain (payments-devkit-1, e2e/devkit-node.sh): an L1 deposit
+ * Explorer fixtures captured from a DevKit devnet chain (payments-devkit-1, captured with a since-removed single-node DevKit script): an L1 deposit
  * observation, an owner-signed withdrawal, and the deposit record view the domain API returned for it. Receipts are
  * outcome records since ADR-059 r28: their fixtures are the shared vectors (receiptVectors.ts).
  */

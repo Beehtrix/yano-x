@@ -48,6 +48,19 @@ class ManifestTest {
                 .hasMessageContaining(rule);
     }
 
+    /** A shard pin is the profile backend's shard of its seed: another backend or another seed is refused. */
+    @Test
+    void aShardPinOfAnotherBackendOrSeedIsRefused() throws Exception {
+        refused(node -> ((ObjectNode) node.get("profile")).put("shardBackend", "aiken"), "dedicatedVaults[0]",
+                "aiken native shard");
+        refused(node -> ((ObjectNode) node.withArray("dedicatedVaults").get(0).get("shard")).put("seed",
+                "11".repeat(32) + "#0"), "dedicatedVaults[0]", "shard of its seed");
+        refused(node -> ((ObjectNode) node.get("openVault").get("shard")).put("seed", "11".repeat(32) + "#0"),
+                "openVault", "shard of its seed");
+        refused(node -> ((ObjectNode) node.withArray("dedicatedVaults").get(0).get("shard")).remove("seed"),
+                "dedicatedVaults[0]", "shard seed");
+    }
+
     @Test
     void theDevnetManifestIsValidAndEveryPinnedScriptDerivesFromItsParameters() throws Exception {
         ExitManifest manifest = parse(example());
@@ -153,7 +166,8 @@ class ManifestTest {
         Deployment deployment = Deployment.of(base, Deployment.EscapeScripts.NONE);
         byte[] plb = TestChain.ascii("plb-script-hash-of-28-bytes!");
         AssetId asset = AssetId.of(TestChain.ascii("policy-of-the-cip113-token!!"), TestChain.ascii("USDX"));
-        byte[] shardPolicy = TestChain.ascii("cip113-shard-policy-28-bytes");
+        var shard = ShardBackend.JULC.deriveProgrammable(new byte[32], 0, 0);
+        byte[] shardPolicy = shard.scriptHash();
         ProgrammableBackend.Parameters parameters = new ProgrammableBackend.Parameters(deployment.domainId(), asset, 0,
                 0, deployment.anchor(), shardPolicy, deployment.exitPins().exitPolicyId(),
                 deployment.exitPins().exitScriptHash(), deployment.claimPrefix(), deployment.depositPrefix(),
@@ -161,7 +175,6 @@ class ManifestTest {
                 base.profile().exitDelayFloorMs(), base.profile().exitDelayCeilingMs(), base.exitMode().maxPauseMs(),
                 plb, 1024);
         ProgrammableBackend.Custody custody = ProgrammableBackend.JULC.derive(parameters);
-        var shard = ShardBackend.JULC.deriveProgrammable(shardPolicy, custody.custodyHash(), 0);
         byte[] dispatcher = TestChain.ascii("dispatcher-script-hash-28-by");
         byte[] transfer = TestChain.ascii("transfer-script-hash-28-byte");
         ObjectNode vault = arr(node, "cip113Vaults").addObject();
@@ -175,8 +188,9 @@ class ManifestTest {
         vault.put("address", Codec.bech32(custody.smartWallet()));
         vault.put("continuationFloor", "2000000");
         vault.put("maxInlineDatumBytes", 1024);
-        vault.putObject("shard").put("policyId", Codec.hex(shardPolicy)).put("scriptHash",
-                Codec.hex(shard.scriptHash())).put("address", Codec.bech32(shard.address()));
+        ObjectNode shardNode = vault.putObject("shard").put("policyId", Codec.hex(shardPolicy)).put("scriptHash",
+                Codec.hex(shard.scriptHash())).put("address", Codec.bech32(shard.address()))
+                .put("seed", "00".repeat(32) + "#0");
         String ref = "ab".repeat(32) + "#0";
         vault.putObject("referenceScripts").put("vault", ref).put("shard", ref);
         ObjectNode d = vault.putObject("deployment");
@@ -194,6 +208,15 @@ class ManifestTest {
                 .put("issuanceLogic", "44".repeat(28)).put("transfer", Codec.hex(transfer))
                 .put("thirdParty", "55".repeat(28)).put("keys", 0).put("transferDelegate", Codec.hex(transfer))
                 .put("thirdPartyDelegate", "55".repeat(28)).put("unfrackingDelegate", "00".repeat(28));
+
+        // The custody type drives the shard derivation: the native shard of the same seed is refused.
+        var nativeShard = ShardBackend.JULC.derive(new byte[32], 0, 0);
+        shardNode.put("policyId", Codec.hex(nativeShard.scriptHash())).put("scriptHash",
+                Codec.hex(nativeShard.scriptHash())).put("address", Codec.bech32(nativeShard.address()));
+        assertThatThrownBy(() -> Deployment.of(parse(node), Deployment.EscapeScripts.NONE))
+                .isInstanceOf(Deployment.ManifestException.class).hasMessageContaining("CIP-113 shard");
+        shardNode.put("policyId", Codec.hex(shardPolicy)).put("scriptHash", Codec.hex(shard.scriptHash()))
+                .put("address", Codec.bech32(shard.address()));
 
         Deployment withCip113 = Deployment.of(parse(node), Deployment.EscapeScripts.NONE);
         assertThat(ManifestDerivations.problems(withCip113)).noneMatch(p -> p.startsWith("cip113Vaults"));

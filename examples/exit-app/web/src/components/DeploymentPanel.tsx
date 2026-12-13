@@ -48,9 +48,13 @@ export function TrustPanel({ manifest }: { manifest?: ManifestResponse | null })
 }
 
 export function DeploymentPanel({ manifest, status, statusError, deployment, builderUrl, now, pin = null,
-  pinned = false }: {
+  pinned = false, nodeDigest = null, linkPinned = false }: {
   manifest: ManifestResponse; status: StatusResponse | undefined; statusError: string | null;
   deployment: Deployment; builderUrl: string; now: number; pin?: string | null; pinned?: boolean;
+  /** ADR-072 D8: the pin of the node's document within the served manifest, which a node's payments/info names. */
+  nodeDigest?: string | null;
+  /** A link's pin matched {@link nodeDigest}. */
+  linkPinned?: boolean;
 }) {
   const exit = status?.mode === 'EXIT';
   const anchorAge = typeof status?.anchor?.postedAtMs === 'number' ? now - status.anchor.postedAtMs : null;
@@ -88,6 +92,15 @@ export function DeploymentPanel({ manifest, status, statusError, deployment, bui
           <div className="break-all font-mono text-[11px]">{pin}</div>
           {!pinned && <p className="text-muted">Hosting this page? Check this manifest, then put this value in
             exit-app.json as <code>manifestPin</code>: the page then refuses any builder serving another manifest.</p>}
+        </div>
+      )}
+      {nodeDigest && (
+        <div className="space-y-1 text-xs" data-testid="manifest-node-digest" data-link-pinned={linkPinned}>
+          <div className="font-medium text-faint">Node manifest digest {linkPinned ? '(matches the link\'s pin)'
+            : ''}</div>
+          <div className="break-all font-mono text-[11px]">{nodeDigest}</div>
+          <p className="text-muted">The digest a payments node shows for this deployment (payments/info,{' '}
+            <code>gateway manifest</code>): the served manifest without the builder's own fields.</p>
         </div>
       )}
       {status && !exit && <Triggers status={status} now={now} />}

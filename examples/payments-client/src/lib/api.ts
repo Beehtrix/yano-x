@@ -49,7 +49,8 @@ export interface VaultView {
   trustLabel?: string;
   /** The registry's trust labels; ISSUER_CONTROLLED marks a CIP-113 asset (ADR-061 D14). */
   trustLabels?: string[];
-  proof: ProofRef;
+  /** The registry entry's proof; absent, with the address, while a gateway vault is not ready (ADR-072 D6). */
+  proof?: ProofRef;
   /** ADR-065: a dedicated vault, or a lane of the open vault. Absent on an older node (a dedicated vault). */
   kind?: 'DEDICATED' | 'LANE';
   listing?: Listing;
@@ -62,6 +63,26 @@ export interface VaultView {
   creditBlockedBy?: string[];
   /** ADR-066 D9: a controlled asset's current issuer controls (info only; absent for an asset without controls). */
   controls?: ControlsView;
+  /** ADR-072 D6: a gateway vault's readiness; absent for a vault the gateway does not gate. */
+  ready?: boolean;
+  /** ADR-072 D6: the readiness facts still unmet, while not ready. */
+  unmet?: string[];
+}
+
+/** ADR-072 D8: the gateway section of payments/info. */
+export interface GatewayView {
+  /** Every gateway vault is ready (D6). */
+  ready: boolean;
+  /** The unmet readiness facts, by vault id. */
+  unmet: Record<string, string[]>;
+  /** This node offers deposits into ready vaults: its reference scripts are verified (node-local rule, I73). */
+  depositsOffered: boolean;
+  /** Why this node does not offer deposits, when it does not. */
+  depositsNotOffered?: string;
+  /** The settlement roles this node's executor runs; null when none runs. */
+  roles: { owner?: boolean; exitRelayer?: boolean } | null;
+  /** This node's deployment manifest (yano-x-exit-manifest/v1): its digest and the route that serves it. */
+  manifest: { digest: string; path: string } | null;
 }
 
 // ------------------------------------------------------------------ ADR-066 asset controls
@@ -364,9 +385,12 @@ export interface Info {
   componentId?: string;
   /** D18: the trust label and data-availability field (absent on an older node). */
   trust?: TrustView;
+  /** ADR-072 D8: the gateway's readiness, this node's deposit offer and its deployment manifest. */
+  gateway?: GatewayView;
 }
 
-export interface Balance extends Omit<VaultView, 'address' | 'depositsEnabled' | 'transfersEnabled'> {
+export interface Balance extends Omit<VaultView, 'address' | 'depositsEnabled' | 'transfersEnabled' | 'proof'> {
+  proof: ProofRef;
   available: string;
   minAdaCredit: string;
   reserved: string;

@@ -211,7 +211,8 @@ public final class Deployment {
             VaultPins pins = checks.get(at, () -> new VaultPins(vaultId, asset, networkId,
                     hash28(v.scriptHash(), "script hash"), bech32(v.address(), "address"),
                     hash28(v.shard().policyId(), "shard policy id"), hash28(v.shard().scriptHash(),
-                    "shard script hash"), bech32(v.shard().address(), "shard address"), anchor,
+                    "shard script hash"), bech32(v.shard().address(), "shard address"),
+                    ShardBackend.parseSeed(v.shard().seed(), "shard seed"), anchor,
                     exitPins.exitPolicyId(), exitPins.exitScriptHash(), claimPrefix, depositPrefix, statusKey,
                     floor(v.continuationFloor()), profile.maxSettleBatch(), profile.maxExitBatch(), e.maxPauseMs(),
                     shardBackend));
@@ -234,16 +235,14 @@ public final class Deployment {
                     hash28(o.exitDelegateHash(), "exit delegate hash"), backend), networkId,
                     hash28(o.scriptHash(), "script hash"), bech32(o.address(), "address"),
                     hash28(o.shard().policyId(), "shard policy id"), hash28(o.shard().scriptHash(),
-                    "shard script hash"), bech32(o.shard().address(), "shard address"), anchor,
+                    "shard script hash"), bech32(o.shard().address(), "shard address"),
+                    ShardBackend.parseSeed(o.shard().seed(), "shard seed"), anchor,
                     exitPins.exitPolicyId(), exitPins.exitScriptHash(), claimPrefix, depositPrefix, exitPrefix,
                     statusKey, floor(o.continuationFloor()), profile.maxSettleBatch(), profile.maxExitBatch(),
                     e.maxPauseMs(), shardBackend));
             if (pins != null) {
                 checks.require(Arrays.equals(pins.shardAddress(), Codec.enterpriseScript(pins.shardScriptHash(),
                         networkId)), "openVault.shard.address", "is the enterprise address of the shard script hash");
-                checks.require(Arrays.equals(shardBackend.derive(pins.shardPolicyId(), pins.scriptHash(), networkId)
-                        .scriptHash(), pins.shardScriptHash()), "openVault.shard.scriptHash", "is the "
-                        + shardBackend.id() + " shard of the open vault's shard policy and script hash");
                 checks.require(pins.openVaultId().hex().equals(o.vaultId()), "openVault.vaultId", "is "
                         + pins.openVaultId().hex() + " (OpenVaultId of the domain)");
                 checks.require(vaultIds.add(pins.openVaultId()), "openVault.vaultId", "is unique");
@@ -299,7 +298,8 @@ public final class Deployment {
             VaultPins pins = checks.get(at, () -> new VaultPins(vaultId, asset, networkId,
                     hash28(v.scriptHash(), "script hash"), bech32(v.address(), "address"),
                     hash28(v.shard().policyId(), "shard policy id"), hash28(v.shard().scriptHash(),
-                    "shard script hash"), bech32(v.shard().address(), "shard address"), anchor,
+                    "shard script hash"), bech32(v.shard().address(), "shard address"),
+                    ShardBackend.parseSeed(v.shard().seed(), "shard seed"), anchor,
                     exitPins.exitPolicyId(), exitPins.exitScriptHash(), claimPrefix, depositPrefix, statusKey,
                     floor(v.continuationFloor()), profile.maxSettleBatch(), profile.maxExitBatch(), e.maxPauseMs(),
                     shardBackend, Optional.of(new VaultPins.Programmable(new ProgrammableVaultTxAssembler.Deployment(
@@ -412,7 +412,7 @@ public final class Deployment {
     }
 
     public AssetId exitModeToken() {
-        return AssetId.of(exitPins.exitPolicyId(), new byte[0]);
+        return exitPins.threadToken();
     }
 
     /** Where the ledger's records and queries are: standalone, or the manifest's payments component (ADR-066 D8). */

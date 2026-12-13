@@ -63,7 +63,9 @@ final class OpenVaultWorld {
     static final AssetId LANE_B = AssetId.of(filled(28, 0x7b), "EURM".getBytes(StandardCharsets.US_ASCII));
     static final AssetId UNLISTED = AssetId.of(filled(28, 0x7d), "NEWT".getBytes(StandardCharsets.US_ASCII));
     static final AssetId STRAY = AssetId.of(filled(28, 0x7c), "JUNK".getBytes(StandardCharsets.US_ASCII));
-    static final byte[] OPEN_SHARD_POLICY = filled(28, 0x75);
+    /** The open vault's shard seed; the shard script is its own thread policy (carrier-token provenance). */
+    static final byte[] OPEN_SHARD_SEED = filled(32, 0x75);
+    static final byte[] OPEN_SHARD_POLICY = ShardBackend.JULC.derive(OPEN_SHARD_SEED, 0, 0).scriptHash();
     static final byte[] EXIT_PREFIX = ProofKeyLayout.standalone().exitKeyPrefix();
     static final long FLOOR = PayoutWorld.FLOOR;
     static final Hash32 LANE_A_ID = GatewayIds.laneId(PayoutWorld.DOMAIN, LANE_A);
@@ -138,8 +140,8 @@ final class OpenVaultWorld {
         vaultScript = JulcScriptAdapter.fromProgram(vault);
         vaultHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(vault));
         derived = backend.derive(parameters(layout));
-        Program shardProgram = template("AssetShardValidator").applyParams(PlutusData.bytes(OPEN_SHARD_POLICY),
-                PlutusData.bytes(vaultHash));
+        Program shardProgram = template("AssetShardValidator").applyParams(PlutusData.bytes(OPEN_SHARD_SEED),
+                PlutusData.integer(0));
         shardScript = JulcScriptAdapter.fromProgram(shardProgram);
         shardHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(shardProgram));
         VaultPins.Anchor anchorPins = new VaultPins.Anchor(PayoutWorld.ANCHOR_POLICY, PayoutWorld.ANCHOR_NAME,
@@ -147,6 +149,7 @@ final class OpenVaultWorld {
                 PayoutWorld.FINGERPRINT);
         pins = new OpenVaultPins(new VaultPins.Open(PayoutWorld.DOMAIN, delegateHash, backend), 0, vaultHash,
                 cat(new byte[] {0x70}, vaultHash), OPEN_SHARD_POLICY, shardHash, cat(new byte[] {0x70}, shardHash),
+                new ResolvedOutput.Outpoint(Hash32.of(OPEN_SHARD_SEED), 0),
                 anchorPins, PayoutWorld.EXIT_POLICY, PayoutWorld.EXIT_HASH, layout.claimKeyPrefix(),
                 layout.depositKeyPrefix(), layout.exitKeyPrefix(), layout.domainStatusKey(), BigInteger.valueOf(FLOOR),
                 16, 8,
@@ -173,7 +176,8 @@ final class OpenVaultWorld {
                 PayoutWorld.EXIT_DELAY).encode());
         anchor = add(anchorOutput(PayoutWorld.outpoint(0x63, 0), state.root(), anchorHeight));
         exitMode = add(new ResolvedOutput(PayoutWorld.outpoint(0x64, 0), cat(new byte[] {0x70}, PayoutWorld.EXIT_HASH),
-                BigInteger.valueOf(2_000_000), PayoutWorld.assets(AssetId.of(PayoutWorld.EXIT_POLICY, new byte[0]), 1),
+                BigInteger.valueOf(2_000_000), PayoutWorld.assets(AssetId.of(PayoutWorld.EXIT_POLICY,
+                        PayoutWorld.EXIT_HASH), 1),
                 Optional.of(new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}), Optional.empty()));
         vaultRef = add(reference(0, vaultHash, vaultScript));
         delegateRef = add(reference(1, delegateHash, delegateScript));
@@ -431,7 +435,7 @@ final class OpenVaultWorld {
         if (shards[shard] != null) utxos.remove(shards[shard].outpoint());
         byte[] datum = cat(new byte[] {(byte) 0xd8, 0x79, (byte) 0x83, 0x01, (byte) shard, 0x58, 0x20}, root);
         shards[shard] = add(new ResolvedOutput(outpoint, pins.shardAddress(), BigInteger.valueOf(2_000_000),
-                PayoutWorld.assets(AssetId.of(OPEN_SHARD_POLICY, new byte[] {(byte) shard}), 1), Optional.of(datum),
+                PayoutWorld.assets(pins.lane(LANE_A).shardToken(shard), 1), Optional.of(datum),
                 Optional.empty()));
     }
 

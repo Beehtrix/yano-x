@@ -37,8 +37,8 @@ class PaymentsComponentCompileTest {
         BindingCatalogSession session = session();
         BindingIrV1 ir = BindingDocumentCompiler.compile(document("payments"), session);
         assertThat(ir.components().getFirst().ownedTopics()).containsExactly("asset-payments.issuer",
-                "asset-payments.kyc", "~governance/asset-payments", "~l1/deposits", "~l1/exitmode", "~l1/forced",
-                "~l1/payouts");
+                "asset-payments.kyc", "~governance/asset-payments", "~l1/anchor", "~l1/deposits", "~l1/exitmode",
+                "~l1/forced", "~l1/payouts", "~l1/shardboot");
         assertThat(ir.bindings()).extracting(BindingIrV1.Binding::eventId).containsExactly(
                 "asset-payments.deposit.recorded.v1", "asset-payments.payout.confirmed.v1",
                 "asset-payments.forced.recorded.v1");
@@ -83,8 +83,8 @@ class PaymentsComponentCompileTest {
                   - id: %s
                     machine: asset-payments
                     topic: shop.payments.v1
-                    ownedTopics: [~l1/deposits, ~l1/payouts, ~l1/exitmode, ~l1/forced, ~governance/asset-payments,
-                                  asset-payments.issuer, asset-payments.kyc]
+                    ownedTopics: [~l1/deposits, ~l1/payouts, ~l1/exitmode, ~l1/forced, ~l1/anchor, ~l1/shardboot,
+                                  ~governance/asset-payments, asset-payments.issuer, asset-payments.kyc]
                     config:
                       domain.address-network-id: 0
                       domain.network-magic: 42
@@ -93,6 +93,8 @@ class PaymentsComponentCompileTest {
                       payout-observer-id: payouts
                       exit-mode-observer-id: exitmode
                       forced.observer-id: forced
+                      anchor-observer-id: anchor
+                      shard-bootstrap-observer-id: shardboot
                       vaults: {bytesHex: "%s"}
                   - {id: marks, machine: ordered-log, topic: marks.v1}
                 bindings:
@@ -126,6 +128,16 @@ class PaymentsComponentCompileTest {
         observer(settings, "deposits", "asset-vault-deposit-v1", true);
         observer(settings, "payouts", "asset-vault-payout-v1", true);
         observer(settings, "forced", "asset-forced-withdrawal-v1", false);
+        // The gateway readiness observers every payments chain reads: the shard bootstraps and the pinned anchor.
+        observer(settings, "shardboot", "asset-shard-bootstrap-v1", true);
+        settings.put("observers.anchor.type", "asset-anchor-v1");
+        Map.of("thread-policy-id", "51".repeat(28), "thread-asset-name", "7061796d656e7473",
+                "script-hash", "52".repeat(28), "genesis-id", GENESIS, "application-id", "declarative-composite",
+                "commitment-profile", "mpf-blake2b256-v1", "format-fingerprint", "44".repeat(32))
+                .forEach((key, value) -> {
+                    settings.put("observers.anchor.anchor." + key, value);
+                    settings.put("anchor-profile.pinned." + key, value);
+                });
         settings.put("observers.forced.forced-inbox.policy-id", "f1".repeat(28));
         settings.put("observers.exitmode.type", "asset-exit-mode-v1");
         settings.put("observers.exitmode.exit-mode.policy-id", "d1".repeat(28));

@@ -85,7 +85,11 @@ class AssetPaymentsExecutorParityTest {
         int nonce;
         long governed;
 
+        /** The conformance seed the corpus is run at, which decides the runner's member (the anchor's). */
+        final long seed;
+
         Corpus(long seed) {
+            this.seed = seed;
             random = new SplittableRandom(seed);
             for (int i = 0; i < WALLETS; i++) wallets.add(TestWallet.of(0x10 + i));
             merchant = wallets.getFirst();
@@ -165,7 +169,7 @@ class AssetPaymentsExecutorParityTest {
                     PaymentsBodies.REGISTER_ACCOUNT)));
             first.add(owner(fresh, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT));
             first.add(owner(rotated, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT));
-            script.put(1L, first);
+            script.put(1L, OpenVaultFixture.ready(settings(), first, seed));
             script.put(2L, deposits());
 
             // 3: distinct senders, each paying once; the session grant and a transfer to the rotating account.
@@ -282,7 +286,7 @@ class AssetPaymentsExecutorParityTest {
                     .chainId(CHAIN)
                     .settings(settings())
                     .blocks(BLOCKS)
-                    .messagesPerBlock(PER_BLOCK + 60)
+                    .messagesPerBlock(PER_BLOCK + 60 + OpenVaultFixture.READY_MESSAGES)
                     .messageGenerator((height, index, ignored) -> {
                         List<StateMachineConformance.CorpusMessage> planned = script.getOrDefault(height, List.of());
                         return index < planned.size() ? planned.get(index)
@@ -357,6 +361,7 @@ class AssetPaymentsExecutorParityTest {
         Corpus corpus = new Corpus(5L);
         Recording provider = new Recording();
         StateMachineConformance.Result result = corpus.builder(provider)
+                .seed(5L)
                 .runs(2)
                 .parallelThreads(0, 4)
                 .parallelModes(ParallelExecutionMode.OFF, ParallelExecutionMode.SHADOW)

@@ -28,12 +28,11 @@ class ShardBackendTest {
             Program template = JulcScriptAdapter.toProgram(HexFormat.of().formatHex(
                     FlatTemplates.cborBytes(FlatTemplates.cborBytes(backend.template()))));
             for (int i = 0; i < 8; i++) {
-                byte[] policy = new byte[28];
-                byte[] vault = new byte[28];
-                random.nextBytes(policy);
-                random.nextBytes(vault);
-                Program applied = template.applyParams(PlutusData.bytes(policy), PlutusData.bytes(vault));
-                ShardBackend.ShardScript script = backend.derive(policy, vault, 0);
+                byte[] seed = new byte[32];
+                random.nextBytes(seed);
+                long index = i == 0 ? 0 : random.nextInt(1 << (3 * i));
+                Program applied = template.applyParams(PlutusData.bytes(seed), PlutusData.integer(index));
+                ShardBackend.ShardScript script = backend.derive(seed, index, 0);
                 assertThat(HexFormat.of().formatHex(script.scriptHash())).as("%s hash", backend)
                         .isEqualTo(JulcScriptAdapter.scriptHash(applied));
                 assertThat(HexFormat.of().formatHex(FlatTemplates.cborBytes(HexFormat.of().parseHex(
@@ -45,15 +44,30 @@ class ShardBackendTest {
     }
 
     @Test
-    void theBackendsHaveDistinctScriptsForTheSameParameters() {
-        byte[] policy = filled(0x71, 28);
-        byte[] vault = filled(0x54, 28);
-        ShardBackend.ShardScript julc = ShardBackend.JULC.derive(policy, vault, 1);
-        ShardBackend.ShardScript aiken = ShardBackend.AIKEN.derive(policy, vault, 1);
+    void theBackendsHaveDistinctScriptsForTheSameSeed() {
+        byte[] seed = filled(0x71, 32);
+        ShardBackend.ShardScript julc = ShardBackend.JULC.derive(seed, 1, 1);
+        ShardBackend.ShardScript aiken = ShardBackend.AIKEN.derive(seed, 1, 1);
         assertThat(julc.scriptHash()).isNotEqualTo(aiken.scriptHash());
         assertThat(aiken.address()[0]).isEqualTo((byte) 0x71);
-        assertThat(ShardBackend.AIKEN.derive(policy, filled(0x55, 28), 1).scriptHash())
-                .isNotEqualTo(aiken.scriptHash());
+        assertThat(ShardBackend.JULC.derive(seed, 2, 1).scriptHash()).isNotEqualTo(julc.scriptHash());
+        assertThat(ShardBackend.JULC.deriveProgrammable(seed, 1, 1).scriptHash()).isNotEqualTo(julc.scriptHash());
+    }
+
+    /** Carrier-token provenance: the token of shard {@code i} names its vault, {@code [i] ‖ vaultScriptHash}. */
+    @Test
+    void aShardTokenNameIsItsIndexThenItsVault() {
+        byte[] vault = filled(0x54, 28);
+        byte[] name = ShardBackend.shardTokenName(7, vault);
+        assertThat(name).hasSize(29);
+        assertThat(name[0]).isEqualTo((byte) 7);
+        assertThat(ShardBackend.shardIndexOf(name, vault)).isEqualTo(7);
+        assertThat(ShardBackend.shardIndexOf(name, filled(0x55, 28))).isEqualTo(-1);
+        assertThat(ShardBackend.shardIndexOf(new byte[] {7}, vault)).isEqualTo(-1);
+        byte[] sixteen = name.clone();
+        sixteen[0] = 16;
+        assertThat(ShardBackend.shardIndexOf(sixteen, vault)).isEqualTo(-1);
+        assertThatThrownBy(() -> ShardBackend.shardTokenName(16, vault)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

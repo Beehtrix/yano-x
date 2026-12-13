@@ -113,6 +113,17 @@ class AssetPaymentsDomainApiTest {
     /** This node's publication settings the query service reports, or null. */
     org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings publication;
     org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationStatus publicationStatus;
+    /**
+     * ADR-072 D8: the manifest inputs this node's settlement executor publishes, or null for none. By default its
+     * reference-script outpoints are verified, so the node offers deposits.
+     */
+    String manifestInputs = VERIFIED_REFS;
+    /** ADR-072 D8: the settlement roles this node's executor publishes, or null for none. */
+    String roles;
+
+    /** Manifest inputs with verified reference-script outpoints and nothing else (no manifest can be built). */
+    static final String VERIFIED_REFS = org.yanoproject.x.assets.contracts.ExitManifestV1.inputs(Map.of(
+            "vaults.0.script-ref", "c3".repeat(32) + "#0", "vaults.0.shard-script-ref", "c3".repeat(32) + "#1"));
 
     /** Points the API at a fresh ledger with these settings. */
     void useLedger(Map<String, String> settings) {
@@ -159,6 +170,15 @@ class AssetPaymentsDomainApiTest {
             public Optional<org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationStatus>
             anchorPublicationStatus(String chainId) {
                 return Optional.ofNullable(publicationStatus);
+            }
+
+            @Override
+            public Optional<String> effectDocument(String chainId, String name) {
+                if (org.yanoproject.x.assets.contracts.ExitManifestV1.ROLES_DOCUMENT.equals(name)) {
+                    return Optional.ofNullable(roles);
+                }
+                return org.yanoproject.x.assets.contracts.ExitManifestV1.INPUTS_DOCUMENT.equals(name)
+                        ? Optional.ofNullable(manifestInputs) : Optional.empty();
             }
         };
         L1TransactionBuilderService l1 = new L1TransactionBuilderService() {
@@ -299,7 +319,7 @@ class AssetPaymentsDomainApiTest {
 
     @Test
     void routesAreValidatedAndEveryRouteIsRead() {
-        assertThat(DomainApiRouteSet.validateAndOrder(api.routes())).hasSize(28);
+        assertThat(DomainApiRouteSet.validateAndOrder(api.routes())).hasSize(29);
         assertThat(api.routes()).allSatisfy(route -> {
             assertThat(route.access()).isEqualTo(DomainApiAccess.READ);
             assertThat(route.template()).startsWith("chains/{chain_id}/payments/");
@@ -334,6 +354,34 @@ class AssetPaymentsDomainApiTest {
         assertThat(rejected.path("record").path("outcome").asText()).isEqualTo("REJECTED");
         assertThat(rejected.path("record").path("reason").asText()).isEqualTo("NOT_OWNER");
         assertThat(rejected.path("record").path("claimId").isNull()).isTrue();
+    }
+
+    @Test
+    void anUnreadyVaultIsNotOfferedAndItsUnmetGatesAreShown() throws Exception {
+        // ADR-072 D6, D8: until every readiness fact of a dedicated vault is committed, info omits its address,
+        // script hash and registry proof, reports deposits off with the unmet gates, and deposits/build refuses.
+        assertThat(get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("gateway").path("ready").asBoolean())
+                .isTrue();
+        ledger.writer().delete(AssetPaymentsContract.readyShardsKey(USDM_VAULT));
+        ledger.writer().delete(AssetPaymentsContract.readyThreadKey());
+        JsonNode info = get(AssetPaymentsDomainApi.INFO, "info", Map.of());
+        JsonNode usdm = info.path("vaults").get(1);
+        assertThat(usdm.path("vaultId").asText()).isEqualTo(USDM_VAULT.hex());
+        assertThat(usdm.path("ready").asBoolean()).isFalse();
+        assertThat(texts(usdm.path("unmet"))).containsExactly("NOT_BOOTSTRAPPED", "THREAD_NOT_PLACED");
+        assertThat(usdm.has("address")).isFalse();
+        assertThat(usdm.has("scriptHash")).isFalse();
+        assertThat(usdm.has("proof")).isFalse();
+        assertThat(usdm.path("depositsEnabled").asBoolean()).isFalse();
+        assertThat(info.path("gateway").path("ready").asBoolean()).isFalse();
+        assertThat(texts(info.path("gateway").path("unmet").path(USDM_VAULT.hex())))
+                .containsExactly("NOT_BOOTSTRAPPED", "THREAD_NOT_PLACED");
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("vaultId", USDM_VAULT.hex());
+        request.put("quantity", "100");
+        request.put("changeAddress", HEX.formatHex(alice.address()));
+        request.put("utxos", List.of());
+        assertThat(build(request, 409).path("error").asText()).isEqualTo("VAULT_NOT_READY");
     }
 
     @Test
@@ -749,6 +797,85 @@ class AssetPaymentsDomainApiTest {
         assertThat(build(adaDeposit(alice.address(), utxos), 409).path("error").asText()).isEqualTo("L1_TIP_UNKNOWN");
     }
 
+    /**
+     * ADR-072 D8, I73: a node offers deposits into a ready gateway vault only once its own reference-script outpoints
+     * are verified; until then info says why, the vault shows no deposits, the builder refuses, and there is no
+     * deployment manifest.
+     */
+    @Test
+    void aNodeWithoutVerifiedReferenceOutpointsOffersNoDepositsAndHasNoManifest() throws Exception {
+        ledger.block(T0, register(alice));
+        tip = 1_000L;
+        List<String> utxos = List.of(cip30Utxo(filled(32, 0x11), 0, alice.address(), 50_000_000, null, 0));
+        for (String inputs : new String[] {null, org.yanoproject.x.assets.contracts.ExitManifestV1.inputs(Map.of(
+                "vaults.0.script-ref", "c3".repeat(32) + "#0", "vaults.1.script-ref", "c4".repeat(32) + "#0",
+                "vaults.1.shard-script-ref", "c4".repeat(32) + "#1"))}) {
+            manifestInputs = inputs;
+            JsonNode info = get(AssetPaymentsDomainApi.INFO, "info", Map.of());
+            assertThat(info.path("gateway").path("ready").asBoolean()).isTrue();
+            assertThat(info.path("gateway").path("depositsOffered").asBoolean()).isFalse();
+            assertThat(info.path("gateway").path("depositsNotOffered").asText())
+                    .contains(inputs == null ? "publishes no gateway settings" : "vaults.0.shard-script-ref");
+            assertThat(info.path("gateway").path("manifest").isNull()).isTrue();
+            assertThat(info.path("gateway").path("roles").isNull()).isTrue();
+            assertThat(info.path("vaults")).allSatisfy(vault ->
+                    assertThat(vault.path("depositsEnabled").asBoolean()).isFalse());
+            assertThat(build(adaDeposit(alice.address(), utxos), 409).path("error").asText())
+                    .isEqualTo("REFERENCE_SCRIPTS_NOT_VERIFIED");
+            JsonNode none = call(AssetPaymentsDomainApi.DEPLOYMENT, DomainHttpMethod.GET, "deployment", Map.of(),
+                    Map.of(), null, 404);
+            assertThat(none.path("error").asText()).isEqualTo("NO_DEPLOYMENT_MANIFEST");
+        }
+        manifestInputs = VERIFIED_REFS;
+        assertThat(get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("gateway").path("depositsOffered")
+                .asBoolean()).isTrue();
+        build(adaDeposit(alice.address(), utxos), 200);
+    }
+
+    /**
+     * ADR-072 D8: with its executor's full settings a node serves its deployment manifest at payments/deployment,
+     * and info's gateway section names its digest and path; the digest is the manifest's own canonical digest.
+     */
+    @Test
+    void theDeploymentRouteServesTheManifestWhoseDigestInfoNames() throws Exception {
+        Map<String, String> inputs = new java.util.TreeMap<>();
+        var d = org.yanoproject.x.assets.cardano.support.settlement.GatewayDerivation.derive(
+                new org.yanoproject.x.assets.cardano.support.settlement.GatewayDerivation.Chain("pay", 42,
+                        HEX.parseHex("0c".repeat(32)), "asset-payments", "mpf-blake2b256-v1",
+                        HEX.parseHex("0b".repeat(32)), 600_000,
+                        org.yanoproject.x.assets.contracts.ProofKeyLayout.standalone()),
+                org.yanoproject.x.assets.cardano.support.settlement.GatewayDerivation.Plan.parse(Map.of(
+                        "seed-tx", "a1".repeat(32), "vaults.0.asset", "lovelace", "vaults.0.ticker", "ADA",
+                        "vaults.0.decimals", "6")));
+        org.yanoproject.x.assets.cardano.support.settlement.GatewayDerivation.executorPins(d).forEach((key, value) ->
+                inputs.put(key.substring("effects.executors.asset-settlement.".length()), value));
+        inputs.put("slot.zero-time-ms", "1700000000000");
+        inputs.put("slot.zero-slot", "0");
+        inputs.put("slot.length-ms", "1000");
+        inputs.put("vaults.0.script-ref", "c3".repeat(32) + "#0");
+        inputs.put("vaults.0.shard-script-ref", "c3".repeat(32) + "#1");
+        inputs.put("owner", "true");
+        inputs.put("fee-wallet.key-file", "secrets/fee.key");
+        manifestInputs = org.yanoproject.x.assets.contracts.ExitManifestV1.inputs(inputs);
+        assertThat(manifestInputs).doesNotContain("owner", "key-file");
+
+        JsonNode served = get(AssetPaymentsDomainApi.DEPLOYMENT, "deployment", Map.of());
+        JsonNode da = served.path("dataAvailability");
+        String expected = org.yanoproject.x.assets.contracts.ExitManifestV1.json(inputs,
+                new org.yanoproject.x.assets.contracts.ExitManifestV1.DataAvailability(da.path("mode").asText(),
+                        da.path("checkpointIntervalBlocks").asLong()));
+        assertThat(served).isEqualTo(json.readTree(expected));
+        assertThat(served.path("format").asText()).isEqualTo("yano-x-exit-manifest/v1");
+        JsonNode manifest = get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("gateway").path("manifest");
+        assertThat(manifest.path("digest").asText())
+                .isEqualTo(org.yanoproject.x.assets.contracts.ExitManifestV1.digest(expected));
+        assertThat(manifest.path("path").asText()).isEqualTo("payments/deployment");
+        roles = org.yanoproject.x.assets.contracts.ExitManifestV1.roles(inputs);
+        JsonNode gateway = get(AssetPaymentsDomainApi.INFO, "info", Map.of()).path("gateway");
+        assertThat(gateway.path("roles").path("owner").asBoolean()).isTrue();
+        assertThat(gateway.path("roles").path("exitRelayer").asBoolean()).isFalse();
+    }
+
     @Test
     void theDepositIsPricedWithTheHostsCurrentProtocolParameters() throws Exception {
         ledger.block(T0, register(alice));
@@ -1023,7 +1150,7 @@ class AssetPaymentsDomainApiTest {
         assertThat(newt.path("creditBlockedBy")).isEmpty();
         assertThat(info.path("openVault").path("gate").path("bootstrapped").asBoolean()).isTrue();
         assertThat(info.path("openVault").path("gate").path("anchored").asBoolean()).isTrue();
-        assertThat(info.path("openVault").path("gate").path("anchorBootstrapHeight").asLong()).isEqualTo(5);
+        assertThat(info.path("openVault").path("gate").path("anchorBootstrapHeight").asLong()).isEqualTo(1);
 
         // A paused lane, then the exit-mode freeze.
         chain.govern(new PaymentsGovernanceV1.AssetStatusChange(OpenVaultFixture.NEWT_LANE,
@@ -1235,8 +1362,10 @@ class AssetPaymentsDomainApiTest {
                         USDM_VAULT, tx, 0, 1_000, Hash32.of(OpenVaultFixture.L1_BLOCK), VaultOutputShape.DEPOSIT,
                         new org.yanoproject.x.assets.contracts.AssetDepositClaimV1.Account(beneficiary.accountId()),
                         quantity, BigInteger.valueOf(1_500_000), 0, Hash32.of(filled(32, 0xee)));
-        chain.block(deposit(new L1Observation(OBSERVER, new L1Observation.TransactionAnchor(tx.bytes()), 0, 1_000,
+        List<Message> messages = new java.util.ArrayList<>(List.of(chain.anchorIfNeeded()));
+        messages.add(deposit(new L1Observation(OBSERVER, new L1Observation.TransactionAnchor(tx.bytes()), 0, 1_000,
                 OpenVaultFixture.L1_BLOCK, claim.encode())));
+        chain.block(messages.toArray(Message[]::new));
         return tx;
     }
 
@@ -1592,7 +1721,8 @@ class AssetPaymentsDomainApiTest {
     void aDedicatedOnlyInfoPayloadIsByteForByteWhatItWasBeforeTheOpenVault() throws Exception {
         // The INFO view bytes of this chain after its first block: unchanged in shape since e122cb507 (before ADR-065
         // OV4); re-pinned at ADR-059 r28, whose settings digest (inside the domain record) always carries the
-        // data-availability settings, and at ADR-071 M1, which removed receipts.retention from that digest.
+        // data-availability settings, at ADR-071 M1, which removed receipts.retention from that digest, and at the
+        // gateway readiness gates, whose observers join the digest.
         String baseline = new String(java.nio.file.Files.readAllBytes(java.nio.file.Path.of(
                 "src/test/resources/asset-payments/info-dedicated-only-r28.hex"))).strip();
         ledger.block(T0);
@@ -1602,6 +1732,7 @@ class AssetPaymentsDomainApiTest {
     @Test
     void instructionsWithoutAnAmountPromiseCreditOnlyIfItFitsAndDetectExhaustedHeadroom() throws Exception {
         OpenVaultFixture.Chain chain = openChain();
+        chain.block(chain.anchorIfNeeded()); // the dedicated vaults credit once the anchor gate holds
         JsonNode usdm = assetInstructions(USDM.toString().replace(".", ""), 200);
         assertThat(usdm.path("outcome").asText()).isEqualTo("CREDITED_IF_FITS");
         assertThat(texts(usdm.path("rules"))).noneMatch(rule -> rule.contains("credited at once"))
@@ -1670,6 +1801,7 @@ class AssetPaymentsDomainApiTest {
         useLedger(OpenVaultFixture.openSettings());
         OpenVaultFixture.Chain chain = new OpenVaultFixture.Chain(ledger);
         chain.block(chain.register(alice));
+        chain.block(chain.anchorIfNeeded()); // the dedicated vaults credit once the anchor gate holds
         JsonNode info = get(AssetPaymentsDomainApi.INFO, "info", Map.of());
         assertThat(info.path("vaults")).hasSize(3);
         JsonNode open = info.path("openVault");
@@ -1739,8 +1871,26 @@ class AssetPaymentsDomainApiTest {
     }
 
     @Test
+    void aLaneDepositBeforeTheThreadIsPlacedIsHeldNotNeverCredited() throws Exception {
+        OpenVaultFixture.Chain chain = openChain();
+        chain.list(OpenVaultFixture.NEWT, "NEWT");
+        chain.block(chain.topUp(OpenVaultFixture.NEWT_LANE, OpenVaultFixture.FLOOR).message());
+        chain.openGate();
+        // Every other gate holds; the readiness fact of the exit-mode thread is not committed yet.
+        ledger.writer().delete(AssetPaymentsContract.readyThreadKey());
+        String unit = HEX.formatHex(OpenVaultFixture.NEWT.policyId()) + "4e455754";
+        JsonNode newt = assetInstructions(unit, 200);
+        assertThat(newt.path("held").asBoolean()).isTrue();
+        assertThat(texts(newt.path("warnings"))).singleElement(STRING).startsWith("HELD_UNTIL_CREDITABLE");
+        assertThat(newt.path("error").isMissingNode()).isTrue();
+        assertThat(newt.path("outcome").asText()).isEqualTo("HELD");
+        assertThat(texts(newt.path("heldBy"))).containsExactly("THREAD_NOT_PLACED");
+    }
+
+    @Test
     void depositInstructionsResolveAnyAssetToItsVaultItsLaneOrTheOpenVaultWithAHeldWarning() throws Exception {
         OpenVaultFixture.Chain chain = openChain();
+        chain.block(chain.anchorIfNeeded()); // the dedicated vaults credit once the anchor gate holds
         chain.list(OpenVaultFixture.NEWT, "NEWT");
 
         JsonNode usdm = assetInstructions(USDM.toString().replace(".", ""), 200);
@@ -1796,6 +1946,7 @@ class AssetPaymentsDomainApiTest {
     @Test
     void theBuilderPaysAnUnlistedTokenToTheOpenVaultWhereTheLedgerHoldsIt() throws Exception {
         OpenVaultFixture.Chain chain = openChain();
+        chain.block(chain.anchorIfNeeded()); // the dedicated vaults credit once the anchor gate holds
         AssetId token = AssetId.ofHex("e3".repeat(28), "4f4e45");
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("asset", Map.of("policyId", "e3".repeat(28), "assetName", "4f4e45"));

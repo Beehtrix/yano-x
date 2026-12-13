@@ -334,14 +334,14 @@ class VaultExitConformanceTest extends GatewayTestBase {
         Inserts inserts = new ShardTrie(shard).seed(4).plan(List.of(claimId.bytes()));
         tx.spend(swept, sweepRedeemer(commitment, claimId, state, shard))
                 .spend(new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                        lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                        lovelace(2_000_000).merge(shardToken(shard)),
                         new OutputDatum.OutputDatumInline(shardDatum(shard, inserts.before())), Optional.empty())),
                         inserts.redeemer())
                 .spend(keyInput(FEE_REF, 50_000_000L), null)
                 .output(out(GatewayFixtures.ledgerAddress(SWEEP_RECIPIENT), paid,
                         PlutusData.constr(4, PlutusData.bytes(claimId.bytes()))))
                 .output(out(GatewayFixtures.scriptAddress(SHARD_HASH),
-                        lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                        lovelace(2_000_000).merge(shardToken(shard)),
                         shardDatum(shard, inserts.after())))
                 .reference(anchorInput(anchorDatum(2, state.root(), 120, MEMBERS, THRESHOLD, NOW - HOUR)))
                 .reference(exitModeInput(normalMode()));

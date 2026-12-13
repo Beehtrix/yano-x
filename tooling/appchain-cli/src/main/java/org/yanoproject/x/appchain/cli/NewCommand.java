@@ -17,10 +17,11 @@ import java.util.Set;
 /** {@code new}: the coordinator's wizard; writes {@code <app>.draft.yaml} with a fresh invite code. */
 final class NewCommand {
     static final String USAGE = "yano.sh appchain new [<app>] [--from <template.yaml>]"
-            + " [--network devnet|preview|preprod|mainnet]"
+            + " [--network devnet|devkit|preview|preprod|mainnet]"
             + " [--operators alice,bob,carol] [--chain <id>=<recipe>|<id>=bindings:<file>]..."
             + " [--answer <chain>.<name>=<value>]... [--setting <chain>.<key>=<value>]... [--without <chain>]..."
             + " [--topics <chain>=members|anyone|registrars:<a>+<b>]..."
+            + " [--gateway <chain>.vaults=<asset>:<ticker>:<decimals>[,...]] [--gateway <chain>.<field>=<value>]..."
             + " [--threshold majority|two-thirds|all|<n>]"
             + " [--membership governed|static] [--sequencing fixed|rotating] [--output <dir>]"
             + " [--force] [--yes]";
@@ -36,7 +37,7 @@ final class NewCommand {
 
     int run(String[] arguments) throws IOException {
         Args args = new Args(arguments, Set.of("from", "network", "operators", "chain", "answer", "setting", "without",
-                "topics", "threshold", "membership", "sequencing", "output"),
+                "topics", "gateway", "threshold", "membership", "sequencing", "output"),
                 Set.of("force", "yes"));
         args.maxPositionals(1, USAGE);
         Path output = args.path("output", Path.of("."));
@@ -54,7 +55,7 @@ final class NewCommand {
                 : template != null && template.network() != null ? template.network()
                 : terminal.choose("Which Cardano network does this application use?", Names.NETWORKS,
                 List.of("local test network, created by the lead's node (good for trying things)",
-                        "public test network", "public test network", "Cardano mainnet"),
+                        "Yaci DevKit running on this machine (a gateway's test network)", "public test network", "public test network", "Cardano mainnet"),
                 "devnet", "--network");
         String operatorList = args.value("operators") != null ? args.value("operators")
                 : terminal.ask("Who runs a node? Operator names, comma-separated, you first (e.g. alice,bob,carol)",
@@ -90,6 +91,7 @@ final class NewCommand {
 
         chains = withSettings(withAnswers(chains, args.values("answer")), args.values("setting"));
         chains = withTopics(chains, args.values("topics"));
+        chains = withGateway(chains, args.values("gateway"));
 
         String threshold = args.value("threshold", template == null || template.threshold() == null
                 ? "majority" : template.threshold());
@@ -161,6 +163,53 @@ final class NewCommand {
                         "refuse them; the chain then makes blocks only from registered topics"), "open",
                 "unregistered: in the draft");
         return new Draft.Topics(create, registrars, registrars.isEmpty() ? 0 : 1, unregistered, Map.of());
+    }
+
+    /**
+     * ADR-072 D2, D5 step 1: {@code --gateway chain.vaults=lovelace:ADA:6,<policy>.<name>:TOK:0} writes the chain's
+     * {@code gateway:} plan; {@code --gateway chain.<field>=<value>} sets another plan field. {@code seed-tx} is left
+     * to {@code gateway prepare}; the gateway's derivation checks the fields at seal.
+     */
+    static List<Draft.Chain> withGateway(List<Draft.Chain> chains, List<String> flags) {
+        List<Draft.Chain> result = new ArrayList<>(chains);
+        for (String flag : flags) {
+            int dot = flag.indexOf('.');
+            int equals = flag.indexOf('=');
+            if (dot <= 0 || equals < dot + 2) {
+                throw CliException.usage("--gateway must look like pay.vaults=lovelace:ADA:6");
+            }
+            String chainId = flag.substring(0, dot);
+            String field = flag.substring(dot + 1, equals);
+            String value = flag.substring(equals + 1);
+            int index = -1;
+            for (int i = 0; i < result.size(); i++) if (result.get(i).id().equals(chainId)) index = i;
+            if (index < 0) throw CliException.usage("--gateway " + flag + ": the draft has no chain " + chainId);
+            if ("seed-tx".equals(field)) {
+                throw CliException.usage("--gateway: seed-tx is written by  yano.sh appchain gateway prepare");
+            }
+            Draft.Chain chain = result.get(index);
+            com.fasterxml.jackson.databind.node.ObjectNode plan = chain.gateway() == null
+                    ? com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+                    : (com.fasterxml.jackson.databind.node.ObjectNode) chain.gateway().deepCopy();
+            if ("vaults".equals(field)) {
+                com.fasterxml.jackson.databind.node.ArrayNode vaults = plan.putArray("vaults");
+                for (String vault : value.split(",")) {
+                    String[] parts = vault.strip().split(":");
+                    if (parts.length != 3) {
+                        throw CliException.usage("--gateway " + chainId + ".vaults: each vault is"
+                                + " <asset>:<ticker>:<decimals>, e.g. lovelace:ADA:6");
+                    }
+                    com.fasterxml.jackson.databind.node.ObjectNode entry = vaults.addObject();
+                    entry.put("asset", parts[0]);
+                    entry.put("ticker", parts[1]);
+                    entry.put("decimals", Integer.parseInt(parts[2]));
+                }
+            } else {
+                plan.put(field, value);
+            }
+            result.set(index, chain.withGateway(plan));
+        }
+        return result;
     }
 
     /** Adds {@code --setting chain.key=value} values to the chains' settings; seal checks them like any other. */

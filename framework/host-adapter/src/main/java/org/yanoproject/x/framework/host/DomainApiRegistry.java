@@ -763,6 +763,11 @@ public final class DomainApiRegistry implements DomainApiGateway, AutoCloseable 
                 return hosted(chainId).anchorPublicationStatus();
             }
 
+            @Override
+            public java.util.Optional<String> effectDocument(String chainId, String name) {
+                return hosted(chainId).effectDocument(name);
+            }
+
             private AppChainGateway hosted(String chainId) {
                 return appChains.byId(chainId).orElseThrow(() ->
                         new AppQueryException(AppQueryException.Code.UNAVAILABLE, "App chain is not hosted"));

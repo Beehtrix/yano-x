@@ -27,6 +27,16 @@ describe('configuration', () => {
     expect(resolveConfig({ maxFeeLovelace: 90_000_000 }, '', null).maxFeeLovelace).toBe(25_000_000n);
   });
 
+  it('reads a link\'s ?manifestPin= as an extra pin that never enables ?builder=', () => {
+    const link = resolveConfig({ builderUrl: 'https://b.example' },
+      `?manifestPin=${PIN}&builder=https://evil.example`, null);
+    expect(link).toMatchObject({ builderUrl: 'https://b.example', builderSource: 'file', manifestPin: null,
+      linkPin: PIN.toLowerCase(), ignoredBuilderUrl: 'https://evil.example' });
+    expect(resolveConfig({ manifestPin: 'ef'.repeat(32) }, `?manifestPin=${PIN}`, null)).toMatchObject({
+      manifestPin: 'ef'.repeat(32), linkPin: PIN.toLowerCase() });
+    expect(resolveConfig({}, '', null).linkPin).toBeNull();
+  });
+
   it('refuses a builder URL that is not http(s)', () => {
     expect(() => resolveConfig({ manifestPin: PIN }, '?builder=javascript:alert(1)', null)).toThrow(/http/);
     expect(() => resolveConfig({}, '', 'javascript:alert(1)')).toThrow(/http/);
@@ -41,6 +51,9 @@ describe('loading exit-app.json (item 32)', () => {
   it('takes the pin and the fee cap from a loaded file', async () => {
     serve(async () => new Response(JSON.stringify({ manifestPin: PIN, maxFeeLovelace: '1000000' })));
     expect(await loadConfig({ search: '' })).toMatchObject({ manifestPin: PIN, maxFeeLovelace: 1_000_000n });
+    // A link whose ?builder= is unusable keeps its pin.
+    expect(await loadConfig({ search: `?builder=javascript:x&manifestPin=${'ef'.repeat(32)}` })).toMatchObject({
+      manifestPin: PIN, linkPin: 'ef'.repeat(32), builderSource: 'file' });
   });
 
   it('fails, never falling back to an empty configuration, on a fetch error, non-OK answer or bad JSON', async () => {

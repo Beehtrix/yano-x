@@ -113,7 +113,8 @@ public record ExitManifest(String format, Integer networkId, Long networkMagic, 
                           String shardBackend) {
     }
 
-    public record Shard(String policyId, String scriptHash, String address) {
+    /** A shard: its own thread policy, so {@code policyId} is {@code scriptHash}, derived from {@code seed}. */
+    public record Shard(String policyId, String scriptHash, String address, String seed) {
     }
 
     /** Reference-script outpoints; {@code delegate} only for the open vault. */

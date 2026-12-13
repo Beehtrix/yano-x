@@ -120,7 +120,7 @@ final class PaymentsHarness {
             settings.put(o + "vaults." + i + ".script-hash", vaults[i][1]);
             settings.put(o + "vaults." + i + ".address", vaults[i][2]);
         }
-        return settings;
+        return OpenVaultFixture.readiness(settings);
     }
 
     /** Only the observer's own {@code observers.<id>.*} suffixes. */
@@ -151,14 +151,15 @@ final class PaymentsHarness {
         // ADR-066 D8: settings naming a component id stand for a composite's payments component, which the composite
         // gives that id and the topics its ledger handles.
         String component = settings.get("machines.asset-payments.component-id");
+        Map<String, String> mirrored = OpenVaultFixture.mirror(new LinkedHashMap<>(settings));
         return new AppStateMachineContext() {
             @Override public String chainId() { return CHAIN; }
-            @Override public Map<String, String> settings() { return settings; }
+            @Override public Map<String, String> settings() { return mirrored; }
             @Override public Optional<AppChainConsensusProfile> consensusProfile() { return profile; }
             @Override public Optional<AppChainMembershipView> membershipView() { return Optional.of(membership); }
             @Override public Optional<String> componentId() { return Optional.ofNullable(component); }
             @Override public List<String> componentOwnedTopics() {
-                return component == null ? List.of() : AssetPaymentsSettings.parse(CHAIN, settings)
+                return component == null ? List.of() : AssetPaymentsSettings.parse(CHAIN, mirrored)
                         .componentOwnedTopics();
             }
         };
@@ -284,15 +285,26 @@ final class PaymentsHarness {
 
     PaymentsHarness(Map<String, String> settings, AppChainConsensusProfile profile,
                     AppChainMembershipView membership) {
+        this(settings, profile, membership, true);
+    }
+
+    /**
+     * With {@code ready}, the chain starts with the gateway readiness facts committed ({@link #seedReadiness}), so a
+     * test of anything else credits deposits as before. Without it the chain starts with none, and the frozen
+     * reference, which predates the readiness gates, is not run.
+     */
+    PaymentsHarness(Map<String, String> settings, AppChainConsensusProfile profile,
+                    AppChainMembershipView membership, boolean ready) {
         boolean effects = profile.effectsEnabled();
         machine = machine(settings, Optional.of(profile), membership);
         machine.init(writer(), null);
+        if (ready) seedReadiness(settings);
         this.effects = !effects ? null : emitter(emitted, () -> ordinal++, () -> ordinal);
         componentMode = settings.containsKey("machines.asset-payments.component-id");
         componentId = settings.get("machines.asset-payments.component-id");
         // A component's intents enter through the binding workflow, not its apply (ADR-066 D8), so the standalone
         // reference is not its parity baseline.
-        if (Parity.ENABLED && !componentMode) {
+        if (Parity.ENABLED && !componentMode && ready) {
             reference = LegacyAssetPaymentsStateMachine.create(context(settings, Optional.of(profile), membership));
             reference.init(writer(referenceState), null);
             referenceEffects = !effects ? null : emitter(referenceEmitted, () -> referenceOrdinal++,
@@ -301,6 +313,35 @@ final class PaymentsHarness {
             reference = null;
             referenceEffects = null;
         }
+    }
+
+    /**
+     * Gateway readiness gates: commits the facts the observers would report once the gateway's L1 setup is verified,
+     * as genesis-time state: the exit-mode thread placed and every dedicated vault's shards verified, and, on a chain
+     * without an open vault, the anchor gate (a bootstrap at height 0 and an advance). An open-vault chain's tests open
+     * the anchor and open-vault shard gate themselves ({@link OpenVaultFixture.Chain#openGate}).
+     */
+    private void seedReadiness(Map<String, String> settings) {
+        AppStateWriter state = writer();
+        readiness(AssetPaymentsSettings.parse(CHAIN, OpenVaultFixture.mirror(new LinkedHashMap<>(settings))))
+                .forEach(state::put);
+    }
+
+    /** The logical keys and values of {@link #seedReadiness}, in write order. */
+    static Map<byte[], byte[]> readiness(AssetPaymentsSettings parsed) {
+        Map<byte[], byte[]> facts = new LinkedHashMap<>();
+        facts.put(AssetPaymentsContract.readyThreadKey(),
+                new PaymentsRecords.ReadyFactV1(Hash32.of(filled(32, 0xe1))).encode());
+        for (PaymentsRecords.RegistryEntryV1 vault : parsed.vaults()) {
+            facts.put(AssetPaymentsContract.readyShardsKey(vault.vaultId()),
+                    new PaymentsRecords.ReadyFactV1(Hash32.of(filled(32, 0xe2))).encode());
+        }
+        if (parsed.openVault().isEmpty()) {
+            facts.put(AssetPaymentsContract.openVaultGateKey(), PaymentsRecords.OpenVaultGateV1.NONE
+                    .withAnchorBootstrap(Hash32.of(filled(32, 0xe3)), 0)
+                    .withAnchorAdvance(Hash32.of(filled(32, 0xe4))).encode());
+        }
+        return facts;
     }
 
     private AppEffectEmitter emitter(List<Map.Entry<EffectId, EffectIntent>> into,

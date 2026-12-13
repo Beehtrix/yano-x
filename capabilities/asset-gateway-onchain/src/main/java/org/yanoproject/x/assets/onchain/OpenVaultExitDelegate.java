@@ -279,7 +279,7 @@ public final class OpenVaultExitDelegate {
                 GatewayCodec.exitLeaf(exit.holderKeyHash(), laneId, amount, lovelace))
                 && MpfOnChainVerifier.verifyInclusion(proof, frozenRoot)
                 && Builtins.indexByteString(escapeId, 31) % 16 == exit.shardIndex().longValue()
-                && Builtins.equalsByteString(shardInserts(tx, exit.shardIndex()), escapeId)
+                && Builtins.equalsByteString(shardInserts(tx, exit.shardIndex(), vaultHash), escapeId)
                 && vaultsAccepted(vaults, laneId)
                 && foreignInputs(tx.inputs(), vaultHash).equals(BigInteger.ONE)
                 && outputs.size() > 1
@@ -339,8 +339,8 @@ public final class OpenVaultExitDelegate {
                         Builtins.mkCons(Builtins.listData(ids), Builtins.mkNilData()))));
     }
 
-    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex) {
-        byte[] name = Builtins.consByteString(shardIndex.longValue(), Builtins.emptyByteString());
+    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex, byte[] vaultHash) {
+        byte[] name = Builtins.consByteString(shardIndex.longValue(), vaultHash);
         return shardInsertsIn(tx, tx.inputs(), name);
     }
 

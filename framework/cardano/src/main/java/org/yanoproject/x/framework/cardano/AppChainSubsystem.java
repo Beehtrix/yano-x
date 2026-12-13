@@ -122,6 +122,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     /** Script anchors (008.4). Every ledger member gets one (co-sign verifier);
      *  only the anchor.enabled node runs it in leader mode. */
     private volatile ScriptAnchorService scriptAnchorService;
+    /** ADR-072 T9: the check the chain's executors registered for the script-anchor bootstrap, if any. */
+    private volatile org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck anchorBootstrapCheck;
 
 
     /** L1 observations (008.4 I3.2): all members recompute; the scheduled
@@ -338,6 +340,12 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             public void registerBridgeDiffusionHandler(
                     BridgeDiffusionHandler handler) {
                 AppChainSubsystem.this.registerBridgeDiffusionHandler(handler);
+            }
+
+            @Override
+            public void registerAnchorBootstrapCheck(
+                    org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck check) {
+                anchorBootstrapCheck = check;
             }
 
             @Override
@@ -1437,6 +1445,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             // the anchor thread and the leader's wallet (review P2-1).
             createdScriptService.checkUtxoViewFilter(utxoViewFilter);
             wirePublication(createdScriptService, ledgerStore);
+            createdScriptService.useBootstrapCheck(() -> anchorBootstrapCheck);
             this.scriptAnchorService = createdScriptService;
         } else if (anchorProfile.pinned() != null && txSubmitter != null && utxoStateSupplier != null) {
             throw new IllegalStateException("App-chain '" + config.chainId()

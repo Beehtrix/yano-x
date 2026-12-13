@@ -35,6 +35,12 @@ The page loads `exit-app.json` from its own origin:
   check the manifest, then copy the value here. With a pin, the page refuses any builder that serves another
   manifest, and the builder may be changed with `?builder=<url>` or in the page. Without a pin, `?builder=` is
   ignored (a link cannot switch the deployment), and a builder saved or typed in the page is used under a warning.
+- `?manifestPin=<64 hex>` (in the link, optional): the digest of the manifest document the user's own node serves
+  (`payments/deployment`); the payments client adds it to its exit link (ADR-072 D8). It is compared with the served
+  manifest without the fields above and without the builder's derived `trustLabel`, `allowLists`,
+  `programmableLogicBaseScriptHash` and `vaults`, which is the node's document. It can only add a refusal: the page
+  refuses a builder serving a different manifest than the link expects, and with it reads the deployment from that
+  document alone. It never replaces `manifestPin` and never enables `?builder=`.
 
 The file ships with the site: if it cannot be fetched, answers with an error status or is not a JSON object, the page
 shows an error with a reload button and builds and signs nothing (it never falls back to an empty configuration,

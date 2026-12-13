@@ -3,8 +3,18 @@
 This module is the runtime bundle `org.yanoproject.x.asset-gateway.cardano` of ADR-059. It contributes the gateway's
 L1 observers (`asset-vault-deposit-v1`, `asset-vault-payout-v1`, `asset-anchor-v1`, `asset-shard-bootstrap-v1`,
 `asset-exit-mode-v1`, `asset-forced-withdrawal-v1`), the
-`asset-anchor-handoff-v1` membership-handoff gate, and the `asset-settlement` effect executor. The settlement
-builders and the members' body check live in the pure support library `asset-gateway-cardano-support`.
+`asset-anchor-handoff-v1` membership-handoff gate, the `asset-settlement` effect executor, and the `asset-gateway`
+genesis derivation. The settlement builders, the members' body check and the gateway derivation itself
+(`GatewayDerivation`) live in the pure support library `asset-gateway-cardano-support`.
+
+## The genesis derivation
+
+`asset-gateway` (ADR-072 D2-D4) reads a chain's `gateway.*` plan. At seal it checks the plan, writes it in canonical
+form with `gateway.derivation-digest` (the SHA-256 of the derivation version and its twelve script templates), and
+then derives from the plan and the chain's effective genesis id every setting under `machines.asset-payments.domain.`,
+`vaults.`, `open-vault.` and `forced.`, the ledger's observer ids and exit delay, the six gateway observers and the
+pinned script anchor. A gateway chain anchors with `anchor.mode: script`. Join and node start derive the same settings
+again and refuse any change, addition or removal. A plan is sealable on preview, preprod and mainnet.
 
 ## The forced-withdrawal observer
 
@@ -73,13 +83,14 @@ observers and of the `asset-settlement` executor:
 
 | Setting | Nodes | Meaning |
 |---|---|---|
-| `shard-backend` (`julc`) | every node | `julc` or `aiken`: which shard validator the vaults' shard threads run. Every `vaults.N.shard-script-hash` (and `shard-address`) must be that backend's shard of the vault's `shard-policy-id` and `script-hash`, or startup fails. |
+| `shard-backend` (`julc`) | every node | `julc` or `aiken`: which shard validator the vaults' shard threads run. A shard script is its own one-shot thread policy, so every `vaults.N.shard-script-hash` must equal its `shard-policy-id` (and `shard-address` be its enterprise address), and it must be the selected backend's shard (the native shard, or the CIP-113 variant for a `cip113` vault) of `vaults.N.shard-seed` (`txHash#index`), or startup fails. The open vault pins `open-vault.shard-seed` the same way. |
 
 **Choosing.** Pick the backend before the vaults are bootstrapped; it is fixed for the life of the vaults, as the
-shard threads have no upgrade path (D8c). Derive each vault's shard hash with the chosen backend
-(`ShardBackend.derive(shardPolicyId, vaultScriptHash, networkId)` in `asset-gateway-cardano-support`, or the matching
-template in `asset-gateway-onchain`), publish that shard's reference script, bootstrap the 16 threads at its
-address, and give every member the same `shard-backend` and pins. The value is part of each observer's consensus
+shard threads have no upgrade path (D8c). Derive each vault's shard from its seed outpoint with the chosen backend
+(`ShardBackend.derive(seedTxId, seedIndex, networkId)` in `asset-gateway-cardano-support`, or the matching template
+in `asset-gateway-onchain`): its hash is the vault's shard policy id, which the vault takes as a parameter. Publish
+that shard's reference script, bootstrap the 16 threads with the shard script's own mint (each token named
+`[i] ‖ vaultScriptHash`, carrier-token provenance), and give every member the same `shard-backend` and pins. The value is part of each observer's consensus
 identity, so members with different backends disagree at startup. `julc` is the default and the measured baseline;
 `aiken` builds the shard on the upstream Aiken MPF library at about the same cost (`BUDGETS.md`: the `Settle` and
 `Exit` caps are unchanged). The members' body checks, the builders and the observers read only the pinned shard hash
@@ -102,7 +113,7 @@ identity bytes.
   observer's (the ledger's `cip113.wiring-observer-id`), so a block's wiring is recorded before its deposits.
 - The payout observer reads a CIP-113 vault's continuation at the full smart-wallet address and its `BalanceExit`
   from the custody script's own reward redeemer; its `shard-script-hash` is the shard binding variant
-  (`ShardBackend.deriveProgrammable`).
+  (`ShardBackend.deriveProgrammable` of its seed), whose tokens are named `[i] ‖ h`.
 
 Every CIP-113 observer also pins `vaults.N.cip113.exit-delegate-hash` (the exit delegate `e`) and, once per domain,
 `programmable-backend` (`julc` by default, or `aiken`); both are part of its consensus identity.
@@ -218,7 +229,9 @@ pins are derived at runtime from the committed registry (`asset-payments/lanes` 
   the open forms (paid ids from `LaneContinuationV1` or `SweepPaidV1`, the lane quantity found by hashing each payout
   asset, the swept-assets digest, the balance-exit form); the bootstrap observer reports the open vault's shards under
   `OpenVaultId` at event ordinal 16. `asset-exit-mode-v1` (`exit-mode.policy-id`, `exit-mode.script-hash`,
-  `min-stability-depth`) reports the exit-mode thread moving to `EXIT`. All are pure functions of the L1 block.
+  `min-stability-depth`) reports the exit-mode thread moving to `EXIT`, and, in the transaction that mints it, the
+  thread placed with `NORMAL` at its validator's enterprise address (`ExitThreadPlacementV1`, a readiness gate of the
+  payments ledger). All are pure functions of the L1 block.
 - **Executor.** `effects.executors.asset-settlement.open-vault.*` adds `exit-delegate-hash`, `continuation-floor` (the
   genesis value) and the three reference-script outpoints (`script-ref`, `shard-script-ref`,
   `exit-delegate-script-ref`). At startup the selected backend's exit delegate and open vault for the configured

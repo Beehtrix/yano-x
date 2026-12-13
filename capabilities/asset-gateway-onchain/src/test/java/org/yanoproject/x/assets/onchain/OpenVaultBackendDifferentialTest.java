@@ -115,6 +115,73 @@ class OpenVaultBackendDifferentialTest extends OpenVaultTestBase {
 
     // ------------------------------------------------------------------ the comparison
 
+    /**
+     * Carrier-token provenance: the exit-mode thread lookup ({@code GatewayTx.exitModeDatum} /
+     * {@code gateway_tx.exit_mode_datum}) on vectors of thread references, run through the open vault's EXIT-mode
+     * payout and the delegated {@code RefundAbsent}. Only the token named with the pinned thread hash, at that
+     * script's enterprise address, alone, is the thread; both backends agree on every vector.
+     */
+    @Test
+    void theExitThreadLookupGetsIdenticalVerdicts() {
+        reset();
+        byte[] stake = filled(0x99, 28);
+        org.julclang.ledger.Address thread = GatewayFixtures.scriptAddress(EXIT_HASH);
+        record Vector(String name, boolean thread, List<org.julclang.ledger.TxOut> references) {
+        }
+        java.util.function.BiFunction<org.julclang.ledger.Address, org.julclang.ledger.Value,
+                org.julclang.ledger.TxOut> carrier = (address, value) -> new org.julclang.ledger.TxOut(address,
+                lovelace(2_000_000).merge(value), null, java.util.Optional.empty());
+        List<Vector> vectors = List.of(
+                new Vector("real", true, List.of(carrier.apply(thread, token(EXIT_POLICY, EXIT_HASH, 1)))),
+                new Vector("empty name", false, List.of(carrier.apply(thread, token(EXIT_POLICY, new byte[0], 1)))),
+                new Vector("other name", false, List.of(carrier.apply(thread,
+                        token(EXIT_POLICY, OTHER_SCRIPT, 1)))),
+                new Vector("other policy", false, List.of(carrier.apply(thread,
+                        token(OTHER_SCRIPT, EXIT_HASH, 1)))),
+                new Vector("quantity 2", false, List.of(carrier.apply(thread, token(EXIT_POLICY, EXIT_HASH, 2)))),
+                new Vector("other script", false, List.of(carrier.apply(GatewayFixtures.scriptAddress(OTHER_SCRIPT),
+                        token(EXIT_POLICY, EXIT_HASH, 1)))),
+                new Vector("stake part", false, List.of(carrier.apply(
+                        GatewayFixtures.scriptAddressWithStake(EXIT_HASH, stake), token(EXIT_POLICY, EXIT_HASH, 1)))),
+                new Vector("key address", false, List.of(carrier.apply(GatewayFixtures.ledgerAddress(
+                        GatewayFixtures.enterpriseKeyAddress(EXIT_HASH)), token(EXIT_POLICY, EXIT_HASH, 1)))),
+                new Vector("two threads", false, List.of(carrier.apply(thread, token(EXIT_POLICY, EXIT_HASH, 1)),
+                        carrier.apply(thread, token(EXIT_POLICY, EXIT_HASH, 1)))),
+                new Vector("real and a stray", true, List.of(carrier.apply(thread, token(EXIT_POLICY, EXIT_HASH, 1)),
+                        carrier.apply(GatewayFixtures.scriptAddress(OTHER_SCRIPT),
+                                token(EXIT_POLICY, OTHER_SCRIPT, 1)))),
+                new Vector("none", false, List.of()));
+        java.util.function.Supplier<Tx> payout = () -> exitInExitMode().tx();
+        java.util.function.Supplier<Tx> refund = () -> {
+            OpenRefund r = new OpenRefund();
+            r.kind = RefundKind.ABSENT;
+            r.absent = true;
+            return r.tx();
+        };
+        for (java.util.function.Supplier<Tx> builder : List.of(payout, refund)) {
+            for (Vector vector : vectors) {
+                Tx tx = builder.get();
+                org.julclang.ledger.TxInInfo real = tx.references.stream()
+                        .filter(r -> r.outRef().equals(ref(0x64, 0))).findFirst().orElseThrow();
+                tx.references.remove(real);
+                for (int i = 0; i < vector.references().size(); i++) {
+                    org.julclang.ledger.TxOut ref = vector.references().get(i);
+                    tx.reference(new org.julclang.ledger.TxInInfo(ref(0x64, i), new org.julclang.ledger.TxOut(
+                            ref.address(), ref.value(), real.resolved().datum(), java.util.Optional.empty())));
+                }
+                for (Run run : runs(tx)) {
+                    compare("thread " + vector.name() + "/" + run.name(), run.delegate(), run.context());
+                    assertThat(evaluate(run.delegate() ? exitDelegate(Backend.JULC) : openVault(Backend.JULC),
+                            run.context()).isSuccess()).as("%s %s", vector.name(), run.name())
+                            .isEqualTo(vector.thread());
+                }
+            }
+        }
+        report("exit-thread");
+        assertThat(accepted).isPositive();
+        assertThat(rejected).isPositive();
+    }
+
     private void reset() {
         cases = 0;
         accepted = 0;

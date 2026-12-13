@@ -10,7 +10,8 @@ import org.julclang.ledger.Value;
 import org.julclang.stdlib.Builtins;
 import org.julclang.stdlib.annotation.Entrypoint;
 import org.julclang.stdlib.annotation.Param;
-import org.julclang.stdlib.annotation.SpendingValidator;
+import org.julclang.stdlib.annotation.MultiValidator;
+import org.julclang.stdlib.annotation.Purpose;
 import org.julclang.stdlib.lib.ContextsLib;
 import org.julclang.stdlib.lib.ValuesLib;
 import org.yanoproject.x.assets.onchain.mpf.MerklePatriciaForestry;
@@ -22,18 +23,21 @@ import java.math.BigInteger;
  * ADR-061 shard binding variant (D5): the ADR-059 D8c nullifier shard for a CIP-113 vault. It is
  * {@code AssetShardValidator} with one predicate replaced. A CIP-113 vault transaction has no input whose payment
  * credential is the vault script (PLB spends every vault input), so instead of requiring such an input, this shard
- * requires {@code Script(vaultScriptHash)} among the withdrawals, which means the custody script {@code h} ran. The
- * datum, redeemer, fold, proof-shape rules, continuation rules and thread policy are unchanged; the native shard's
- * bytes are unchanged too.
+ * requires {@code Script(h)} among the withdrawals, {@code h} being the vault its token names, which means the custody
+ * script {@code h} ran. The mint, datum, redeemer, fold, proof-shape rules and continuation rules are unchanged.
  *
- * <p>Parameterized by {@code (shardThreadPolicyId, h)} (D2 derivation step 7).
+ * <p>One multi-purpose script parameterized by its seed outpoint, as {@code AssetShardValidator}: its hash is the
+ * thread policy, the token of shard {@code i} is {@code [i] ‖ h} and {@code h} takes this script's hash.
  */
-@SpendingValidator
+@MultiValidator
 public final class ProgrammableShardValidator {
+    /** Tx hash (32 bytes) of the bootstrap seed UTxO. */
     @Param
-    static byte[] shardThreadPolicyId;
+    static byte[] seedTxId;
+
+    /** Output index of the bootstrap seed UTxO. */
     @Param
-    static byte[] vaultScriptHash;
+    static BigInteger seedIndex;
 
     record Insert(byte[] id, JulcList<ProofStep> proof) {
     }
@@ -41,11 +45,17 @@ public final class ProgrammableShardValidator {
     private ProgrammableShardValidator() {
     }
 
-    @Entrypoint
-    public static boolean validate(PlutusData datum, PlutusData redeemer, ScriptContext context) {
+    @Entrypoint(purpose = Purpose.MINT)
+    static boolean mint(PlutusData redeemer, ScriptContext context) {
+        return ShardThreads.mintValid(context.txInfo(), ContextsLib.ownHash(context), seedTxId, seedIndex);
+    }
+
+    @Entrypoint(purpose = Purpose.SPEND)
+    static boolean spend(PlutusData redeemer, ScriptContext context) {
         TxInfo tx = context.txInfo();
         TxInInfo own = ContextsLib.findOwnInput(context).get();
         byte[] ownHash = GatewayCodec.paymentScriptHash(own.resolved().address().toPlutusData());
+        PlutusData datum = GatewayTx.inlineDatum(own.resolved().datum());
         PlutusData fields = Builtins.constrFields(datum);
         BigInteger version = Builtins.unIData(Builtins.headList(fields));
         PlutusData f1 = Builtins.tailList(fields);
@@ -54,15 +64,15 @@ public final class ProgrammableShardValidator {
         byte[] root = Builtins.unBData(Builtins.headList(f2));
         JulcList<Insert> inserts = (JulcList<Insert>) (Object) Builtins.unListData(
                 Builtins.headList(Builtins.constrFields(redeemer)));
-        byte[] name = Builtins.consByteString(shardIndex.longValue(), Builtins.emptyByteString());
+        byte[] name = ShardThreads.heldName(own.resolved(), ownHash, shardIndex);
         if (Builtins.constrTag(datum) != 0 || !version.equals(BigInteger.ONE)
                 || !Builtins.nullList(Builtins.tailList(f2))
                 || shardIndex.signum() < 0 || shardIndex.compareTo(BigInteger.valueOf(16)) >= 0
                 || Builtins.lengthOfByteString(root) != 32
                 || inserts.isEmpty()
-                || !ValuesLib.assetOf(own.resolved().value(), shardThreadPolicyId, name).equals(BigInteger.ONE)
-                || !withdrawn((PlutusData) (Object) tx.withdrawals())
-                || ValuesLib.containsPolicy(tx.mint(), shardThreadPolicyId)
+                || Builtins.lengthOfByteString(name) != 29
+                || !withdrawn((PlutusData) (Object) tx.withdrawals(), ShardThreads.vaultOf(name))
+                || ValuesLib.containsPolicy(tx.mint(), ownHash)
                 || GatewayTx.outputsWithCredential(tx.outputs(), ownHash) != 1) {
             return false;
         }
@@ -73,7 +83,7 @@ public final class ProgrammableShardValidator {
                         Builtins.mkNilData()))));
         return Builtins.lengthOfByteString(finalRoot) == 32
                 && GatewayCodec.isEnterpriseScript(next.address().toPlutusData(), ownHash)
-                && threadOnly(next.value(), name)
+                && threadOnly(next.value(), ownHash, name)
                 && GatewayTx.lovelaceOf(next.value()).compareTo(GatewayTx.lovelaceOf(own.resolved().value())) >= 0
                 && next.referenceScript().isEmpty()
                 && Builtins.equalsData(GatewayTx.inlineDatum(next.datum()), expected);
@@ -98,7 +108,7 @@ public final class ProgrammableShardValidator {
         return fold(inserts.tail(), MerklePatriciaForestry.including(id, id, insert.proof()), shardIndex);
     }
 
-    private static boolean withdrawn(PlutusData pairs) {
+    private static boolean withdrawn(PlutusData pairs, byte[] vaultScriptHash) {
         if (Builtins.nullList(pairs)) {
             return false;
         }
@@ -106,7 +116,7 @@ public final class ProgrammableShardValidator {
         return (Builtins.constrTag(key) == 1
                 && Builtins.equalsByteString(Builtins.unBData(Builtins.headList(Builtins.constrFields(key))),
                 vaultScriptHash))
-                || withdrawn(Builtins.tailList(pairs));
+                || withdrawn(Builtins.tailList(pairs), vaultScriptHash);
     }
 
     private static TxOut continuation(JulcList<TxOut> outputs, byte[] ownHash) {
@@ -117,14 +127,14 @@ public final class ProgrammableShardValidator {
         return continuation(outputs.tail(), ownHash);
     }
 
-    /** Lovelace plus exactly the one thread token named {@code name}, and nothing else. */
-    private static boolean threadOnly(Value value, byte[] name) {
+    /** Lovelace plus exactly the one thread token {@code (policy, name)}, and nothing else. */
+    private static boolean threadOnly(Value value, byte[] policy, byte[] name) {
         PlutusData rest = Builtins.tailList(Builtins.unMapData(value));
-        PlutusData policy = Builtins.headList(rest);
-        PlutusData tokens = Builtins.unMapData(Builtins.sndPair(policy));
+        PlutusData entry = Builtins.headList(rest);
+        PlutusData tokens = Builtins.unMapData(Builtins.sndPair(entry));
         PlutusData token = Builtins.headList(tokens);
         return Builtins.nullList(Builtins.tailList(rest))
-                && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(policy)), shardThreadPolicyId)
+                && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(entry)), policy)
                 && Builtins.nullList(Builtins.tailList(tokens))
                 && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(token)), name)
                 && Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE);

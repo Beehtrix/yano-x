@@ -83,9 +83,10 @@ final class SealCommand {
             findings.warnings().forEach(warning -> warnings.add("Chain " + chain.id() + ": " + warning));
         }
         Map<String, Map<String, String>> overrides = new HashMap<>();
-        String devnetTtl = "devnet".equals(draft.network()) ? Long.toString(devnetAnchorValidity(distribution)) : null;
+        String devnetTtl = sealedAnchorValidity(draft.network(), distribution, () -> DevKit.genesis("shelley"));
         for (Draft.Chain chain : draft.chains()) overrides.put(chain.id(), overrides(draft, chain, cards, devnetTtl));
 
+        Map<String, List<String>> derivedSummaries = new TreeMap<>();
         AppChainSealResolver.SealHooks hooks = new AppChainSealResolver.SealHooks() {
             @Override
             public Map<String, String> overrides(String chainId) {
@@ -99,11 +100,23 @@ final class SealCommand {
             }
 
             @Override
+            public void derived(String chainId, String derivation, List<String> summary) {
+                derivedSummaries.put(chainId, summary);
+            }
+
+            @Override
+            public void warning(String chainId, String message) {
+                terminal.warn("chain " + chainId + ": " + message);
+            }
+
+            @Override
             public String genesisId(String chainId, Map<String, String> settings, JsonNode composite) {
-                Map<String, Object> input = new LinkedHashMap<>();
-                input.put("settings", new TreeMap<>(settings));
-                if (composite != null) input.put("composite", composite);
-                return SealedApp.genesisId(draft.invite(), chainId, input);
+                return chainGenesisId(draft.invite(), chainId, settings, composite);
+            }
+
+            @Override
+            public java.util.OptionalLong networkMagic(String network) {
+                return DevKit.networkMagic(network);
             }
         };
         List<AppChainSealResolver.ResolvedChain> resolved;
@@ -153,6 +166,11 @@ final class SealCommand {
         NodeDir.write(output, sealed.toJson());
         terminal.ok("Sealed " + output);
         Show.sealed(terminal, sealed);
+        // ADR-072 D5: what each gateway derives, for the operators to read out and compare with their own join.
+        derivedSummaries.forEach((chainId, summary) -> {
+            terminal.say("  " + chainId + " gateway:");
+            summary.forEach(line -> terminal.say("    " + line));
+        });
         warnings.forEach(terminal::warn);
         for (SealedApp.ChainGenesis chain : chains) {
             String machine = chain.settings().get("state-machine");
@@ -217,10 +235,27 @@ final class SealCommand {
         return Integer.toString(wanted);
     }
 
+    /**
+     * A chain's configured genesis id: the invite, the chain id and the settings it covers, with the composite
+     * definition when there is one. Seal computes it, and join recomputes it for a planned chain (ADR-072 D4).
+     */
+    static String chainGenesisId(String invite, String chainId, Map<String, String> settings, JsonNode composite) {
+        Map<String, Object> input = new LinkedHashMap<>();
+        input.put("settings", new TreeMap<>(settings));
+        if (composite != null) input.put("composite", composite);
+        return SealedApp.genesisId(invite, chainId, input);
+    }
+
     private static Map<String, String> overrides(Draft draft, Draft.Chain chain, Map<String, MemberCard> cards,
                                                  String devnetTtl) {
         Map<String, String> values = new TreeMap<>();
-        if (!"devnet".equals(draft.network())) {
+        if (DevKit.is(draft.network())) {
+            // ADR-072 D7: DevKit's L1 genesis id is sealed, as a public network's is known; depth 2 as on a devnet.
+            values.put("l1.stability-depth", Integer.toString(DEVNET_OBSERVER_STABILITY_DEPTH));
+            byte[] shelley = DevKit.genesis("shelley");
+            values.put(DevKit.GENESIS_ID, DevKit.sha256(shelley));
+            if (chain.gateway() != null) values.putAll(DevKit.anchorSlotClock(shelley));
+        } else if (!"devnet".equals(draft.network())) {
             values.put("l1.stability-depth", "36");
         } else if (chain.settings().keySet().stream().anyMatch(key -> key.startsWith("observers."))) {
             // An observer needs a stable L1 reference, which depth 0 turns off; two blocks are enough on a devnet.
@@ -230,7 +265,13 @@ final class SealCommand {
         if (chain.anchor() != null) {
             values.put("anchor.mode", chain.anchor().mode());
             values.put("anchor.every-blocks", Integer.toString(chain.anchor().everyBlocks()));
+        } else if (chain.gateway() != null) {
+            // ADR-072 D3: a gateway pins a script anchor, so a gateway chain anchors in script mode by default.
+            values.put("anchor.mode", "script");
         }
+        // ADR-072 D5: every member runs the settlement executor (co-signing, the forced-inbox guard, reconciliation)
+        // on the execution plane, which needs the chain's effects turned on.
+        if (chain.gateway() != null) values.put("effects.enabled", "true");
         for (String key : chain.settings().keySet()) {
             if (RESERVED.contains(key) || key.startsWith("sequencer.") || key.startsWith("membership.")
                     || key.startsWith("consensus.")) {
@@ -240,6 +281,10 @@ final class SealCommand {
             }
             if (key.startsWith("topics.")) {
                 throw CliException.failure("Chain " + chain.id() + ": set topic policies in the chain's topics: "
+                        + "block, not under settings:");
+            }
+            if (key.startsWith("gateway.")) {
+                throw CliException.failure("Chain " + chain.id() + ": write the gateway plan in the chain's gateway: "
                         + "block, not under settings:");
             }
             switch (AppChainSealResolver.settingPlace(key)) {
@@ -264,6 +309,8 @@ final class SealCommand {
             // The resolver checks the complete seed, host defaults included, with the host's own parser.
             values.putAll(topicSettings(chain.topics(), cards));
         }
+        // ADR-072 D2: the plan is sealed under gateway.; the gateway's genesis derivation checks its fields.
+        values.putAll(chain.gatewaySettings());
         if ("true".equals(chain.settings().get("anchor.enabled"))) {
             throw CliException.failure("Chain " + chain.id() + ": anchoring is turned on later with "
                     + "`yano.sh appchain anchor`, not in the draft");
@@ -296,19 +343,48 @@ final class SealCommand {
      */
     static long devnetAnchorValidity(Distribution distribution) {
         Path template = distribution.devnetGenesisTemplate();
-        if (!Files.isRegularFile(template)) return 299;
+        if (!Files.isRegularFile(template)) return DEVNET_ANCHOR_VALIDITY;
         try {
-            JsonNode genesis = new ObjectMapper().readTree(template.toFile());
-            long k = genesis.path("securityParam").asLong(0);
-            BigDecimal f = genesis.path("activeSlotsCoeff").decimalValue();
-            if (k < 1 || f.signum() <= 0 || f.compareTo(BigDecimal.ONE) > 0) {
-                throw CliException.failure("The devnet genesis has no usable securityParam/activeSlotsCoeff");
-            }
-            long horizon = BigDecimal.valueOf(3 * k).divide(f, 0, RoundingMode.FLOOR).longValue();
-            return Math.max(1, Math.min(299, horizon - 1));
+            return anchorValidity(new ObjectMapper().readTree(template.toFile()), "The devnet genesis");
         } catch (IOException unreadable) {
             throw CliException.failure("Cannot read " + template + ": " + unreadable.getMessage());
         }
+    }
+
+    /** The cap on a fast network's anchor validity: about a minute of the stock 0.2-second devnet. */
+    static final long DEVNET_ANCHOR_VALIDITY = 299;
+
+    /**
+     * The anchor validity a seal fixes for {@code network}: a devnet's from its genesis template, DevKit's from its
+     * Shelley genesis (its epochs are as short, so the 7200-slot default also reaches past its forecast horizon);
+     * null on a public network, which keeps the default.
+     */
+    static String sealedAnchorValidity(String network, Distribution distribution,
+                                       java.util.function.Supplier<byte[]> devkitShelleyGenesis) {
+        if ("devnet".equals(network)) return Long.toString(devnetAnchorValidity(distribution));
+        if (DevKit.is(network)) {
+            try {
+                JsonNode genesis = new ObjectMapper().readTree(devkitShelleyGenesis.get());
+                if (!genesis.has("securityParam") && !genesis.has("activeSlotsCoeff")) {
+                    return Long.toString(DEVNET_ANCHOR_VALIDITY);
+                }
+                return Long.toString(anchorValidity(genesis, "DevKit's Shelley genesis"));
+            } catch (IOException unreadable) {
+                throw CliException.failure("DevKit's Shelley genesis is unreadable: " + unreadable.getMessage());
+            }
+        }
+        return null;
+    }
+
+    /** One slot inside the forecast horizon of 3k/f slots, at most {@link #DEVNET_ANCHOR_VALIDITY}. */
+    static long anchorValidity(JsonNode genesis, String what) {
+        long k = genesis.path("securityParam").asLong(0);
+        BigDecimal f = genesis.path("activeSlotsCoeff").decimalValue();
+        if (k < 1 || f.signum() <= 0 || f.compareTo(BigDecimal.ONE) > 0) {
+            throw CliException.failure(what + " has no usable securityParam/activeSlotsCoeff");
+        }
+        long horizon = BigDecimal.valueOf(3 * k).divide(f, 0, RoundingMode.FLOOR).longValue();
+        return Math.max(1, Math.min(DEVNET_ANCHOR_VALIDITY, horizon - 1));
     }
 
     /** The core genesis seed of a chain's topics: block; registrars named by operator become their member keys. */

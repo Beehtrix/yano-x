@@ -133,8 +133,9 @@ final class ProgrammableWorld {
         hookA = register(refusingHook ? refusing(1) : hook(1));
         hookB = sharedHook ? hookA : register(hook(2));
         deployment = new ProgrammableVaultTxAssembler.Deployment(plb, paramsPolicy, registryPolicy, 0, BOUND);
+        shard = shardBackend.deriveProgrammable(PayoutWorld.SHARD_SEED, 0, 0);
         parameters = new ProgrammableBackend.Parameters(PayoutWorld.DOMAIN, PayoutWorld.TOKEN, 0, 0,
-                base.pins.anchor(), PayoutWorld.SHARD_POLICY, PayoutWorld.EXIT_POLICY, PayoutWorld.EXIT_HASH,
+                base.pins.anchor(), shard.scriptHash(), PayoutWorld.EXIT_POLICY, PayoutWorld.EXIT_HASH,
                 layout.claimKeyPrefix(), layout.depositKeyPrefix(), layout.exitKeyPrefix(), layout.domainStatusKey(),
                 16, 8,
                 BigInteger.valueOf(PayoutWorld.FLOOR), 6 * PayoutWorld.HOUR, 30 * PayoutWorld.DAY,
@@ -142,7 +143,6 @@ final class ProgrammableWorld {
         custody = backend.derive(parameters);
         scripts.put(HexFormat.of().formatHex(custody.custodyHash()), script(custody.custodyFlat()));
         scripts.put(HexFormat.of().formatHex(custody.exitDelegateHash()), script(custody.exitDelegateFlat()));
-        shard = shardBackend.deriveProgrammable(PayoutWorld.SHARD_POLICY, custody.custodyHash(), 0);
         scripts.put(HexFormat.of().formatHex(shard.scriptHash()), script(shard.flat()));
         Cip113WiringClaimV1.Fields fields = new Cip113WiringClaimV1.Fields(dispatcher, issuanceLogic, transfer,
                 thirdParty);
@@ -230,7 +230,8 @@ final class ProgrammableWorld {
     VaultPins pins() {
         VaultPins b = base.pins;
         return new VaultPins(vaultId(), PayoutWorld.TOKEN, 0, custody.custodyHash(), vaultWallet(),
-                PayoutWorld.SHARD_POLICY, shard.scriptHash(), shard.address(), b.anchor(), PayoutWorld.EXIT_POLICY,
+                shard.scriptHash(), shard.scriptHash(), shard.address(), PayoutWorld.SHARD_SEED_OUTPOINT, b.anchor(),
+                PayoutWorld.EXIT_POLICY,
                 PayoutWorld.EXIT_HASH, layout.claimKeyPrefix(), layout.depositKeyPrefix(), layout.domainStatusKey(),
                 BigInteger.valueOf(PayoutWorld.FLOOR), 16, 8, PayoutWorld.MAX_PAUSE, shardBackend,
                 Optional.of(new VaultPins.Programmable(deployment, custody.exitDelegateHash(), backend,

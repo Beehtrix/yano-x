@@ -5,6 +5,7 @@ plugins {
 dependencies {
     implementation project(':tooling:appchain-formats')
     implementation project(':tooling:devtools')
+    implementation project(':tooling:appchain-gateway')
     implementation libs.jackson.databind
     implementation libs.jackson.dataformat.yaml
     runtimeOnly libs.slf4j.nop

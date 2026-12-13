@@ -6,6 +6,7 @@ import com.bloxbean.cardano.yaci.core.model.TransactionOutput;
 import org.yanoproject.x.assets.cardano.support.ObserverIdentity;
 import org.yanoproject.x.assets.cardano.support.OutputValues;
 import org.yanoproject.x.assets.cardano.support.ValidTransactions;
+import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.AssetId;
 import org.yanoproject.x.assets.contracts.AssetValue;
 import org.yanoproject.x.assets.contracts.BalanceExitObservationV1;
@@ -173,12 +174,13 @@ final class AssetVaultPayoutObserver implements L1Observer {
             if (open.shardAddress().equals(output.getAddress())) {
                 if (shardOutput >= 0 || tokens.size() != 1) return null;
                 L1Tx.Token token = tokens.getFirst();
-                if (!BigInteger.ONE.equals(token.quantity()) || token.name().length != 1
-                        || (token.name()[0] & 0xff) > 15) {
+                int named = ShardBackend.shardIndexOf(token.name(),
+                        open.scriptHash());
+                if (!BigInteger.ONE.equals(token.quantity()) || named < 0) {
                     return null;
                 }
                 shardOutput = index;
-                shardIndex = token.name()[0] & 0xff;
+                shardIndex = named;
             } else if (!tokens.isEmpty()) {
                 return null;
             }
@@ -283,12 +285,13 @@ final class AssetVaultPayoutObserver implements L1Observer {
             if (atShard) {
                 if (shardOutput >= 0 || tokens.size() != 1) return null;
                 L1Tx.Token token = tokens.getFirst();
-                if (!BigInteger.ONE.equals(token.quantity()) || token.name().length != 1
-                        || (token.name()[0] & 0xff) > 15) {
+                int named = ShardBackend.shardIndexOf(token.name(),
+                        vault.scriptHash());
+                if (!BigInteger.ONE.equals(token.quantity()) || named < 0) {
                     return null;
                 }
                 shardOutput = index;
-                shardIndex = token.name()[0] & 0xff;
+                shardIndex = named;
             } else if (!tokens.isEmpty()) {
                 return null; // a shard token outside the shard address: not a vault spend this observer can read
             }

@@ -4,7 +4,9 @@ import org.julclang.core.PlutusData;
 import org.julclang.core.types.JulcList;
 import org.julclang.ledger.ScriptContext;
 import org.julclang.ledger.TxInInfo;
+import org.julclang.ledger.TxInfo;
 import org.julclang.ledger.TxOut;
+import org.julclang.ledger.Value;
 import org.julclang.stdlib.Builtins;
 import org.julclang.stdlib.annotation.Entrypoint;
 import org.julclang.stdlib.annotation.MintingValidator;
@@ -16,11 +18,13 @@ import java.math.BigInteger;
 
 /**
  * ADR-059 D8g §3: the one-shot policy of a domain's single {@code ExitModeV1} thread token (D4 step 3.1). Minting is
- * valid only in the transaction that spends the seed outpoint, and only as exactly one token with the empty name at
- * +1 under this policy; a burn is never valid, so the thread lives forever. The output that receives the token must
- * carry the inline datum {@code NORMAL} ({@code Constr 0 []}). The policy cannot pin the thread address (the exit-mode
- * validator takes this policy id); the domain's bootstrap check verifies that the token sits at the exit-mode
- * validator's enterprise address.
+ * valid only in the transaction that spends the seed outpoint, and only as exactly one token at +1 under this policy,
+ * named with a 28-byte script hash {@code n}; a burn is never valid, so the thread lives forever. Exactly one output
+ * carries the policy: it sits at the enterprise script address of {@code n}, holds lovelace and the thread token only,
+ * has no reference script and carries the inline datum {@code NORMAL} ({@code Constr 0 []}). The token name therefore
+ * binds the thread to its script (carrier-token provenance): the vaults, the exit delegates and the inbox look the
+ * thread up by the name of the script they expect it at, and the exit-mode validator keeps the name equal to its own
+ * hash.
  */
 @MintingValidator
 public final class ExitModeThreadPolicy {
@@ -37,22 +41,47 @@ public final class ExitModeThreadPolicy {
 
     @Entrypoint
     public static boolean validate(PlutusData redeemer, ScriptContext context) {
+        TxInfo tx = context.txInfo();
         byte[] ownPolicy = ContextsLib.ownHash(context);
-        PlutusData policies = Builtins.unMapData(context.txInfo().mint());
-        return consumesSeed(context.txInfo().inputs()) && onlyThreadToken(policies, ownPolicy)
-                && carriersNormal(context.txInfo().outputs(), ownPolicy);
+        PlutusData minted = policyTokens(Builtins.unMapData(tx.mint()), ownPolicy);
+        PlutusData token = Builtins.headList(minted);
+        byte[] name = Builtins.unBData(Builtins.fstPair(token));
+        JulcList<TxOut> carriers = carriers(tx.outputs(), ownPolicy);
+        if (!consumesSeed(tx.inputs())
+                || !Builtins.nullList(Builtins.tailList(minted))
+                || !Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE)
+                || carriers.isEmpty() || !carriers.tail().isEmpty()) {
+            return false;
+        }
+        TxOut thread = carriers.head();
+        return GatewayCodec.isEnterpriseScript(thread.address().toPlutusData(), name)
+                && threadOnly(thread.value(), ownPolicy, name)
+                && thread.referenceScript().isEmpty()
+                && Builtins.equalsData(GatewayTx.inlineDatum(thread.datum()),
+                Builtins.constrData(0, Builtins.mkNilData()));
     }
 
-    /** Every output that holds this policy carries the inline datum {@code NORMAL}. */
-    private static boolean carriersNormal(JulcList<TxOut> outputs, byte[] ownPolicy) {
+    /** The outputs that hold any token of {@code policy}. */
+    private static JulcList<TxOut> carriers(JulcList<TxOut> outputs, byte[] policy) {
         if (outputs.isEmpty()) {
-            return true;
+            return JulcList.empty();
         }
         TxOut out = outputs.head();
-        return (!ValuesLib.containsPolicy(out.value(), ownPolicy)
-                || Builtins.equalsData(GatewayTx.inlineDatum(out.datum()),
-                Builtins.constrData(0, Builtins.mkNilData())))
-                && carriersNormal(outputs.tail(), ownPolicy);
+        JulcList<TxOut> rest = carriers(outputs.tail(), policy);
+        return ValuesLib.containsPolicy(out.value(), policy) ? rest.prepend(out) : rest;
+    }
+
+    /** Lovelace plus exactly one token {@code (policy, name)}, and nothing else. */
+    private static boolean threadOnly(Value value, byte[] policy, byte[] name) {
+        PlutusData rest = Builtins.tailList(Builtins.unMapData(value));
+        PlutusData entry = Builtins.headList(rest);
+        PlutusData tokens = Builtins.unMapData(Builtins.sndPair(entry));
+        PlutusData token = Builtins.headList(tokens);
+        return Builtins.nullList(Builtins.tailList(rest))
+                && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(entry)), policy)
+                && Builtins.nullList(Builtins.tailList(tokens))
+                && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(token)), name)
+                && Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE);
     }
 
     private static boolean consumesSeed(JulcList<TxInInfo> inputs) {
@@ -65,19 +94,15 @@ public final class ExitModeThreadPolicy {
                 || consumesSeed(inputs.tail());
     }
 
-    /** Under {@code ownPolicy} the mint holds exactly {@code {"" -> 1}}. */
-    private static boolean onlyThreadToken(PlutusData policies, byte[] ownPolicy) {
+    /** The token pairs of {@code policy} in a value map's pair list; empty when the policy is absent. */
+    private static PlutusData policyTokens(PlutusData policies, byte[] policy) {
         if (Builtins.nullList(policies)) {
-            return false;
+            return Builtins.mkNilPairData();
         }
         PlutusData entry = Builtins.headList(policies);
-        if (!Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(entry)), ownPolicy)) {
-            return onlyThreadToken(Builtins.tailList(policies), ownPolicy);
+        if (Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(entry)), policy)) {
+            return Builtins.unMapData(Builtins.sndPair(entry));
         }
-        PlutusData tokens = Builtins.unMapData(Builtins.sndPair(entry));
-        PlutusData token = Builtins.headList(tokens);
-        return Builtins.nullList(Builtins.tailList(tokens))
-                && Builtins.lengthOfByteString(Builtins.unBData(Builtins.fstPair(token))) == 0
-                && Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE);
+        return policyTokens(Builtins.tailList(policies), policy);
     }
 }

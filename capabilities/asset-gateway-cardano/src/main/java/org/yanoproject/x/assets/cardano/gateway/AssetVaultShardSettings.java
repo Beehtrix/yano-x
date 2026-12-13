@@ -2,6 +2,7 @@ package org.yanoproject.x.assets.cardano.gateway;
 
 import org.yanoproject.x.assets.cardano.support.VaultAddresses;
 import org.yanoproject.x.assets.cardano.support.settlement.ProgrammableBackend;
+import org.yanoproject.x.assets.cardano.support.settlement.ResolvedOutput;
 import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.AssetId;
 import org.yanoproject.x.assets.contracts.GatewayIds;
@@ -35,9 +36,12 @@ import static org.yanoproject.x.assets.cardano.gateway.SettingsValues.required;
  * vaults.N.address             canonical bech32 enterprise script address of that hash
  * vaults.N.vault-id            optional; must equal the derived VaultId
  * shard-backend                julc | aiken, default julc: the nullifier-shard validator of every vault (r23)
- * vaults.N.shard-policy-id     56 lowercase hex: ShardThreadPolicy(seed) of this vault
- * vaults.N.shard-script-hash   56 lowercase hex: the shard-backend's shard validator(shardPolicyId, vaultScriptHash)
+ * vaults.N.shard-policy-id     56 lowercase hex: the shard-backend's shard validator(seed) of this vault, which is
+ *                              its own thread policy; its tokens are named [i] ‖ script-hash
+ * vaults.N.shard-script-hash   56 lowercase hex: the same hash (the shard script is its own thread policy)
  * vaults.N.shard-address       canonical bech32 enterprise script address of the shard hash
+ * vaults.N.shard-seed          txhash#index: the shard's seed; the shard-backend's shard (native, or the CIP-113
+ *                              variant for a cip113 vault) of it must be shard-script-hash
  * vaults.N.custody             native (default) | cip113 (ADR-061)
  * vaults.N.cip113.plb-hash     56 hex, for cip113: the pinned deployment's base script
  * vaults.N.cip113.exit-delegate-hash  56 hex, for cip113: the exit delegate e the custody script h takes
@@ -49,9 +53,10 @@ import static org.yanoproject.x.assets.cardano.gateway.SettingsValues.required;
  *
  * The vault set is fixed at genesis (D5). Every value is part of the observer's consensus identity; invalid settings
  * fail startup. The vault script hash is pinned (deriving it needs the whole vault profile). The shard script hash
- * is pinned too, and must be the selected backend's shard of the vault's shard policy and script hash
- * ({@link ShardBackend#derive}), so a member whose shard pin and {@code shard-backend} disagree fails startup, and
- * members with different backends have different consensus identities.
+ * is pinned too, and must equal the shard policy id: the shard script ({@link ShardBackend#derive} of its seed) is
+ * its own one-shot thread policy, mints the tokens {@code [i] ‖ vaultScriptHash} only at its own address with the
+ * empty root (carrier-token provenance), and the vault pins it. Members with different backends have different
+ * consensus identities.
  */
 record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend, List<Vault> vaults,
                                int minStabilityDepth, ProgrammableBackend programmableBackend,
@@ -61,16 +66,16 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
     /** The CIP-113 custody backend setting (ADR-061 D3). */
     static final String PROGRAMMABLE_BACKEND = "programmable-backend";
     private static final Set<String> VAULT_KEYS = Set.of("asset", "ordinal", "script-hash", "address", "vault-id",
-            "shard-policy-id", "shard-script-hash", "shard-address", "custody", "cip113.plb-hash",
+            "shard-policy-id", "shard-script-hash", "shard-address", "shard-seed", "custody", "cip113.plb-hash",
             "cip113.exit-delegate-hash");
 
     /** One vault and its nullifier shard thread. */
     record Vault(int index, Hash32 vaultId, AssetId asset, byte[] scriptHash, String address, byte[] shardPolicyId,
-                 byte[] shardScriptHash, String shardAddress, Optional<byte[]> plbHash,
-                 Optional<byte[]> exitDelegateHash) {
+                 byte[] shardScriptHash, String shardAddress, ResolvedOutput.Outpoint shardSeed,
+                 Optional<byte[]> plbHash, Optional<byte[]> exitDelegateHash) {
         Vault(int index, Hash32 vaultId, AssetId asset, byte[] scriptHash, String address, byte[] shardPolicyId,
-              byte[] shardScriptHash, String shardAddress) {
-            this(index, vaultId, asset, scriptHash, address, shardPolicyId, shardScriptHash, shardAddress,
+              byte[] shardScriptHash, String shardAddress, ResolvedOutput.Outpoint shardSeed) {
+            this(index, vaultId, asset, scriptHash, address, shardPolicyId, shardScriptHash, shardAddress, shardSeed,
                     Optional.empty(), Optional.empty());
         }
 
@@ -80,6 +85,7 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
         }
 
         Vault {
+            Objects.requireNonNull(shardSeed, "shard seed");
             Objects.requireNonNull(plbHash, "plb hash");
             Objects.requireNonNull(exitDelegateHash, "exit delegate hash");
             if (plbHash.isPresent() != exitDelegateHash.isPresent()) {
@@ -111,7 +117,8 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
             return other instanceof Vault that && index == that.index && vaultId.equals(that.vaultId)
                     && asset.equals(that.asset) && Arrays.equals(scriptHash, that.scriptHash)
                     && address.equals(that.address) && Arrays.equals(shardPolicyId, that.shardPolicyId)
-                    && Arrays.equals(shardScriptHash, that.shardScriptHash) && shardAddress.equals(that.shardAddress);
+                    && Arrays.equals(shardScriptHash, that.shardScriptHash) && shardAddress.equals(that.shardAddress)
+                    && shardSeed.equals(that.shardSeed);
         }
 
         @Override
@@ -166,14 +173,16 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
             byte[] shardHash = hex(required(settings, prefix + "shard-script-hash"), 28, prefix + "shard-script-hash");
             String shardAddress = VaultAddresses.requireEnterpriseScript(required(settings, prefix + "shard-address"),
                     shardHash, domain.addressNetworkId());
-            byte[] derived = plb.isPresent()
-                    ? backend.deriveProgrammable(shardPolicy, scriptHash, domain.addressNetworkId()).scriptHash()
-                    : backend.derive(shardPolicy, scriptHash, domain.addressNetworkId()).scriptHash();
-            if (!Arrays.equals(derived, shardHash)) {
-                throw new IllegalArgumentException(prefix + "shard-script-hash is not the " + backend.id()
-                        + " shard of this vault's shard-policy-id and script-hash (expected "
-                        + HexFormat.of().formatHex(derived) + "; check shard-backend)");
+            if (!Arrays.equals(shardPolicy, shardHash)) {
+                // Carrier-token provenance: the shard script is its own thread policy.
+                throw new IllegalArgumentException(prefix + "shard-script-hash must equal " + prefix
+                        + "shard-policy-id: the shard script is its own thread policy");
             }
+            // The backend and the custody type select the shard template; the seed is its one parameter.
+            ResolvedOutput.Outpoint shardSeed = ShardBackend.parseSeed(settings.get(prefix + "shard-seed"),
+                    prefix + "shard-seed");
+            backend.requireDerived(shardSeed, plb.isPresent(), domain.addressNetworkId(), shardHash,
+                    prefix + "shard-script-hash");
             if (!addresses.add(address) || !addresses.add(shardAddress)) {
                 throw new IllegalArgumentException("vault and shard addresses must be distinct");
             }
@@ -186,7 +195,7 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
                 throw new IllegalArgumentException(prefix + "vault-id differs from the derived VaultId " + vaultId);
             }
             vaults.add(new Vault(index, vaultId, asset, scriptHash, address, shardPolicy, shardHash, shardAddress,
-                    plb, exitDelegate));
+                    shardSeed, plb, exitDelegate));
         }
         if (vaults.isEmpty()) throw new IllegalArgumentException("at least one vault (vaults.0.*) is required");
         for (String key : settings.keySet()) {
@@ -230,6 +239,7 @@ record AssetVaultShardSettings(DomainSettings domain, ShardBackend shardBackend,
             fields.put(prefix + "shard-policy-id", vault.shardPolicyHex());
             fields.put(prefix + "shard-script-hash", HexFormat.of().formatHex(vault.shardScriptHash()));
             fields.put(prefix + "shard-address", vault.shardAddress());
+            fields.put(prefix + "shard-seed", vault.shardSeed().toString());
             vault.plbHash().ifPresent(plb -> {
                 fields.put(prefix + "custody", "cip113");
                 fields.put(prefix + "cip113.plb-hash", HexFormat.of().formatHex(plb));

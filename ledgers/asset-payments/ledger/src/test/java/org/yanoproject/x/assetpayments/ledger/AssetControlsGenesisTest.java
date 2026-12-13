@@ -93,7 +93,7 @@ class AssetControlsGenesisTest {
     @Test
     void controlsNeedTheEscapeHatch() {
         Map<String, String> settings = ControlsFixture.settings();
-        settings.keySet().removeIf(key -> key.startsWith(M + "forced.") || key.equals(M + "exit-mode-observer-id"));
+        settings.keySet().removeIf(key -> key.startsWith(M + "forced."));
         assertThatThrownBy(() -> parse(settings)).hasMessageContaining("escape hatch");
     }
 

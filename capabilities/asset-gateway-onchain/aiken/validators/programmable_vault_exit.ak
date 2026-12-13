@@ -181,7 +181,12 @@ validator programmable_vault_exit(
               state_proof.verify_inclusion(proof, frozen_root),
               builtin.index_bytearray(escape_id, 31) % 16 == shard_index,
               builtin.equals_bytearray(
-                lib.shard_inserts(self, shard_thread_policy_id, shard_index),
+                lib.shard_inserts(
+                  self,
+                  shard_thread_policy_id,
+                  shard_index,
+                  custody_hash,
+                ),
                 escape_id,
               ),
               lib.all_accepted(vaults, asset_policy_id, asset_name),

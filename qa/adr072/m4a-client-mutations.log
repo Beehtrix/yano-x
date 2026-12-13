@@ -1,0 +1,26 @@
+baseline: 7 test selections pass on the unmutated tree
+
+A1   KILLED        seal takes hand-entered gateway values on a chain without a plan  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+A1   KILLED        a padded state-machine answer skips the check  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+A1   KILLED        no derivation is taken to read the chain's state machine  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+D8   KILLED        a malformed manifest digest is read as one  [vitest:examples/payments-client/ src/lib/gateway.test.ts]
+D8   KILLED        the exit link carries no manifestPin  [vitest:examples/payments-client/ src/lib/gateway.test.ts]
+D8   KILLED        a pinned relative exit link resolves against another base  [vitest:examples/payments-client/ src/lib/gateway.test.ts]
+D8   KILLED        the documentation link is pinned and called an exit app  [vitest:examples/payments-client/ src/lib/gateway.test.ts]
+I73  KILLED        a ready vault this node does not offer gets no reason  [vitest:examples/payments-client/ src/lib/gateway.test.ts]
+D6   KILLED        a vault that is not ready crashes the registry  [vitest:examples/payments-client/ src/components/Controls.test.tsx src/components/flows/DepositFlow.test.tsx]
+D6   KILLED        proof saving reads the address of a vault that is not ready  [vitest:examples/payments-client/ src/lib/proofsave.scenario.test.ts]
+D8   KILLED        the escape note's exit link is not pinned  [vitest:examples/payments-client/ src/components/Controls.test.tsx src/components/flows/DepositFlow.test.tsx]
+D8   KILLED        the deposit sheet's exit link is not pinned  [vitest:examples/payments-client/ src/components/Controls.test.tsx src/components/flows/DepositFlow.test.tsx]
+I73  KILLED        the deposit sheet shows the status text instead of this node's reason  [vitest:examples/payments-client/ src/components/Controls.test.tsx src/components/flows/DepositFlow.test.tsx]
+D8   KILLED        a link's manifestPin is not read  [vitest:examples/exit-app/web/ src/lib/config.test.ts]
+D8   KILLED        a dropped link loses its pin  [vitest:examples/exit-app/web/ src/lib/config.test.ts]
+D8   KILLED        a link pin enables ?builder=  [vitest:examples/exit-app/web/ src/lib/config.test.ts]
+D8   KILLED        a builder serving another manifest than the link expects is accepted  [vitest:examples/exit-app/web/ src/App.test.tsx]
+D8   KILLED        the link pin is compared with the whole served manifest  [vitest:examples/exit-app/web/ src/App.test.tsx]
+D8   KILLED        with a link pin, the deployment is read from the builder's fields too  [vitest:examples/exit-app/web/ src/lib/deployment.test.ts]
+D8   KILLED        the node's document keeps a builder-derived field  [vitest:examples/exit-app/web/ src/lib/deployment.test.ts]
+D8   KILLED        under a link pin, the vault picker offers a vault the document does not name  [vitest:examples/exit-app/web/ src/lib/deployment.test.ts]
+D8   KILLED        a link-pin refusal still offers the deployment  [vitest:examples/exit-app/web/ src/App.test.tsx]
+
+22 of 22 mutations killed by their tests; 0 expected survivors; 0 unexpected

@@ -68,7 +68,7 @@ final class ControlsFixture {
         settings.put(p + "custody", "cip113");
         settings.put(p + "cip113.plb-hash", HexFormat.of().formatHex(AssetPaymentsCip113Test.PLB));
         settings.put(p + "cip113.exit-delegate-hash", "e0".repeat(28));
-        return AssetPaymentsForcedWithdrawalTest.forced(settings);
+        return OpenVaultFixture.mirror(AssetPaymentsForcedWithdrawalTest.forced(settings));
     }
 
     /** {@link #uncontrolled()} plus USDM's controls. */
@@ -105,7 +105,7 @@ final class ControlsFixture {
         settings.put(M + "vaults.2.controls.powers", "FREEZE,FORCED_TRANSFER,PAUSE");
         settings.put(M + "vaults.2.controls.admin.threshold", "2");
         settings.put(M + "vaults.2.controls.admin.keys", keys(ADMIN1, ADMIN2, ADMIN3));
-        return settings;
+        return OpenVaultFixture.mirror(settings);
     }
 
     static AssetControlsV1.Authority authority(int threshold, TestWallet... wallets) {

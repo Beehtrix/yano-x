@@ -22,6 +22,19 @@ public final class ExitModeDatums {
     public record Exit(Hash32 frozenRoot, long frozenHeight, long frozenAtMs) {
     }
 
+    /** Whether {@code datum} is exactly {@code NORMAL}: {@code Constr 0 []} (the placed thread's datum). */
+    public static boolean isNormal(byte[] datum) {
+        if (datum == null) return false;
+        PlutusData data;
+        try {
+            data = PlutusData.deserialize(datum);
+        } catch (Exception undecodable) {
+            return false;
+        }
+        return data instanceof ConstrPlutusData constr && constr.getAlternative() == 0
+                && (constr.getData() == null || constr.getData().getPlutusDataList().isEmpty());
+    }
+
     /**
      * {@code Constr 1} of exactly a 32-byte root and two unsigned integers below 2^63; anything else, {@code NORMAL}
      * included, is empty.

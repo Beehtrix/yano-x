@@ -102,7 +102,7 @@ class ShardHistoryTest {
             Run run = run(backend);
             OpenVaultWorld world = run.world();
 
-            ShardMirror rebuilt = ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY,
+            ShardMirror rebuilt = ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
                     world.pins.shardAddress(), world.shards[SHARD], run.history(), 100);
 
             assertThat(rebuilt.ids()).containsExactlyInAnyOrderElementsOf(run.inserted());
@@ -164,9 +164,10 @@ class ShardHistoryTest {
                 Optional.of(world.fee), balanceStep.inserted())))).isInstanceOf(UserExits.Refused.class)
                 .hasMessageContaining("is not shard 9's thread output");
         // A bound on the walk counts spends, not the bootstrap: three spends fit in three steps, not in two.
-        assertThat(ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY, world.pins.shardAddress(), live,
+        assertThat(ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
+                world.pins.shardAddress(), live,
                 run.history(), 3).ids()).hasSize(3);
-        assertThatThrownBy(() -> ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY,
+        assertThatThrownBy(() -> ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
                 world.pins.shardAddress(), live, run.history(), 2)).isInstanceOf(UserExits.Refused.class)
                 .hasMessageContaining("longer than 2");
     }
@@ -185,7 +186,8 @@ class ShardHistoryTest {
         ShardHistory.Checkpoint good = new ShardHistory.Checkpoint(afterClaims.outpoint(),
                 java.util.Set.copyOf(run.inserted().subList(0, 2)));
 
-        ShardMirror fromCheckpoint = ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY,
+        ShardMirror fromCheckpoint = ShardHistory.rebuild(SHARD,
+                world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
                 world.pins.shardAddress(), world.shards[SHARD], counting, 1, Optional.of(good));
         assertThat(reads[0]).isEqualTo(1);
         assertThat(fromCheckpoint.ids()).containsExactlyInAnyOrderElementsOf(run.inserted());
@@ -193,7 +195,8 @@ class ShardHistoryTest {
         reads[0] = 0;
         ShardHistory.Checkpoint current = new ShardHistory.Checkpoint(world.shards[SHARD].outpoint(),
                 fromCheckpoint.ids());
-        assertThat(ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY, world.pins.shardAddress(),
+        assertThat(ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
+                world.pins.shardAddress(),
                 world.shards[SHARD], counting, 1, Optional.of(current)).root()).isEqualTo(fromCheckpoint.root());
         assertThat(reads[0]).isZero();
 
@@ -201,7 +204,8 @@ class ShardHistoryTest {
         reads[0] = 0;
         ShardHistory.Checkpoint wrong = new ShardHistory.Checkpoint(afterClaims.outpoint(),
                 java.util.Set.of(run.inserted().getFirst()));
-        assertThat(ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY, world.pins.shardAddress(),
+        assertThat(ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
+                world.pins.shardAddress(),
                 world.shards[SHARD], counting, 100, Optional.of(wrong)).ids())
                 .containsExactlyInAnyOrderElementsOf(run.inserted());
         assertThat(reads[0]).isEqualTo(4);
@@ -234,7 +238,8 @@ class ShardHistoryTest {
     // ------------------------------------------------------------------ helpers
 
     private static ShardMirror rebuild(OpenVaultWorld world, ShardHistory.L1 history) {
-        return ShardHistory.rebuild(SHARD, OpenVaultWorld.OPEN_SHARD_POLICY, world.pins.shardAddress(),
+        return ShardHistory.rebuild(SHARD, world.pins.lane(OpenVaultWorld.LANE_A).shardToken(SHARD),
+                world.pins.shardAddress(),
                 world.shards[SHARD], history, 100);
     }
 

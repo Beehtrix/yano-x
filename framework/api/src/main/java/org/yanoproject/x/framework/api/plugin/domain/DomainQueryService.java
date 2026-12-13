@@ -57,6 +57,14 @@ public interface DomainQueryService {
     }
 
     /**
+     * ADR-072 D8: the public document an effect executor on this node serves under {@code name} for the chain (the
+     * asset gateway's deployment manifest), node-local and never consensus. Empty when no executor offers it.
+     */
+    default Optional<String> effectDocument(String chainId, String name) {
+        return Optional.empty();
+    }
+
+    /**
      * ADR-059 §7 framework addition 14: this node's publication status for the chain (backfill pending, an
      * independent store lagging), node-local and never consensus. Empty when this node does not publish.
      */

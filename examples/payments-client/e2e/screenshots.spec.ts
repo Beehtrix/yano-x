@@ -1,6 +1,6 @@
 /**
  * Screenshots of the main screens for the README and the PR (npm run screenshots), taken on a DevKit devnet with the
- * node from e2e/devkit-node.sh. Run the E2E first so DevKit accounts 0 and 1 are registered and funded; account 2 is
+ * gateway from qa/harness/asset-gateway/devkit-demo.sh. Run the E2E first so DevKit accounts 0 and 1 are registered and funded; account 2 is
  * left unregistered for the onboarding screen. The explorer screenshots need no wallet:
  * npm run screenshots -- -g explorer
  */

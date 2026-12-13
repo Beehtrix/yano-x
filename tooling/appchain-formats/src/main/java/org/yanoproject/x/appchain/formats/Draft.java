@@ -33,7 +33,7 @@ public record Draft(
             "name", "invite", "network", "operators", "threshold", "membership", "sequencing", "chains");
     private static final Set<String> CHAIN_FIELDS = Set.of(
             "id", "recipe", "capabilities", "answers", "bindings", "composite", "authenticatedMap",
-            "anchor", "topics", "settings");
+            "anchor", "topics", "settings", "gateway");
     private static final Set<String> TOPIC_FIELDS = Set.of("create", "registrars", "registrar-threshold",
             "unregistered", "limits");
 
@@ -48,7 +48,8 @@ public record Draft(
             JsonNode authenticatedMap,
             Anchor anchor,
             Map<String, String> settings,
-            Topics topics) {
+            Topics topics,
+            JsonNode gateway) {
 
         public Chain {
             capabilities = capabilities == null ? List.of() : List.copyOf(capabilities);
@@ -63,9 +64,48 @@ public record Draft(
             this(id, recipe, capabilities, answers, bindings, composite, authenticatedMap, anchor, settings, null);
         }
 
+        /** A chain without a gateway plan. */
+        public Chain(String id, String recipe, List<String> capabilities, Map<String, String> answers, String bindings,
+                     JsonNode composite, JsonNode authenticatedMap, Anchor anchor, Map<String, String> settings,
+                     Topics topics) {
+            this(id, recipe, capabilities, answers, bindings, composite, authenticatedMap, anchor, settings, topics,
+                    null);
+        }
+
         public Chain withTopics(Topics value) {
             return new Chain(id, recipe, capabilities, answers, bindings, composite, authenticatedMap, anchor, settings,
-                    value);
+                    value, gateway);
+        }
+
+        /** This chain with the gateway plan {@code value} (ADR-072 D2), or none for {@code null}. */
+        public Chain withGateway(JsonNode value) {
+            return new Chain(id, recipe, capabilities, answers, bindings, composite, authenticatedMap, anchor, settings,
+                    topics, value);
+        }
+
+        /**
+         * The gateway plan as chain settings (ADR-072 D2): every scalar of the {@code gateway:} block under
+         * {@code gateway.}, a mapping's keys joined with {@code .} and a list's items numbered from 0. Empty without a
+         * plan. The plan's fields and values are checked by the gateway's genesis derivation at seal.
+         */
+        public Map<String, String> gatewaySettings() {
+            Map<String, String> values = new java.util.TreeMap<>();
+            if (gateway != null) flatten("gateway", gateway, values);
+            return values;
+        }
+
+        private static void flatten(String key, JsonNode node, Map<String, String> out) {
+            // An empty mapping or list would leave no key behind, so the plan would read as if it were absent.
+            if (node.isNull() || node.isContainerNode() && node.isEmpty()) {
+                throw new FormatException("'" + key + "' has no value");
+            }
+            if (node.isObject()) {
+                node.properties().forEach(entry -> flatten(key + "." + entry.getKey(), entry.getValue(), out));
+            } else if (node.isArray()) {
+                for (int i = 0; i < node.size(); i++) flatten(key + "." + i, node.get(i), out);
+            } else {
+                out.put(key, node.asText());
+            }
         }
     }
 
@@ -297,9 +337,20 @@ public record Draft(
                     chain.hasNonNull("authenticatedMap") ? chain.get("authenticatedMap") : null,
                     anchor,
                     map(chain.path("settings")),
-                    topics));
+                    topics,
+                    gateway(chain)));
         }
         return chains;
+    }
+
+    private static JsonNode gateway(ObjectNode chain) {
+        if (!chain.has("gateway")) return null;
+        JsonNode gateway = chain.get("gateway");
+        if (!gateway.isObject() || gateway.isEmpty()) {
+            throw new FormatException("Chain '" + chain.path("id").asText() + "' has a gateway: block that is not a"
+                    + " mapping of the plan's fields; see the gateway deployment guide");
+        }
+        return gateway;
     }
 
     private static Topics topics(JsonNode node) {
@@ -386,6 +437,12 @@ public record Draft(
                     topics.limits().forEach((key, value) -> out.append("        ").append(key).append(": ")
                             .append(value).append('\n'));
                 }
+            }
+            if (chain.gateway() != null) {
+                ObjectNode extra = YAML.createObjectNode();
+                extra.set("gateway", chain.gateway());
+                out.append("    # The gateway plan; seed-tx is written by `gateway prepare` (ADR-072 D2)\n");
+                out.append(indent(yaml(extra), "    "));
             }
             if (!chain.settings().isEmpty()) {
                 out.append("    settings:\n");

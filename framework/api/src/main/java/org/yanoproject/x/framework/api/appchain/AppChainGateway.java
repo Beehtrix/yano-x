@@ -500,6 +500,14 @@ public interface AppChainGateway {
     }
 
     /**
+     * ADR-072 D8: the public document an effect executor product on this node serves under {@code name}, for the
+     * chain's domain routes. Node-local, never consensus. Empty by default, and when no product offers it.
+     */
+    default Optional<String> effectDocument(String name) {
+        return Optional.empty();
+    }
+
+    /**
      * ADR-059 §7 framework addition 14: this node's publication status for the chain (backfill, the reduced
      * guarantee while an independent store lags, the override). Node-local, never consensus. Empty when this node
      * does not publish.

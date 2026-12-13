@@ -104,6 +104,18 @@ describe('wallet export of the exit app\'s scenario (E6, E7, E8, P5-1)', () => {
       Number(otherIndex)).keyHex);
   });
 
+  it('reads no address for a gateway vault that is not ready yet (ADR-072 D6: the node omits it)', async () => {
+    const notReady = { ...S.vaults[0], kind: 'DEDICATED', ready: false, address: undefined, proof: undefined };
+    const asked: string[] = [];
+    const saved = await buildSavedProofs({ ...info, vaults: [notReady, ...S.vaults.slice(1)] } as unknown as Info,
+      holder, sources({ outputsAt: async (address) => {
+        asked.push(String(address));
+        return { outputs: S.outputs[address] ?? [], complete: true };
+      } }), { inbox: S.forcedInbox });
+    expect(saved).not.toBeNull();
+    expect(asked).not.toContain('undefined');
+  });
+
   it('saves the holder\'s deposits when the account is not registered (E19: refund-only)', async () => {
     const saved = (await buildSavedProofs(info, holder, sources({ account: async () => null }),
       { inbox: S.forcedInbox }))!;

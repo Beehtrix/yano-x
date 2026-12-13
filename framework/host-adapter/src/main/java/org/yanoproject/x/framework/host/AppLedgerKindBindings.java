@@ -23,6 +23,9 @@ import org.yanoproject.x.framework.api.appchain.authmap.ValidatorVerdict;
 import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
+import org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivation;
+import org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivationInput;
+import org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivationProvider;
 import org.yanoproject.x.framework.api.appchain.l1view.EpochObservationManifest;
 import org.yanoproject.x.framework.api.appchain.l1view.L1EpochBoundary;
 import org.yanoproject.x.framework.api.appchain.l1view.L1EpochObservationSink;
@@ -184,6 +187,14 @@ public final class AppLedgerKindBindings {
         public HandoffGate() {
             super("membership-handoff-gate", MembershipHandoffGateProvider.class,
                     MembershipHandoffGateProvider::id, HandoffGateProviderFacade::new);
+        }
+    }
+
+    /** ADR-072 D3: a plugin's genesis derivation, which seal, join and node start call (pure, offline). */
+    public static final class GenesisDerivationKind extends Binding<GenesisDerivationProvider> {
+        public GenesisDerivationKind() {
+            super("genesis-derivation", GenesisDerivationProvider.class, GenesisDerivationProvider::id,
+                    GenesisDerivationProviderFacade::new);
         }
     }
 
@@ -1439,6 +1450,40 @@ public final class AppLedgerKindBindings {
         }
     }
 
+
+    private record GenesisDerivationProviderFacade(
+            GenesisDerivationProvider delegate,
+            PluginCallbackScope scope
+    ) implements GenesisDerivationProvider {
+        private GenesisDerivationProviderFacade {
+            Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override
+        public String id() {
+            return scope.call(delegate::id);
+        }
+
+        @Override
+        public String planNamespace() {
+            return scope.call(delegate::planNamespace);
+        }
+
+        @Override
+        public List<String> derivedNamespaces() {
+            return List.copyOf(scope.call(delegate::derivedNamespaces));
+        }
+
+        @Override
+        public Map<String, String> sealPlan(String chainId, long networkMagic, Map<String, String> settings) {
+            return Map.copyOf(scope.call(() -> delegate.sealPlan(chainId, networkMagic, settings)));
+        }
+
+        @Override
+        public GenesisDerivation derive(GenesisDerivationInput input) {
+            return scope.call(() -> delegate.derive(input));
+        }
+    }
 
     private record HandoffGateProviderFacade(
             MembershipHandoffGateProvider delegate,

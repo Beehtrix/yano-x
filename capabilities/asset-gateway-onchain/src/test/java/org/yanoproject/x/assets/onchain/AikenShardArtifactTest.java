@@ -32,28 +32,17 @@ class AikenShardArtifactTest {
 
     @Test
     void theEnvelopeIsTheBlueprintsSpendValidator() throws Exception {
+        // One multi-purpose script (carrier-token provenance): its own thread policy and the shard spend, with the
+        // julc AssetShardValidator's parameters (seedTxId, seedIndex).
+        envelope("AssetShardValidatorAiken", "asset_shard.asset_shard.spend", "minting,spending",
+                "AssetShardValidator");
         String blueprint = Files.readString(AIKEN.resolve("plutus.json"));
-        int spend = blueprint.indexOf("\"title\": \"asset_shard.asset_shard.spend\"");
-        assertThat(spend).as("the blueprint has the asset_shard spend validator").isPositive();
-        String validator = blueprint.substring(spend);
-        String compiledCode = field(validator, "compiledCode");
-        String hash = field(validator, "hash");
-
-        String envelope = Files.readString(GatewayTestBase.AIKEN_SHARD_ARTIFACT);
-        assertThat(field(envelope, "type")).isEqualTo("PlutusScriptV3");
-        assertThat(field(envelope, "purpose")).isEqualTo("spending");
-        byte[] code = HexFormat.of().parseHex(compiledCode);
-        assertThat(field(envelope, "cborHex")).as("the envelope wraps the blueprint's compiled code once more")
-                .isEqualTo(HexFormat.of().formatHex(cborBytes(code)));
-        assertThat(JulcScriptAdapter.scriptHash(JulcScriptAdapter.toProgram(field(envelope, "cborHex"))))
-                .as("the blueprint hash is the template's script hash").isEqualTo(hash);
-
-        // Parameters in the D4 order of the julc AssetShardValidator: (shardThreadPolicyId, vaultScriptHash).
-        int policy = validator.indexOf("\"title\": \"shard_thread_policy_id\"");
-        int vault = validator.indexOf("\"title\": \"vault_script_hash\"");
-        assertThat(policy).isPositive();
-        assertThat(vault).isGreaterThan(policy);
-        assertThat(vault).isLessThan(validator.indexOf("\"compiledCode\""));
+        for (String script : List.of("asset_shard.asset_shard", "programmable_shard.programmable_shard")) {
+            String spend = blueprint.substring(blueprint.indexOf("\"title\": \"" + script + ".spend\""));
+            String mint = blueprint.substring(blueprint.indexOf("\"title\": \"" + script + ".mint\""));
+            assertThat(field(mint, "compiledCode")).as("%s: one script mints and spends", script)
+                    .isEqualTo(field(spend, "compiledCode"));
+        }
     }
 
     /**
@@ -67,8 +56,8 @@ class AikenShardArtifactTest {
                 "rewarding,certifying", "ProgrammableVaultValidator");
         envelope("ProgrammableVaultExitDelegateAiken", "programmable_vault_exit.programmable_vault_exit.withdraw",
                 "rewarding,certifying", "ProgrammableVaultExitDelegate");
-        envelope("ProgrammableShardValidatorAiken", "programmable_shard.programmable_shard.spend", "spending",
-                "ProgrammableShardValidator");
+        envelope("ProgrammableShardValidatorAiken", "programmable_shard.programmable_shard.spend",
+                "minting,spending", "ProgrammableShardValidator");
     }
 
     /**

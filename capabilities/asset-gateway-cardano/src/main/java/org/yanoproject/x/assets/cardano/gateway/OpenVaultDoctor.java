@@ -3,6 +3,7 @@ package org.yanoproject.x.assets.cardano.gateway;
 import org.yanoproject.x.assets.cardano.support.settlement.NodeStateProofs;
 import org.yanoproject.x.assets.cardano.support.settlement.OpenVaultPins;
 import org.yanoproject.x.assets.cardano.support.settlement.ResolvedOutput;
+import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.AssetId;
 import org.yanoproject.x.assets.contracts.GatewayDatums;
 
@@ -82,7 +83,9 @@ final class OpenVaultDoctor {
     private static boolean allShardsLive(OpenVaultPins open, NodeL1View l1) {
         List<ResolvedOutput> outputs = l1.at(open.shardAddress());
         for (int shard = 0; shard < 16; shard++) {
-            AssetId token = AssetId.of(open.shardPolicyId(), new byte[] {(byte) shard});
+            AssetId token = AssetId.of(open.shardPolicyId(),
+                    ShardBackend.shardTokenName(shard,
+                            open.scriptHash()));
             int index = shard;
             boolean live = outputs.stream().anyMatch(out -> out.quantityOf(token).equals(BigInteger.ONE)
                     && out.inlineDatum().flatMap(GatewayDatums::shardDatum)

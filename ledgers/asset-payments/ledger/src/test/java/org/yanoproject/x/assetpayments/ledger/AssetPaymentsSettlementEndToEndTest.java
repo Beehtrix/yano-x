@@ -85,6 +85,7 @@ class AssetPaymentsSettlementEndToEndTest {
     static VaultPins usdmPins() {
         return new VaultPins(USDM_VAULT, USDM, 0, USDM_HASH, TestWallet.cat(new byte[] {0x70}, USDM_HASH), SHARD_POLICY,
                 AssetPaymentsPayoutTest.SHARD_HASH, TestWallet.cat(new byte[] {0x70}, AssetPaymentsPayoutTest.SHARD_HASH),
+                ShardBackend.parseSeed(AssetPaymentsPayoutTest.seed(0xa2), "seed"),
                 new VaultPins.Anchor(ANCHOR_POLICY, new byte[0], ANCHOR_HASH, HexFormat.of().parseHex(GENESIS),
                         "asset-payments".getBytes(), "mpf-blake2b256-v1".getBytes(), FINGERPRINT),
                 EXIT_POLICY, EXIT_HASH, "ap/claim/".getBytes(), "ap/deposit/".getBytes(), "ap/domain-status".getBytes(),

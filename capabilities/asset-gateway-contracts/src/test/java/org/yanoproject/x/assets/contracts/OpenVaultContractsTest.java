@@ -356,4 +356,19 @@ class OpenVaultContractsTest {
         assertThatThrownBy(() -> new ExitModeObservationV1(exit.txId(), -1, 5, BLOCK, exit.frozenRoot(), 1, 1))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    /** Gateway readiness gates: the thread placement claim round-trips and never reads as a freeze, nor the reverse. */
+    @Test
+    void threadPlacementClaimRoundTripsAndIsNeverAFreeze() {
+        ExitThreadPlacementV1 placed = new ExitThreadPlacementV1(Hash32.of(filled(32, 1)), 1, 5, BLOCK);
+        assertThat(ExitThreadPlacementV1.decode(placed.encode())).isEqualTo(placed);
+        assertThatThrownBy(() -> ExitModeObservationV1.decode(placed.encode()))
+                .isInstanceOf(IllegalArgumentException.class);
+        ExitModeObservationV1 exit = new ExitModeObservationV1(Hash32.of(filled(32, 1)), 0, 5, BLOCK,
+                Hash32.of(filled(32, 2)), 77, 1_000);
+        assertThatThrownBy(() -> ExitThreadPlacementV1.decode(exit.encode()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ExitThreadPlacementV1(placed.txId(), -1, 5, BLOCK))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

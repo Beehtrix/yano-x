@@ -105,6 +105,7 @@ public final class BundleSmoke {
                 m + "vaults.0.address", usdmVault));
         observerSettings.forEach((k, v) -> settings.put("observers.deposits." + k, v));
         settings.put("observers.deposits.type", "asset-vault-deposit-v1");
+        readinessObservers(settings, observerSettings);
         AppStateMachineProvider machineProvider = only(ServiceLoader.load(AppStateMachineProvider.class, payments),
                 p -> p.id().equals("asset-payments"));
         if (machineProvider.getClass().getClassLoader() != payments) throw new AssertionError("machine not from bundle");
@@ -117,6 +118,7 @@ public final class BundleSmoke {
             public String chainId() { return CHAIN; }
             public Map<String, String> settings() { return settings; }
             public Optional<AppChainConsensusProfile> consensusProfile() { return Optional.of(profile); }
+            public Optional<AppChainMembershipView> membershipView() { return Optional.of(MEMBERSHIP); }
         });
         TreeMap<String, byte[]> state = new TreeMap<>();
         AppStateWriter writer = new AppStateWriter() {
@@ -145,6 +147,7 @@ public final class BundleSmoke {
         if (!machine.validate(intentMessage).isAccepted()) throw new AssertionError("intent not admitted");
 
         List<OutcomeRecordV1> emitted = apply(machine, writer, t0, 1, intentMessage);
+        ready(state);
         apply(machine, writer, t0 + 1_000, 2, message("~l1/deposits", observations.getFirst().encode(), 2));
         String leafPrefix = HexFormat.of().formatHex("ap/x/".getBytes(StandardCharsets.US_ASCII));
         long leaves = state.keySet().stream().filter(k -> k.startsWith(leafPrefix)).count();
@@ -161,18 +164,75 @@ public final class BundleSmoke {
                 + " state keys, 1 receipt outcome, 1 credited leaf");
     }
 
+    /** The chain's one member, for the anchor gate's genesis membership. */
+    static final AppChainMembershipView MEMBERSHIP = height -> new AppChainMembershipEpoch(0, List.of("71".repeat(32)),
+            1);
+
+    /**
+     * Gateway readiness gates: the observers every payments chain reads beside its deposit observer (a payout observer
+     * like it, the exit-mode thread and its forced inbox, the shard bootstraps of its vaults, the pinned anchor).
+     */
+    static void readinessObservers(Map<String, String> settings, Map<String, String> deposits) {
+        String m = "machines.asset-payments.";
+        settings.put(m + "payout-observer-id", "payouts");
+        settings.put(m + "exit-mode-observer-id", "exitmode");
+        settings.put(m + "forced.observer-id", "forced");
+        settings.put(m + "shard-bootstrap-observer-id", "shardboot");
+        settings.put(m + "anchor-observer-id", "anchor");
+        deposits.forEach((k, v) -> {
+            settings.put("observers.payouts." + k, v);
+            settings.put("observers.shardboot." + k, v);
+            if (k.startsWith("domain.")) settings.put("observers.forced." + k, v);
+        });
+        settings.put("observers.payouts.type", "asset-vault-payout-v1");
+        settings.put("observers.shardboot.type", "asset-shard-bootstrap-v1");
+        settings.put("observers.forced.type", "asset-forced-withdrawal-v1");
+        settings.put("observers.forced.forced-inbox.policy-id", "f1".repeat(28));
+        settings.put("observers.exitmode.type", "asset-exit-mode-v1");
+        settings.put("observers.exitmode.exit-mode.policy-id", "d1".repeat(28));
+        settings.put("observers.exitmode.exit-mode.script-hash", "31".repeat(28));
+        settings.put("observers.anchor.type", "asset-anchor-v1");
+        Map.of("thread-policy-id", "51".repeat(28), "thread-asset-name", "7061796d656e7473", "script-hash",
+                "52".repeat(28), "genesis-id", GENESIS, "application-id", "asset-payments", "commitment-profile",
+                "mpf-blake2b256-v1", "format-fingerprint", "44".repeat(32)).forEach((key, value) -> {
+                    settings.put("observers.anchor.anchor." + key, value);
+                    settings.put("anchor-profile.pinned." + key, value);
+                });
+    }
+
+    /**
+     * Gateway readiness gates: the facts the readiness observers report once the gateway's L1 setup is verified, as
+     * committed state (the anchor gate, the thread's placement and each genesis vault's shards), so the next deposit
+     * credits. Run after the genesis block wrote the registry.
+     */
+    static void ready(TreeMap<String, byte[]> state) {
+        String registry = HexFormat.of().formatHex("ap/registry/".getBytes(StandardCharsets.US_ASCII));
+        byte[] fact = cat(hex("82015820"), fill(32, 0xe1));
+        for (String key : List.copyOf(state.keySet())) {
+            if (!key.startsWith(registry)) continue;
+            state.put(HexFormat.of().formatHex("ap/ready/shards/".getBytes(StandardCharsets.US_ASCII))
+                    + key.substring(registry.length()), fact);
+        }
+        state.put(HexFormat.of().formatHex("ap/ready/thread".getBytes(StandardCharsets.US_ASCII)), fact);
+        state.put(HexFormat.of().formatHex("ap/open-vault-gate".getBytes(StandardCharsets.US_ASCII)),
+                cat(hex("8501405820"), fill(32, 0xe3), hex("005820"), fill(32, 0xe4)));
+    }
+
     /** The M4 contributions: payout, anchor and shard-bootstrap observers and the handoff gate. */
     static void settlement(ClassLoader gateway, ClassLoader payments, Map<String, String> observerSettings,
                            Map<String, String> ledgerSettings, AppChainConsensusProfile profile, String usdmVault)
             throws Exception {
-        String shardPolicy = "a2".repeat(28);
-        String shardHash = shardHash(gateway, shardPolicy, vault);
+        // Carrier-token provenance: the shard script is its own thread policy, derived from its seed.
+        String shardSeed = "a2".repeat(32) + "#0";
+        String shardHash = shardHash(gateway, "a2".repeat(32), 0);
+        String shardPolicy = shardHash;
         String shardAddress = AddressProvider.getEntAddress(Credential.fromScript(HexFormat.of().parseHex(shardHash)),
                 Networks.testnet()).getAddress();
         Map<String, String> payoutSettings = new TreeMap<>(observerSettings);
         payoutSettings.put("vaults.0.shard-policy-id", shardPolicy);
         payoutSettings.put("vaults.0.shard-script-hash", shardHash);
         payoutSettings.put("vaults.0.shard-address", shardAddress);
+        payoutSettings.put("vaults.0.shard-seed", shardSeed);
         L1ObserverProvider payoutProvider = only(ServiceLoader.load(L1ObserverProvider.class, gateway),
                 p -> p.type().equals("asset-vault-payout-v1"));
         if (payoutProvider.getClass().getClassLoader() != gateway) throw new AssertionError("payout not from bundle");
@@ -189,8 +249,9 @@ public final class BundleSmoke {
                 .getAddress();
         Amount usdm = Amount.builder().unit(POLICY + ".5553444d").policyId(POLICY).assetNameBytes(hex("5553444d"))
                 .quantity(BigInteger.TEN).build();
-        Amount shardToken = Amount.builder().unit(shardPolicy + ".03").policyId(shardPolicy)
-                .assetNameBytes(new byte[] {3}).quantity(BigInteger.ONE).build();
+        byte[] shardName = cat(new byte[] {3}, hex(vault));
+        Amount shardToken = Amount.builder().unit(shardPolicy + "." + HexFormat.of().formatHex(shardName))
+                .policyId(shardPolicy).assetNameBytes(shardName).quantity(BigInteger.ONE).build();
         TransactionBody settle = TransactionBody.builder().txHash("bb".repeat(32)).mint(List.of()).outputs(List.of(
                 TransactionOutput.builder().address(recipient).amounts(List.of(lovelace(1_500_000), usdm)).build(),
                 TransactionOutput.builder().address(usdmVault).amounts(List.of(lovelace(2_000_000)))
@@ -214,6 +275,7 @@ public final class BundleSmoke {
             public String chainId() { return CHAIN; }
             public Map<String, String> settings() { return settings; }
             public Optional<AppChainConsensusProfile> consensusProfile() { return Optional.of(profile); }
+            public Optional<AppChainMembershipView> membershipView() { return Optional.of(MEMBERSHIP); }
         });
         TreeMap<String, byte[]> state = new TreeMap<>();
         AppStateWriter writer = new AppStateWriter() {
@@ -291,9 +353,10 @@ public final class BundleSmoke {
         if (factory.getClass().getClassLoader() != gateway) throw new AssertionError("executor not from bundle");
         if (!factory.create(CHAIN, Map.of()).isEmpty()) throw new AssertionError("config-only creation must decline");
         Map<String, String> config = new TreeMap<>(observerSettings);
-        String shardHash = shardHash(gateway, "a2".repeat(28), vault);
-        config.put("vaults.0.shard-policy-id", "a2".repeat(28));
+        String shardHash = shardHash(gateway, "a2".repeat(32), 0);
+        config.put("vaults.0.shard-policy-id", shardHash);
         config.put("vaults.0.shard-script-hash", shardHash);
+        config.put("vaults.0.shard-seed", "a2".repeat(32) + "#0");
         config.put("vaults.0.shard-address", AddressProvider.getEntAddress(Credential.fromScript(
                 HexFormat.of().parseHex(shardHash)), Networks.testnet()).getAddress());
         config.put("vaults.0.script-ref", "65".repeat(32) + "#0");
@@ -476,7 +539,9 @@ public final class BundleSmoke {
                 keys.add((byte[]) layoutClass.getMethod(key).invoke(layout));
             }
             Class<?> parameters = gateway.loadClass(support + "DedicatedVaultScripts$Parameters");
-            Object p = parameters.getConstructors()[0].newInstance(domain, asset, 0, anchor, fill(28, 0xa2),
+            // The shard thread policy is the shard script's own hash, derived from its seed (carrier-token provenance).
+            Object p = parameters.getConstructors()[0].newInstance(domain, asset, 0, anchor,
+                    hex(shardHash(gateway, "a2".repeat(32), 0)),
                     fill(28, 0xd1), fill(28, 0x31), keys.get(0), keys.get(1), keys.get(2), keys.get(3), 16, 8,
                     BigInteger.valueOf(2_000_000), 6 * 3_600_000L, 30 * 86_400_000L, 604_800_000L);
             return HexFormat.of().formatHex((byte[]) gateway.loadClass(support + "DedicatedVaultScripts")
@@ -486,13 +551,12 @@ public final class BundleSmoke {
         }
     }
 
-    static String shardHash(ClassLoader gateway, String shardPolicyHex, String vaultHashHex) {
+    static String shardHash(ClassLoader gateway, String seedTxIdHex, long seedIndex) {
         try {
             Class<?> backend = gateway.loadClass("org.yanoproject.x.assets.cardano.support.settlement.ShardBackend");
             if (backend.getClassLoader() != gateway) throw new AssertionError("ShardBackend not from the bundle");
-            Object script = backend.getMethod("derive", byte[].class, byte[].class, int.class).invoke(
-                    backend.getField("JULC").get(null), HexFormat.of().parseHex(shardPolicyHex),
-                    HexFormat.of().parseHex(vaultHashHex), 0);
+            Object script = backend.getMethod("derive", byte[].class, long.class, int.class).invoke(
+                    backend.getField("JULC").get(null), HexFormat.of().parseHex(seedTxIdHex), seedIndex, 0);
             return HexFormat.of().formatHex((byte[]) script.getClass().getMethod("scriptHash").invoke(script));
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError("the bundle cannot derive the shard script", failure);

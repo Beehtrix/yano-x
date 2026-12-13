@@ -35,8 +35,10 @@ final class SettlementFixtures {
     static final AssetId USDM = AssetId.ofHex(POLICY, "5553444d");
     static final byte[] ADA_HASH = filled(28, 0x01);
     static final byte[] USDM_HASH = filled(28, 0x02);
-    static final String ADA_SHARD_POLICY = "a1".repeat(28);
-    static final String USDM_SHARD_POLICY = "a2".repeat(28);
+    static final String ADA_SHARD_SEED = seed(0xa1);
+    static final String USDM_SHARD_SEED = seed(0xa2);
+    static final String ADA_SHARD_POLICY = shardPolicy(0xa1);
+    static final String USDM_SHARD_POLICY = shardPolicy(0xa2);
     static final byte[] ADA_SHARD_HASH = shardHash(ADA_SHARD_POLICY, ADA_HASH);
     static final byte[] USDM_SHARD_HASH = shardHash(USDM_SHARD_POLICY, USDM_HASH);
     static final String ADA_VAULT = enterprise(ADA_HASH);
@@ -68,7 +70,21 @@ final class SettlementFixtures {
 
     /** The julc shard of a vault (ADR-059 D4 step 7), as the settings require the shard pin to be. */
     static byte[] shardHash(String shardPolicyHex, byte[] vaultHash) {
-        return ShardBackend.JULC.derive(HexFormat.of().parseHex(shardPolicyHex), vaultHash, 0).scriptHash();
+        return HexFormat.of().parseHex(shardPolicyHex);
+    }
+
+    /** A shard seed outpoint {@code <fill × 32>#0}. */
+    static String seed(int fill) {
+        return "%02x".formatted(fill).repeat(32) + "#0";
+    }
+
+    /**
+     * The julc native shard of {@link #seed(int)}: its script hash, which is its own thread policy id (carrier-token
+     * provenance).
+     */
+    static String shardPolicy(int fill) {
+        return HexFormat.of().formatHex(ShardBackend.JULC.derive(ShardBackend.parseSeed(seed(fill), "seed"), false, 0)
+                .scriptHash());
     }
 
     static String enterprise(byte[] scriptHash) {
@@ -92,12 +108,14 @@ final class SettlementFixtures {
         settings.put("vaults.0.shard-policy-id", ADA_SHARD_POLICY);
         settings.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(ADA_SHARD_HASH));
         settings.put("vaults.0.shard-address", ADA_SHARD);
+        settings.put("vaults.0.shard-seed", ADA_SHARD_SEED);
         settings.put("vaults.1.asset", POLICY + ".5553444d");
         settings.put("vaults.1.script-hash", HexFormat.of().formatHex(USDM_HASH));
         settings.put("vaults.1.address", USDM_VAULT);
         settings.put("vaults.1.shard-policy-id", USDM_SHARD_POLICY);
         settings.put("vaults.1.shard-script-hash", HexFormat.of().formatHex(USDM_SHARD_HASH));
         settings.put("vaults.1.shard-address", USDM_SHARD);
+        settings.put("vaults.1.shard-seed", USDM_SHARD_SEED);
         return settings;
     }
 
@@ -213,8 +231,10 @@ final class SettlementFixtures {
         return token(POLICY, USDM.assetName(), quantity);
     }
 
-    static Amount shardToken(String policy, int shard) {
-        return token(policy, new byte[] {(byte) shard}, 1);
+    /** The thread token of shard {@code shard} of the vault {@code vaultHash}: {@code [shard] ‖ vaultHash}. */
+    static Amount shardToken(String policy, byte[] vaultHash, int shard) {
+        return token(policy, ShardBackend.shardTokenName(shard,
+                vaultHash), 1);
     }
 
     static TransactionOutput output(String address, byte[] datum, Amount... amounts) {

@@ -12,6 +12,7 @@ import {
   trustLabelText, type Restriction
 } from '../lib/controls';
 import { factOf, short, vaultLabel } from '../lib/display';
+import { exitAppHref, manifestDigest } from '../lib/gateway';
 import { usePayments } from '../state';
 import { Badge, Button, Card, EmptyState, ErrorBox, Mono, Skeleton } from '../ui';
 import { ProofCheck } from './common';
@@ -50,7 +51,8 @@ export function RestrictionBadges({ restriction }: { restriction: Restriction })
 export function EscapeNote({ className, cip113, vault }: { className?: string; cip113?: boolean;
   vault?: { status?: string; depositsEnabled?: boolean } }) {
   const { config, info } = usePayments();
-  const href = config?.exitAppUrl;
+  // ADR-072 D8: the link carries this node's manifest digest as the exit app's manifestPin.
+  const href = config?.exitAppUrl ? exitAppHref(config.exitAppUrl, manifestDigest(info?.gateway)) : undefined;
   const credit = depositsCredit(vault);
   // W10: the status permits deposits, which is not a promise that one credits now; exit mode credits nothing.
   const deposits = info?.exitMode?.frozen ? 'The ledger is in exit mode: it credits no deposit.'

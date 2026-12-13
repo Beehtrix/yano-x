@@ -134,6 +134,7 @@ abstract class ProgrammableTestBase extends GatewayTestBase {
     static PlutusData[] delegateParams(AssetId asset) {
         PlutusData[] vault = vaultParams(asset);
         vault[19] = PlutusData.integer(settleCap);
+        vault[12] = PlutusData.bytes(programmableShardHash());
         PlutusData[] params = Arrays.copyOf(vault, vault.length + 2);
         params[vault.length] = PlutusData.bytes(PLB);
         params[vault.length + 1] = PlutusData.integer(Cip113Blueprint.MAX_INLINE_DATUM_BYTES);
@@ -160,12 +161,16 @@ abstract class ProgrammableTestBase extends GatewayTestBase {
     }
 
     static Program programmableShard() {
-        return program(ProgrammableShardValidator.class, PlutusData.bytes(SHARD_POLICY),
-                PlutusData.bytes(custodyHash()));
+        return program(ProgrammableShardValidator.class, PlutusData.bytes(SHARD_SEED), PlutusData.integer(1));
     }
 
     static byte[] programmableShardHash() {
         return Cip113Blueprint.hash(programmableShard());
+    }
+
+    /** The thread token of shard {@code shard} of {@code h}: {@code [shard] ‖ h}, under the shard's own hash. */
+    static Value programmableShardToken(int shard) {
+        return token(programmableShardHash(), shardName(shard, custodyHash()), 1);
     }
 
     // The Aiken backend (ADR-061 D3): the committed templates, applied with the julc scripts' parameters.
@@ -200,10 +205,10 @@ abstract class ProgrammableTestBase extends GatewayTestBase {
         return aikenProgram(AIKEN_CUSTODY_ARTIFACT, params);
     }
 
-    /** The Aiken shard variant with the julc variant's parameters (the julc {@code h}'s hash). */
+    /** The Aiken shard variant with the julc variant's parameters (the same seed). */
     static Program aikenProgrammableShard() {
-        return aikenProgram(AIKEN_PROGRAMMABLE_SHARD_ARTIFACT, PlutusData.bytes(SHARD_POLICY),
-                PlutusData.bytes(custodyHash()));
+        return aikenProgram(AIKEN_PROGRAMMABLE_SHARD_ARTIFACT, PlutusData.bytes(SHARD_SEED),
+                PlutusData.integer(1));
     }
 
     // ------------------------------------------------------------------
@@ -774,13 +779,13 @@ abstract class ProgrammableTestBase extends GatewayTestBase {
 
     TxInInfo shardInput(int shard, byte[] root) {
         return new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(programmableShardHash()),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                lovelace(2_000_000).merge(programmableShardToken(shard)),
                 new OutputDatum.OutputDatumInline(shardDatum(shard, root)), Optional.empty()));
     }
 
     TxOut shardOutput(int shard, byte[] root) {
         return out(GatewayFixtures.scriptAddress(programmableShardHash()),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)), shardDatum(shard, root));
+                lovelace(2_000_000).merge(programmableShardToken(shard)), shardDatum(shard, root));
     }
 
     /** {@code Settle} of {@code claims} from one accepted vault input, co-signed by the threshold. */

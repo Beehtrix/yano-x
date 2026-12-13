@@ -29,6 +29,7 @@ import org.yanoproject.x.assets.contracts.ProgrammableDepositDatumV1;
 import org.yanoproject.x.assets.contracts.DepositAdmission;
 import org.yanoproject.x.assets.contracts.DepositRecordV1;
 import org.yanoproject.x.assets.contracts.ExitModeObservationV1;
+import org.yanoproject.x.assets.contracts.ExitThreadPlacementV1;
 import org.yanoproject.x.assets.contracts.ForcedWithdrawalDatumV1;
 import org.yanoproject.x.assets.contracts.ForcedWithdrawalObservationV1;
 import org.yanoproject.x.assets.contracts.OpenDepositClaimV1;
@@ -226,10 +227,12 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     AssetPaymentsStateMachine(AssetPaymentsSettings settings, long maxForwardSkewMs, boolean batching, int batchCap,
                               AppChainMembershipView membership,
                               java.util.function.Supplier<DataAvailability.Startup> startupCheck) {
-        if (settings.openVault().isPresent() && membership == null) {
-            // ADR-065 D6: the anchor gate compares the advance with the membership epoch; without a membership view
-            // it could never open, so an open-vault genesis refuses to start rather than never credit.
-            throw new IllegalArgumentException("an open vault needs the chain's membership view (ADR-065 D6)");
+        if (membership == null) {
+            // Gateway readiness gates (059-D8b, ADR-065 D6): the anchor gate compares the bootstrap and the advance
+            // with the genesis membership; without a membership view it could never open, so the chain refuses to
+            // start rather than never credit.
+            throw new IllegalArgumentException("asset-payments needs the chain's membership view: the anchor gate"
+                    + " reads the genesis membership (gateway readiness gates)");
         }
         if (settings.maxIntentTtlMs() <= maxForwardSkewMs) {
             throw new IllegalArgumentException("max-intent-ttl-ms must exceed the chain's maximum forward clock skew");
@@ -299,9 +302,8 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
 
     /** The ~l1 topics of the observers this ledger reads beside deposits, wiring and payouts (ADR-065). */
     private boolean gateTopic(String topic) {
-        return settings.exitModeTopic().filter(topic::equals).isPresent() || forcedTopic(topic) || settings.openVault()
-                .filter(open -> open.shardBootstrapTopic().equals(topic) || open.anchorTopic().equals(topic))
-                .isPresent();
+        return settings.exitModeTopic().filter(topic::equals).isPresent() || forcedTopic(topic)
+                || settings.shardBootstrapTopic().equals(topic) || settings.anchorTopic().equals(topic);
     }
 
     /** ADR-059 D8g: the forced-withdrawal observer's topic, when this chain configures a forced inbox. */
@@ -335,7 +337,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
             PaymentsViewQueries.INFO, PaymentsViewQueries.ACCOUNT, PaymentsViewQueries.INTENT_USED,
             PaymentsViewQueries.DATA_AVAILABILITY,
             PaymentsViewQueries.CLAIM, PaymentsViewQueries.CLAIMS_OF, PaymentsViewQueries.INTENT_CLAIM,
-            PaymentsViewQueries.FORCED,
+            PaymentsViewQueries.FORCED, PaymentsViewQueries.READINESS,
             ControlViews.CONTROLS, ControlViews.ACCOUNT_CONTROLS, ControlViews.ISSUER_RECEIPT,
             ControlViews.FORCED_TRANSFERS, ControlViews.FROZEN_OF, ControlViews.ISSUER_RECEIPTS_OF,
             ControlViews.CONTROLS_SETTINGS, ControlViews.KYC_STATUS, ControlViews.BLOCK_TIME, ControlViews.KYC_ENTRY,
@@ -355,10 +357,8 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         settings.wiringTopic().ifPresent(topics::add);
         settings.exitModeTopic().ifPresent(topics::add);
         settings.forced().ifPresent(forced -> topics.add(forced.topic()));
-        settings.openVault().ifPresent(open -> {
-            topics.add(open.shardBootstrapTopic());
-            topics.add(open.anchorTopic());
-        });
+        topics.add(settings.shardBootstrapTopic());
+        topics.add(settings.anchorTopic());
         return AppCapabilityManifest.builder(id(), MANIFEST_VERSION)
                 .component(new AppCapabilityManifest.Component(id(), MANIFEST_VERSION, settings.digest().hex(),
                         "application/v1", topics, QUERY_PATHS, AppCapabilityManifest.Origin.INTRINSIC))
@@ -1057,7 +1057,8 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
                 settings.depositObserverId(), vaultId -> registry(staged, vaultId)
                 .filter(found -> found.custody().isPresent())
                 .map(found -> new ProgrammableDepositAdmission.VaultBinding(found.vaultId(), found.asset(),
-                        !frozen && found.status().depositsEnabled() && slot >= found.activeFromSlot(),
+                        !frozen && found.status().depositsEnabled() && slot >= found.activeFromSlot()
+                                && readiness(staged, found.vaultId()) == null,
                         found.status().held())),
                 wiring(custody));
         AssetAccounts accounts = new AssetAccounts(AssetPaymentsContract.PREFIX, staged);
@@ -1122,7 +1123,8 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
                 settings.depositObserverId(), vaultId -> registry(staged, vaultId)
                 .filter(entry -> dedicatedIds.contains(entry.vaultId())).map(entry ->
                 new DepositAdmission.VaultBinding(entry.vaultId(), entry.asset(),
-                        !frozen && entry.status().depositsEnabled() && slot >= entry.activeFromSlot())));
+                        !frozen && entry.status().depositsEnabled() && slot >= entry.activeFromSlot()
+                                && readiness(staged, entry.vaultId()) == null)));
         AssetAccounts accounts = new AssetAccounts(AssetPaymentsContract.PREFIX, staged);
         DepositAdmission.Outcome outcome = admission.admit(staged, new DepositAdmission.ObservedDeposit(
                 observation.observerId(), anchor, observation.eventOrdinal(), slot, observation.blockHash(),
@@ -1194,17 +1196,31 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     }
 
     /**
-     * ADR-065 D6 gates 1-3 for a listed lane: null when it is funded, the open vault's shards are bootstrapped and the
-     * 059-D8b anchor gate holds; otherwise the first unmet gate. Gate 4 (deposits enabled) is the lane's status.
+     * ADR-065 D6 gates 1-3 for a listed lane: null when it is funded and the gateway readiness gates hold for it
+     * ({@link #readiness}); otherwise the first unmet gate. Gate 4 (deposits enabled) is the lane's status, which
+     * direct credit and a claim check beside this.
      */
     String creditGate(AssetAccounts.Store state, Hash32 laneId) {
         AssetPaymentsSettings.OpenVault open = settings.openVault().orElseThrow();
         BigInteger funded = state.get(AssetPaymentsContract.laneFloorKey(laneId)).map(PaymentsRecords::decodeAmount)
                 .orElse(BigInteger.ZERO);
         if (funded.compareTo(BigInteger.valueOf(open.continuationFloor())) < 0) return "LANE_NOT_FUNDED";
+        return readiness(state, laneId);
+    }
+
+    /**
+     * The gateway readiness gates of a dedicated vault or a lane, from finalized L1 facts only: null when the vault's
+     * shards are verified (a lane's are the open vault's), the 059-D8b anchor gate holds (the bootstrap carried the
+     * genesis membership and a first advance under it followed) and the exit-mode thread is placed; otherwise the first
+     * unmet gate. No deposit is credited, and no held deposit claimed, before all three.
+     */
+    String readiness(AssetAccounts.Store state, Hash32 vaultId) {
         PaymentsRecords.OpenVaultGateV1 gate = gate(state);
-        if (!gate.bootstrapped()) return "NOT_BOOTSTRAPPED";
+        boolean shards = dedicatedIds.contains(vaultId)
+                ? state.get(AssetPaymentsContract.readyShardsKey(vaultId)).isPresent() : gate.bootstrapped();
+        if (!shards) return "NOT_BOOTSTRAPPED";
         if (!gate.anchored()) return "NOT_ANCHORED";
+        if (state.get(AssetPaymentsContract.readyThreadKey()).isEmpty()) return "THREAD_NOT_PLACED";
         return null;
     }
 
@@ -1246,10 +1262,11 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
     // ------------------------------------------------------------------ gate facts (ADR-065 D6, D16)
 
     /**
-     * Records one finalized fact the open vault's credit gate or the exit-mode freeze reads: the verified bootstrap of
-     * the open vault's 16 shards (vault id {@code OpenVaultId}, event ordinal 16), the stable anchor bootstrap and the
-     * first verified advance carrying the approved members (059-D8b), or the exit-mode thread moving to {@code EXIT}.
-     * Each is checked against its envelope and recorded once; anything else changes nothing.
+     * Records one finalized fact the readiness gates or the exit-mode freeze read: the verified bootstrap of a vault's
+     * 16 shards (a dedicated vault's at its index, the open vault's under {@code OpenVaultId} at event ordinal 16), the
+     * stable anchor bootstrap and the first verified advance carrying the genesis members (059-D8b), the exit-mode
+     * thread's placement, or the thread moving to {@code EXIT}. Each is checked against its envelope and recorded once;
+     * anything else changes nothing.
      */
     private void recordGateFact(AssetAccounts.Store state, String topic, L1Observation observation, AppBlock block) {
         // A store failure escapes (the block is retried); only the observation's own errors are decided here.
@@ -1260,10 +1277,10 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
                     ? tx.transactionHash() : null;
             if (settings.exitModeTopic().filter(topic::equals).isPresent()) {
                 counted = recordExitMode(staged, observation, anchor, block.height());
-            } else if (settings.openVault().orElseThrow().shardBootstrapTopic().equals(topic)) {
+            } else if (settings.shardBootstrapTopic().equals(topic)) {
                 counted = recordShardBootstrap(staged, observation, anchor);
             } else {
-                counted = recordAnchor(staged, observation, anchor);
+                counted = recordAnchor(staged, observation, anchor, block.height());
             }
             staged.commit();
         } catch (StagedStore.StoreFailure failure) {
@@ -1286,7 +1303,7 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         try {
             claim = ExitModeObservationV1.decode(observation.claim());
         } catch (IllegalArgumentException | ArithmeticException undecodable) {
-            return "exitMode.ignored";
+            return recordThreadPlacement(state, observation, anchor);
         }
         if (!envelope(observation, anchor, claim.txId(), claim.outputIndex(), claim.slot(), claim.blockHash())) {
             return "exitMode.ignored";
@@ -1297,6 +1314,26 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         return "exitMode.recorded";
     }
 
+    /**
+     * Gateway readiness gates: the finalized placement of the exit-mode thread ({@link ExitThreadPlacementV1}, which the
+     * exit-mode observer reports only for the token named with the pinned thread validator's hash, at that validator's
+     * enterprise address, with {@code NORMAL}), recorded once.
+     */
+    private String recordThreadPlacement(AssetAccounts.Store state, L1Observation observation, byte[] anchor) {
+        ExitThreadPlacementV1 claim;
+        try {
+            claim = ExitThreadPlacementV1.decode(observation.claim());
+        } catch (IllegalArgumentException | ArithmeticException undecodable) {
+            return "exitMode.ignored";
+        }
+        if (!envelope(observation, anchor, claim.txId(), claim.outputIndex(), claim.slot(), claim.blockHash())) {
+            return "thread.ignored";
+        }
+        if (state.get(AssetPaymentsContract.readyThreadKey()).isPresent()) return "thread.duplicate";
+        state.put(AssetPaymentsContract.readyThreadKey(), new PaymentsRecords.ReadyFactV1(claim.txId()).encode());
+        return "thread.placed";
+    }
+
     private String recordShardBootstrap(AssetAccounts.Store state, L1Observation observation, byte[] anchor) {
         ShardBootstrapObservationV1 claim;
         try {
@@ -1304,27 +1341,49 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
         } catch (IllegalArgumentException | ArithmeticException undecodable) {
             return "bootstrap.ignored";
         }
-        // ADR-065 D6 (r4, F21): the open vault's bootstrap carries OpenVaultId and event ordinal 16.
-        if (!envelope(observation, anchor, claim.txId(), AssetPaymentsContract.OPEN_VAULT_BOOTSTRAP_ORDINAL,
-                claim.slot(), claim.blockHash()) || !settings.domainId().equals(claim.domainId())
-                || !settings.openVault().orElseThrow().openVaultId().equals(claim.vaultId())) {
+        if (!settings.domainId().equals(claim.domainId())) return "bootstrap.ignored";
+        // ADR-065 D6 (r4, F21): the open vault's bootstrap carries OpenVaultId and event ordinal 16; a dedicated
+        // vault's carries its vault id and its index in the settings (gateway readiness gates).
+        boolean open = settings.openVault().filter(vault -> vault.openVaultId().equals(claim.vaultId())).isPresent();
+        int index = dedicatedIndex(claim.vaultId());
+        long ordinal = open ? AssetPaymentsContract.OPEN_VAULT_BOOTSTRAP_ORDINAL : index;
+        if ((!open && index < 0)
+                || !envelope(observation, anchor, claim.txId(), ordinal, claim.slot(), claim.blockHash())) {
             return "bootstrap.ignored";
         }
         if (claim.status() != ShardBootstrapObservationV1.Status.VERIFIED) return "bootstrap.rejected";
+        if (!open) {
+            byte[] key = AssetPaymentsContract.readyShardsKey(claim.vaultId());
+            if (state.get(key).isPresent()) return "bootstrap.duplicate";
+            state.put(key, new PaymentsRecords.ReadyFactV1(claim.txId()).encode());
+            return "bootstrap.recorded";
+        }
         PaymentsRecords.OpenVaultGateV1 gate = gate(state);
         if (gate.bootstrapped()) return "bootstrap.duplicate";
         state.put(AssetPaymentsContract.openVaultGateKey(), gate.withShardBootstrap(claim.txId()).encode());
         return "bootstrap.recorded";
     }
 
+    /** A dedicated vault's index in the settings, or -1. */
+    private int dedicatedIndex(Hash32 vaultId) {
+        for (int index = 0; index < settings.vaults().size(); index++) {
+            if (settings.vaults().get(index).vaultId().equals(vaultId)) return index;
+        }
+        return -1;
+    }
+
     /**
-     * The 059-D8b deposit gate: first a stable, accepted anchor output of the bootstrap (mint) transaction, whose
-     * anchored app height is recorded; then the first accepted, non-minting advance at a strictly greater anchored
-     * height carrying the approved <b>initial</b> members: its member set and threshold are exactly the genesis
-     * membership epoch's ({@code epochAt(0)}), whatever the epoch at the applying height. A heartbeat (the same
-     * anchored height re-published) never opens the gate, nor does an advance carrying a later member set.
+     * The 059-D8b deposit gate: first a stable, accepted anchor output of the bootstrap (mint) transaction carrying the
+     * genesis membership ({@code epochAt(0)}: member set and threshold) at an anchored app height no greater than the
+     * height applying it, whose anchored height is recorded; then the first accepted, non-minting advance at a strictly
+     * greater anchored height carrying the approved <b>initial</b> members: its member set and threshold are exactly
+     * the genesis membership epoch's, whatever the epoch at the applying height. The anchor validator authorizes an
+     * advance against the members of the output it spends, so the genesis threshold signs that first advance and a
+     * bootstrap's root never backs credit. A heartbeat (the same anchored height re-published) never opens the gate,
+     * nor does an advance carrying a later member set. Gateway readiness gates: a bootstrap that carries another
+     * membership, or a later height, is never recorded.
      */
-    private String recordAnchor(AssetAccounts.Store state, L1Observation observation, byte[] anchor) {
+    private String recordAnchor(AssetAccounts.Store state, L1Observation observation, byte[] anchor, long height) {
         AnchorObservationV1 claim;
         try {
             claim = AnchorObservationV1.decode(observation.claim());
@@ -1336,24 +1395,29 @@ final class AssetPaymentsStateMachine implements AppStateMachine {
             return "anchor.ignored";
         }
         PaymentsRecords.OpenVaultGateV1 gate = gate(state);
+        AnchorObservationV1.Anchored anchored = claim.anchored().get();
         if (gate.anchorBootstrapTx().isEmpty()) {
             if (!claim.minted()) return "anchor.beforeBootstrap";
+            if (!genesisMembers(anchored)) return "anchor.bootstrapOtherMembers";
+            if (anchored.height() > height) return "anchor.bootstrapAhead";
             state.put(AssetPaymentsContract.openVaultGateKey(), gate.withAnchorBootstrap(claim.txId(),
-                    claim.anchored().get().height()).encode());
+                    anchored.height()).encode());
             return "anchor.bootstrap";
         }
         if (gate.anchored() || claim.minted()) return "anchor.noop";
-        if (claim.anchored().get().height() <= gate.anchorBootstrapHeight()) return "anchor.notAnAdvance";
-        AppChainMembershipEpoch epoch = membership == null ? null : membership.epochAt(0);
-        if (epoch == null) return "anchor.noMembership";
-        Set<String> approved = new HashSet<>();
-        epoch.members().forEach(member -> approved.add(member.toLowerCase(Locale.ROOT)));
-        AnchorObservationV1.Anchored anchored = claim.anchored().get();
-        if (!anchored.memberKeysHex().equals(approved) || anchored.threshold() != epoch.threshold()) {
-            return "anchor.otherMembers";
-        }
+        if (anchored.height() <= gate.anchorBootstrapHeight()) return "anchor.notAnAdvance";
+        if (!genesisMembers(anchored)) return "anchor.otherMembers";
         state.put(AssetPaymentsContract.openVaultGateKey(), gate.withAnchorAdvance(claim.txId()).encode());
         return "anchor.advance";
+    }
+
+    /** Whether an anchored state carries exactly the genesis membership epoch's member set and threshold. */
+    private boolean genesisMembers(AnchorObservationV1.Anchored anchored) {
+        AppChainMembershipEpoch epoch = membership.epochAt(0);
+        if (epoch == null) return false;
+        Set<String> approved = new HashSet<>();
+        epoch.members().forEach(member -> approved.add(member.toLowerCase(Locale.ROOT)));
+        return anchored.memberKeysHex().equals(approved) && anchored.threshold() == epoch.threshold();
     }
 
     private static String depositKey(DepositAdmission.Outcome outcome) {

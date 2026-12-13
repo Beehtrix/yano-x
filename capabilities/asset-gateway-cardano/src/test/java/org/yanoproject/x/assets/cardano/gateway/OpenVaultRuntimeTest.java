@@ -45,8 +45,8 @@ class OpenVaultRuntimeTest {
     static final String FINGERPRINT = "fa".repeat(32);
     // ADR-066 D8 (Codex N3): the dedicated vault its pins derive, which a settling node checks at startup.
     static final byte[] VAULT_HASH = DedicatedVaults.standalone();
-    static final String SHARD_POLICY = "a2".repeat(28);
-    static final String OPEN_SHARD_POLICY = "a9".repeat(28);
+    static final String SHARD_POLICY = AssetSettlementTasksTest.SHARD_POLICY;
+    static final String OPEN_SHARD_POLICY = SettlementFixtures.shardPolicy(0xa9);
     static final long OPEN_FLOOR = 3_000_000;
     static final AssetId LANE = AssetId.ofHex("7a".repeat(28), "55534454");
 
@@ -63,7 +63,7 @@ class OpenVaultRuntimeTest {
     }
 
     static Map<String, String> config(OpenVaultBackend backend) {
-        byte[] shardHash = ShardBackend.JULC.derive(HexFormat.of().parseHex(SHARD_POLICY), VAULT_HASH, 0).scriptHash();
+        byte[] shardHash = HexFormat.of().parseHex(SHARD_POLICY);
         Map<String, String> config = new LinkedHashMap<>();
         config.put("domain.address-network-id", "0");
         config.put("domain.network-magic", "42");
@@ -75,6 +75,7 @@ class OpenVaultRuntimeTest {
         config.put("vaults.0.shard-policy-id", SHARD_POLICY);
         config.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(shardHash));
         config.put("vaults.0.shard-address", enterprise(shardHash));
+        config.put("vaults.0.shard-seed", SettlementFixtures.seed(0xa2));
         config.put("vaults.0.script-ref", "65".repeat(32) + "#0");
         config.put("vaults.0.shard-script-ref", "65".repeat(32) + "#1");
         config.put("anchor.thread-policy-id", ANCHOR_POLICY);
@@ -91,12 +92,12 @@ class OpenVaultRuntimeTest {
         config.put("slot.zero-slot", "0");
         config.put("slot.length-ms", "1000");
         OpenVaultBackend.Scripts scripts = backend.derive(parameters(backend, OPEN_FLOOR));
-        byte[] openShard = ShardBackend.JULC.derive(HexFormat.of().parseHex(OPEN_SHARD_POLICY), scripts.vaultHash(), 0)
-                .scriptHash();
+        byte[] openShard = HexFormat.of().parseHex(OPEN_SHARD_POLICY);
         config.put("open-vault.script-hash", HexFormat.of().formatHex(scripts.vaultHash()));
         config.put("open-vault.address", enterprise(scripts.vaultHash()));
         config.put("open-vault.shard-policy", OPEN_SHARD_POLICY);
         config.put("open-vault.shard-address", enterprise(openShard));
+        config.put("open-vault.shard-seed", SettlementFixtures.seed(0xa9));
         config.put("open-vault.backend", backend.id());
         config.put("open-vault.exit-delegate-hash", HexFormat.of().formatHex(scripts.exitDelegateHash()));
         config.put("open-vault.continuation-floor", Long.toString(OPEN_FLOOR));

@@ -47,6 +47,8 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     private final PluginProviderRegistry providers;
     private final ContextInput input;
     private final StateCommitmentIdentity identity;
+    /** The identity the machine context reports: the runtime's effective identity when seal gives one. */
+    private final StateCommitmentIdentity contextIdentity;
 
     /**
      * Explicit offline context. No secrets, signing material, node defaults, or environment lookups are needed.
@@ -77,9 +79,18 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     }
 
     BindingCatalogSession(PluginProviderRegistry providers, ContextInput input) {
+        this(providers, input, null);
+    }
+
+    /**
+     * A session whose machine context reports {@code contextIdentity} (ADR-072 D3: at seal, the chain's effective
+     * identity, as the runtime's context does) instead of the configured identity its settings carry.
+     */
+    BindingCatalogSession(PluginProviderRegistry providers, ContextInput input, StateCommitmentIdentity contextIdentity) {
         this.providers = Objects.requireNonNull(providers, "providers");
         this.input = Objects.requireNonNull(input, "input");
         this.identity = StateCommitmentIdentity.fromSettings(input.settings());
+        this.contextIdentity = contextIdentity == null ? identity : contextIdentity;
     }
 
     @Override public ConfigurationDescriptor configuration(String machineId) {
@@ -336,7 +347,9 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
         @Override public Optional<AppChainMembershipView> membershipView() {
             return Optional.of(height -> input.membership());
         }
-        @Override public Optional<StateCommitmentIdentity> stateCommitmentIdentity() { return Optional.of(identity); }
+        @Override public Optional<StateCommitmentIdentity> stateCommitmentIdentity() {
+            return Optional.of(contextIdentity);
+        }
         @Override public Optional<ObservationProfileV1> observationProfile() {
             return Optional.of(ObservationProfileV1.disabled());
         }

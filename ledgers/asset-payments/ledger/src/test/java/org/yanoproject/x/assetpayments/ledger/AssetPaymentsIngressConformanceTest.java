@@ -119,8 +119,9 @@ class AssetPaymentsIngressConformanceTest {
         assertThat(second).hasSize(1);
 
         Map<Long, List<StateMachineConformance.CorpusMessage>> script = new LinkedHashMap<>();
-        script.put(1L, List.of(owner(alice, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT),
-                owner(bob, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT)));
+        script.put(1L, OpenVaultFixture.ready(PaymentsHarness.settings(), List.of(owner(alice,
+                WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT),
+                owner(bob, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT))));
         script.put(2L, first.subList(0, 4).stream().map(AssetPaymentsIngressConformanceTest::l1).toList());
         script.put(3L, List.of(l1(first.get(4)), owner(alice, AssetPaymentsContract.TRANSFER, transfer(USDM, bob, 30)),
                 owner(bob, AssetPaymentsContract.TRANSFER, transfer(EURC, alice, 2))));
@@ -135,7 +136,7 @@ class AssetPaymentsIngressConformanceTest {
                 .chainId(CHAIN)
                 .settings(PaymentsHarness.settings())
                 .blocks(8)
-                .messagesPerBlock(PER_BLOCK)
+                .messagesPerBlock(PER_BLOCK + OpenVaultFixture.READY_MESSAGES)
                 .runs(3)
                 .restartAtHeight(3)
                 .snapshotAtHeight(4)

@@ -51,6 +51,42 @@ class PublishedDataCompletenessTest {
         settings.put(m + "vaults.0.asset", "lovelace");
         settings.put(m + "vaults.0.script-hash", Codec.hex(d.pins().vaultScriptHash()));
         settings.put(m + "vaults.0.address", Codec.bech32(d.pins().vaultAddress()));
+        // Every chain reads the gateway's readiness observers (the anchor, the shard bootstraps and the exit-mode
+        // thread) and the forced inbox the exit-mode thread enforces; here they only need to be well formed.
+        settings.put(m + "exit-mode-observer-id", "exitmode");
+        settings.put(m + "forced.observer-id", "forced");
+        settings.put(m + "anchor-observer-id", "anchor");
+        settings.put(m + "shard-bootstrap-observer-id", "shardboot");
+        settings.put("observers.exitmode.type", "asset-exit-mode-v1");
+        settings.put("observers.exitmode.exit-mode.policy-id", "d1".repeat(28));
+        settings.put("observers.exitmode.exit-mode.script-hash", "31".repeat(28));
+        for (String observer : List.of("payouts", "forced", "shardboot")) {
+            String o = "observers." + observer + ".";
+            settings.put(o + "type", switch (observer) {
+                case "payouts" -> "asset-vault-payout-v1";
+                case "forced" -> "asset-forced-withdrawal-v1";
+                default -> "asset-shard-bootstrap-v1";
+            });
+            settings.put(o + "domain.address-network-id", "0");
+            settings.put(o + "domain.network-magic", "42");
+            settings.put(o + "domain.chain-id", "payments-1");
+            settings.put(o + "domain.genesis-id", GENESIS.hex());
+            if (observer.equals("forced")) {
+                settings.put(o + "forced-inbox.policy-id", "f1".repeat(28));
+            } else {
+                settings.put(o + "vaults.0.asset", "lovelace");
+                settings.put(o + "vaults.0.script-hash", Codec.hex(d.pins().vaultScriptHash()));
+                settings.put(o + "vaults.0.address", Codec.bech32(d.pins().vaultAddress()));
+            }
+        }
+        settings.put("observers.anchor.type", "asset-anchor-v1");
+        Map.of("thread-policy-id", "51".repeat(28), "thread-asset-name", "7061796d656e7473",
+                "script-hash", "52".repeat(28), "genesis-id", GENESIS.hex(), "application-id", "asset-payments",
+                "commitment-profile", "mpf-blake2b256-v1", "format-fingerprint", "44".repeat(32))
+                .forEach((key, value) -> {
+                    settings.put("observers.anchor.anchor." + key, value);
+                    settings.put("anchor-profile.pinned." + key, value);
+                });
         int message = 64 * 1024;
         AppChainConsensusProfile profile = new AppChainConsensusProfile(AppChainConsensusProfile.SCHEMA_VERSION,
                 message, 100, message + AppChainConfig.BLOCK_ENVELOPE_HEADROOM_BYTES
@@ -61,6 +97,11 @@ class PublishedDataCompletenessTest {
             @Override public String chainId() { return "payments-1"; }
             @Override public Map<String, String> settings() { return settings; }
             @Override public Optional<AppChainConsensusProfile> consensusProfile() { return Optional.of(profile); }
+            @Override public Optional<org.yanoproject.x.framework.api.appchain.AppChainMembershipView>
+                    membershipView() {
+                return Optional.of(height -> new org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch(0,
+                        List.of("71".repeat(32)), 1));
+            }
         });
     }
 

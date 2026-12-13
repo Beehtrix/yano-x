@@ -304,8 +304,7 @@ public final class ExitPlanner {
     // ------------------------------------------------------------------ shard sets (B4)
 
     /** The shard history the L1 API shows: the spent shard input and the ids each spend inserted. */
-    ShardHistory.L1 history(byte[] vaultAddress, int shard, byte[] shardPolicy) {
-        AssetId token = AssetId.of(shardPolicy, new byte[] {(byte) shard});
+    ShardHistory.L1 history(byte[] vaultAddress, int shard, AssetId token) {
         return out -> {
             try {
                 Optional<L1.TxIo> tx = l1.transaction(out.outpoint().txId());
@@ -331,8 +330,8 @@ public final class ExitPlanner {
     public ShardMirror mirror(VaultPins pins, int shard, ResolvedOutput shardInput, Nodes nodes) {
         String cacheKey = Codec.hex(pins.shardPolicyId()) + "/" + shard;
         try {
-            ShardMirror mirror = ShardHistory.rebuild(shard, pins.shardPolicyId(), pins.shardAddress(), shardInput,
-                    history(pins.vaultAddress(), shard, pins.shardPolicyId()), settings.shardMaxSteps(),
+            ShardMirror mirror = ShardHistory.rebuild(shard, pins.shardToken(shard), pins.shardAddress(), shardInput,
+                    history(pins.vaultAddress(), shard, pins.shardToken(shard)), settings.shardMaxSteps(),
                     Optional.ofNullable(checkpoints.get(cacheKey)));
             checkpoints.put(cacheKey, new ShardHistory.Checkpoint(shardInput.outpoint(), mirror.ids()));
             return mirror;

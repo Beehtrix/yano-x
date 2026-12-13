@@ -430,11 +430,11 @@ public final class ProgrammableVaultLib {
     }
 
     /**
-     * The ids that inputs carrying the shard thread token {@code [shardIndex]} insert, concatenated in redeemer
+     * The ids that inputs carrying the shard thread token {@code [shardIndex] ‖ custodyHash} insert, concatenated in
      * order; with exactly one shard input that is that shard's insert list.
      */
-    public static byte[] shardInserts(TxInfo tx, byte[] shardPolicy, BigInteger shardIndex) {
-        byte[] name = Builtins.consByteString(shardIndex.longValue(), Builtins.emptyByteString());
+    public static byte[] shardInserts(TxInfo tx, byte[] shardPolicy, BigInteger shardIndex, byte[] custodyHash) {
+        byte[] name = Builtins.consByteString(shardIndex.longValue(), custodyHash);
         return shardInsertsIn(tx, tx.inputs(), shardPolicy, name);
     }
 

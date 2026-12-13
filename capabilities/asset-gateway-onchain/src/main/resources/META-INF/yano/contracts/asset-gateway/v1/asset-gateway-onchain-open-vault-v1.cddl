@@ -22,11 +22,11 @@ raw_addr = bytes .size (1 .. 128)
 ; the exit-leaf and escape ids are the ADR-059 formulas with the lane id (or OpenVaultId) as the vault id.
 
 ; ---------------------------------------------------------------------------
-; Scripts (D3, D14). Derivation: e first, then the open vault, then its shard.
+; Scripts (D3, D14). Derivation: the shard first, then e, then the open vault.
 ; ---------------------------------------------------------------------------
 ;   e          = OpenVaultExitDelegate(open vault parameters)
 ;   open vault = OpenVaultValidator(open vault parameters, e)          ; spend; enterprise address
-;   shard      = AssetShardValidator(openShardThreadPolicyId, openVaultScriptHash)
+;   shard      = AssetShardValidator(seed)    ; its own thread policy; tokens [i] || open vault hash
 ; open vault parameters: AssetVaultValidator's without asset_policy_id, asset_name and vault_ordinal.
 ; e's handlers: withdraw runs the EXIT-only actions; publish accepts only RegisterCredential
 ; (TxCert constructor 0); spend and every other purpose fail.

@@ -115,6 +115,14 @@ class ForcedInboxConformanceTest extends GatewayTestBase {
         rejected(inbox(), two.minting(INBOX_HASH, requestMint()));
     }
 
+    /** The request carrier holds lovelace and the request token only. */
+    @Test
+    void theRequestCarrierHoldsNoOtherAsset() {
+        ok(inbox(), post(REQUEST_ID, honest(), carried(REQUEST_ID)).minting(INBOX_HASH, requestMint()));
+        Tx extra = post(REQUEST_ID, honest(), carried(REQUEST_ID).merge(token(filled(0x7c, 28), new byte[] {1}, 1)));
+        rejected(inbox(), extra.minting(INBOX_HASH, requestMint()));
+    }
+
     // ---- R2: burn with the spend
 
     private static TxInInfo inboxInput(byte[] name, long postedAtMs) {

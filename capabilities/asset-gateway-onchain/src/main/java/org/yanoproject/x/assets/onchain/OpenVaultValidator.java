@@ -385,7 +385,7 @@ public final class OpenVaultValidator {
                 && claimsPaid(claims, outputs, shardIndex, lane)
                 && vaultsAccepted(vaults, laneId)
                 && foreignInputs(tx.inputs(), ownHash).equals(BigInteger.ONE)
-                && Builtins.equalsByteString(shardInserts(tx, shardIndex), joinedIds(claims))
+                && Builtins.equalsByteString(shardInserts(tx, shardIndex, ownHash), joinedIds(claims))
                 && continuationValid(outputs, count, ownHash, vaults, lane, laneId, sumQuantity(claims),
                 sumLovelace(claims), idsData(claims), false);
     }
@@ -493,11 +493,11 @@ public final class OpenVaultValidator {
     }
 
     /**
-     * The ids that inputs carrying the thread token named {@code [shardIndex]} insert, concatenated in redeemer
-     * order; with exactly one shard input ({@link #foreignInputs}) that is the one shard's insert list.
+     * The ids that inputs carrying the thread token named {@code [shardIndex] ‖ vaultHash} insert, concatenated in
+     * redeemer order; with exactly one shard input ({@link #foreignInputs}) that is the one shard's insert list.
      */
-    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex) {
-        byte[] name = Builtins.consByteString(shardIndex.longValue(), Builtins.emptyByteString());
+    private static byte[] shardInserts(TxInfo tx, BigInteger shardIndex, byte[] vaultHash) {
+        byte[] name = Builtins.consByteString(shardIndex.longValue(), vaultHash);
         return shardInsertsIn(tx, tx.inputs(), name);
     }
 
@@ -568,7 +568,7 @@ public final class OpenVaultValidator {
                 Builtins.constrData(4, Builtins.mkCons(Builtins.bData(claimId), Builtins.mkNilData())))
                 && foreignInputs(tx.inputs(), ownHash).equals(BigInteger.ONE)
                 && GatewayTx.outputsWithCredential(tx.outputs(), ownHash) == 0
-                && Builtins.equalsByteString(shardInserts(tx, sweep.shardIndex()), claimId);
+                && Builtins.equalsByteString(shardInserts(tx, sweep.shardIndex(), ownHash), claimId);
     }
 
     /**

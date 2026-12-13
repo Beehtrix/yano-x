@@ -568,7 +568,51 @@ def main(path):
     check_forced(path)
 
 
+def check_derivation(path):
+    """ADR-072 T1: the ids of each derivation vector (GatewayDomain, VaultId, OpenVaultId) from its own inputs.
+
+    Each vector <p> lists its inputs (<p>.network-id, .network-magic, .chain-id, .genesis-id, .vault.N.asset as
+    lovelace or <policy hex>.<name hex>, and .open-vault.vault-id when it has an open vault) beside the values the
+    derivation produced; the ids are recomputed here and compared, the scripts are checked by julc in the Java test.
+    """
+    committed = read_properties(path)
+    names = sorted({key.split(".", 1)[0] for key in committed})
+    checked = 0
+    failures = []
+    for name in names:
+        def get(field):
+            return committed[name + "." + field]
+        domain = b2b("yano-asset-gateway-domain-v1\0",
+                     [int(get("network-id")), int(get("network-magic")), get("chain-id"),
+                      bytes.fromhex(get("genesis-id")), "asset-payments", "anchored-claim-vault-v1", 1])
+        expected = {name + ".domain-id": domain.hex()}
+        index = 0
+        while name + ".vault." + str(index) + ".asset" in committed:
+            unit = get("vault." + str(index) + ".asset")
+            if unit == "lovelace":
+                vault_asset = asset(b"", b"")
+            else:
+                policy, _, asset_name = unit.partition(".")
+                vault_asset = asset(bytes.fromhex(policy), bytes.fromhex(asset_name))
+            expected[name + ".vault." + str(index) + ".vault-id"] = b2b(
+                "yano-asset-gateway-vault-v1\0", [domain, vault_asset, 0]).hex()
+            index += 1
+        if name + ".open-vault.vault-id" in committed:
+            expected[name + ".open-vault.vault-id"] = b2b("yano-asset-gateway-open-vault-v1\0", [domain]).hex()
+        for key, value in expected.items():
+            if committed.get(key) != value:
+                failures.append(f"MISMATCH {key}: committed={committed.get(key)} independent={value}")
+            checked += 1
+    for failure in failures:
+        print(failure)
+    if failures or checked == 0:
+        sys.exit(1)
+    print(f"ADR-072 derivation ids verified independently: {checked} values in {len(names)} vectors")
+
+
 if __name__ == "__main__":
     main(sys.argv[1])
     if len(sys.argv) == 4 and sys.argv[2] == "--ledger":
         check_ledger(sys.argv[3])
+    if len(sys.argv) == 4 and sys.argv[2] == "--derivation":
+        check_derivation(sys.argv[3])

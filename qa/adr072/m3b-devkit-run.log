@@ -1,0 +1,98 @@
+ADR-072 M3b: T10 steps 1-3 (roles, manifest, status) and T9 on Yaci DevKit, standard commands only.
+Driver: qa/adr072/m3b-devkit-ceremony.sh. DevKit not reset; nodes on node ports 13971-13973, HTTP 7671-7673.
+The distribution was built from this branch plus the code commits of #214 (bounded anchor-round retry after a
+failed submit), which are not part of this branch. Run date: 2026-12-12. Keys and seeds are never printed.
+
+==================================================================== T10: three operators (alice lead, bob, carol)
+== setup, gateway prepare (alice), seal (chain fingerprint b575-e9aa-2c1a-0364-3725-8e31-5408-73cd), join x3: ok
+== start x3: up; each node logs
+   App-chain effect executor 'asset-settlement' registered via asset-settlement plugin
+   App-chain effect executor 'asset-reconciliation' registered via asset-settlement plugin
+   App-chain 'pay' effect runtime enabled: executors=[asset-settlement, asset-reconciliation]
+== 3. anchor (alice), while alice's L1 view was still syncing DevKit history (applied tip 333261 s old):
+   T9 wait: the node refused every bootstrap request, retryable, and submitted nothing:
+     Script-anchor bootstrap refused (reason=forced-inbox-undecided): forced inbox addr_test1wpfk75tac690m8s3r6wt...
+     could not be checked (the node's L1 view is stale: its applied tip is 333261 s old); the anchor bootstrap
+     waits for a fresh, conclusive scan and submits nothing          (96 refusals, 18:04:12 to 18:13:16)
+   the anchor CLI's deadline ran out first ("FAILED at anchor"); rerun once the view had caught up:
+   18:27:41 Script-anchor bootstrap tx submitted: a14f68a9b12e159748d8a5a13711bfd01b5dacf5e5309dce3d2b9f7563771109
+   18:27:42 Script-anchor bootstrap CONFIRMED on L1
+   ✓ This node anchors pay (anchor thread confirmed)
+== anchor rounds after the bootstrap (alice's log; #214's retry line names the ledger rule):
+   18:27:54 Script-anchor submit rejected by ledger validation (rules: CollectErrors)   app blocks 1..1
+   18:28:24 Script-anchor submit rejected by ledger validation (rules: CollectErrors)   app blocks 1..3
+   18:28:54 Script-anchor submit rejected by ledger validation (rules: CollectErrors)   app blocks 1..4
+   18:29:34 Script-anchor submit rejected by ledger validation (rules: CollectErrors)   app blocks 1..4
+   18:30:04 Script-anchor submit rejected by ledger validation (rules: CollectErrors)   app blocks 1..5
+   18:30:44 Script-anchor tx submitted: 8ccb30334cbd3919b61d32bef04064595f8a2392c88a8ae216ca33475a542f87 (1..6)
+   18:30:45 Script-anchor CONFIRMED on L1: app blocks 1..6, l1Slot=363330
+   each failed round was retried 30-40 s later; every later round confirmed (last anchored height 7 at the end)
+== gateway deploy (alice): seed d1bfbfadf6f00f7e4649c1f2fbb1224c6d6800930dcfc4675c98317a173fc0b4
+   exit-mode-thread     f61382181e508ef33a953e5ff4a80fc759216278b027f0c2d85fdba3cd004943
+   shards-0             74bbab5e1699ae6bb78f7bbba43a6ad41f588fcfa819443037535607701c1409
+   shards-1             0eec5ce156b4fbfd8a7a8a6ee401eedf326cad1e6641825019aaf4ed1a630f38
+   reference-vault-0    19dee433a6b027e3490771afca149f486c649eab326f604b720eb9518ae9b96b
+   reference-shard-0    2c266ae8c32d3089eceda48f6c68fc4a49ac62fff7e5e188008bfbc513c3726c
+   reference-vault-1    d48b7b03c26e2fa6c9c1b88f2d268a0fe217c97f8208d4e96dbc49d65f554b38
+   reference-shard-1    81e2563233f0263e41e0ddc899989109223559acde82a01a8342b4e67a0403b9
+   floor-0              adf347c2a9be1ac392c122958575e6b0e11ece0833ba2dda57de831993122982
+   floor-1              3335670abc0945fd1139eb6a38f86f0fed1d007d7d745bb4efc36923a05b9a70
+   ✓ Deployed; wrote the deploy record ./paydemo.pay.gateway.json
+== gateway verify x3: every check ok; "The bootstrap transactions match the sealed gateway";
+   "Every vault is ready on this node's ledger"; "Wrote the reference-script outpoints into this node's configuration"
+== before any restart, payments/info on alice (I73: no verified outpoints in the running executor yet):
+   gateway {"ready": true, "unmet": {}, "depositsOffered": false, "roles": null, "manifest": null,
+            "depositsNotOffered": "this node's settlement executor publishes no gateway settings"}
+   vaults depositsEnabled [false, false];  payments/deployment: HTTP 404 NO_DEPLOYMENT_MANIFEST
+== 10. gateway role owner (carol), gateway role relayer (bob):
+   ✓ Created the settlement fee wallet key in carol/secrets/settlement-fee.key
+   ✓ Funded the settlement fee wallet with 50 test ADA from DevKit's faucet
+   ✓ This node is the gateway's owner: it builds and submits Settle and Accept, paying from addr_test1vz3f8def...;
+     every member still co-signs
+   ✓ Created the settlement fee wallet key in bob/secrets/settlement-fee.key
+   ✓ Funded the settlement fee wallet with 50 test ADA from DevKit's faucet
+   ✓ This node is an exit relayer: it relays eligible exits, paying from addr_test1vp7nc5lg...; every member still
+     co-signs
+== restart x3, status: the first restart still showed manifest {alice=none, bob=none, carol=none}: the plugin
+   facade of an effect executor did not forward publicDocument. Fixed on this branch (8a43d8789, with
+   EffectExecutorKindBindingTest); the distribution was rebuilt, each node accepted the changed bundles
+   (join --accept-bundles) and started again.
+== after the restart, payments/info on each node:
+   7671 alice {"ready": true, "unmet": {}, "depositsOffered": true, "roles": {"exitRelayer": false, "owner": false},
+               "manifest": {"digest": "401c7dceb99bb30d1cc4272bd25558844ff968c9d5165b99f6fd23eb57bc1277",
+               "path": "payments/deployment"}}                                   depositsEnabled [true, true]
+   7672 bob   {..., "depositsOffered": true, "roles": {"exitRelayer": true, "owner": false},
+               "manifest": {"digest": "401c7dceb99bb30d1cc4272bd25558844ff968c9d5165b99f6fd23eb57bc1277", ...}}
+   7673 carol {..., "depositsOffered": true, "roles": {"exitRelayer": false, "owner": true},
+               "manifest": {"digest": "401c7dceb99bb30d1cc4272bd25558844ff968c9d5165b99f6fd23eb57bc1277", ...}}
+   payments/deployment on alice: keys [anchor, chain, chainId, cip113Vaults, dataAvailability, dedicatedVaults,
+   exitMode, forcedInbox, format, keys, networkId, networkMagic, profile, slotConfig]; no key file, no owner flag;
+   equal (sorted JSON) to the CLI's gateway manifest file
+== status (identical on alice, bob, carol):
+   chain pay            height 8      members agree  members 3, 2 signatures  anchoring: led by alice, last anchored height 7
+        gateway: ready  manifest {alice=401c7dce…1277, bob=401c7dce…1277, carol=401c7dce…1277}
+                        roles {alice=co-signs, bob=relayer, carol=owner}
+== 11. gateway manifest x3: each wrote <op>/paydemo.pay.exit-manifest.json,
+   digest 401c7dceb99bb30d1cc4272bd25558844ff968c9d5165b99f6fd23eb57bc1277, equal to the digest its node serves
+== lost-journal recovery: alice/gateway/paydemo/pay.journal.json moved aside, gateway deploy run again:
+   "Every step of paydemo/pay's gateway is done on L1; nothing is paid"; all nine steps recovered as the applied
+   spends of their seeds (the same transaction ids as above), then confirmed; the deploy record was written again
+== stop x3
+
+==================================================================== T9: one operator (alice), APP=t9demo
+== setup, prepare, seal (f1b7-c231-dd2b-7ed0-394a-50db-8e08-9d21), join, start: ok; the executors registered;
+   App-chain 'pay' L1 reconciliation complete; delivery starts after L1Point[#5 slot 600]
+== t9-request: a forced withdrawal at the chain's forced inbox before the anchor bootstrap (harness wallet
+   thirdparty, salted), submitted through the node's L1 API:
+   {"forced-withdraw":"08f24b21f32974ce958e237dc5f4014997c7f1d05e453cc7f942b7ab73958e0c", ..., "submit":true}
+   {"confirmed":"08f24b21f32974ce958e237dc5f4014997c7f1d05e453cc7f942b7ab73958e0c"}
+   requestId d12d222ac91e48bb971903a42bdcceb797745306a8a088dd3ef74541f0888c8d
+== the ledger recorded it: app block 1 committed 3 s later; payments/forced/<requestId>:
+   "found": true, "record": {"outcome": "REJECTED", "reason": "UNKNOWN_ACCOUNT", "height": 1}
+== anchor (alice): the fresh check found the request recorded, so no orphan; the bootstrap proceeded:
+   Script-anchor bootstrap tx submitted: a589e79822de2c7be6a2cb158a157aebc6158e75bc3c542c5c79e45ecd11a5cb
+   ✓ This node anchors pay (anchor thread confirmed)
+   The node's L1 delivery starts before the inbox exists, so on DevKit every forced request reaches the ledger and
+   none can be an orphan. The orphan refusal (forced-inbox-orphan, anchor stops at once) is covered by
+   ScriptAnchorProfileTest, AssetSettlementTasksTest and GatewayCommandTest and by the T9 mutations.
+== stop

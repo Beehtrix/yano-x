@@ -279,7 +279,7 @@ fn balance_exit_valid(
     state_proof.verify_inclusion(proof, frozen_root),
     builtin.index_bytearray(escape_id, 31) % 16 == shard_index,
     builtin.equals_bytearray(
-      ov.shard_inserts(tx, shard_policy, shard_index),
+      ov.shard_inserts(tx, shard_policy, shard_index, vault_hash),
       escape_id,
     ),
     ov.vaults_accepted(domain_id, vaults, lane_id),

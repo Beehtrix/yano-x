@@ -151,7 +151,7 @@ class VaultConsolidateConformanceTest extends GatewayTestBase {
         // No nullifier: a shard input riding along is a foreign script input.
         Tx shard = consolidation(TOKEN, 2, EXIT, true);
         shard.spend(new TxInInfo(shardRef(0), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {0}, 1)),
+                lovelace(2_000_000).merge(shardToken(0)),
                 new OutputDatum.OutputDatumInline(shardDatum(0, new byte[32])), Optional.empty())),
                 PlutusData.constr(0, PlutusData.list()));
         rejected(vault(TOKEN), shard.spending(custodyRef(0)));

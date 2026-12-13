@@ -33,8 +33,9 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.*;
  * has its own root, and {@code receipts.retention} is no longer a digest field; at ADR-071 M3a, which
  * commits {@code max-ttl-seconds} in the consensus profile at genesis; the roots at ADR-071 M5, where intents are
  * recorded in the replay window ({@code ap/rw/intents/}) instead of {@code ap/used/} and its queue (the settings
- * digest is unchanged); and the roots at ADR-073 D9, which commits the sequencer mode and the fixed proposer in the
- * consensus profile marker. They are the settings
+ * digest is unchanged); at the gateway readiness gates, which every chain configures: the readiness observers join
+ * the digest and the first block carries the readiness facts; and the roots at ADR-073 D9, which commits the sequencer
+ * mode and the fixed proposer in the consensus profile marker. They are the settings
  * digest of the shared test genesis, and the authenticated state root (FxKernel, MPF) after every height of a scenario
  * of deposits, junk outputs, transfers, an owner rotation and a rescan. Any new key, record or digest field written
  * by a chain without an open vault changes one of them.
@@ -43,16 +44,16 @@ class AssetPaymentsNoOpenVaultCompatibilityTest {
     static final long HARNESS_T0 = 1_700_000_000_000L;
     static final long NOT_AFTER = HARNESS_T0 + 100_000;
 
-    /** {@code AssetPaymentsSettings.digest()} of {@link PaymentsHarness#settings()} (ADR-071 M1). */
-    static final String DIGEST = "dda63da9c80e9777d4237c8473c0362027d25c129c12eb709c517a717cd5f0ed";
-    /** The state root after heights 1-6 of {@link #scenario} (ADR-071 M5, ADR-073 D9). */
+    /** {@code AssetPaymentsSettings.digest()} of {@link PaymentsHarness#settings()} (the readiness gates on ADR-071 M5). */
+    static final String DIGEST = "ffdc1fd261b071256bd8c3b500994daeb98284d273e19d8b4711f6c3bd48f564";
+    /** The state root after heights 1-6 of {@link #scenario} (the readiness gates on ADR-071 M5, ADR-073 D9). */
     static final List<String> ROOTS = List.of(
-            "e338fc17f63d699d70b3ece34a1547de4a48828fe98af2dd44491980cbe7e20b",
-            "d198f8389c970a10778763388e7918e9841e0e965344fe376f360d287d73bdb8",
-            "071c01dd7d3fd2475741d97edff20ba3bb7f9c47115a1d69db73da4099bf16d0",
-            "80b7a68a00f47bf60f1261f93428c0e11ed6658cf52a41589ddb725b51d4305e",
-            "c398e74accfd8c3b4bbede6be32f236fb74262a241dafaa9c562c4d169e44d46",
-            "3db1be9a7c6430b788a3217d79481dffbb07f7644f99bebc6b0b964862e645e7");
+            "074af58edc223ad3a4c256b08f82e346727704505f631519914d89971d4f7b5b",
+            "2d8f602114142b5a7c244aa676605f0d62634be984f3f1857cdf29eef82bdcb0",
+            "a2275780d9a14fde78b3b2a6e657d54daf71bef8114899de015562de52d65768",
+            "3c41ea837a349b503f6ce28172724656913fdac7fa2a7bcd7781f84b80e60cf1",
+            "49d6f0a04488eabebab9fd47ca74c919d654aeb0f6d9b9a776ca4cbb7e819f1d",
+            "52131752b47254cc29d7e80bbb59fd636318ab06f4d716114213f8cb019bcb20");
 
     final TestWallet alice = TestWallet.of(1);
     final TestWallet bob = TestWallet.of(2);
@@ -74,7 +75,7 @@ class AssetPaymentsNoOpenVaultCompatibilityTest {
                 .chainId(CHAIN)
                 .settings(PaymentsHarness.settings())
                 .blocks(6)
-                .messagesPerBlock(4)
+                .messagesPerBlock(4 + OpenVaultFixture.READY_MESSAGES)
                 .runs(2)
                 .restartAtHeight(3)
                 .messageGenerator((height, index, random) -> {
@@ -102,8 +103,9 @@ class AssetPaymentsNoOpenVaultCompatibilityTest {
                                 HexFormat.of().parseHex("d87b80"))))),
                 List.of());
         Map<Long, List<StateMachineConformance.CorpusMessage>> script = new LinkedHashMap<>();
-        script.put(1L, List.of(owner(alice, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT),
-                owner(bob, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT)));
+        script.put(1L, OpenVaultFixture.ready(PaymentsHarness.settings(), List.of(owner(alice,
+                WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT),
+                owner(bob, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT))));
         script.put(2L, first.stream().map(AssetPaymentsIngressConformanceTest::l1).toList());
         script.put(3L, List.of(owner(alice, AssetPaymentsContract.TRANSFER, transfer(USDM, bob, 30)),
                 owner(bob, AssetPaymentsContract.TRANSFER, transfer(EURC, alice, 2))));

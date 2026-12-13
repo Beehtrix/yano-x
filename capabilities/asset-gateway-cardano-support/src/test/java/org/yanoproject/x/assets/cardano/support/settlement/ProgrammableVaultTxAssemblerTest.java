@@ -99,12 +99,12 @@ class ProgrammableVaultTxAssemblerTest {
                             "ProgrammableVaultValidator" + suffix + ".plutus.json")).applyParams(
                             params.toArray(new org.julclang.core.PlutusData[0]))));
             ShardBackend shardBackend = backend == ProgrammableBackend.AIKEN ? ShardBackend.AIKEN : ShardBackend.JULC;
-            assertThat(HexFormat.of().formatHex(shardBackend.deriveProgrammable(PayoutWorld.SHARD_POLICY,
-                    custody.custodyHash(), 0).scriptHash())).as("%s shard", backend)
+            assertThat(HexFormat.of().formatHex(shardBackend.deriveProgrammable(PayoutWorld.SHARD_SEED, 0, 0)
+                    .scriptHash())).as("%s shard", backend)
                     .isEqualTo(org.julclang.clientlib.JulcScriptAdapter.scriptHash(template(onchain.resolve(
                             "ProgrammableShardValidator" + suffix + ".plutus.json")).applyParams(
-                            org.julclang.core.PlutusData.bytes(PayoutWorld.SHARD_POLICY),
-                            org.julclang.core.PlutusData.bytes(custody.custodyHash()))));
+                            org.julclang.core.PlutusData.bytes(PayoutWorld.SHARD_SEED),
+                            org.julclang.core.PlutusData.integer(0))));
         }
         assertThat(ProgrammableBackend.AIKEN.derive(world.parameters).custodyHash())
                 .isNotEqualTo(world.custody.custodyHash());
@@ -237,8 +237,8 @@ class ProgrammableVaultTxAssemblerTest {
                 Optional.of(new byte[] {(byte) 0xd8, 0x7a, (byte) 0x81, (byte) 0x80}), Optional.empty()));
         ShardMirror mirror = new ShardMirror(shard);
         ResolvedOutput shardIn = world.add(new ResolvedOutput(outpoint(0x62, shard), world.shard.address(),
-                BigInteger.valueOf(2_000_000), ProgrammableWorld.assets(AssetId.of(PayoutWorld.SHARD_POLICY,
-                new byte[] {(byte) shard}), 1), Optional.of(shardDatum(shard, mirror.root())), Optional.empty()));
+                BigInteger.valueOf(2_000_000), ProgrammableWorld.assets(world.pins().shardToken(shard), 1),
+                        Optional.of(shardDatum(shard, mirror.root())), Optional.empty()));
         Random random = new Random(61 + k);
         List<ClaimLeafV1> claims = new ArrayList<>();
         List<Hash32> ids = new ArrayList<>();
@@ -265,7 +265,7 @@ class ProgrammableVaultTxAssemblerTest {
         outputs.add(PayoutTxBuilder.output(world.vaultWallet(), vault.lovelace().subtract(BigInteger.valueOf(lovelace)),
                 Map.of(TOKEN, BigInteger.valueOf(1_000_000 - quantity)), GatewayPlutus.continuation(ids)));
         outputs.add(PayoutTxBuilder.output(world.shard.address(), BigInteger.valueOf(2_000_000),
-                Map.of(AssetId.of(PayoutWorld.SHARD_POLICY, new byte[] {(byte) shard}), BigInteger.ONE),
+                Map.of(world.pins().shardToken(shard), BigInteger.ONE),
                 GatewayPlutus.shardDatum(shard, plan.after())));
         ProgrammableVaultTxAssembler.Plan txPlan = new ProgrammableVaultTxAssembler.Plan(List.of(vault),
                 List.of(new ProgrammableVaultTxAssembler.ScriptSpend(shardIn, GatewayPlutus.shardRedeemer(plan.inserts()))),

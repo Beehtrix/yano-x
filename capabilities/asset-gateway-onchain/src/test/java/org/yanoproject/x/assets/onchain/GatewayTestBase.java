@@ -65,7 +65,9 @@ abstract class GatewayTestBase extends ContractTest {
     static final byte[] VAULT_HASH = filled(0x54, 28);
     static final byte[] OTHER_VAULT_HASH = filled(0x55, 28);
     static final byte[] SHARD_HASH = filled(0x53, 28);
-    static final byte[] SHARD_POLICY = filled(0x71, 28);
+    /** The shard script is its own thread policy (carrier-token provenance), so the policy is the shard hash. */
+    static final byte[] SHARD_POLICY = SHARD_HASH;
+    static final byte[] SHARD_SEED = filled(0x6e, 32);
     static final byte[] EXIT_POLICY = filled(0x72, 28);
     static final byte[] EXIT_HASH = filled(0x73, 28);
     static final byte[] INBOX_HASH = filled(0x74, 28);
@@ -141,7 +143,7 @@ abstract class GatewayTestBase extends ContractTest {
     }
 
     static Program shard() {
-        return program(AssetShardValidator.class, PlutusData.bytes(SHARD_POLICY), PlutusData.bytes(VAULT_HASH));
+        return program(AssetShardValidator.class, PlutusData.bytes(SHARD_SEED), PlutusData.integer(1));
     }
 
     /** The Aiken shard backend's committed template (ADR-059 r23), as a deployment parameterizes it. */
@@ -170,8 +172,8 @@ abstract class GatewayTestBase extends ContractTest {
     /** The Aiken shard with the same parameters as {@link #shard()}. */
     static synchronized Program aikenShard() {
         Program template = aikenShardTemplate();
-        return PROGRAMS.computeIfAbsent("aiken:shard", ignored -> template.applyParams(PlutusData.bytes(SHARD_POLICY),
-                PlutusData.bytes(VAULT_HASH)));
+        return PROGRAMS.computeIfAbsent("aiken:shard", ignored -> template.applyParams(PlutusData.bytes(SHARD_SEED),
+                PlutusData.integer(1)));
     }
 
     static Program exitModeValidator() {
@@ -402,6 +404,19 @@ abstract class GatewayTestBase extends ContractTest {
         return id;
     }
 
+    /** The thread token name of shard {@code shard} of the vault {@code vaultHash}: {@code [shard] ‖ vaultHash}. */
+    static byte[] shardName(int shard, byte[] vaultHash) {
+        byte[] name = new byte[1 + vaultHash.length];
+        name[0] = (byte) shard;
+        System.arraycopy(vaultHash, 0, name, 1, vaultHash.length);
+        return name;
+    }
+
+    /** The thread token of shard {@code shard} of the vault {@code VAULT_HASH}. */
+    static Value shardToken(int shard) {
+        return token(SHARD_POLICY, shardName(shard, VAULT_HASH), 1);
+    }
+
     static PlutusData shardDatum(int index, byte[] root) {
         return PlutusData.constr(0, PlutusData.integer(1), PlutusData.integer(index), PlutusData.bytes(root));
     }
@@ -531,7 +546,7 @@ abstract class GatewayTestBase extends ContractTest {
 
     static TxInInfo exitModeInput(PlutusData datum) {
         return new TxInInfo(ref(0x64, 0), new TxOut(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 new OutputDatum.OutputDatumInline(datum), Optional.empty()));
     }
 
@@ -807,7 +822,7 @@ abstract class GatewayTestBase extends ContractTest {
             }
             Inserts inserts = shardTrie.plan(inserted == null ? ids : inserted);
             tx.spend(new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                    lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                    lovelace(2_000_000).merge(shardToken(shard)),
                     new OutputDatum.OutputDatumInline(shardDatum(shard, inserts.before())), Optional.empty())),
                     inserts.redeemer());
             tx.spend(keyInput(FEE_REF, 50_000_000L), null);
@@ -819,7 +834,7 @@ abstract class GatewayTestBase extends ContractTest {
             tx.output(out(vaultAddress(), asset.isAda() ? lovelace(inLovelace - quantity)
                     : assetValue(asset, inLovelace - lovelace, inQuantity - quantity), continuationDatum(ids)));
             tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH),
-                    lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                    lovelace(2_000_000).merge(shardToken(shard)),
                     shardDatum(shard, inserts.after())));
             tx.output(payTo(GatewayFixtures.enterpriseKeyAddress(filled(0xee, 28)), lovelace(40_000_000L)));
             if (anchor != null) {

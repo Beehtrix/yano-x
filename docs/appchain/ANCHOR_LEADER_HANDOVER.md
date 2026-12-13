@@ -76,8 +76,9 @@ members signed it.
   or expires (`anchor.validity-slots`).
 - **U6.** Keep A at `anchor.enabled=false` until a planned handover back.
 - **U7.** The settlement owner (`effects.executors.asset-settlement.owner=true`) is a separate role. Move it
-  separately if A held it; the new owner builds nothing until its L1 view is past the last submitted transaction's
-  TTL (its startup grace).
+  separately if A held it; a new owner whose fee wallet `gateway role` has just created does not wait, so stop A and
+  wait until its last submission has landed or expired before promoting B; an owner restarted with an existing fee
+  wallet waits out its own last submission (its startup grace).
 
 ## Store outages
 

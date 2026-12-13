@@ -499,13 +499,13 @@ abstract class OpenVaultTestBase extends GatewayTestBase {
 
     static TxInInfo shardInput(int shard, Inserts inserts) {
         return new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                lovelace(2_000_000).merge(shardToken(shard)),
                 new OutputDatum.OutputDatumInline(shardDatum(shard, inserts.before())), Optional.empty()));
     }
 
     static TxOut shardOutput(int shard, Inserts inserts) {
         return out(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                lovelace(2_000_000).merge(shardToken(shard)),
                 shardDatum(shard, inserts.after()));
     }
 

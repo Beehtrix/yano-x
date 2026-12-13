@@ -259,7 +259,8 @@ class EnterExitModeTest {
                 world.evaluator());
 
         world.evaluate(built.transaction(), built.cbor(), built.resolvedInputs());
-        assertThat(built.continuation().assets()).containsOnlyKeys(AssetId.of(PayoutWorld.EXIT_POLICY, new byte[0]));
+        assertThat(built.continuation().assets()).containsOnlyKeys(AssetId.of(PayoutWorld.EXIT_POLICY,
+                PayoutWorld.EXIT_HASH));
         var carried = built.transaction().getBody().getOutputs().get(1);
         assertThat(SettleBodyCheck.addressBytes(carried)).isEqualTo(PayoutWorld.FEE_ADDRESS);
         assertThat(SettleBodyCheck.assets(carried)).containsEntry(stray, BigInteger.valueOf(42));
@@ -274,7 +275,7 @@ class EnterExitModeTest {
         byte[] realHash = HexFormat.of().parseHex(JulcScriptAdapter.scriptHash(OpenVaultWorld.exitModeProgram()));
         EnterExitMode.Pins pins = world.exitPins(realHash);
         ResolvedOutput thread = world.add(new ResolvedOutput(PayoutWorld.outpoint(0x6e, 0), pins.threadAddress(),
-                BigInteger.valueOf(2_000_000), PayoutWorld.assets(AssetId.of(PayoutWorld.EXIT_POLICY, new byte[0]), 1),
+                BigInteger.valueOf(2_000_000), PayoutWorld.assets(pins.threadToken(), 1),
                 Optional.of(new byte[] {(byte) 0xd8, 0x79, (byte) 0x80}), Optional.empty()));
         EnterExitMode.Context context = new EnterExitMode.Context(pins, thread, world.anchor, Optional.of(script),
                 List.of(), new PayoutTxBuilder.Funding(List.of(world.fee), PayoutWorld.FEE_ADDRESS),

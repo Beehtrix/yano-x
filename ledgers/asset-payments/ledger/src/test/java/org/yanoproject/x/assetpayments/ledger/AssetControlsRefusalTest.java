@@ -20,6 +20,7 @@ import org.yanoproject.x.assetpayments.contracts.PaymentsRecords;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords.ForcedOutcome;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords.ForcedReason;
 import org.yanoproject.x.assets.cardano.gateway.AssetVaultPayoutObserverProvider;
+import org.yanoproject.x.assets.cardano.support.settlement.ShardBackend;
 import org.yanoproject.x.assets.contracts.ClaimLeafV1;
 import org.yanoproject.x.assets.contracts.Hash32;
 import org.yanoproject.x.assets.contracts.SettlementBatchV1;
@@ -228,13 +229,16 @@ class AssetControlsRefusalTest {
     }
 
     @Test
-    void aHoldIsRefusedWithoutTheEscapeHatch() {
+    void everyChainHasTheEscapeHatchAHoldNeeds() {
+        // Gateway readiness gates: every chain runs the exit-mode thread and its forced inbox, so a hold always has
+        // the escape hatch, and a genesis without it is refused.
         OpenVaultFixture.Chain plain = new OpenVaultFixture.Chain(new PaymentsHarness());
-        PaymentsGovernanceV1.DecisionV1 decision = plain.govern(new PaymentsGovernanceV1.AccountHold(
-                alice.accountId(), REASON));
-        assertThat(decision.outcome()).isEqualTo(PaymentsGovernanceV1.Outcome.REFUSED);
-        assertThat(decision.reason()).isEqualTo(ControlRecords.NO_ESCAPE_HATCH);
-        assertThat(plain.ledger.get(AssetPaymentsContract.accountHoldKey(alice.accountId()))).isEmpty();
+        assertThat(plain.govern(new PaymentsGovernanceV1.AccountHold(alice.accountId(), REASON)).outcome())
+                .isEqualTo(PaymentsGovernanceV1.Outcome.APPLIED);
+        Map<String, String> without = new java.util.LinkedHashMap<>(PaymentsHarness.settings());
+        without.keySet().removeIf(key -> key.startsWith("machines.asset-payments.forced."));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AssetPaymentsSettings.parse(PaymentsHarness.CHAIN, without))
+                .hasMessageContaining("forced.*");
     }
 
     // ------------------------------------------------------------------ D5a: issuer pause
@@ -401,7 +405,7 @@ class AssetControlsRefusalTest {
     /** A thread-authenticated Settle of an EURC claim, as the payout observer reports it. */
     static Message[] eurcSettle(L1Observer observer, ClaimLeafV1 leaf, byte[] recipient, int txByte) {
         int shard = leaf.claimId().bytes()[31] & 0x0f;
-        String shardPolicy = "a3".repeat(28);
+        String shardPolicy = AssetPaymentsPayoutTest.shardPolicy(0xa3);
         String shardAddress = enterprise(AssetPaymentsPayoutTest.shardHash(shardPolicy, EURC_HASH));
         List<TransactionOutput> outputs = List.of(
                 AssetPaymentsPayoutTest.output(AssetPaymentsPayoutTest.bech32(recipient), null,
@@ -414,7 +418,8 @@ class AssetControlsRefusalTest {
                 AssetPaymentsPayoutTest.output(shardAddress, AssetPaymentsPayoutTest.constr(0, new byte[] {1},
                         new byte[] {(byte) shard}, AssetPaymentsPayoutTest.bstr(filled(32, 7))),
                         AssetPaymentsPayoutTest.lovelace(1_200_000),
-                        AssetPaymentsPayoutTest.token(shardPolicy, new byte[] {(byte) shard}, 1)));
+                        AssetPaymentsPayoutTest.token(shardPolicy,
+                                ShardBackend.shardTokenName(shard, EURC_HASH), 1)));
         TransactionBody tx = TransactionBody.builder().txHash(HexFormat.of().formatHex(filled(32, txByte)))
                 .outputs(outputs).mint(List.of()).build();
         byte[] settle = AssetPaymentsPayoutTest.constr(0, AssetPaymentsPayoutTest.list(AssetPaymentsPayoutTest.constr(

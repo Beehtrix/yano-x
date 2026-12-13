@@ -1,0 +1,190 @@
+ADR-072 M3a: T10 (without the exit soak) on Yaci DevKit, standard commands only, three operators on one machine.
+Driver: qa/adr072/m3a-devkit-ceremony.sh. DevKit not reset; nodes alice/bob/carol on node ports 13971-13973, HTTP 7671-7673.
+DevKit: protocol magic 42, Shelley genesis sha256 a1d1c5cff11e5f10b3e66998695aa9d28796b256b59a8ed8d99b65dcc5220312
+Run date: 2026-12-12T06:59Z. Keys and seeds are never printed.
+
+== 1. new --network devkit --gateway pay.vaults=lovelace:ADA:6,<token>:TOK:0; request x3: ok
+== 2. gateway prepare (alice)
+   prepare record alice/gateway/paydemo/pay.prepare.json seedTx = 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a
+   seed output 0: 10000000 lovelace to addr_test1vqhf3er7e3yvxs...
+   seed output 1: 10000000 lovelace to addr_test1vr44fhmkjdk4mk...
+   seed output 2: 45000000 lovelace to addr_test1vr44fhmkjdk4mk...
+   seed output 3: 45000000 lovelace to addr_test1vr44fhmkjdk4mk...
+   seed output 4: 210824731 lovelace to addr_test1vr44fhmkjdk4mk...
+   a second prepare run: the seed transaction is found confirmed; no new transaction
+== seal: chain fingerprint b3c8-dee7-77d5-724f-5189-825b-7ac6-68d7
+   sealed for devkit: l1.stability-depth 2, observation.l1-network-genesis-id = DevKit's Shelley sha256,
+   anchor-profile.slot-zero/-time-ms/-length-ms from DevKit's systemStart and slotLength
+== join x3 with --expect-fingerprint: ok (the lead's join checks the seed against its prepare record and the
+   executor pins against its derivation, on the distribution's real bundles)
+== start x3 (start:devnet profile as L1 clients of DevKit's node): all up; each node's start check compared the
+   derived consensus settings and the node-local executor pins
+== 3. anchor (alice), pinned identity
+   bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72
+   inputs: ['3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#0']
+   output 0: addr_test1wzwk3d8ta9rqys... units ['lovelace', '8b80ee346ddcc078f11a442b8d2e2f5bc3579fba0964e334c9a5f0f8']
+   output 1: addr_test1vqhf3er7e3yvxs... units ['lovelace']
+== gateway deploy (alice)
+   exit-mode-thread     922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8
+   floor-0              31890168317dd7cc703074d07fad01d79f115e7af8b56338b797513aa5b29fb7
+   floor-1              79541908ac70c44a585460281b612607f93f899b31c3316ef90b0d01696ebf6a
+   reference-shard-0    13871cdb010b42393f7330c70489545fc524774c864e4fe36396ff5c6f48580e
+   reference-shard-1    52627f679cfc44b0c4aeb414fa7c08088711cac6083428f52721e7fdaa2aa36e
+   reference-vault-0    12d38b103af0c0b8499df274ab9e42a78bb9f2e9a6418552da7f2f9ce7bbdf3c
+   reference-vault-1    a1be18d2fb1a6a0c64292d50c1904ba3cf3743d11c986c895370a8f74768fe41
+   shards-0             c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7
+   shards-1             737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532
+   anchorBootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72
+   vaults.0.script-ref        12d38b103af0c0b8499df274ab9e42a78bb9f2e9a6418552da7f2f9ce7bbdf3c#0
+   vaults.0.shard-script-ref  13871cdb010b42393f7330c70489545fc524774c864e4fe36396ff5c6f48580e#0
+   vaults.1.script-ref        a1be18d2fb1a6a0c64292d50c1904ba3cf3743d11c986c895370a8f74768fe41#0
+   vaults.1.shard-script-ref  52627f679cfc44b0c4aeb414fa7c08088711cac6083428f52721e7fdaa2aa36e#0
+== gateway verify x3
+-- alice
+  ok      seed transaction 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a has 5 outputs, the plan needs 4
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 spends seed output 0 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#0)
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 places the pinned anchor thread token at the anchor validator
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 spends seed output 1 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#1)
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 places the thread token at the exit-mode validator addr_test1wqu9yxzt6qyn05kk2d2m2kq0qtfm7v0s39h7sv2w4jh9d9c4829hu with NORMAL and nothing else
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#2
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 places 16 of 16 shard tokens [i] || c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at addr_test1wrrmw0pcda5d47rq7sv9753cmky47ev25hnx7u46zpx5sqcg6mc8c with t
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#3
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 places 16 of 16 shard tokens [i] || a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at addr_test1wzc7n3ckn74rkz5a5smcphjacjw742sycrhjyc8rvzu9mvc2heeck with t
+  ok      vault 0 reference script 12d38b103af0c0b8499df274ab9e42a78bb9f2e9a6418552da7f2f9ce7bbdf3c#0 holds the derived script c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at the unspendable address
+  ok      vault 0 shard reference script 13871cdb010b42393f7330c70489545fc524774c864e4fe36396ff5c6f48580e#0 holds the derived script c7b73c386f68daf860f4185f5238dd895f658aa5e66f72ba104d4803 at the unspendable address
+  ok      vault 1 reference script a1be18d2fb1a6a0c64292d50c1904ba3cf3743d11c986c895370a8f74768fe41#0 holds the derived script a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at the unspendable address
+  ok      vault 1 shard reference script 52627f679cfc44b0c4aeb414fa7c08088711cac6083428f52721e7fdaa2aa36e#0 holds the derived script b1e9c7169faa3b0a9da43780de5dc49deaaa04c0ef2260e360b85db3 at the unspendable address
+  ok      vault 0 floor top-up 31890168317dd7cc703074d07fad01d79f115e7af8b56338b797513aa5b29fb7 is on L1
+  ok      vault 1 floor top-up 79541908ac70c44a585460281b612607f93f899b31c3316ef90b0d01696ebf6a is on L1
+✓ The bootstrap transactions match the sealed gateway
+Waiting for the ledger's readiness gate (the anchor advance after the bootstrap, the shard bootstrap and the exit-mode thread placement) …
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+Next: restart this node for its settlement executor to use them:  yano.sh appchain stop  then  yano.sh appchain start
+-- bob
+  ok      seed transaction 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a has 5 outputs, the plan needs 4
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 spends seed output 0 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#0)
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 places the pinned anchor thread token at the anchor validator
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 spends seed output 1 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#1)
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 places the thread token at the exit-mode validator addr_test1wqu9yxzt6qyn05kk2d2m2kq0qtfm7v0s39h7sv2w4jh9d9c4829hu with NORMAL and nothing else
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#2
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 places 16 of 16 shard tokens [i] || c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at addr_test1wrrmw0pcda5d47rq7sv9753cmky47ev25hnx7u46zpx5sqcg6mc8c with t
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#3
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 places 16 of 16 shard tokens [i] || a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at addr_test1wzc7n3ckn74rkz5a5smcphjacjw742sycrhjyc8rvzu9mvc2heeck with t
+  ok      vault 0 reference script 12d38b103af0c0b8499df274ab9e42a78bb9f2e9a6418552da7f2f9ce7bbdf3c#0 holds the derived script c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at the unspendable address
+  ok      vault 0 shard reference script 13871cdb010b42393f7330c70489545fc524774c864e4fe36396ff5c6f48580e#0 holds the derived script c7b73c386f68daf860f4185f5238dd895f658aa5e66f72ba104d4803 at the unspendable address
+  ok      vault 1 reference script a1be18d2fb1a6a0c64292d50c1904ba3cf3743d11c986c895370a8f74768fe41#0 holds the derived script a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at the unspendable address
+  ok      vault 1 shard reference script 52627f679cfc44b0c4aeb414fa7c08088711cac6083428f52721e7fdaa2aa36e#0 holds the derived script b1e9c7169faa3b0a9da43780de5dc49deaaa04c0ef2260e360b85db3 at the unspendable address
+  ok      vault 0 floor top-up 31890168317dd7cc703074d07fad01d79f115e7af8b56338b797513aa5b29fb7 is on L1
+  ok      vault 1 floor top-up 79541908ac70c44a585460281b612607f93f899b31c3316ef90b0d01696ebf6a is on L1
+✓ The bootstrap transactions match the sealed gateway
+Waiting for the ledger's readiness gate (the anchor advance after the bootstrap, the shard bootstrap and the exit-mode thread placement) …
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+Next: restart this node for its settlement executor to use them:  yano.sh appchain stop  then  yano.sh appchain start
+-- carol
+  ok      seed transaction 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a has 5 outputs, the plan needs 4
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 spends seed output 0 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#0)
+  ok      anchor bootstrap 715870cfbb5f8e8161fab195a386afbc6fcba11977eb2b68c70d4cc050734a72 places the pinned anchor thread token at the anchor validator
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 spends seed output 1 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#1)
+  ok      exit-mode thread mint 922b56e61fcbe4da48ebb33547a2671e2fd57b202164e6e6f3bf75c7c69565f8 places the thread token at the exit-mode validator addr_test1wqu9yxzt6qyn05kk2d2m2kq0qtfm7v0s39h7sv2w4jh9d9c4829hu with NORMAL and nothing else
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#2
+  ok      vault 0 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 places 16 of 16 shard tokens [i] || c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at addr_test1wrrmw0pcda5d47rq7sv9753cmky47ev25hnx7u46zpx5sqcg6mc8c with t
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#3
+  ok      vault 1 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 places 16 of 16 shard tokens [i] || a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at addr_test1wzc7n3ckn74rkz5a5smcphjacjw742sycrhjyc8rvzu9mvc2heeck with t
+  ok      vault 0 reference script 12d38b103af0c0b8499df274ab9e42a78bb9f2e9a6418552da7f2f9ce7bbdf3c#0 holds the derived script c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at the unspendable address
+  ok      vault 0 shard reference script 13871cdb010b42393f7330c70489545fc524774c864e4fe36396ff5c6f48580e#0 holds the derived script c7b73c386f68daf860f4185f5238dd895f658aa5e66f72ba104d4803 at the unspendable address
+  ok      vault 1 reference script a1be18d2fb1a6a0c64292d50c1904ba3cf3743d11c986c895370a8f74768fe41#0 holds the derived script a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at the unspendable address
+  ok      vault 1 shard reference script 52627f679cfc44b0c4aeb414fa7c08088711cac6083428f52721e7fdaa2aa36e#0 holds the derived script b1e9c7169faa3b0a9da43780de5dc49deaaa04c0ef2260e360b85db3 at the unspendable address
+  ok      vault 0 floor top-up 31890168317dd7cc703074d07fad01d79f115e7af8b56338b797513aa5b29fb7 is on L1
+  ok      vault 1 floor top-up 79541908ac70c44a585460281b612607f93f899b31c3316ef90b0d01696ebf6a is on L1
+✓ The bootstrap transactions match the sealed gateway
+Waiting for the ledger's readiness gate (the anchor advance after the bootstrap, the shard bootstrap and the exit-mode thread placement) …
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+Next: restart this node for its settlement executor to use them:  yano.sh appchain stop  then  yano.sh appchain start
+== restart x3: all up with the reference-script outpoints in node.yaml
+== status (bob)
+paydemo  chain fingerprint b3c8-dee7-77d5-724f-5189-825b-7ac6-68d7
+  Draft ─ Members ─ Sealed ─ Starting ─ [Live]
+  members online 3/3
+    alice        key 1a3397fc6639dd36  online   http://127.0.0.1:7671
+    bob          key 0507353c1cd1ac33  online   http://127.0.0.1:7672
+    carol        key 650b36cb077b7761  online   http://127.0.0.1:7673
+  chain pay            height 8      members agree  members 3, 2 signatures  anchoring: led by alice, 1 anchored (last height 7)
+  Cardano: devkit block 288102, up to date
+  Plugins: catalog sha256:b30488b2655d9826… (compare with the other members)
+== payments/info (vaults listed once ready, D6/D8)
+   7671 [('ADA', 'addr_test1wrrwwwyvx60l569da9slvae7xzya9ypz8jm6v39926mv70s4gamvs'), ('TOK', 'addr_test1wzjfj96llgqr07xmyzz9tvdjan843w079c6f2n042r39r7qmjt5sf')]
+   7672 [('ADA', 'addr_test1wrrwwwyvx60l569da9slvae7xzya9ypz8jm6v39926mv70s4gamvs'), ('TOK', 'addr_test1wzjfj96llgqr07xmyzz9tvdjan843w079c6f2n042r39r7qmjt5sf')]
+   7673 [('ADA', 'addr_test1wrrwwwyvx60l569da9slvae7xzya9ypz8jm6v39926mv70s4gamvs'), ('TOK', 'addr_test1wzjfj96llgqr07xmyzz9tvdjan843w079c6f2n042r39r7qmjt5sf')]
+== T4 on the started nodes' REST: stateCommitment.genesisId vs the sealed derived genesis ids
+   alice runtime cddd57118305888d15cc9d7ecb2281e4301c6fcb8b6ad8efbfca862bcb41620b; equal to 7 derived genesis-id settings (domain, pinned anchor, observers); state.genesis-id (configured) "7d5c3733a5a25e78650d224cb1cd64c7ecc0c5c3029beed2182ab8f3c018d686"
+   bob runtime cddd57118305888d15cc9d7ecb2281e4301c6fcb8b6ad8efbfca862bcb41620b; equal to 7 derived genesis-id settings (domain, pinned anchor, observers); state.genesis-id (configured) "7d5c3733a5a25e78650d224cb1cd64c7ecc0c5c3029beed2182ab8f3c018d686"
+   carol runtime cddd57118305888d15cc9d7ecb2281e4301c6fcb8b6ad8efbfca862bcb41620b; equal to 7 derived genesis-id settings (domain, pinned anchor, observers); state.genesis-id (configured) "7d5c3733a5a25e78650d224cb1cd64c7ecc0c5c3029beed2182ab8f3c018d686"
+== D9/T7: lost journal, deploy again
+   alice's journal moved away; deploy rerun: every step reported done from L1, no transaction built or submitted;
+   the new deploy record is identical to the first
+== T6/T8: verify with tampered deploy records (bob)
+-- tampered-shards
+  FAILED  vault 0 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#2
+  FAILED  vault 0 shard mint 737f576b81ea17b9df7ce3ba74795d19d2c829fe15ab4b3ec68d3d38779c6532 places 0 of 16 shard tokens [i] || c6e7388c369ffa68ade961f6773e3089d290223cb7a644a556b6cf3e at addr_test1wrrmw0pcda5d47rq7sv9753cmky47ev25hnx7u46zpx5sqcg6mc8c with th
+  FAILED  vault 1 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 spends its seed output 3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#3
+  FAILED  vault 1 shard mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 places 0 of 16 shard tokens [i] || a499175ffa0037f8db208455b1b2eccf58b9fe2e34954df550e251f8 at addr_test1wzc7n3ckn74rkz5a5smcphjacjw742sycrhjyc8rvzu9mvc2heeck with th
+The deployment does not match the sealed gateway. Do not use its vaults; the readiness gate keeps them closed. If a seed was spent by another transaction, the gateway needs a new ceremony (nothing was deleted)
+-- tampered-thread
+  FAILED  exit-mode thread mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 spends seed output 1 (3bb850edeb1f5a51063babd8aa3e74eb91d5c51007aa4ffc745d851bce4e5c9a#1)
+  FAILED  exit-mode thread mint c37d0e53ff88b59796864da61babf1ddad63775daa074dbd2ebb1cf82301a6d7 places the thread token at the exit-mode validator addr_test1wqu9yxzt6qyn05kk2d2m2kq0qtfm7v0s39h7sv2w4jh9d9c4829hu with NORMAL and nothing else
+The deployment does not match the sealed gateway. Do not use its vaults; the readiness gate keeps them closed. If a seed was spent by another transaction, the gateway needs a new ceremony (nothing was deleted)
+
+==================================================================================================================
+Review round 1 rerun (commits 36c535877 + 90f493602), 2026-12-12T08:05Z. Fresh run directory, fresh distribution,
+same driver and ports; DevKit not reset (its tip was ~292,900, so each fresh node first synced DevKit's L1 history).
+
+== setup, gateway prepare, seal, join x3, start x3: ok
+   seedTx 9092204615f47d4d8d2fefc8ca9d009056be367eab53b2b05dbfcf48a7dd33b2 (4 seed outputs + change)
+   chain fingerprint 4279-43d6-9068-4873-6497-098d-aed3-ef95
+== payments/info before anchor and deploy (D6/D8: no address offered for an unready vault)
+   gateway {"ready": false, "unmet": {<ADA vault>: [NOT_BOOTSTRAPPED, NOT_ANCHORED, THREAD_NOT_PLACED],
+                                     <TOK vault>: [NOT_BOOTSTRAPPED, NOT_ANCHORED, THREAD_NOT_PLACED]}}
+   ADA ready=false address=None depositsEnabled=false;  TOK ready=false address=None depositsEnabled=false
+== anchor (alice), pinned identity
+   the node refused the bootstrap with pinned-seed-missing until its L1 view reached the seed transaction, then
+   bootstrap 4b41cff8928dbe7ae2f6ff574c79bc22124776512c2adf677f41c972ed6a24fa
+== gateway deploy (alice): 9 transactions, each persisted, broadcast and confirmed
+   exit-mode-thread  511e4ee5101d47254f5d5083977fcfc3e03b34eb42c54604735723e6477d6093
+   shards-0          1ad363c3f13a7aba8640aa9d3f375cdca702c410fc2ba8a7de1c67edef28f087
+   shards-1          27d2eea5f6ab385126b3b3ac68c66c73805380243ac78d497fa2e0328ba20f88
+   reference-vault-0 f236a9b8060ee789b10e333c1bcabdcd15750142758466a73b68541b13021e7b
+   reference-shard-0 cbc985c0d257b39e96d74f3ce1ed2c69ecf215fd16f07faef2f0e19618082fc2
+   reference-vault-1 f6cff5e8e2a798004a16e8173127429983f4e72f6c441cc552c2379a8756f7a9
+   reference-shard-1 6f510b18ce0b78f981a0871bffbfafb7474b848537dec356d4dbc07df13e9ec9
+   floor-0           4957123184bff3113928337b3c03a8525c78786912345d67f06a28a263538005
+   floor-1           01b03ab7c9dd3162fa1be369e46978764865a6d55800897dd750056bc7ebf922
+== gateway deploy again (A3): "Every step of paydemo/pay's gateway is done on L1; nothing is paid";
+   no funding, no confirmation, deploy record identical to the first
+== gateway verify x3: 16 ok findings on each node, no FAILED, no note. New findings:
+   ok  anchor bootstrap 4b41cff8…'s datum names chain pay and its sealed 3 members with threshold 2   (A9)
+   ok  vault 0 floor top-up 49571231… pays the continuation floor with the top-up datum              (A7)
+   ok  vault 1 floor top-up 01b03ab7… pays the continuation floor with the top-up datum              (A7)
+   then "Every vault is ready on this node's ledger" (gateway.ready == true) on alice, bob and carol;
+   each node stored exactly the 4 checked canonical keys (A8):
+   vaults.0.script-ref f236a9b8…#0, vaults.0.shard-script-ref cbc985c0…#0,
+   vaults.1.script-ref f6cff5e8…#0, vaults.1.shard-script-ref 6f510b18…#0
+   Observation: the leader's first co-sign round after the bootstrap (app block 1) failed its local
+   validation once (TransactionValidationException) and the leader started no further round, so the
+   ledger stayed NOT_ANCHORED at height 6. Restarting alice started the round for blocks 1..6 at once
+   (3fee685c6477088ecc3d2d24669ada296e3e482421c2b29387f20dc375f04cc5), anchored height 6, and every
+   verify then passed. This is in the node's anchor service, outside this change.
+== payments/info after verify (bob)
+   gateway {"ready": true, "unmet": {}}
+   ADA ready=true addr_test1wzr7t7qc39t37nnas0tyvvze6awmnt7h88sq0dmzcpzzeac60hzze depositsEnabled=true
+   TOK ready=true addr_test1wqh09g527uql4s5ns8suxm93yjkjaxww5hy4ssc2wt0nxdcj5ktkw depositsEnabled=true
+== restart x3, then status: every node up (bob and carol took ~15 min each under a heavily loaded host)
+   chain pay height 7, members agree, members 3, 2 signatures; Cardano: devkit up to date on all three
+   payments/info on 7671, 7672, 7673: gateway.ready true, ADA and TOK ready (the gate survives the restart)
+   anchor: lastAnchoredHeight 6 and stableAnchoredHeight 6 survive; status's "waiting for the first anchor"
+   reads the in-memory anchor counters, which a restart clears.
+   Observation (same as above): the round for block 7 began while bob was restarting, timed out at 2/3,
+   retried with the responsive pair, failed local validation once, and the leader started no further round.
+== stop x3

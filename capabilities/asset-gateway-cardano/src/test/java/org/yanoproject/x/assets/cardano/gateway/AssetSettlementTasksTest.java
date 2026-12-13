@@ -126,7 +126,10 @@ class AssetSettlementTasksTest {
     static final String ANCHOR_POLICY = "c1".repeat(28);
     static final byte[] EXIT_HASH = filled(28, 0x31);
     static final String EXIT_POLICY = "d1".repeat(28);
-    static final String SHARD_POLICY = "a2".repeat(28);
+    /** The shard's seed; the shard script is its own thread policy (carrier-token provenance). */
+    static final byte[] SHARD_SEED = filled(32, 0xa2);
+    static final String SHARD_POLICY = HexFormat.of().formatHex(ShardBackend.JULC.derive(SHARD_SEED, 0, 0)
+            .scriptHash());
     static final String FINGERPRINT = "fa".repeat(32);
     static final Hash32 DOMAIN = GatewayIds.domainId(0, 42, CHAIN, Hash32.ofHex(GENESIS), "asset-payments",
             "anchored-claim-vault-v1", 1);
@@ -181,9 +184,9 @@ class AssetSettlementTasksTest {
                 PlutusData.integer(6 * HOUR), PlutusData.integer(30 * DAY), PlutusData.integer(7 * DAY));
     }
 
+    /** The shard, from its seed; it is the same script for every vault (its tokens name the vault). */
     static Program shardProgram(byte[] vaultHash) {
-        return template("AssetShardValidator").applyParams(
-                PlutusData.bytes(HexFormat.of().parseHex(SHARD_POLICY)), PlutusData.bytes(vaultHash));
+        return template("AssetShardValidator").applyParams(PlutusData.bytes(SHARD_SEED), PlutusData.integer(0));
     }
 
     /** Where this world's ledger keeps its records, and the vault and shard applied for it (standalone by default). */
@@ -284,7 +287,7 @@ class AssetSettlementTasksTest {
     /** Whether spent-or-unspent point reads fail. */
     boolean pointReadsFail;
     /** Whether the node's UTxO store is disabled. */
-    boolean storeDisabled;
+    volatile boolean storeDisabled;
     /** When set, the view names its applied slot but not the block's hash (a store without a delta log). */
     boolean appliedHashUnknown;
 
@@ -396,11 +399,12 @@ class AssetSettlementTasksTest {
                 HexFormat.of().parseHex("d87a8180"), null));
         for (int shard = 0; shard < 16; shard++) {
             put(utxo("62".repeat(32), shard, enterprise(shardHash), 2_000_000,
-                    asset(SHARD_POLICY, String.format("%02x", shard), 1),
+                    asset(SHARD_POLICY, String.format("%02x", shard) + HexFormat.of().formatHex(vaultHash), 1),
                     serialize(ConstrPlutusData.of(0, BigIntPlutusData.of(1), BigIntPlutusData.of(shard),
                             BytesPlutusData.of(new byte[32]))), null));
         }
-        put(utxo("64".repeat(32), 0, enterprise(EXIT_HASH), 2_000_000, asset(EXIT_POLICY, "", 1),
+        put(utxo("64".repeat(32), 0, enterprise(EXIT_HASH), 2_000_000, asset(EXIT_POLICY,
+                HexFormat.of().formatHex(EXIT_HASH), 1),
                 HexFormat.of().parseHex(exitModeDatum), null));
         put(utxo("65".repeat(32), 0, keyAddress(FEE_SEED), 30_000_000, List.of(), null,
                 HexFormat.of().formatHex(vaultHash)));
@@ -449,6 +453,8 @@ class AssetSettlementTasksTest {
         long height = 1_000;
         /** The forced requests whose {@code forced/<requestId>} record is committed. */
         final Set<Hash32> forcedRecords = new HashSet<>();
+        /** The committed anchor gate ({@code ap/open-vault-gate}), empty until recorded. */
+        byte[] gate = new byte[0];
         /** A consumer that does not serve the exit-mode flag (O18), or whose flag query is busy (Q47). */
         boolean exitModeUnserved;
         boolean exitModeBusy;
@@ -480,6 +486,7 @@ class AssetSettlementTasksTest {
                     System.arraycopy(record, 0, out, 2, record.length);
                     yield out;
                 }
+                case CommittedClaims.OPEN_VAULT_GATE -> gate;
                 case CommittedClaims.EXIT_MODE -> {
                     if (exitModeUnserved) {
                         throw new org.yanoproject.x.framework.api.appchain.AppQueryException(
@@ -658,6 +665,15 @@ class AssetSettlementTasksTest {
             this.handler = handler;
         }
 
+        /** The check the executors registered for the anchor bootstrap (ADR-072 T9). */
+        org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck bootstrapCheck;
+
+        @Override
+        public void registerAnchorBootstrapCheck(
+                org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck check) {
+            this.bootstrapCheck = check;
+        }
+
         /**
          * The retained proof at the live anchor's height only, as a node with the L1-stable anchor floor serves it: the
          * floor keeps every height from the L1-stable anchor's on, so a live anchor newer than that one is proved too.
@@ -791,6 +807,7 @@ class AssetSettlementTasksTest {
         config.put("vaults.0.shard-policy-id", SHARD_POLICY);
         config.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(shardHash));
         config.put("vaults.0.shard-address", enterprise(shardHash));
+        config.put("vaults.0.shard-seed", SettlementFixtures.seed(0xa2));
         config.put("vaults.0.script-ref", "65".repeat(32) + "#0");
         config.put("vaults.0.shard-script-ref", "65".repeat(32) + "#1");
         config.put("anchor.thread-policy-id", ANCHOR_POLICY);
@@ -1050,6 +1067,29 @@ class AssetSettlementTasksTest {
         assertThat(acceptor.runOnce()).isEqualTo("nothing to accept");
     }
 
+    /**
+     * ADR-072 D8: every product, owner or not, publishes the settings its node's deployment manifest reads, and no
+     * owner flag, wallet key file or other local setting.
+     */
+    @Test
+    void everyProductPublishesItsManifestInputsWithoutLocalSettings() throws Exception {
+        seed();
+        anchor();
+        for (boolean owner : new boolean[] {true, false}) {
+            Node node = new Node(owner ? OWNER_SEED : MEMBER_SEED);
+            AppEffectExecutor product = product(node, owner, true);
+            String inputs = product.publicDocument(
+                    org.yanoproject.x.assets.contracts.ExitManifestV1.INPUTS_DOCUMENT).orElseThrow();
+            assertThat(inputs).isEqualTo(org.yanoproject.x.assets.contracts.ExitManifestV1.inputs(config(owner, true)))
+                    .contains("\"vaults.0.script-ref\"", "\"slot.length-ms\"", "\"anchor.thread-policy-id\"")
+                    .doesNotContain("owner", "key-file", "exit-relayer", "round-timeout-ms");
+            assertThat(product.publicDocument(org.yanoproject.x.assets.contracts.ExitManifestV1.ROLES_DOCUMENT))
+                    .contains("{\"exitRelayer\":true,\"owner\":" + owner + "}");
+            assertThat(product.publicDocument("other")).isEmpty();
+            product.close();
+        }
+    }
+
     // ------------------------------------------------------------------ the exit relayer
 
     @Test
@@ -1136,7 +1176,8 @@ class AssetSettlementTasksTest {
         synchronized (l1) {
             l1.keySet().removeIf(key -> key.startsWith("64".repeat(32)) || key.startsWith("63".repeat(32)));
         }
-        put(utxo("64".repeat(32), 1, enterprise(EXIT_HASH), 2_000_000, asset(EXIT_POLICY, "", 1), serialize(datum),
+        put(utxo("64".repeat(32), 1, enterprise(EXIT_HASH), 2_000_000, asset(EXIT_POLICY,
+                HexFormat.of().formatHex(EXIT_HASH), 1), serialize(datum),
                 null));
     }
 
@@ -1287,7 +1328,8 @@ class AssetSettlementTasksTest {
         byte[] e = escape.bytes().clone();
         e[31] = (byte) ((e[31] & 0xf0) | 3);
         Hash32 onShard3 = Hash32.of(e);
-        put(utxo("62".repeat(32), 3, enterprise(shardHash), 2_000_000, asset(SHARD_POLICY, "03", 1),
+        put(utxo("62".repeat(32), 3, enterprise(shardHash), 2_000_000, asset(SHARD_POLICY,
+                "03" + HexFormat.of().formatHex(vaultHash), 1),
                 serialize(ConstrPlutusData.of(0, BigIntPlutusData.of(1), BigIntPlutusData.of(3),
                         BytesPlutusData.of(ShardMirror.of(3, List.of(onShard3)).root()))), null));
         Node relayerNode = new Node(MEMBER_SEED);
@@ -1431,6 +1473,11 @@ class AssetSettlementTasksTest {
 
     /** The guard as the factory builds it on {@code node}, its settings parsed without the inbox (no derivation). */
     Optional<ForcedInboxGuard> guard(Node node) throws Exception {
+        return guard(node, 0);
+    }
+
+    /** {@link #guard(Node)}, waiting up to {@code waitMs} for an undecided scan before launch. */
+    Optional<ForcedInboxGuard> guard(Node node, long waitMs) throws Exception {
         Map<String, String> config = config(false, false);
         AssetSettlementSettings settings = AssetSettlementSettings.parse(config);
         NodeL1View l1 = new NodeL1View(node.l1UtxoView());
@@ -1438,7 +1485,7 @@ class AssetSettlementTasksTest {
                 node.query(settings.layout().queryPath(path), request).payload());
         Map<String, String> withInbox = new LinkedHashMap<>(config);
         withInbox.put(AssetSettlementSettings.FORCED_INBOX, HexFormat.of().formatHex(INBOX_HASH));
-        return AssetSettlementExecutorFactory.inboxGuard(withInbox, settings, node, l1, committed);
+        return AssetSettlementExecutorFactory.inboxGuard(withInbox, settings, node, l1, committed, waitMs, () -> now);
     }
 
     /**
@@ -1498,6 +1545,115 @@ class AssetSettlementTasksTest {
         assertThat(doctor.inboxOrphans()).isEmpty();
         storeDisabled = true;
         assertThat(doctor.runOnce()).contains("forced inbox check undecided: the applied L1 tip cannot be read");
+    }
+
+    /**
+     * Gateway readiness gates: before the first anchor, a scan that cannot read the L1 view refuses the start (after
+     * waiting for it to decide), so the anchor bootstrap never follows an unchecked inbox. One that decides in time
+     * starts; after launch an undecided scan is only reported.
+     */
+    @Test
+    void anUndecidedInboxScanRefusesTheStartBeforeTheFirstAnchor() throws Exception {
+        seed();
+        Node node = new Node(MEMBER_SEED);
+        storeDisabled = true;
+        assertThatThrownBy(() -> guard(node)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("could not be checked").hasMessageContaining("Refusing to start");
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor().schedule(() -> storeDisabled = false, 500,
+                java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertThat(guard(node, 30_000)).isPresent();
+    }
+
+    /**
+     * ADR-072 T9, the transition: the node starts while its scan is still unknown (it decides within the start wait),
+     * a forced request is minted afterwards, and the anchor bootstrap's fresh scan finds it and refuses. A scan from an
+     * unreadable or stale L1 view waits (retryable) and submits nothing.
+     */
+    @Test
+    void theAnchorBootstrapRunsAFreshScanThatWaitsWhenUndecidedAndRefusesARequestMintedAfterStart()
+            throws Exception {
+        seed();
+        Node node = new Node(MEMBER_SEED);
+        Hash32 recorded = Hash32.of(filled(32, 0x78));
+        node.ledger.forcedRecords.add(recorded);
+        inboxRequest(0, recorded, NOW - 2 * HOUR);
+        storeDisabled = true;
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor().schedule(() -> storeDisabled = false, 500,
+                java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertThat(guard(node, 30_000)).isPresent();
+        var check = node.bootstrapCheck;
+        assertThat(check).isNotNull();
+        assertThat(check.check()).isEmpty();
+
+        storeDisabled = true;
+        assertThat(check.check()).hasValueSatisfying(refusal -> {
+            assertThat(refusal.reason()).isEqualTo("forced-inbox-undecided");
+            assertThat(refusal.retryable()).isTrue();
+            assertThat(refusal.message()).contains("submits nothing");
+        });
+        storeDisabled = false;
+        frozenTipSlot = (now - 2 * HOUR) / 1_000;
+        assertThat(check.check()).hasValueSatisfying(refusal -> {
+            assertThat(refusal.reason()).isEqualTo("forced-inbox-undecided");
+            assertThat(refusal.message()).contains("stale");
+        });
+        frozenTipSlot = null;
+
+        Hash32 minted = Hash32.of(filled(32, 0x79));
+        inboxRequest(1, minted, now - 5_000);
+        assertThat(check.check()).hasValueSatisfying(refusal -> {
+            assertThat(refusal.reason()).isEqualTo("forced-inbox-orphan");
+            assertThat(refusal.retryable()).isFalse();
+            assertThat(refusal.message()).contains(minted.hex()).contains("redo the launch ceremony")
+                    .contains("run anchor again before starting a new ceremony");
+        });
+        node.ledger.forcedRecords.add(minted);
+        assertThat(check.check()).isEmpty();
+    }
+
+    /**
+     * Gateway readiness gates: a restarted, already launched chain (its anchor bootstrap recorded in committed state)
+     * whose L1 view cannot be read yet starts, deferring the inbox check; the inbox holds a recorded request.
+     */
+    @Test
+    void aLaunchedChainRestartingWithAnUnreadableL1ViewStarts() throws Exception {
+        seed();
+        Node node = new Node(MEMBER_SEED);
+        Hash32 recorded = Hash32.of(filled(32, 0x77));
+        node.ledger.forcedRecords.add(recorded);
+        inboxRequest(0, recorded, NOW - 2 * HOUR);
+        storeDisabled = true;
+        assertThatThrownBy(() -> guard(node)).hasMessageContaining("could not be checked");
+        // [1, shard_bootstrap_tx, anchor_bootstrap_tx, height, anchor_advance_tx]: the anchor bootstrap is recorded.
+        node.ledger.gate = concat(concat(HexFormat.of().parseHex("850140" + "5820"), filled(32, 0xe3)),
+                concat(HexFormat.of().parseHex("00" + "5820"), filled(32, 0xe4)));
+        assertThat(guard(node)).isPresent();
+    }
+
+    /**
+     * Gateway readiness gates: a scan reads at most MAX_PAGES x PAGE inbox outputs. An unrecorded request beyond them
+     * was never checked, so such a scan cannot decide; it is never reported as clean.
+     */
+    @Test
+    void aScanThatReachesThePageLimitCannotDecide() throws Exception {
+        seed();
+        anchor();
+        Node node = new Node(MEMBER_SEED);
+        int limit = NodeL1View.MAX_PAGES * NodeL1View.PAGE;
+        for (int i = 0; i < limit; i++) {
+            byte[] id = new byte[32];
+            id[0] = 0x5a;
+            id[30] = (byte) (i >>> 8);
+            id[31] = (byte) i;
+            node.ledger.forcedRecords.add(Hash32.of(id));
+            inboxRequest(i, Hash32.of(id), NOW - 2 * HOUR);
+        }
+        assertThat(guard(node).orElseThrow().scan(false).unknown()).isPresent();
+        Hash32 beyond = Hash32.of(filled(32, 0x7e));
+        inboxRequest(limit, beyond, NOW - 2 * HOUR);
+        ForcedInboxGuard.Scan scan = guard(node).orElseThrow().scan(false);
+        assertThat(scan.unknown()).hasValueSatisfying(reason -> assertThat(reason).contains("more than " + limit));
+        assertThat(scan.orphans()).isEmpty();
     }
 
     /** ADR-066 D8: on a composite chain the record is read through the component's scoped view. */
@@ -1641,10 +1797,9 @@ class AssetSettlementTasksTest {
 
     /** A second vault, configured first, whose vault and shard addresses the L1 view cannot read. */
     // ADR-066 D8 (Codex N3): a correctly pinned ADA vault, so the node starts; its L1 addresses are what fail.
-    static final byte[] BROKEN_VAULT_HASH = DedicatedVaults.hash(AssetId.ADA, "b3".repeat(28),
+    static final byte[] BROKEN_VAULT_HASH = DedicatedVaults.hash(AssetId.ADA, SettlementFixtures.shardPolicy(0xb3),
             ProofKeyLayout.standalone(), 16, 8, 2_000_000, 7 * DAY);
-    static final byte[] BROKEN_SHARD_HASH = ShardBackend.JULC.derive(filled(28, 0xb3), BROKEN_VAULT_HASH, 0)
-            .scriptHash();
+    static final byte[] BROKEN_SHARD_HASH = HexFormat.of().parseHex(SettlementFixtures.shardPolicy(0xb3));
 
     /** The settings with the broken ADA vault as vault 0 and this test's vault as vault 1. */
     Map<String, String> withBrokenVaultFirst(Map<String, String> config) {
@@ -1654,7 +1809,8 @@ class AssetSettlementTasksTest {
         out.put("vaults.0.asset", "lovelace");
         out.put("vaults.0.script-hash", HexFormat.of().formatHex(BROKEN_VAULT_HASH));
         out.put("vaults.0.address", enterprise(BROKEN_VAULT_HASH));
-        out.put("vaults.0.shard-policy-id", "b3".repeat(28));
+        out.put("vaults.0.shard-policy-id", SettlementFixtures.shardPolicy(0xb3));
+        out.put("vaults.0.shard-seed", SettlementFixtures.seed(0xb3));
         out.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(BROKEN_SHARD_HASH));
         out.put("vaults.0.shard-address", enterprise(BROKEN_SHARD_HASH));
         out.put("vaults.0.script-ref", "65".repeat(32) + "#0");

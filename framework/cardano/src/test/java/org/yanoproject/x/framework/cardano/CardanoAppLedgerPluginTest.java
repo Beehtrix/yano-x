@@ -110,6 +110,7 @@ class CardanoAppLedgerPluginTest {
     @Test
     void integratedStandaloneRetainsLegacyEffectFactoryWithoutRequestingL1Capabilities() {
         AtomicReference<AppChainEffectContext> createdContext = new AtomicReference<>();
+        AtomicReference<String> startupQuery = new AtomicReference<>();
         AtomicInteger closed = new AtomicInteger();
         AppEffectExecutorFactory factory = new AppEffectExecutorFactory() {
             public String scheme() { return "legacy"; }
@@ -119,6 +120,13 @@ class CardanoAppLedgerPluginTest {
             public List<AppEffectExecutor> create(String chainId, Map<String, String> settings,
                     AppChainEffectContext context) {
                 createdContext.set(context);
+                // Committed state is readable while executors start: a query is admitted and reaches the machine.
+                try {
+                    context.query("startup/probe", new byte[0]);
+                    startupQuery.set("answered");
+                } catch (org.yanoproject.x.framework.api.appchain.AppQueryException failure) {
+                    startupQuery.set(failure.code().name());
+                }
                 return List.of(new AppEffectExecutor() {
                     public String id() { return "legacy"; }
                     public boolean supports(String type) { return "legacy.test".equals(type); }
@@ -183,6 +191,7 @@ class CardanoAppLedgerPluginTest {
             assertThat(serviceLookups).hasValue(0);
             manager.start();
             assertThat(createdContext.get()).isNotNull();
+            assertThat(startupQuery.get()).isNotNull().isNotEqualTo("UNAVAILABLE");
             assertThat(createdContext.get().l1UtxoView().get()).isNull();
             assertThat(createdContext.get().protocolParams().get()).isNull();
             assertThatThrownBy(() -> createdContext.get().submitTx(new byte[0]))
@@ -193,6 +202,137 @@ class CardanoAppLedgerPluginTest {
             manager.close();
         }
         assertThat(closed).hasValue(1);
+    }
+
+    /**
+     * A committed-state query admitted while the chain starts (here from an executor factory, as a startup check runs
+     * it) may still be in flight when the generation activates: activation succeeds and the query completes.
+     */
+    @Test
+    void aStartupQueryStillInFlightAtActivationCompletes() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CompletableFuture<byte[]> answer = new java.util.concurrent.CompletableFuture<>();
+        org.yanoproject.x.framework.api.appchain.AppStateMachine machine =
+                new org.yanoproject.x.framework.api.appchain.AppStateMachine() {
+                    public String id() { return "held-query"; }
+                    public void apply(org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext context,
+                                      org.yanoproject.x.framework.api.appchain.AppStateWriter writer,
+                                      org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter effects) { }
+                    public byte[] query(String path, byte[] params,
+                                        org.yanoproject.x.framework.api.appchain.AppQueryContext context) {
+                        entered.countDown();
+                        try {
+                            release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return new byte[] {7};
+                    }
+                };
+        org.yanoproject.x.framework.api.appchain.AppStateMachineProvider machines =
+                new org.yanoproject.x.framework.api.appchain.AppStateMachineProvider() {
+                    public String id() { return "held-query"; }
+                    public org.yanoproject.x.framework.api.appchain.AppStateMachine create() { return machine; }
+                };
+        AppEffectExecutorFactory factory = new AppEffectExecutorFactory() {
+            public String scheme() { return "held"; }
+            public List<AppEffectExecutor> create(String chainId, Map<String, String> settings) {
+                throw new AssertionError("context-aware factory must be used");
+            }
+            public List<AppEffectExecutor> create(String chainId, Map<String, String> settings,
+                    AppChainEffectContext context) {
+                Thread caller = new Thread(() -> {
+                    try {
+                        answer.complete(context.query("held", new byte[0]).payload());
+                    } catch (Throwable failure) {
+                        answer.completeExceptionally(failure);
+                    }
+                });
+                caller.start();
+                try {
+                    if (!entered.await(20, java.util.concurrent.TimeUnit.SECONDS)) {
+                        throw new AssertionError("the startup query never reached the machine");
+                    }
+                } catch (InterruptedException interrupted) {
+                    throw new IllegalStateException(interrupted);
+                }
+                return List.of(new AppEffectExecutor() {
+                    public String id() { return "held"; }
+                    public boolean supports(String type) { return "held.test".equals(type); }
+                    public EffectExecution execute(EffectExecutionContext ctx, PendingEffect effect) {
+                        return new EffectExecution.Confirmed(new byte[0], null);
+                    }
+                });
+            }
+        };
+        PluginProviderRegistry providers = new PluginProviderRegistry() {
+            public <P> Optional<P> find(Class<P> type, String selector) {
+                if (type == AppEffectExecutorFactory.class && selector.equals("held")) {
+                    return Optional.of(type.cast(factory));
+                }
+                if (type == org.yanoproject.x.framework.api.appchain.AppStateMachineProvider.class
+                        && selector.equals("held-query")) {
+                    return Optional.of(type.cast(machines));
+                }
+                return Optional.empty();
+            }
+            public <P> List<String> names(Class<P> type) {
+                if (type == AppEffectExecutorFactory.class) return List.of("held");
+                if (type == org.yanoproject.x.framework.api.appchain.AppStateMachineProvider.class) {
+                    return List.of("held-query");
+                }
+                return List.of();
+            }
+        };
+        HostApi host = new HostApi() {
+            public HostApiVersion version() { return new HostApiVersion(1, 2); }
+            public N2NExtensionRegistry n2n() { throw new UnsupportedOperationException(); }
+            public PluginProviderRegistry providers() { return providers; }
+        };
+        PluginContext context = (PluginContext) Proxy.newProxyInstance(
+                PluginContext.class.getClassLoader(), new Class<?>[]{PluginContext.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "logger" -> LoggerFactory.getLogger(CardanoAppLedgerPluginTest.class);
+                    case "pluginClassLoader" -> Optional.empty();
+                    case "eventBus" -> null;
+                    case "getService" -> Optional.empty();
+                    default -> throw new AssertionError("Unexpected context call: " + method.getName());
+                });
+        YanoConfig node = YanoConfig.builder().mode(RuntimeMode.APP_LEDGER).build();
+        byte[] seed = new byte[32];
+        seed[0] = 9;
+        String member = HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.putAll(StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.require("mpf-blake2b256-v1"), new byte[32]).settings());
+        settings.put("chain-id", "held");
+        settings.put("state-machine", "held-query");
+        settings.put("signing-key", HexFormat.of().formatHex(seed));
+        settings.put("members", member);
+        settings.put("sequencer.proposer", member);
+        settings.put("block.interval-ms", 60000);
+        settings.put("consensus.operating-profile", "standalone-v1");
+        settings.put("effects.enabled", true);
+        settings.put("effects.executor.enabled", true);
+        settings.put("effects.executor.identity", "held");
+        settings.put("effects.executors.held.enabled", true);
+        CardanoAppLedgerPlugin plugin = new CardanoAppLedgerPlugin();
+        var parsed = AppChainConfigParser.parseChains(
+                Map.of("yano.app-chain.chains", List.of(settings)), true).getFirst();
+        var chain = plugin.createChain(parsed, 434343, directory.resolve("held").toString(), node, host, context);
+        var manager = plugin.createManager(List.of(chain), node, context);
+        try {
+            plugin.wireChain(chain, node, context);
+            manager.start(); // activation with the query still held in the machine
+            assertThat(answer).isNotDone();
+            release.countDown();
+            assertThat(answer.get(20, java.util.concurrent.TimeUnit.SECONDS)).containsExactly(7);
+            assertThat(((AppChainSubsystem) chain).query("held", new byte[0]).payload()).containsExactly(7);
+        } finally {
+            release.countDown();
+            manager.close();
+        }
     }
 
     @Test

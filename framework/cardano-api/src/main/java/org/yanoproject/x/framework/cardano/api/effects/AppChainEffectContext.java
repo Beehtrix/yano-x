@@ -67,6 +67,13 @@ public interface AppChainEffectContext {
     void registerBridgeDiffusionHandler(BridgeDiffusionHandler handler);
 
     /**
+     * ADR-072 T9: register the check this chain's anchor leader runs just before it builds its script-anchor
+     * bootstrap (one per chain; last registration wins). Hosts without a script anchor ignore it.
+     */
+    default void registerAnchorBootstrapCheck(AnchorBootstrapCheck check) {
+    }
+
+    /**
      * ADR-059 D8b, D9: the profile-tagged state proof of {@code key} against
      * the committed root of finalized height {@code height}, while this node
      * still retains it; empty otherwise. Every storage tier keeps the trie

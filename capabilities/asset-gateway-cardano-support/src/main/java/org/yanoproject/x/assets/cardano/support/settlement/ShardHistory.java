@@ -73,24 +73,23 @@ public final class ShardHistory {
         }
     }
 
-    /** {@link #rebuild(int, byte[], byte[], ResolvedOutput, L1, int, Optional)} from the bootstrap. */
-    public static ShardMirror rebuild(int shard, byte[] shardPolicyId, byte[] shardAddress, ResolvedOutput live,
+    /** {@link #rebuild(int, AssetId, byte[], ResolvedOutput, L1, int, Optional)} from the bootstrap. */
+    public static ShardMirror rebuild(int shard, AssetId token, byte[] shardAddress, ResolvedOutput live,
                                       L1 l1, int maxSteps) {
-        return rebuild(shard, shardPolicyId, shardAddress, live, l1, maxSteps, Optional.empty());
+        return rebuild(shard, token, shardAddress, live, l1, maxSteps, Optional.empty());
     }
 
     /**
      * The paid-id set of shard {@code shard} whose thread output is now {@code live}, rebuilt from {@code l1}, or a
      * refusal naming the first step that does not fold.
      *
-     * @param shardPolicyId the shard thread policy; each output of the thread carries its token named by the index
+     * @param token         the shard's thread token ({@link VaultPins#shardToken}), on every output of the thread
      * @param shardAddress  the shard script address every output of the thread sits at
      * @param maxSteps      the most spends this rebuild follows back
      * @param from          a set verified earlier; the walk stops at its output when its ids fold to that root
      */
-    public static ShardMirror rebuild(int shard, byte[] shardPolicyId, byte[] shardAddress, ResolvedOutput live,
+    public static ShardMirror rebuild(int shard, AssetId token, byte[] shardAddress, ResolvedOutput live,
                                       L1 l1, int maxSteps, Optional<Checkpoint> from) {
-        AssetId token = AssetId.of(shardPolicyId, new byte[] {(byte) shard});
         Deque<ResolvedOutput> outputs = new ArrayDeque<>();
         Deque<List<Hash32>> inserts = new ArrayDeque<>();
         ResolvedOutput current = live;

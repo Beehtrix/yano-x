@@ -54,7 +54,7 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.*;
  */
 class AssetPaymentsPayoutTest {
     static final String PAYOUTS = "payouts";
-    static final String SHARD_POLICY = "a2".repeat(28);
+    static final String SHARD_POLICY = shardPolicy(0xa2);
     static final byte[] SHARD_HASH = shardHash(SHARD_POLICY, USDM_HASH);
     static final String SHARD_ADDRESS = enterprise(SHARD_HASH);
 
@@ -77,21 +77,34 @@ class AssetPaymentsPayoutTest {
 
     static Map<String, String> payoutSettings() {
         Map<String, String> settings = new TreeMap<>(observerSettings());
-        String[] policies = {"a1".repeat(28), SHARD_POLICY, "a3".repeat(28)};
+        String[] policies = {shardPolicy(0xa1), SHARD_POLICY, shardPolicy(0xa3)};
+        int[] seeds = {0xa1, 0xa2, 0xa3};
         String[] shardHashes = {HexFormat.of().formatHex(shardHash(policies[0], ADA_HASH)),
                 HexFormat.of().formatHex(SHARD_HASH), HexFormat.of().formatHex(shardHash(policies[2], EURC_HASH))};
         for (int i = 0; i < 3; i++) {
             settings.put("vaults." + i + ".shard-policy-id", policies[i]);
             settings.put("vaults." + i + ".shard-script-hash", shardHashes[i]);
             settings.put("vaults." + i + ".shard-address", enterprise(HexFormat.of().parseHex(shardHashes[i])));
+            settings.put("vaults." + i + ".shard-seed", seed(seeds[i]));
         }
         settings.remove("type");
         return settings;
     }
 
-    /** The julc shard of a vault, as the payout observer requires its shard pin to be (ADR-059 r23). */
+    /** A shard seed outpoint {@code <fill × 32>#0}. */
+    static String seed(int fill) {
+        return "%02x".formatted(fill).repeat(32) + "#0";
+    }
+
+    /** The julc native shard of {@link #seed(int)}, its own thread policy. */
+    static String shardPolicy(int fill) {
+        return HexFormat.of().formatHex(ShardBackend.JULC.derive(ShardBackend.parseSeed(seed(fill), "seed"), false, 0)
+                .scriptHash());
+    }
+
+    /** The shard of a vault, as the payout observer requires its shard pin to be: its own thread policy. */
     static byte[] shardHash(String shardPolicyHex, byte[] vaultHash) {
-        return ShardBackend.JULC.derive(HexFormat.of().parseHex(shardPolicyHex), vaultHash, 0).scriptHash();
+        return HexFormat.of().parseHex(shardPolicyHex);
     }
 
     static String bech32(byte[] raw) {
@@ -183,7 +196,8 @@ class AssetPaymentsPayoutTest {
                 output(USDM_ADDRESS, constr(1, list(bstr(leaf.claimId().bytes()))), lovelace(2_000_000))));
         if (threaded) {
             outputs.add(output(SHARD_ADDRESS, constr(0, new byte[] {1}, new byte[] {(byte) shard},
-                    bstr(filled(32, 7))), lovelace(1_200_000), token(SHARD_POLICY, new byte[] {(byte) shard}, 1)));
+                    bstr(filled(32, 7))), lovelace(1_200_000), token(SHARD_POLICY,
+                    ShardBackend.shardTokenName(shard, USDM_HASH), 1)));
         }
         TransactionBody tx = TransactionBody.builder().txHash(HexFormat.of().formatHex(filled(32, txByte++)))
                 .outputs(outputs).mint(List.of()).build();

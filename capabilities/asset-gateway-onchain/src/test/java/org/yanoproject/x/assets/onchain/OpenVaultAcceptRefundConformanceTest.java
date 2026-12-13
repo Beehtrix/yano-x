@@ -59,7 +59,7 @@ class OpenVaultAcceptRefundConformanceTest extends OpenVaultTestBase {
 
     static TxInInfo shardDust() {
         return new TxInInfo(ref(0x6d, 0), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {3}, 1)),
+                lovelace(2_000_000).merge(shardToken(3)),
                 new OutputDatum.OutputDatumInline(shardDatum(3, filled(0, 32))), Optional.empty()));
     }
 

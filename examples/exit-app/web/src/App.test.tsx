@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import type { AppConfig } from './lib/config';
-import { manifestPin } from './lib/deployment';
+import { documentPin, manifestPin } from './lib/deployment';
 import { fromHex, toHex } from './lib/hex';
 import { txIdOf } from './lib/witness';
 import { bareCollateral, build, discovery, fakeWalletData, installFakeWallet, manifest, status, VAULT_ID }
@@ -163,6 +163,28 @@ describe('the exit app', () => {
     expect((await screen.findByTestId('pin-mismatch')).textContent).toContain(manifestPin(manifest()));
     expect(screen.queryByTestId('deployment')).toBeNull();
     expect(screen.getByTestId('connect-wallet').hasAttribute('disabled')).toBe(true);
+  });
+
+  it('refuses a builder serving another manifest than the link\'s pin, and accepts the one it names', async () => {
+    installFakeWallet(fakeWalletData());
+    renderApp({ linkPin: documentPin(manifest()) });
+    await screen.findByTestId('deployment');
+    expect(screen.queryByTestId('link-pin-mismatch')).toBeNull();
+    const digest = screen.getByTestId('manifest-node-digest');
+    expect(digest.textContent).toContain(documentPin(manifest()));
+    expect(digest.getAttribute('data-link-pinned')).toBe('true');
+    cleanup();
+    renderApp({ linkPin: 'cd'.repeat(32) });
+    const refusal = await screen.findByTestId('link-pin-mismatch');
+    expect(refusal.textContent).toMatch(/different manifest than\s+the link expects/);
+    expect(refusal.textContent).toContain(documentPin(manifest()));
+    expect(screen.queryByTestId('deployment')).toBeNull();
+    expect(screen.getByTestId('connect-wallet').hasAttribute('disabled')).toBe(true);
+    cleanup();
+    // The site's pin is checked first; a link pin cannot lift its refusal.
+    renderApp({ manifestPin: 'ab'.repeat(32), linkPin: documentPin(manifest()) });
+    await screen.findByTestId('pin-mismatch');
+    expect(screen.queryByTestId('deployment')).toBeNull();
   });
 
   it('warns about a saved builder and an ignored ?builder= link when the site pins no manifest', async () => {

@@ -74,7 +74,8 @@ class AssetPaymentsOpenVaultConformanceTest {
                 owner(bob, WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT)));
         script.put(2L, List.of(corpus(topUp.message()), corpus(held.message()), corpus(lovelace.message()),
                 corpus(chain.shardBootstrap())));
-        script.put(3L, List.of(corpus(chain.anchor(true, MEMBERS, 2)), corpus(chain.anchor(false, MEMBERS, 2))));
+        script.put(3L, List.of(corpus(chain.anchor(true, MEMBERS, 2)), corpus(chain.anchor(false, MEMBERS, 2)),
+                corpus(chain.threadPlaced())));
         script.put(4L, List.of(corpus(credited.message()),
                 owner(alice, AssetPaymentsContract.CLAIM_DEPOSIT,
                         new PaymentsBodies.DepositRef(held.depositId()).encode()),

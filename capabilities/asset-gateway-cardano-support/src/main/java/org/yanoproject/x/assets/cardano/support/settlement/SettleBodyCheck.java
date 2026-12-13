@@ -429,8 +429,9 @@ public final class SettleBodyCheck {
         for (Map.Entry<AssetId, BigInteger> entry : shard.assets().entrySet()) {
             AssetId asset = entry.getKey();
             if (!Arrays.equals(asset.policyId(), pins.shardPolicyId())) continue;
-            if (found >= 0 || asset.assetName().length != 1 || !entry.getValue().equals(BigInteger.ONE)) return -1;
-            found = asset.assetName()[0] & 0xff;
+            int index = ShardBackend.shardIndexOf(asset.assetName(), pins.vaultScriptHash());
+            if (found >= 0 || index < 0 || !entry.getValue().equals(BigInteger.ONE)) return -1;
+            found = index;
         }
         return found < SettlementBatchV1.SHARDS ? found : -1;
     }

@@ -153,7 +153,8 @@ class AssetPaymentsOutcomeParityTest {
         Map<Long, List<StateMachineConformance.CorpusMessage>> script = scenario.scenario();
         StateMachineConformance.Builder builder = StateMachineConformance
                 .builder(new AssetPaymentsIngressConformanceTest.StableChainProvider())
-                .chainId(CHAIN).settings(PaymentsHarness.settings()).blocks(6).messagesPerBlock(4).runs(2)
+                .chainId(CHAIN).settings(PaymentsHarness.settings()).blocks(6)
+                .messagesPerBlock(4 + OpenVaultFixture.READY_MESSAGES).runs(2)
                 .messageGenerator((height, index, random) -> {
                     List<StateMachineConformance.CorpusMessage> planned = script.getOrDefault(height, List.of());
                     return index < planned.size() ? planned.get(index)

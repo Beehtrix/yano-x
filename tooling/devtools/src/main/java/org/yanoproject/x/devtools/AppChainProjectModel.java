@@ -12,7 +12,7 @@ final class AppChainProjectModel {
     static final String BLUEPRINT_KIND = "AppChainProject";
     static final String LOCK_KIND = "AppChainLock";
     static final List<String> DEFAULT_SUPPORTED_NETWORKS =
-            List.of("devnet", "preview", "preprod", "mainnet");
+            List.of("devnet", "devkit", "preview", "preprod", "mainnet");
 
     private AppChainProjectModel() {
     }

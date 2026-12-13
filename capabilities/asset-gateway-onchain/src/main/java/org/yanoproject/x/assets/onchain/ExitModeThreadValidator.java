@@ -26,9 +26,9 @@ import java.util.Optional;
  *
  * <p>Datum {@code NORMAL = Constr 0 []}; {@code EXIT = Constr 1 [frozenRoot, frozenHeight, frozenAtMs]}. The only
  * spend is the permissionless {@code EnterExitMode}, from {@code NORMAL} only (exit mode is terminal, Q17): the one
- * continuation, at the exact enterprise address, holding only lovelace and the thread token, with no reference
- * script, carries {@code EXIT} taken from the referenced v2 anchor ({@code stateRoot}, {@code height},
- * {@code updatedAtMs}). One trigger must hold, with
+ * continuation, at the exact enterprise address, holding only lovelace and the thread token (named with this
+ * script's hash, carrier-token provenance), with no reference script, carries {@code EXIT} taken from the referenced
+ * v2 anchor ({@code stateRoot}, {@code height}, {@code updatedAtMs}). One trigger must hold, with
  * {@code lb} the validity lower bound:
  * <ul>
  *   <li>{@code StaleAnchor} (a): {@code lb >= anchor.updatedAtMs + heartbeatTimeoutMs};</li>
@@ -112,7 +112,7 @@ public final class ExitModeThreadValidator {
                         Builtins.mkNilData()))));
         return triggered((Trigger) (Object) redeemer, anchor, lowerBound, tx.referenceInputs())
                 && GatewayCodec.isEnterpriseScript(next.address().toPlutusData(), ownHash)
-                && threadOnly(next.value())
+                && threadOnly(next.value(), ownHash)
                 && next.referenceScript().isEmpty()
                 && Builtins.equalsData(GatewayTx.inlineDatum(next.datum()), frozen);
     }
@@ -169,8 +169,8 @@ public final class ExitModeThreadValidator {
         return value.compareTo(BigInteger.valueOf(floor)) >= 0 && value.compareTo(BigInteger.valueOf(ceiling)) <= 0;
     }
 
-    /** Lovelace plus exactly one thread token (empty name), and nothing else. */
-    private static boolean threadOnly(Value value) {
+    /** Lovelace plus exactly one thread token, named with this script's hash, and nothing else. */
+    private static boolean threadOnly(Value value, byte[] ownHash) {
         PlutusData rest = Builtins.tailList(Builtins.unMapData(value));
         PlutusData policy = Builtins.headList(rest);
         PlutusData tokens = Builtins.unMapData(Builtins.sndPair(policy));
@@ -178,7 +178,7 @@ public final class ExitModeThreadValidator {
         return Builtins.nullList(Builtins.tailList(rest))
                 && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(policy)), exitModeThreadPolicyId)
                 && Builtins.nullList(Builtins.tailList(tokens))
-                && Builtins.lengthOfByteString(Builtins.unBData(Builtins.fstPair(token))) == 0
+                && Builtins.equalsByteString(Builtins.unBData(Builtins.fstPair(token)), ownHash)
                 && Builtins.unIData(Builtins.sndPair(token)).equals(BigInteger.ONE);
     }
 

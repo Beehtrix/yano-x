@@ -18,7 +18,7 @@ import java.util.Set;
  */
 public final class AppChainCli {
     static final Set<String> VERBS = Set.of("new", "request", "seal", "inspect", "join", "start", "stop",
-            "status", "approve", "anchor", "try", "invite", "ui", "topics");
+            "status", "approve", "anchor", "try", "invite", "ui", "topics", "gateway");
     static final Set<String> TOOLS = Set.of("recipes", "capabilities", "bindings", "state", "role", "plugin",
             "metadata", "config", "authenticated-map", "eutxo");
     /** Commands of the one-author project lifecycle (ADR-056 D9) and what replaces them. */
@@ -54,6 +54,7 @@ public final class AppChainCli {
               status [<app>]            where the application is, and what to do next
               approve <name>.member     add a member (--remove <name> removes one)
               anchor [<app>]            optional: anchor a chain to Cardano from this node
+              gateway prepare|deploy|verify  an asset gateway's Cardano steps (lead prepares and deploys)
               topics approve <plan>     vote on a namespace change (chains whose draft has topics:)
               inspect <file>            show and check a draft, card or sealed file
 
@@ -161,6 +162,7 @@ public final class AppChainCli {
                 case "status" -> new StatusCommand(terminal).run(rest);
                 case "approve" -> new ApproveCommand(terminal, located.get()).run(rest);
                 case "anchor" -> new AnchorCommand(terminal, located.get()).run(rest);
+                case "gateway" -> new GatewayCommand(terminal, located.get()).run(rest);
                 case "try" -> new TryCommand(terminal, err).run(rest);
                 case "invite" -> new InviteCommand(terminal, located.get(), err).run(rest);
                 case "ui" -> new UiCommand(terminal, optional.get(), err).run(rest);

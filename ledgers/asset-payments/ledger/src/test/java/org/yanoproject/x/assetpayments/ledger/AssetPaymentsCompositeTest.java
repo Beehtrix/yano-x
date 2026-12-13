@@ -417,6 +417,7 @@ class AssetPaymentsCompositeTest {
             }
             settings.put("machines.asset-payments.vaults." + index + ".ticker", "T" + index);
         }
+        OpenVaultFixture.mirror(settings);
         Map<String, Object> configuration = AssetPaymentsSettings.componentConfigurationOf(settings);
         assertThat(configuration).hasSizeLessThanOrEqualTo(64);
         var component = paymentsComponent(configuration, List.of(), owned(settings));
@@ -759,6 +760,11 @@ class AssetPaymentsCompositeTest {
                     hex(TestWallet.of(2).accountId()), tier);
             machine = (CompositeStateMachine) new DeclarativeCompositeProvider().create(
                     new Context(settings, document, holders, consensus));
+            // Gateway readiness gates: the payments component starts with the gateway's L1 setup verified, as
+            // PaymentsHarness's chains do.
+            AfterCommitEvents.Store payments = paymentsStore();
+            PaymentsHarness.readiness(AssetPaymentsSettings.parse(CHAIN, OpenVaultFixture.mirror(
+                    new LinkedHashMap<>(settings)))).forEach(payments::put);
         }
 
         /** The chain's emitter: effects disabled unless a test records them. */

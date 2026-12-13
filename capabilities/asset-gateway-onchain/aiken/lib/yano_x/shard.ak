@@ -9,7 +9,9 @@ use aiken/builtin
 use aiken/merkle_patricia_forestry.{
   Branch, Fork, Leaf, Neighbor, Proof, ProofStep,
 } as mpf
-use cardano/transaction.{Input, Output, OutputReference}
+use cardano/transaction.{
+  InlineDatum, Input, Output, OutputReference, Transaction,
+}
 use yano_x/mpf_guard
 
 /// Each id is absent under the running root, which then advances to its
@@ -220,5 +222,172 @@ pub fn thread_only(value: Data, policy: ByteArray, name: ByteArray) -> Bool {
     builtin.null_list(builtin.tail_list(tokens)),
     builtin.equals_bytearray(builtin.un_b_data(builtin.fst_pair(token)), name),
     builtin.un_i_data(builtin.snd_pair(token)) == 1,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Carrier-token provenance: the shard script is its own thread policy (one
+// multi-purpose script parameterized by a seed outpoint), and the token of
+// shard `i` of the vault `V` is `[i] ‖ V` (29 bytes). The julc twin is
+// `ShardThreads`.
+
+/// The one-shot mint under `policy` (the shard script's own hash): the seed
+/// outpoint is spent; the mint under `policy` is exactly 16 tokens `[i] ‖ V`
+/// at +1, `i` in `0..15` and one 28-byte `V` for all of them; and every output
+/// that holds the policy sits at the policy's own enterprise script address,
+/// holds lovelace and exactly one of its tokens at 1 and nothing else, has no
+/// reference script, and carries the inline datum
+/// `ShardDatumV1(1, i, 32 zero bytes)` for its token's index.
+pub fn mint_valid(
+  tx: Transaction,
+  policy: ByteArray,
+  seed_tx_id: ByteArray,
+  seed_index: Int,
+) -> Bool {
+  let mint: Data = tx.mint
+  let minted = policy_tokens(builtin.un_map_data(mint), builtin.b_data(policy))
+  expect [Pair(first, _), ..] = minted
+  let first = builtin.un_b_data(first)
+  and {
+    consumes_seed(tx.inputs, seed_tx_id, seed_index),
+    builtin.length_of_bytearray(first) == 29,
+    minted_names(minted, builtin.slice_bytearray(1, 28, first)) == 16,
+    carriers(tx.outputs, policy),
+  }
+}
+
+/// The number of minted pairs when each is `([i] ‖ vault, 1)` with `i < 16`;
+/// -1 otherwise.
+fn minted_names(minted: Pairs<Data, Data>, vault: ByteArray) -> Int {
+  when minted is {
+    [] -> 0
+    [Pair(key, amount), ..rest] -> {
+      let name = builtin.un_b_data(key)
+      let count = minted_names(rest, vault)
+      if and {
+        count >= 0,
+        builtin.length_of_bytearray(name) == 29,
+        builtin.index_bytearray(name, 0) < 16,
+        builtin.equals_bytearray(builtin.slice_bytearray(1, 28, name), vault),
+        builtin.un_i_data(amount) == 1,
+      } {
+        count + 1
+      } else {
+        -1
+      }
+    }
+  }
+}
+
+/// Every output holding `policy` is a fresh shard of it: its own enterprise
+/// address, lovelace plus exactly one of its tokens at 1, no reference
+/// script, and the empty root.
+fn carriers(outputs: List<Output>, policy: ByteArray) -> Bool {
+  when outputs is {
+    [] -> True
+    [output, ..rest] -> {
+      let value: Data = output.value
+      when
+        policy_tokens(builtin.un_map_data(value), builtin.b_data(policy))
+      is {
+        [] -> carriers(rest, policy)
+        [Pair(key, amount), ..others] -> {
+          let name = builtin.un_b_data(key)
+          and {
+            builtin.null_list(others),
+            builtin.un_i_data(amount) == 1,
+            builtin.length_of_bytearray(name) == 29,
+            builtin.null_list(
+              builtin.tail_list(builtin.tail_list(builtin.un_map_data(value))),
+            ),
+            when output.reference_script is {
+              None -> True
+              _ -> False
+            },
+            is_enterprise_script(output.address, policy),
+            when output.datum is {
+              InlineDatum(d) ->
+                builtin.equals_data(
+                  d,
+                  builtin.constr_data(
+                    0,
+                    [
+                      builtin.i_data(1),
+                      builtin.i_data(builtin.index_bytearray(name, 0)),
+                      builtin.b_data(
+                        #"0000000000000000000000000000000000000000000000000000000000000000",
+                      ),
+                    ],
+                  ),
+                )
+              _ -> False
+            },
+            carriers(rest, policy),
+          }
+        }
+      }
+    }
+  }
+}
+
+fn consumes_seed(
+  inputs: List<Input>,
+  seed_tx_id: ByteArray,
+  seed_index: Int,
+) -> Bool {
+  when inputs is {
+    [] -> False
+    [input, ..rest] -> or {
+        and {
+          builtin.equals_bytearray(
+            input.output_reference.transaction_id,
+            seed_tx_id,
+          ),
+          input.output_reference.output_index == seed_index,
+        },
+        consumes_seed(rest, seed_tx_id, seed_index),
+      }
+  }
+}
+
+/// The name of the one thread token of `policy` a shard input holds, when it
+/// is `[shard_index] ‖ V` at quantity 1; the empty name otherwise.
+pub fn held_name(value: Data, policy: ByteArray, shard_index: Int) -> ByteArray {
+  when policy_tokens(builtin.un_map_data(value), builtin.b_data(policy)) is {
+    [Pair(key, amount)] -> {
+      let name = builtin.un_b_data(key)
+      if and {
+        builtin.un_i_data(amount) == 1,
+        builtin.length_of_bytearray(name) == 29,
+        builtin.index_bytearray(name, 0) == shard_index,
+      } {
+        name
+      } else {
+        #""
+      }
+    }
+    _ -> #""
+  }
+}
+
+/// The vault script hash a shard token name `[i] ‖ V` names.
+pub fn vault_of(name: ByteArray) -> ByteArray {
+  builtin.slice_bytearray(1, 28, name)
+}
+
+/// The token pairs of `policy` in a value map's pair list; empty when the
+/// policy is absent.
+pub fn policy_tokens(
+  policies: Pairs<Data, Data>,
+  policy: Data,
+) -> Pairs<Data, Data> {
+  when policies is {
+    [] -> []
+    [Pair(key, tokens), ..rest] ->
+      if builtin.equals_data(key, policy) {
+        builtin.un_map_data(tokens)
+      } else {
+        policy_tokens(rest, policy)
+      }
   }
 }

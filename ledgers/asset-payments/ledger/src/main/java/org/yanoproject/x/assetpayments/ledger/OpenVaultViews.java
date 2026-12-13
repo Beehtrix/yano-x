@@ -142,8 +142,9 @@ final class OpenVaultViews {
 
     /**
      * What a deposit of {@code amount} with {@code lovelace} to {@code vaultId} for {@code beneficiary} would meet
-     * now: EXIT_MODE, a lane's D6 gates (or LANE_NOT_LISTED for an id that is no registry entry), a paused status, and
-     * the deposit credit checks. Empty: credited at admission.
+     * now: EXIT_MODE, a lane's D6 gates (or LANE_NOT_LISTED for an id that is no registry entry), a paused status, a
+     * dedicated vault's readiness gates (which admission records as DEPOSITS_PAUSED), and the deposit credit checks.
+     * Empty: credited at admission.
      */
     private List<String> probe(AssetAccounts.Store state, Hash32 vaultId, byte[] beneficiary, BigInteger amount,
                                BigInteger lovelace) {
@@ -157,6 +158,7 @@ final class OpenVaultViews {
         } else {
             if (frozen(state)) codes.add("EXIT_MODE");
             if (!entry.get().status().depositsEnabled()) codes.add("DEPOSITS_PAUSED");
+            codes.addAll(readinessGates(state, vaultId));
         }
         creditRefusal(state, vaultId, beneficiary, amount, lovelace).ifPresent(codes::add);
         return codes;
@@ -207,10 +209,20 @@ final class OpenVaultViews {
                 .continuationFloor())) < 0) {
             unmet.add("LANE_NOT_FUNDED");
         }
+        unmet.addAll(readinessGates(state, laneId));
+        return unmet;
+    }
+
+    /** {@code AssetPaymentsStateMachine.readiness}, every unmet gate rather than the first. */
+    private List<String> readinessGates(AssetAccounts.Store state, Hash32 vaultId) {
+        List<String> unmet = new ArrayList<>();
         PaymentsRecords.OpenVaultGateV1 gate = state.get(AssetPaymentsContract.openVaultGateKey())
                 .map(PaymentsRecords.OpenVaultGateV1::decode).orElse(PaymentsRecords.OpenVaultGateV1.NONE);
-        if (!gate.bootstrapped()) unmet.add("NOT_BOOTSTRAPPED");
+        boolean shards = dedicated.contains(vaultId)
+                ? state.get(AssetPaymentsContract.readyShardsKey(vaultId)).isPresent() : gate.bootstrapped();
+        if (!shards) unmet.add("NOT_BOOTSTRAPPED");
         if (!gate.anchored()) unmet.add("NOT_ANCHORED");
+        if (state.get(AssetPaymentsContract.readyThreadKey()).isEmpty()) unmet.add("THREAD_NOT_PLACED");
         return unmet;
     }
 

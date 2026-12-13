@@ -22,7 +22,7 @@ class ExitModeConformanceTest extends GatewayTestBase {
 
     private static TxInInfo thread(PlutusData datum) {
         return new TxInInfo(ref(0x64, 0), new TxOut(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 new OutputDatum.OutputDatumInline(datum), Optional.empty()));
     }
 
@@ -36,7 +36,7 @@ class ExitModeConformanceTest extends GatewayTestBase {
         tx.spend(thread(normalMode()), redeemer);
         tx.spend(keyInput(FEE_REF, 5_000_000L), null);
         tx.output(out(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)), frozen(root, 120, updatedAtMs)));
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)), frozen(root, 120, updatedAtMs)));
         tx.reference(anchorInput(anchorDatum(2, root, 120, MEMBERS, THRESHOLD, updatedAtMs)));
         tx.range = range(lowerBound, lowerBound + 600_000);
         return tx;
@@ -59,7 +59,7 @@ class ExitModeConformanceTest extends GatewayTestBase {
     void theContinuationFreezesExactlyTheAnchorsRootHeightAndTime() {
         Tx wrongRoot = enter(stale(), filled(0x55, 32), NOW - HEARTBEAT, NOW);
         wrongRoot.outputs.set(0, out(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 frozen(filled(0x56, 32), 120, NOW - HEARTBEAT)));
         rejected(exitModeValidator(), wrongRoot.spending(ref(0x64, 0)));
 
@@ -152,7 +152,7 @@ class ExitModeConformanceTest extends GatewayTestBase {
         tx.references.removeIf(r -> r.outRef().equals(ref(0x63, 0)));
         tx.reference(anchorInput(anchorDatum(2, processed.root(), 120, MEMBERS, THRESHOLD, NOW - HOUR)));
         tx.outputs.set(0, out(GatewayFixtures.scriptAddress(EXIT_HASH),
-                lovelace(2_000_000).merge(token(EXIT_POLICY, new byte[0], 1)),
+                lovelace(2_000_000).merge(token(EXIT_POLICY, EXIT_HASH, 1)),
                 frozen(processed.root(), 120, NOW - HOUR)));
         rejected(exitModeValidator(), tx.spending(ref(0x64, 0)));
     }
@@ -230,24 +230,114 @@ class ExitModeConformanceTest extends GatewayTestBase {
     }
 
     @Test
-    void theThreadPolicyMintsOneEmptyNamedTokenOnce() {
-        Value one = token(EXIT_POLICY, new byte[0], 1);
+    void theThreadPolicyMintsOneTokenOnce() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
         ok(threadPolicy(), mintThread(one, true).minting(EXIT_POLICY, PlutusData.UNIT));
         rejected(threadPolicy(), mintThread(one, false).minting(EXIT_POLICY, PlutusData.UNIT));
-        rejected(threadPolicy(), mintThread(token(EXIT_POLICY, new byte[0], 2), true)
+        rejected(threadPolicy(), mintThread(token(EXIT_POLICY, EXIT_HASH, 2), true)
                 .minting(EXIT_POLICY, PlutusData.UNIT));
         rejected(threadPolicy(), mintThread(token(EXIT_POLICY, new byte[] {1}, 1), true)
                 .minting(EXIT_POLICY, PlutusData.UNIT));
         rejected(threadPolicy(), mintThread(one.merge(token(EXIT_POLICY, new byte[] {1}, 1)), true)
                 .minting(EXIT_POLICY, PlutusData.UNIT));
-        rejected(threadPolicy(), mintThread(token(EXIT_POLICY, new byte[0], -1), true)
+        rejected(threadPolicy(), mintThread(token(EXIT_POLICY, EXIT_HASH, -1), true)
                 .minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    // ---- Carrier-token provenance: the thread token is named with the hash of the script it is minted into
+
+    /** A seed-spending mint of {@code mint} whose one output is {@code carrier}. */
+    private static Tx mintInto(Value mint, TxOut carrier) {
+        Tx tx = new Tx();
+        tx.spend(keyInput(ref(0x6d, 0), 10_000_000L), null);
+        tx.mint = mint;
+        tx.output(carrier);
+        return tx;
+    }
+
+    private static TxOut carrier(org.julclang.ledger.Address address, Value value) {
+        return new TxOut(address, value, new OutputDatum.OutputDatumInline(normalMode()), Optional.empty());
+    }
+
+    @Test
+    void theThreadIsMintedAtTheScriptItsNameNames() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
+        ok(threadPolicy(), mintInto(one, carrier(GatewayFixtures.scriptAddress(EXIT_HASH),
+                lovelace(2_000_000).merge(one))).minting(EXIT_POLICY, PlutusData.UNIT));
+        // Any 28-byte script hash may be the name, as long as the carrier sits at that script.
+        Value other = token(EXIT_POLICY, OTHER_SCRIPT, 1);
+        ok(threadPolicy(), mintInto(other, carrier(GatewayFixtures.scriptAddress(OTHER_SCRIPT),
+                lovelace(2_000_000).merge(other))).minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    @Test
+    void theThreadIsNotMintedAtAKeyAddress() {
+        byte[] key = filled(0xd1, 28);
+        for (byte[] name : new byte[][] {EXIT_HASH, key}) {
+            Value one = token(EXIT_POLICY, name, 1);
+            rejected(threadPolicy(), mintInto(one, carrier(GatewayFixtures.ledgerAddress(
+                    GatewayFixtures.enterpriseKeyAddress(key)), lovelace(2_000_000).merge(one)))
+                    .minting(EXIT_POLICY, PlutusData.UNIT));
+        }
+    }
+
+    @Test
+    void theThreadIsNotMintedAtAnotherScriptOrUnderAnotherName() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
+        rejected(threadPolicy(), mintInto(one, carrier(GatewayFixtures.scriptAddress(OTHER_SCRIPT),
+                lovelace(2_000_000).merge(one))).minting(EXIT_POLICY, PlutusData.UNIT));
+        Value renamed = token(EXIT_POLICY, OTHER_SCRIPT, 1);
+        rejected(threadPolicy(), mintInto(renamed, carrier(GatewayFixtures.scriptAddress(EXIT_HASH),
+                lovelace(2_000_000).merge(renamed))).minting(EXIT_POLICY, PlutusData.UNIT));
+        Value empty = token(EXIT_POLICY, new byte[0], 1);
+        rejected(threadPolicy(), mintInto(empty, carrier(GatewayFixtures.scriptAddress(EXIT_HASH),
+                lovelace(2_000_000).merge(empty))).minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    @Test
+    void theThreadCarrierHasNoStakePart() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
+        rejected(threadPolicy(), mintInto(one, carrier(GatewayFixtures.scriptAddressWithStake(EXIT_HASH,
+                filled(0x99, 28)), lovelace(2_000_000).merge(one))).minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    @Test
+    void theThreadCarrierHoldsOnlyLovelaceAndTheTokenAndNoReferenceScript() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
+        rejected(threadPolicy(), mintInto(one, carrier(GatewayFixtures.scriptAddress(EXIT_HASH),
+                lovelace(2_000_000).merge(one).merge(token(filled(0x7c, 28), new byte[] {1}, 1))))
+                .minting(EXIT_POLICY, PlutusData.UNIT));
+        rejected(threadPolicy(), mintInto(one, new TxOut(GatewayFixtures.scriptAddress(EXIT_HASH),
+                lovelace(2_000_000).merge(one), new OutputDatum.OutputDatumInline(normalMode()),
+                Optional.of(new org.julclang.ledger.ScriptHash(filled(0x5b, 28)))))
+                .minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    @Test
+    void exactlyOneOutputCarriesTheThreadPolicy() {
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
+        Tx two = mintInto(one, carrier(GatewayFixtures.scriptAddress(EXIT_HASH), lovelace(2_000_000).merge(one)));
+        two.output(carrier(GatewayFixtures.scriptAddress(OTHER_SCRIPT), lovelace(2_000_000).merge(one)));
+        rejected(threadPolicy(), two.minting(EXIT_POLICY, PlutusData.UNIT));
+        Tx none = mintInto(one, carrier(GatewayFixtures.scriptAddress(EXIT_HASH), lovelace(2_000_000)));
+        rejected(threadPolicy(), none.minting(EXIT_POLICY, PlutusData.UNIT));
+    }
+
+    @Test
+    void enterExitModeKeepsTheThreadName() {
+        for (byte[] name : new byte[][] {OTHER_SCRIPT, new byte[0]}) {
+            Tx renamed = enter(stale(), filled(0x55, 32), NOW - HEARTBEAT, NOW);
+            TxOut next = renamed.outputs.get(0);
+            renamed.outputs.set(0, new TxOut(next.address(), lovelace(2_000_000).merge(token(EXIT_POLICY, name, 1)),
+                    next.datum(), Optional.empty()));
+            rejected(exitModeValidator(), renamed.spending(ref(0x64, 0)));
+        }
     }
 
     /** P3-14: the minted thread starts NORMAL. */
     @Test
     void theThreadIsMintedIntoANormalDatum() {
-        Value one = token(EXIT_POLICY, new byte[0], 1);
+        Value one = token(EXIT_POLICY, EXIT_HASH, 1);
         for (PlutusData datum : new PlutusData[] {exitMode(filled(0x55, 32)), PlutusData.constr(0,
                 PlutusData.integer(1))}) {
             Tx tx = mintThread(one, true);

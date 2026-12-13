@@ -1354,7 +1354,8 @@ class ProgrammableVaultBackendDifferentialTest extends ProgrammableTestBase {
                 ASSET_B.assetName(), 3)));
         out.put("an unregistered token", withField(txOut, 1, adjusted(value, UNREGISTERED.policyId(),
                 UNREGISTERED.assetName(), 1)));
-        out.put("a shard thread token", withField(txOut, 1, adjusted(value, SHARD_POLICY, new byte[] {4}, 1)));
+        out.put("a shard thread token", withField(txOut, 1, adjusted(value, programmableShardHash(),
+                shardName(4, custodyHash()), 1)));
         PlutusData address = fields(txOut).getFirst();
         for (Map.Entry<String, PlutusData> alternative : alternativeAddresses().entrySet()) {
             if (!alternative.getValue().equals(address)) {
@@ -1436,11 +1437,11 @@ class ProgrammableVaultBackendDifferentialTest extends ProgrammableTestBase {
                 new PubKeyHash(filled(0x91, 28)))), lovelace(3_000_000L), null)));
         added.put("a key input", input(0x5a, 4, out(ledger(CHANGE), lovelace(3_000_000L), null)));
         added.put("another shard input", input(0x5a, 5, out(GatewayFixtures.scriptAddress(programmableShardHash()),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {9}, 1)), shardDatum(9, filled(0x4d, 32)))));
+                lovelace(2_000_000).merge(programmableShardToken(9)), shardDatum(9, filled(0x4d, 32)))));
         added.put("an input at h", input(0x5a, 6, out(GatewayFixtures.scriptAddress(custodyHash()),
                 lovelace(2_000_000L), null)));
         added.put("a key input with a shard token", input(0x5a, 7, out(ledger(CHANGE),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {4}, 1)), null)));
+                lovelace(2_000_000).merge(programmableShardToken(4)), null)));
         added.forEach((label, entry) -> {
             List<PlutusData> more = new ArrayList<>(inputs);
             more.add(entry);
@@ -1497,7 +1498,7 @@ class ProgrammableVaultBackendDifferentialTest extends ProgrammableTestBase {
         }
         out.put("a mint", info(info, 4, valueData(valueMap(token(filled(0x94, 28), "x".getBytes(), 1)
                 .toPlutusData()))));
-        out.put("a shard thread mint", info(info, 4, valueData(valueMap(token(SHARD_POLICY, new byte[] {4}, 1)
+        out.put("a shard thread mint", info(info, 4, valueData(valueMap(programmableShardToken(4)
                 .toPlutusData()))));
         out.put("a certificate", info(info, 5, list(List.of(PlutusData.constr(0, Cip113Blueprint.keyCredential(
                 filled(0x93, 28)), PlutusData.constr(1))))));

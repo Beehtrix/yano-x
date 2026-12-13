@@ -1,0 +1,11 @@
+# ZIP: yano-x-jvm-0.1.0-pre6.zip (sha256 aa2071eafac8067a…) built from feat/adr-072-m4b at 60c83f4ce merged with #214 on a local run branch
+  PASS the ZIP unpacks with its CLI (yano-x-jvm-0.1.0-pre6)
+    aa2071eafac8067a…  19 plugin bundles
+  PASS new --network devkit --gateway
+  PASS gateway prepare: Seed transaction 0685ae22d0e3 … stable
+  PASS seal derives the gateway: 8 derived lines
+  PASS join alice re-derives the gateway
+  PASS join bob re-derives the gateway
+  PASS a seal without plugins says it checked nothing: ! chain pay: settings not checked for hand-entered gateway values (ADR-072 I67)
+  PASS start with the ZIP's bundles refuses it: Not started: chain pay of hand sets machines.asset-payments.vaults.0.asset, machines.asset-payments.vaults.0.script-hash without a gateway plan
+VERDICT: PASS

@@ -2,13 +2,13 @@
  * The reference client end to end with Yaci DevKit's built-in CIP-30 wallet (pre-funded devnet accounts): register,
  * deposit (signTx), transfer (signData), a payment request, session authorize / pay without a wallet prompt / limit
  * refusal / revoke, withdraw, verified balance and receipt proofs, and the unsupported-wallet message. Needs DevKit and
- * e2e/devkit-node.sh running, with the node caught up with DevKit's L1 tip.
+ * the gateway from qa/harness/asset-gateway/devkit-demo.sh running, with the node caught up with DevKit's L1 tip.
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { accountIdBech32 } from '../src/lib/ids';
 
 const DEVKIT = process.env.DEVKIT_WALLET_URL ?? 'http://localhost:10000';
-const NODE = process.env.PAYMENTS_NODE_URL ?? 'http://localhost:7470';
+const NODE = process.env.PAYMENTS_NODE_URL ?? 'http://localhost:7480';
 const PAGE = `/?devkit=${encodeURIComponent(`${DEVKIT}/wallet-sdk.js`)}`;
 
 async function reachable(url: string): Promise<boolean> {

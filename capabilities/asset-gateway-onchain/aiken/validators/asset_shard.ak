@@ -5,13 +5,19 @@
 //// rule for rule; `AssetShardBackendDifferentialTest` runs both on the same
 //// transactions. A deployment selects one backend with `shard-backend`.
 ////
-//// Parameters, in the D4 order: `shard_thread_policy_id`, `vault_script_hash`.
+//// Parameters, in the D4 order: `seed_tx_id`, `seed_index`. The script is its
+//// own thread policy (carrier-token provenance): the token of shard `i` of the
+//// vault `V` is `[i] ‖ V`, minted only by this script's `mint` handler
+//// (`shard.mint_valid`: the seed is spent; exactly 16 tokens of one `V`; each
+//// at this script's own enterprise address with the empty root), and the vault
+//// pins this script's hash and looks up `[i] ‖ own hash`.
 //// Datum `ShardDatumV1 = Constr 0 [1, shard_index, nullifier_root]`. Redeemer
 //// `InsertBatch = Constr 0 [[Insert = Constr 0 [id, proof]]]`, the proof in
 //// the aiken-lang/merkle-patricia-forestry v2.1.0 format.
 ////
-//// A spend requires: the own input holds the thread token `[shard_index]`;
-//// the vault is spent in the same transaction; every id is 32 bytes, routes to
+//// A spend requires: the own input holds the thread token
+//// `[shard_index] ‖ V`; an input at the vault `V` is spent in the same
+//// transaction; every id is 32 bytes, routes to
 //// this shard by its last nibble and is absent under the running root, which
 //// then advances to the post-insert root (`mpf_guard.insert`); exactly one
 //// output has this script's payment credential, at the exact enterprise
@@ -26,26 +32,28 @@
 //// and extra fields are ignored, so both backends accept the same encodings.
 
 use aiken/builtin
+use cardano/assets.{PolicyId}
 use cardano/transaction.{InlineDatum, Input, OutputReference, Transaction}
 use yano_x/shard.{
-  asset_of, contains_policy, continuation, fold, is_enterprise_script,
-  lovelace_of, outputs_with_credential, own_input, payment_script_hash,
-  thread_only,
+  contains_policy, continuation, fold, held_name, is_enterprise_script,
+  lovelace_of, mint_valid, outputs_with_credential, own_input,
+  payment_script_hash, thread_only, vault_of,
 }
 
-validator asset_shard(
-  shard_thread_policy_id: ByteArray,
-  vault_script_hash: ByteArray,
-) {
+validator asset_shard(seed_tx_id: ByteArray, seed_index: Int) {
+  mint(_redeemer: Data, policy_id: PolicyId, self: Transaction) {
+    mint_valid(self, policy_id, seed_tx_id, seed_index)
+  }
+
   spend(
-    datum: Option<Data>,
+    _datum: Option<Data>,
     redeemer: Data,
     own_ref: OutputReference,
     self: Transaction,
   ) {
-    expect Some(datum) = datum
     expect Some(own) = own_input(self.inputs, own_ref, None)
     let own_hash = payment_script_hash(own.output.address)
+    expect InlineDatum(datum) = own.output.datum
     let fields = builtin.unconstr_fields(datum)
     let version = builtin.un_i_data(builtin.head_list(fields))
     let f1 = builtin.tail_list(fields)
@@ -54,7 +62,7 @@ validator asset_shard(
     let root = builtin.un_b_data(builtin.head_list(f2))
     let inserts =
       builtin.un_list_data(builtin.head_list(builtin.unconstr_fields(redeemer)))
-    let name = builtin.cons_bytearray(shard_index, #"")
+    let name = held_name(own.output.value, own_hash, shard_index)
     and {
       builtin.unconstr_index(datum) == 0,
       version == 1,
@@ -63,9 +71,9 @@ validator asset_shard(
       shard_index < 16,
       builtin.length_of_bytearray(root) == 32,
       !builtin.null_list(inserts),
-      asset_of(own.output.value, shard_thread_policy_id, name) == 1,
-      vault_spent(self.inputs, vault_script_hash),
-      !contains_policy(self.mint, shard_thread_policy_id),
+      builtin.length_of_bytearray(name) == 29,
+      vault_spent(self.inputs, vault_of(name)),
+      !contains_policy(self.mint, own_hash),
       outputs_with_credential(self.outputs, own_hash) == 1,
       {
         let final_root = fold(inserts, root, shard_index)
@@ -82,7 +90,7 @@ validator asset_shard(
         and {
           builtin.length_of_bytearray(final_root) == 32,
           is_enterprise_script(next.address, own_hash),
-          thread_only(next.value, shard_thread_policy_id, name),
+          thread_only(next.value, own_hash, name),
           lovelace_of(next.value) >= lovelace_of(own.output.value),
           when next.reference_script is {
             None -> True

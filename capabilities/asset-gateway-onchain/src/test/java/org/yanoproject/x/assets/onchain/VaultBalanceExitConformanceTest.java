@@ -82,7 +82,7 @@ class VaultBalanceExitConformanceTest extends GatewayTestBase {
         tx.spend(vaultInput(VAULT_REF, asset.isAda() ? lovelace(inLovelace) : assetValue(asset, inLovelace,
                 inQuantity), continuationDatum(List.of())), vaultRedeemer);
         tx.spend(new TxInInfo(shardRef(shard), new TxOut(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                lovelace(2_000_000).merge(shardToken(shard)),
                 new OutputDatum.OutputDatumInline(shardDatum(shard, inserts.before())), Optional.empty())),
                 inserts.redeemer());
         tx.spend(keyInput(FEE_REF, 50_000_000L), null);
@@ -92,7 +92,7 @@ class VaultBalanceExitConformanceTest extends GatewayTestBase {
                         : assetValue(asset, inLovelace - h.vaultLovelace(), inQuantity - h.amount()),
                 continuationDatum(List.of(escape))));
         tx.output(out(GatewayFixtures.scriptAddress(SHARD_HASH),
-                lovelace(2_000_000).merge(token(SHARD_POLICY, new byte[] {(byte) shard}, 1)),
+                lovelace(2_000_000).merge(shardToken(shard)),
                 shardDatum(shard, inserts.after())));
         tx.reference(exitModeInput(exitMode(frozenRoot)));
         tx.signer(new PubKeyHash(HOLDER_KEY));

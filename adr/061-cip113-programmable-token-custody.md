@@ -302,7 +302,7 @@ continuation, and an unauthenticated destination for `e`'s balance.
 - the `VaultId` fields;
 - the address network id;
 - the anchor identity;
-- `shardThreadPolicyId`;
+- `shardThreadPolicyId`, the shard script's hash (*r8*: the shard is its own thread policy);
 - the exit-mode policy id and script hash;
 - the claim, deposit and exit key prefixes;
 - the status key;
@@ -312,13 +312,16 @@ It also takes the pinned deployment's **PLB script hash** and **`maxInlineDatumB
 not take the params policy or the registry: the custody scripts read no CIP-113 state, because the
 CIP-113 scripts already do. `e` takes the same parameters; `h` also takes `e`'s hash.
 
-**Derivation order.** 059-D4 is kept, with steps 6 and 7 changed:
+**Derivation order.** 059-D4 (r30) is kept, with steps 4, 6 and 7 changed *(r8)*:
+4. the shard script, in the binding variant of D5, `ProgrammableShardValidator(seed)`: its own
+   one-shot thread policy, so `shardThreadPolicyId` is its hash;
 6. the exit delegate `e`; then the custody script hash `h`, parameterized by `e`'s hash; then the
    vault smart wallet `base(PLB, Script(h))`;
-7. the shard validator, in the binding variant of D5, parameterized by `(shardThreadPolicyId, h)`.
+7. the shard tokens, minted by the shard script at bootstrap: shard `i` is named `[i] ‖ h`.
 
-No cycle appears. The custody scripts name the shards only by their thread policy, as the native
-vault does, and `e` never takes `h` as a parameter.
+No cycle appears. The custody scripts pin the shard script hash, as the native vault does, and
+read only the shard tokens `[i] ‖ h`; `e` never takes `h` as a parameter, and the shard takes
+neither.
 
 **Bootstrap.** The operator does three things:
 1. registers `Script(h)` and `Script(e)` as stake credentials. Each deposit is the
@@ -519,10 +522,12 @@ vault input and output under any action. Members require `TransferAct` (D13).
   credential is `vaultScriptHash` (`AssetShardValidator.java:68, 105-112`). No CIP-113 vault
   transaction has such an input.
 - **The variant.** `ProgrammableShardValidator`, together with its Aiken twin `programmable_shard.ak`,
-  replaces that one predicate. It requires `Script(vaultScriptHash)` among the withdrawals, which
-  means the custody handler ran.
+  replaces that one predicate. It requires `Script(h)` among the withdrawals, `h` being the custody
+  script its token `[i] ‖ h` names *(r8)*, which means the custody handler ran.
 - **What stays the same.** The datum, redeemer, fold, proof-shape rules, continuation rules and
-  thread policy are unchanged, and the two scripts share source. `shard-backend` selects julc or
+  the mint (the shard is its own thread policy, 059-D8c r30) are the native shard's, and the two
+  scripts share source. Startup and the exit app require the pinned shard hash to be the selected
+  backend's binding variant of the pinned seed *(r8)*. `shard-backend` selects julc or
   Aiken for the variant, as for the native shard.
 - **Unaffected code.** The bootstrap observer and the payout observer read the pinned shard address
   and need no change. The native shard's bytes do not change.
@@ -1822,3 +1827,7 @@ under the devnet's protocol version.
     upgrade authority can block every exit of that asset, including refunds of mixed deposits
     holding it; unregistered tokens never block a refund.
 - **r7** (2026-12-01): status Proposed → Accepted, by the maintainer. No design change.
+- **r8** (2026-12-11): follows ADR-059 r30 (carrier-token provenance). The shard binding variant is
+  its own one-shot thread policy, parameterized by its seed; its tokens are `[i] ‖ h`, and it
+  requires `Script(h)` among the withdrawals for the `h` its token names. The derivation order's
+  steps 4, 6 and 7 are updated; the custody scripts' parameter lists are unchanged.

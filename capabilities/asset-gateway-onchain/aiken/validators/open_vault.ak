@@ -173,7 +173,12 @@ validator open_vault(
               ov.vaults_accepted(gateway_domain_id, vaults, lane),
               ov.foreign_inputs(self.inputs, own_hash, shard_thread_policy_id) == 1,
               builtin.equals_bytearray(
-                ov.shard_inserts(self, shard_thread_policy_id, shard_index),
+                ov.shard_inserts(
+                  self,
+                  shard_thread_policy_id,
+                  shard_index,
+                  own_hash,
+                ),
                 joined_ids(claims),
               ),
               ov.continuation_valid(
@@ -416,6 +421,7 @@ validator open_vault(
                           self,
                           shard_thread_policy_id,
                           shard_index,
+                          own_hash,
                         ),
                         claim_id,
                       ),

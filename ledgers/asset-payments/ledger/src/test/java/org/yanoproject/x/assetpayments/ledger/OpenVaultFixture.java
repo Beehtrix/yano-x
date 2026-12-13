@@ -62,32 +62,19 @@ final class OpenVaultFixture {
     }
 
     /**
-     * {@code base} plus an open vault, a payout observer (a copy of the deposit observer's settings when {@code base}
-     * has none) and the exit-mode, shard-bootstrap and anchor observers, every observer pinning the open vault.
+     * {@code base} plus an open vault, the readiness observers ({@link #readiness}) and the open vault's pins in the
+     * deposit, payout and shard-bootstrap observers.
      */
     static Map<String, String> openSettings(Map<String, String> base) {
-        Map<String, String> settings = new LinkedHashMap<>(base);
+        Map<String, String> settings = readiness(new LinkedHashMap<>(base));
         String m = "machines.asset-payments.";
-        if (!settings.containsKey(m + "payout-observer-id")) {
-            settings.put(m + "payout-observer-id", PAYOUTS);
-            base.forEach((key, value) -> {
-                String prefix = "observers." + OBSERVER + ".";
-                if (key.startsWith(prefix) && !key.equals(prefix + "type")) {
-                    settings.put("observers." + PAYOUTS + "." + key.substring(prefix.length()), value);
-                }
-            });
-            settings.put("observers." + PAYOUTS + ".type", "asset-vault-payout-v1");
-        }
         String payouts = settings.get(m + "payout-observer-id");
         settings.put(m + "open-vault.script-hash", HexFormat.of().formatHex(OPEN_HASH));
         settings.put(m + "open-vault.address", OPEN_ADDRESS);
         settings.put(m + "open-vault.shard-policy", OPEN_SHARD_POLICY);
         settings.put(m + "open-vault.shard-address", OPEN_SHARD_ADDRESS);
         settings.put(m + "open-vault.continuation-floor", String.valueOf(FLOOR));
-        settings.put(m + "open-vault.shard-bootstrap-observer-id", BOOTSTRAP);
-        settings.put(m + "open-vault.anchor-observer-id", ANCHOR);
-        settings.put(m + "exit-mode-observer-id", EXIT);
-        for (String observer : List.of(OBSERVER, payouts)) {
+        for (String observer : List.of(OBSERVER, payouts, BOOTSTRAP)) {
             String o = "observers." + observer + ".open-vault.";
             settings.put(o + "script-hash", HexFormat.of().formatHex(OPEN_HASH));
             settings.put(o + "address", OPEN_ADDRESS);
@@ -95,32 +82,163 @@ final class OpenVaultFixture {
             settings.put(o + "shard-address", OPEN_SHARD_ADDRESS);
             settings.put(o + "backend", "aiken");
         }
-        settings.put("observers." + EXIT + ".type", "asset-exit-mode-v1");
-        settings.put("observers." + EXIT + ".exit-mode.policy-id", EXIT_POLICY);
-        settings.put("observers." + EXIT + ".exit-mode.script-hash", EXIT_SCRIPT);
-        forcedInbox(settings);
-        // The bootstrap observer watches this domain's vaults and the open vault's shards (O8).
-        base.forEach((key, value) -> {
-            String prefix = "observers." + OBSERVER + ".";
-            if (key.startsWith(prefix) && !key.equals(prefix + "type") && !key.startsWith(prefix + "datum.")) {
-                settings.put("observers." + BOOTSTRAP + "." + key.substring(prefix.length()), value);
-            }
-        });
-        String b = "observers." + BOOTSTRAP + ".open-vault.";
-        settings.put(b + "script-hash", HexFormat.of().formatHex(OPEN_HASH));
-        settings.put(b + "address", OPEN_ADDRESS);
-        settings.put(b + "shard-policy", OPEN_SHARD_POLICY);
-        settings.put(b + "shard-address", OPEN_SHARD_ADDRESS);
-        settings.put(b + "backend", "aiken");
-        settings.put("observers." + BOOTSTRAP + ".type", "asset-shard-bootstrap-v1");
-        settings.put("observers." + ANCHOR + ".type", "asset-anchor-v1");
-        // C2 (O5): the anchor observer watches exactly the chain's pinned anchor.
-        ANCHOR_IDENTITY.forEach((key, value) -> {
-            settings.put("observers." + ANCHOR + ".anchor." + key, value);
-            settings.put("anchor-profile.pinned." + key, value);
-        });
         return settings;
     }
+
+    /**
+     * Gateway readiness gates: {@code settings} plus the observers every chain reads, each added only when absent: a
+     * payout observer (a copy of the deposit observer's settings), the exit-mode observer and its forced inbox (FW2),
+     * the shard-bootstrap observer (watching the deposit observer's vaults, O8) and the anchor observer of the chain's
+     * pinned anchor (C2).
+     */
+    static Map<String, String> readiness(Map<String, String> settings) {
+        String m = "machines.asset-payments.";
+        Map<String, String> deposit = new LinkedHashMap<>();
+        String prefix = "observers." + OBSERVER + ".";
+        settings.forEach((key, value) -> {
+            if (key.startsWith(prefix) && !key.equals(prefix + "type")) deposit.put(key.substring(prefix.length()),
+                    value);
+        });
+        if (!settings.containsKey(m + "payout-observer-id")) {
+            settings.put(m + "payout-observer-id", PAYOUTS);
+            deposit.forEach((key, value) -> settings.put("observers." + PAYOUTS + "." + key, value));
+            settings.put("observers." + PAYOUTS + ".type", "asset-vault-payout-v1");
+        }
+        if (!settings.containsKey(m + "exit-mode-observer-id")) {
+            settings.put(m + "exit-mode-observer-id", EXIT);
+            settings.put("observers." + EXIT + ".type", "asset-exit-mode-v1");
+            settings.put("observers." + EXIT + ".exit-mode.policy-id", EXIT_POLICY);
+            settings.put("observers." + EXIT + ".exit-mode.script-hash", EXIT_SCRIPT);
+        }
+        if (!settings.containsKey(m + "forced.observer-id")) forcedInbox(settings);
+        if (!settings.containsKey(m + "shard-bootstrap-observer-id")) {
+            settings.put(m + "shard-bootstrap-observer-id", BOOTSTRAP);
+            deposit.forEach((key, value) -> {
+                if (!key.startsWith("datum.")) settings.put("observers." + BOOTSTRAP + "." + key, value);
+            });
+            settings.put("observers." + BOOTSTRAP + ".type", "asset-shard-bootstrap-v1");
+        }
+        if (!settings.containsKey(m + "anchor-observer-id")) {
+            settings.put(m + "anchor-observer-id", ANCHOR);
+            settings.put("observers." + ANCHOR + ".type", "asset-anchor-v1");
+            ANCHOR_IDENTITY.forEach((key, value) -> {
+                settings.put("observers." + ANCHOR + ".anchor." + key, value);
+                settings.put("anchor-profile.pinned." + key, value);
+            });
+        }
+        return settings;
+    }
+
+    /**
+     * The deposit observer's vault pins (custody included), copied into the readiness fixture's payout and
+     * shard-bootstrap observers, which watch the same vaults (D3, O8), so a test that changes a vault after
+     * {@link PaymentsHarness#settings()} need not repeat it for them. Other observers and settings are left alone.
+     */
+    static Map<String, String> mirror(Map<String, String> settings) {
+        String m = "machines.asset-payments.";
+        String prefix = "observers." + OBSERVER + ".";
+        List<String> targets = new java.util.ArrayList<>();
+        if (PAYOUTS.equals(settings.get(m + "payout-observer-id"))) targets.add(PAYOUTS);
+        if (BOOTSTRAP.equals(settings.get(m + "shard-bootstrap-observer-id"))) targets.add(BOOTSTRAP);
+        Map<String, String> copied = new LinkedHashMap<>();
+        settings.forEach((key, value) -> {
+            if (!key.startsWith(prefix)) return;
+            String own = key.substring(prefix.length());
+            if ((own.startsWith("vaults.") && !own.endsWith(".cip113.params-policy"))
+                    || own.equals("programmable-backend")) {
+                copied.put(own, value);
+            }
+        });
+        for (String target : targets) {
+            // The bootstrap observer follows the deposit observer's vaults; the payout observer only gains the pins
+            // it lacks, so a test can still make it differ.
+            copied.forEach((key, value) -> {
+                String own = "observers." + target + "." + key;
+                if (target.equals(BOOTSTRAP)) settings.put(own, value); else settings.putIfAbsent(own, value);
+            });
+        }
+        return settings;
+    }
+
+    /**
+     * Gateway readiness gates: the finalized L1 facts that make a chain with {@code settings} ready, as its observers
+     * report them: the exit-mode thread's placement, each dedicated vault's shard bootstrap (and the open vault's),
+     * and the anchor bootstrap with the genesis members ({@link PaymentsHarness#MEMBERS}, threshold 2) at height 0,
+     * then an advance under them at height 1. For a chain driven by the framework's conformance runner, which cannot
+     * be given committed state the way {@link PaymentsHarness} is.
+     */
+    static List<L1Observation> readinessFacts(Map<String, String> settings) {
+        return readinessFacts(settings, MEMBERS, 2);
+    }
+
+    /** {@link #readinessFacts} with the anchor carrying {@code members} and {@code threshold}. */
+    static List<L1Observation> readinessFacts(Map<String, String> settings, List<byte[]> members, int threshold) {
+        AssetPaymentsSettings parsed = AssetPaymentsSettings.parse(CHAIN, mirror(new LinkedHashMap<>(settings)));
+        List<L1Observation> facts = new java.util.ArrayList<>();
+        int[] tx = {0};
+        java.util.function.Supplier<Hash32> next = () -> {
+            byte[] id = filled(32, 0xc0);
+            id[31] = (byte) tx[0]++;
+            return Hash32.of(id);
+        };
+        java.util.function.BiFunction<String, Object[], L1Observation> fact = (observer, parts) ->
+                new L1Observation(observer, new L1Observation.TransactionAnchor(((Hash32) parts[0]).bytes()),
+                        (Long) parts[1], 1_000, L1_BLOCK, (byte[]) parts[2]);
+        List<Long> outputs = new java.util.ArrayList<>();
+        for (long i = 0; i < 16; i++) outputs.add(i);
+        Hash32 thread = next.get();
+        facts.add(fact.apply(EXIT, new Object[] {thread, 0L, new org.yanoproject.x.assets.contracts
+                .ExitThreadPlacementV1(thread, 0, 1_000, Hash32.of(L1_BLOCK)).encode()}));
+        for (int index = 0; index < parsed.vaults().size(); index++) {
+            Hash32 id = next.get();
+            facts.add(fact.apply(BOOTSTRAP, new Object[] {id, (long) index, new ShardBootstrapObservationV1(DOMAIN,
+                    parsed.vaults().get(index).vaultId(), id, 1_000, Hash32.of(L1_BLOCK),
+                    ShardBootstrapObservationV1.Reason.NONE, outputs).encode()}));
+        }
+        if (parsed.openVault().isPresent()) {
+            Hash32 id = next.get();
+            facts.add(fact.apply(BOOTSTRAP, new Object[] {id, AssetPaymentsContract.OPEN_VAULT_BOOTSTRAP_ORDINAL,
+                    new ShardBootstrapObservationV1(DOMAIN, OPEN, id, 1_000, Hash32.of(L1_BLOCK),
+                            ShardBootstrapObservationV1.Reason.NONE, outputs).encode()}));
+        }
+        List<Hash32> keys = members.stream().map(Hash32::of).sorted().toList();
+        for (long height = 0; height < 2; height++) {
+            Hash32 id = next.get();
+            facts.add(fact.apply(ANCHOR, new Object[] {id, 0L, new AnchorObservationV1(id, 0, 1_000,
+                    Hash32.of(L1_BLOCK), height == 0, Optional.of(new AnchorObservationV1.Anchored(height,
+                    Hash32.of(filled(32, 0x55)), Hash32.of(filled(32, 0x56)), T0, threshold, keys))).encode()}));
+        }
+        return facts;
+    }
+
+    /** {@link #ready(Map, List, long)} at the conformance runner's default seed, 42. */
+    static List<org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage> ready(
+            Map<String, String> settings,
+            List<org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage> first) {
+        return ready(settings, first, 42);
+    }
+
+    /**
+     * {@link #readinessFacts} ahead of {@code first}, as the first block of a conformance corpus run at {@code seed}:
+     * the anchor carries the runner's one member (derived from the seed as the runner derives it), threshold 1.
+     */
+    static List<org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage> ready(
+            Map<String, String> settings,
+            List<org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage> first,
+            long seed) {
+        byte[] member = new byte[32];
+        new java.util.Random(seed ^ 0x5EED).nextBytes(member);
+        List<org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage> block =
+                new java.util.ArrayList<>();
+        readinessFacts(settings, List.of(member), 1).forEach(fact -> block.add(
+                new org.yanoproject.x.framework.runtime.appchain.StateMachineConformance.CorpusMessage(fact.topic(),
+                        fact.encode())));
+        block.addAll(first);
+        return block;
+    }
+
+    /** The most messages {@link #ready} puts ahead of a first block: the thread, 16 vaults, the open vault, 2. */
+    static final int READY_MESSAGES = 20;
 
     static final String FORCED = "forced";
     static final String INBOX_POLICY = "f1".repeat(28);
@@ -221,9 +339,37 @@ final class OpenVaultFixture {
             return l1(BOOTSTRAP, tx, AssetPaymentsContract.OPEN_VAULT_BOOTSTRAP_ORDINAL, claim.encode());
         }
 
-        /** The bootstrap anchors app height 5 and an advance height 6. */
+        /**
+         * The 059-D8b anchor gate's bootstrap and advance when it is not open yet (an open-vault chain's harness
+         * leaves it to the test), so a dedicated vault of the chain credits; nothing when it is open.
+         */
+        Message[] anchorIfNeeded() {
+            boolean open = ledger.get(AssetPaymentsContract.openVaultGateKey())
+                    .map(PaymentsRecords.OpenVaultGateV1::decode).map(PaymentsRecords.OpenVaultGateV1::anchored)
+                    .orElse(false);
+            return open ? new Message[0] : new Message[] {anchor(true, MEMBERS, 2), anchor(false, MEMBERS, 2)};
+        }
+
+        /** A verified shard bootstrap of dedicated vault {@code index} (its event ordinal). */
+        Message shardBootstrap(int index, Hash32 vaultId) {
+            Hash32 tx = nextTx();
+            List<Long> outputs = new java.util.ArrayList<>();
+            for (long i = 0; i < 16; i++) outputs.add(i);
+            ShardBootstrapObservationV1 claim = new ShardBootstrapObservationV1(DOMAIN, vaultId, tx, 1_000,
+                    Hash32.of(L1_BLOCK), ShardBootstrapObservationV1.Reason.NONE, outputs);
+            return l1(BOOTSTRAP, tx, index, claim.encode());
+        }
+
+        /** The exit-mode thread's placement, as the exit-mode observer reports its bootstrap. */
+        Message threadPlaced() {
+            Hash32 tx = nextTx();
+            return l1(EXIT, tx, 0, new org.yanoproject.x.assets.contracts.ExitThreadPlacementV1(tx, 0, 1_000,
+                    Hash32.of(L1_BLOCK)).encode());
+        }
+
+        /** The bootstrap anchors app height 1 and an advance height 2. */
         Message anchor(boolean minted, List<byte[]> members, int threshold) {
-            return anchor(minted, minted ? 5 : 6, members, threshold);
+            return anchor(minted, minted ? 1 : 2, members, threshold);
         }
 
         Message anchor(boolean minted, long anchoredHeight, List<byte[]> members, int threshold) {
@@ -247,7 +393,10 @@ final class OpenVaultFixture {
             return new Message(observation.topic(), observation.encode());
         }
 
-        /** The open vault's shard bootstrap and the 059-D8b anchor gate (bootstrap at height 5, advance at 6). */
+        /**
+         * The open vault's shard bootstrap and the 059-D8b anchor gate (bootstrap at height 1, advance at 2); the
+         * harness has the exit-mode thread placed and the dedicated vaults' shards verified already.
+         */
         void openGate() {
             block(shardBootstrap(), anchor(true, MEMBERS, 2), anchor(false, MEMBERS, 2));
         }

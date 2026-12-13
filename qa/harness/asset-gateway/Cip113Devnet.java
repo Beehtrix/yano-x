@@ -129,7 +129,9 @@ public final class Cip113Devnet {
     /** ADR-066 D1: register the controlled variant (a key-gated token-specific third-party credential). */
     static final boolean CONTROLLED = Boolean.parseBoolean(System.getenv().getOrDefault("CIP113_CONTROLLED",
             "false"));
-    static final String[] WALLETS = {"issuer", "alice", "bob", "m1", "m2", "m3", "fee", "payer"};
+    static final String[] WALLETS = {"issuer", "alice", "bob", "m1", "m2", "m3", "fee", "payer", "shardseed"};
+    /** The thread validator's stand-in hash: the thread token's name and address (carrier-token provenance). */
+    static final byte[] EXIT_HASH = filled(28, 0x73);
 
     public static void main(String[] args) throws Exception {
         Files.createDirectories(WORK);
@@ -240,14 +242,17 @@ public final class Cip113Devnet {
                 "anchored-claim-vault-v1", 1);
         VaultPins.Anchor anchor = new VaultPins.Anchor(policyId("anchor"), "drill".getBytes(), filled(28, 0x52),
                 genesis.bytes(), "asset-payments".getBytes(), "mpf-blake2b256-v1".getBytes(), filled(32, 0x66));
+        // The shard script is its own one-shot thread policy (carrier-token provenance), from the shard seed.
+        String seed = shardSeed();
+        ShardBackend.ShardScript shard = ShardBackend.JULC.deriveProgrammable(HEX.parseHex(seed.split("#")[0]),
+                Long.parseLong(seed.split("#")[1]), 0);
         ProgrammableBackend.Parameters parameters = new ProgrammableBackend.Parameters(domain, token, 0, 0, anchor,
-                policyId("shard"), policyId("exit"), filled(28, 0x73), "ap/claim/".getBytes(), "ap/deposit/".getBytes(),
+                shard.scriptHash(), policyId("exit"), EXIT_HASH, "ap/claim/".getBytes(), "ap/deposit/".getBytes(),
                 "ap/x/".getBytes(), "ap/domain-status".getBytes(), 16, 8, BigInteger.valueOf(2_000_000),
                 6 * 3_600_000L, 30 * 86_400_000L, 7 * 86_400_000L, plbHash, BOUND);
         ProgrammableBackend.Custody custody = ProgrammableBackend.JULC.derive(parameters);
         SCRIPTS.put(HEX.formatHex(custody.custodyHash()), script(custody.custodyFlat()));
         SCRIPTS.put(HEX.formatHex(custody.exitDelegateHash()), script(custody.exitDelegateFlat()));
-        ShardBackend.ShardScript shard = ShardBackend.JULC.deriveProgrammable(policyId("shard"), custody.custodyHash(), 0);
         SCRIPTS.put(HEX.formatHex(shard.scriptHash()), script(shard.flat()));
         byte[] issuance = filled(28, 0xd1);
         Cip113WiringClaimV1.Fields fields = new Cip113WiringClaimV1.Fields(dispatcher, issuance, transfer, thirdParty);
@@ -327,24 +332,21 @@ public final class Cip113Devnet {
                     BytesPlutusData.of(filled(32, 0x44)), listOf(members), BigIntPlutusData.of(2), BigIntPlutusData.of(1));
             String sink = AddressProvider.getEntAddress(Credential.fromScript(filled(28, 0x52)), Networks.testnet())
                     .getAddress();
-            String exitAddress = AddressProvider.getEntAddress(Credential.fromScript(filled(28, 0x73)),
+            String exitAddress = AddressProvider.getEntAddress(Credential.fromScript(EXIT_HASH),
                     Networks.testnet()).getAddress();
             Tx tx = new Tx()
                     .mintAssets(policy("params"), asset("ProtocolParams".getBytes(), 1))
                     .mintAssets(policy("registry"), List.of(asset(new byte[0], 1), asset(tokenPolicy, 1)))
                     .mintAssets(policy("anchor"), asset("drill".getBytes(), 1))
-                    .mintAssets(policy("exit"), asset(new byte[0], 1))
-                    .mintAssets(policy("shard"), asset(new byte[] {4}, 1))
+                    .mintAssets(policy("exit"), asset(EXIT_HASH, 1))
                     .mintAssets(policy("token"), asset("USDX".getBytes(), 10_000))
                     .payToContract(wallet("issuer"), List.of(Amount.ada(3), unit(policyId("params"), "ProtocolParams".getBytes(),
                             1)), paramsDatum)
                     .payToContract(wallet("issuer"), List.of(Amount.ada(3), unit(policyId("registry"), new byte[0], 1)), origin)
                     .payToContract(wallet("issuer"), List.of(Amount.ada(3), unit(policyId("registry"), tokenPolicy, 1)), node)
                     .payToContract(sink, List.of(Amount.ada(3), unit(policyId("anchor"), "drill".getBytes(), 1)), anchorDatum)
-                    .payToContract(exitAddress, List.of(Amount.ada(3), unit(policyId("exit"), new byte[0], 1)),
+                    .payToContract(exitAddress, List.of(Amount.ada(3), unit(policyId("exit"), EXIT_HASH, 1)),
                             ConstrPlutusData.of(0))
-                    .payToContract(new Address(w.shard().address()).toBech32(), List.of(Amount.ada(3),
-                            unit(policyId("shard"), new byte[] {4}, 1)), shardDatum(4, new byte[32]))
                     .payToAddress(new Address(ProgrammableBackend.keySmartWallet(w.plb(), keyHash("alice"), 0)).toBech32(),
                             List.of(Amount.ada(5), unit(w.token().policyId(), "USDX".getBytes(), 10_000)))
                     .from(wallet("payer"));
@@ -356,6 +358,39 @@ public final class Cip113Devnet {
                     .withSigner(SignerProviders.signerFrom(secret("issuer"))));
             STATE.setProperty("fixtures", hash);
         }
+        // 4. The 16 shard threads, minted by the shard script itself from its seed at its own address, each named
+        //    [i] ‖ h (carrier-token provenance).
+        if (!STATE.containsKey("shards")) {
+            String seed = shardSeed();
+            PlutusScript shardScript = SCRIPTS.get(HEX.formatHex(w.shard().scriptHash()));
+            byte[] h = w.custody().custodyHash();
+            List<Asset> tokens = new ArrayList<>();
+            for (int i = 0; i < 16; i++) tokens.add(asset(ShardBackend.shardTokenName(i, h), 1));
+            com.bloxbean.cardano.client.quicktx.ScriptTx tx = new com.bloxbean.cardano.client.quicktx.ScriptTx()
+                    .collectFrom(com.bloxbean.cardano.client.api.model.Utxo.builder().txHash(seed.split("#")[0])
+                            .outputIndex(Integer.parseInt(seed.split("#")[1])).address(wallet("shardseed"))
+                            .amount(List.of(Amount.lovelace(resolved(seed.split("#")[0],
+                                    Integer.parseInt(seed.split("#")[1])).lovelace()))).build())
+                    .mintAsset(shardScript, tokens, BigIntPlutusData.of(0));
+            for (int i = 0; i < 16; i++) {
+                tx.payToContract(new Address(w.shard().address()).toBech32(), List.of(Amount.ada(2),
+                        unit(w.shard().scriptHash(), ShardBackend.shardTokenName(i, h), 1)), shardDatum(i,
+                        new byte[32]));
+            }
+            tx.withChangeAddress(wallet("shardseed"), (com.bloxbean.cardano.client.plutus.spec.PlutusData) null);
+            STATE.setProperty("shards", submit("shards", builder().compose(tx).feePayer(wallet("shardseed"))
+                    .collateralPayer(wallet("shardseed")).mergeOutputs(false)
+                    .withSigner(SignerProviders.signerFrom(secret("shardseed")))));
+        }
+    }
+
+    /** The shard seed: the first output of the shard-seed wallet, recorded once (the shard script's parameter). */
+    static String shardSeed() throws Exception {
+        if (!STATE.containsKey("seed.shard")) {
+            ResolvedOutput first = at(wallet("shardseed")).getFirst();
+            STATE.setProperty("seed.shard", first.outpoint().txIdHex() + "#" + first.outpoint().index());
+        }
+        return STATE.getProperty("seed.shard");
     }
 
     // ------------------------------------------------------------------ the exit app's manifest entry
@@ -386,9 +421,10 @@ public final class Cip113Devnet {
         vault.put("continuationFloor", "2000000");
         vault.put("maxInlineDatumBytes", BOUND);
         ObjectNode shard = vault.putObject("shard");
-        shard.put("policyId", HEX.formatHex(policyId("shard")));
+        shard.put("policyId", HEX.formatHex(w.shard().scriptHash()));
         shard.put("scriptHash", HEX.formatHex(w.shard().scriptHash()));
         shard.put("address", new Address(w.shard().address()).toBech32());
+        shard.put("seed", shardSeed());
         ObjectNode refs = vault.putObject("referenceScripts");
         refs.put("vault", STATE.getProperty("ref.h"));
         refs.put("shard", STATE.getProperty("ref.shard"));
@@ -428,7 +464,7 @@ public final class Cip113Devnet {
     static void deposit() throws Exception {
         World w = world();
         String fixtures = STATE.getProperty("fixtures");
-        ResolvedOutput alice = resolved(fixtures, 6);
+        ResolvedOutput alice = resolved(fixtures, 5);
         ProgrammableDepositBuilder.Request request = new ProgrammableDepositBuilder.Request(List.of(alice),
                 keyHash("alice"), w.custody().smartWallet(), w.token(), BigInteger.valueOf(600),
                 BigInteger.valueOf(2_500_000), filled(28, 0xa1), keyHash("alice"), funding(), refs(), slot(),
@@ -458,7 +494,7 @@ public final class Cip113Devnet {
     static void settle() throws Exception {
         World w = world();
         ResolvedOutput vault = resolved(STATE.getProperty("accept"), 0);
-        ResolvedOutput shardIn = resolved(STATE.getProperty("fixtures"), 5);
+        ResolvedOutput shardIn = resolved(STATE.getProperty("shards"), 4);
         // A floor top-up (FloorTopUpV1, lovelace only): anyone may add one, and Settle's continuation keeps the floor.
         if (!STATE.containsKey("topup")) {
             Tx topUp = new Tx().payToContract(new Address(w.custody().smartWallet()).toBech32(), List.of(Amount.ada(5)),
@@ -537,9 +573,10 @@ public final class Cip113Devnet {
         String fixtures = STATE.getProperty("fixtures");
         byte[] issuer = new Address(wallet("issuer")).getBytes();
         VaultPins pins = new VaultPins(w.vaultId(), w.token(), 0, w.custody().custodyHash(), w.custody().smartWallet(),
-                policyId("shard"), w.shard().scriptHash(), w.shard().address(), new VaultPins.Anchor(policyId("anchor"),
+                w.shard().scriptHash(), w.shard().scriptHash(), w.shard().address(),
+                ShardBackend.parseSeed(shardSeed(), "seed.shard"), new VaultPins.Anchor(policyId("anchor"),
                 "drill".getBytes(), filled(28, 0x52), filled(32, 0x33), "asset-payments".getBytes(),
-                "mpf-blake2b256-v1".getBytes(), filled(32, 0x66)), policyId("exit"), filled(28, 0x73),
+                "mpf-blake2b256-v1".getBytes(), filled(32, 0x66)), policyId("exit"), EXIT_HASH,
                 "ap/claim/".getBytes(), "ap/deposit/".getBytes(), "ap/domain-status".getBytes(),
                 BigInteger.valueOf(2_000_000), 16, 8, 7 * 86_400_000L, ShardBackend.JULC,
                 Optional.of(new VaultPins.Programmable(w.deployment(), w.custody().exitDelegateHash(),

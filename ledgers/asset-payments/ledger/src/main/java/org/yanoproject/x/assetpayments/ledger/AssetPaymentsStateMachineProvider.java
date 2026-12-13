@@ -95,6 +95,22 @@ public final class AssetPaymentsStateMachineProvider implements AppStateMachineP
         }
     }
 
+    /**
+     * ADR-072 D1, D4: on a chain whose gateway is derived from a sealed plan, the domain's genesis id is the chain's
+     * effective genesis id, the one the machine context reports, so the domain id, the anchor datum and every script's
+     * {@code chainGenesisId} agree (I69).
+     */
+    static void checkGatewayGenesis(AssetPaymentsSettings settings, AppStateMachineContext context) {
+        if (context.settings().keySet().stream().noneMatch(key -> key.startsWith("gateway."))) return;
+        byte[] effective = context.stateCommitmentIdentity().orElseThrow(() -> new IllegalArgumentException(
+                "a gateway plan needs the chain's state commitment identity")).genesisId();
+        if (!java.util.Arrays.equals(settings.genesisId().bytes(), effective)) {
+            throw new IllegalArgumentException(AssetPaymentsSettings.PREFIX + "domain.genesis-id "
+                    + settings.genesisId().hex() + " is not the chain's effective genesis id "
+                    + java.util.HexFormat.of().formatHex(effective) + " (ADR-072 I69)");
+        }
+    }
+
     @Override
     public AppStateMachine create() {
         throw new IllegalArgumentException("asset-payments requires its machines.asset-payments.* configuration");
@@ -112,6 +128,7 @@ public final class AssetPaymentsStateMachineProvider implements AppStateMachineP
                 new AssetPaymentsSettings.FrameworkTiming(profile.l1StabilityDepth(), context.anchorMaxIntervalMs()));
         java.util.function.Supplier<DataAvailability.Startup> startupCheck = () -> dataAvailability(settings, context);
         checkOwnedTopics(settings, context);
+        checkGatewayGenesis(settings, context);
         if (profile.l1StabilityDepth() < settings.minStabilityDepth()) {
             throw new IllegalArgumentException("asset-payments requires l1.stability-depth >= "
                     + settings.minStabilityDepth());

@@ -547,7 +547,7 @@ npm ci --legacy-peer-deps
 npm test                    # unit and component tests, including the Java intent vectors
 npm run check               # tsc --noEmit
 npm run build               # type-check and build into dist/
-PAYMENTS_NODE_URL=http://localhost:7470 npm run dev   # http://localhost:5174
+PAYMENTS_NODE_URL=http://localhost:7480 npm run dev   # http://localhost:5174
 ```
 
 `--legacy-peer-deps` works around an npm 10 resolver error on this dependency
@@ -602,23 +602,20 @@ set, it stays in memory and the panel says to export it.
 1. Start Yaci DevKit (`devkit start`, then `create-node` in the DevKit shell).
    Its built-in CIP-30 wallet runs at <http://localhost:10000/wallet> with
    pre-funded devnet accounts. Its SDK injects `window.cardano.yacidevkit`.
-2. Build and unpack the JVM distribution, then start one Yano X node that
-   follows DevKit's cardano-node and hosts an asset-payments chain:
+2. Build and unpack the JVM distribution, then deploy the asset gateway on
+   DevKit and start its three Yano X nodes:
 
    ```bash
    ./gradlew :distribution:jvm:yanoXJvmDistZip -PskipSigning=true
    unzip distribution/jvm/build/distributions/yano-x-jvm-<version>.zip -d /tmp/payments
    DIST=/tmp/payments/yano-x-jvm-<version> RUN=/tmp/payments/run \
-     examples/payments-client/e2e/devkit-node.sh start
-   DIST=... RUN=... examples/payments-client/e2e/devkit-node.sh status
+     qa/harness/asset-gateway/devkit-demo.sh start
+   DIST=... RUN=... qa/harness/asset-gateway/devkit-demo.sh status
    ```
 
-   The script copies DevKit's genesis files out of its container
-   (`DEVKIT_CONTAINER`, `node1-yaci-cli-1` by default). It runs a single-member
-   chain with an ADA vault and a display-only USDM vault. The vault script isn't
-   deployed, so devnet ADA sent to the vault stays there. A payout observer id is
-   configured but no observer runs, so withdrawals reserve and stay `RESERVED`.
-   Paying them needs the full gateway deployment (`qa/harness/asset-gateway`).
+   The script deploys the vaults, their shards, the exit-mode thread and the
+   anchor on DevKit, and the ledger credits deposits once that setup is verified
+   on L1. Its `urls` command prints the node URLs to use as `PAYMENTS_NODE_URL`.
 3. Open
    `http://localhost:5174/?devkit=http://localhost:10000/wallet-sdk.js` on the dev
    server. For a built client, set `devkitWalletSdkUrl` in `payments-client.json`
@@ -687,8 +684,8 @@ credits them late.
 
 ```bash
 npx playwright install chromium   # once
-PAYMENTS_NODE_URL=http://localhost:7470 npm run test:e2e
-PAYMENTS_NODE_URL=http://localhost:7470 npm run screenshots   # refreshes docs/screenshots
+PAYMENTS_NODE_URL=http://localhost:7480 npm run test:e2e
+PAYMENTS_NODE_URL=http://localhost:7480 npm run screenshots   # refreshes docs/screenshots
 ```
 
 The screenshot run (`e2e/screenshots.spec.ts`) expects the E2E to have run
@@ -706,8 +703,8 @@ in search and as a link. It needs some activity on the chain, so run
 refresh only the explorer screenshots:
 
 ```bash
-PAYMENTS_NODE_URL=http://localhost:7470 npx playwright test e2e/explorer.spec.ts
-PAYMENTS_NODE_URL=http://localhost:7470 npm run screenshots -- -g explorer
+PAYMENTS_NODE_URL=http://localhost:7480 npx playwright test e2e/explorer.spec.ts
+PAYMENTS_NODE_URL=http://localhost:7480 npm run screenshots -- -g explorer
 ```
 
 ### Asset controls, against a mocked node

@@ -306,9 +306,22 @@ public final class AssetPaymentsContract {
         return concat(PREFIX, ascii("active-queues"));
     }
 
-    /** ADR-065 D6: the open vault's committed shard bootstrap and anchor gate. */
+    /**
+     * ADR-065 D6: the committed anchor gate (on every chain, a gateway readiness gate) and the open vault's shard
+     * bootstrap.
+     */
     public static byte[] openVaultGateKey() {
         return concat(PREFIX, ascii("open-vault-gate"));
+    }
+
+    /** Gateway readiness gates: the verified placement of the exit-mode thread, {@link PaymentsRecords.ReadyFactV1}. */
+    public static byte[] readyThreadKey() {
+        return concat(PREFIX, ascii("ready/thread"));
+    }
+
+    /** Gateway readiness gates: a dedicated vault's verified shard bootstrap, {@link PaymentsRecords.ReadyFactV1}. */
+    public static byte[] readyShardsKey(Hash32 vaultId) {
+        return concat(PREFIX, ascii("ready/shards/"), vaultId.bytes());
     }
 
     // ------------------------------------------------------------------ ADR-066 asset controls

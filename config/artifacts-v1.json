@@ -94,6 +94,14 @@
       "bundleArtifactId": null
     },
     {
+      "modulePath": ":tooling:appchain-gateway",
+      "directory": "tooling/appchain-gateway",
+      "artifactId": "yano-x-appchain-gateway",
+      "publicationType": "tool",
+      "pluginBundleId": null,
+      "bundleArtifactId": null
+    },
+    {
       "modulePath": ":tooling:devtools",
       "directory": "tooling/devtools",
       "artifactId": "yano-x-devtools",

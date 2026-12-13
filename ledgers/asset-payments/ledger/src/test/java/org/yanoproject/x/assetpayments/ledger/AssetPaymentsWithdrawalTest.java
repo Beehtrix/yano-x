@@ -280,13 +280,12 @@ class AssetPaymentsWithdrawalTest {
     }
 
     @Test
-    void withoutAPayoutObserverWithdrawalsAreDisabled() {
-        PaymentsHarness ledger = new PaymentsHarness(PaymentsHarness.settings());
-        fund(ledger);
-        IntentEnvelopeV1 request = withdrawal(alice, USDM_VAULT, alice.address(), 1, 0);
-        ledger.block(T0 + 2_000, intent(owner(alice, request)));
-        assertThat(receipt(ledger, request).reason()).isEqualTo("WITHDRAWALS_DISABLED");
-        assertThat(ledger.balance(USDM_VAULT, alice)).isEqualTo(BigInteger.valueOf(100));
+    void aChainWithoutAPayoutObserverIsRefusedAtGenesis() {
+        // Every chain runs the exit-mode thread (gateway readiness gates), so its forced inbox needs a payout observer.
+        Map<String, String> settings = new java.util.LinkedHashMap<>(PaymentsHarness.settings());
+        settings.remove("machines.asset-payments.payout-observer-id");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> AssetPaymentsSettings.parse(CHAIN, settings))
+                .hasMessageContaining("payout-observer-id");
     }
 
     // ------------------------------------------------------------------ settlement batches (D7 step 4)

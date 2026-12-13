@@ -23,9 +23,11 @@ pub fn invalid_mode() -> Data {
 }
 
 /// V11: the datum of the single reference input that carries the exit-mode
-/// thread token (policy `thread_policy_id`, empty name) at exactly the
-/// enterprise address of `thread_script_hash`, when that datum is a
-/// well-formed `ExitModeV1`; otherwise `Constr 9 []`.
+/// thread token (policy `thread_policy_id`, named `thread_script_hash`) at
+/// exactly the enterprise address of `thread_script_hash`, when that datum is
+/// a well-formed `ExitModeV1`; otherwise `Constr 9 []`. The thread policy
+/// mints its one token only at the enterprise address of the script its name
+/// names (carrier-token provenance).
 pub fn exit_mode_datum(
   references: List<Input>,
   thread_policy_id: ByteArray,
@@ -47,7 +49,7 @@ fn thread_inputs(
     [input, ..rest] -> {
       let tail = thread_inputs(rest, thread_policy_id, thread_script_hash)
       if and {
-        asset_of(input.output.value, thread_policy_id, #"") == 1,
+        asset_of(input.output.value, thread_policy_id, thread_script_hash) == 1,
         codec.is_enterprise_script(input.output.address, thread_script_hash),
       } {
         [input, ..tail]

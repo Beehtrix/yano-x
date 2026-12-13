@@ -30,8 +30,7 @@ class DedicatedVaultPinTest {
         Map<String, String> wrong = new java.util.LinkedHashMap<>(config);
         // A consistent but underived pin set: another hash, its address and its shard.
         byte[] other = DedicatedVaults.hash(ProofKeyLayout.standalone(), 16, 8, 3_000_000, 7 * DedicatedVaults.DAY);
-        byte[] shard = org.yanoproject.x.assets.cardano.support.settlement.ShardBackend.JULC.derive(
-                HexFormat.of().parseHex(AssetSettlementTasksTest.SHARD_POLICY), other, 0).scriptHash();
+        byte[] shard = HexFormat.of().parseHex(AssetSettlementTasksTest.SHARD_POLICY);
         wrong.put("vaults.0.script-hash", HexFormat.of().formatHex(other));
         wrong.put("vaults.0.address", DedicatedVaults.enterprise(other));
         wrong.put("vaults.0.shard-script-hash", HexFormat.of().formatHex(shard));

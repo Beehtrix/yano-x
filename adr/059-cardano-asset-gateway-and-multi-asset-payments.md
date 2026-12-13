@@ -1,6 +1,6 @@
 # ADR-059 — Cardano asset gateway, with a multi-asset payment ledger as its first consumer
 
-- **Status:** Accepted (2026-12-01, r26), M4a complete (r29). Design approved by reviewer3 (r8), review A, Fable (r11), and review B, Codex (r13). Approved by reviewer3 (r8) and by review A, Fable (r11). The maintainer decided D8 in r3 and the open questions in r4. r15 to r23 record the rules settled while implementing M4, and r25 those settled while implementing M4a's forced requests (see the revision history). r28 records the design of M4a's data availability (modes, publication, outcome roots for receipts) and the leader handover runbook, approved by Fable after review with Codex.
+- **Status:** Accepted (2026-12-01, r26), M4a complete (r29). Design approved by reviewer3 (r8), review A, Fable (r11), and review B, Codex (r13). Approved by reviewer3 (r8) and by review A, Fable (r11). The maintainer decided D8 in r3 and the open questions in r4. r15 to r23 record the rules settled while implementing M4, and r25 those settled while implementing M4a's forced requests (see the revision history). r28 records the design of M4a's data availability (modes, publication, outcome roots for receipts) and the leader handover runbook, approved by Fable after review with Codex. r30 names the exit-mode thread and the shard tokens after their scripts (carrier-token provenance).
 - **Issues:**
   - [#110](https://github.com/bloxbean/yano-x/issues/110): generic Cardano asset ingress and
     settlement framework.
@@ -321,7 +321,7 @@ Names are provisional and are settled in M1 (Q11).
 | `capabilities/asset-gateway-contracts` | pure library | Asset and value types, identifiers, CDDL and canonical codecs, deposit/claim/payout/receipt records, the accounting helper (D12), invariant checkers, test vectors. No Cardano client dependency. |
 | `capabilities/asset-gateway-cardano-support` | pure library (no manifest) | Protocol-neutral helpers lifted from the EUTxO bridge (D16), plus the vault and shard transaction builder and the shard mirror (D9). |
 | `capabilities/asset-gateway-cardano` | runtime plugin bundle | Observers (D5, D10), relayer executor (D9), domain API (deposit instructions, unsigned deposit builder, claim and shard witnesses, reconciliation report, doctor). |
-| `capabilities/asset-gateway-onchain` | on-chain artifacts | Julc sources and checked `plutus.json` for: the vault, the shard validator, the shard thread policy, the exit-mode thread validator and policy, `ForcedInboxValidator` (minting and spending). *(r23)* Also the Aiken shard backend (`aiken/`, with its checked blueprint and artifact). `anchor.ak` v2 stays in `framework/cardano-onchain` (D8, D8c, D8g). |
+| `capabilities/asset-gateway-onchain` | on-chain artifacts | Julc sources and checked `plutus.json` for: the vault, the shard validator (its own thread policy, r30), the exit-mode thread validator and policy, `ForcedInboxValidator` (minting and spending). *(r23)* Also the Aiken shard backend (`aiken/`, with its checked blueprint and artifact). `anchor.ak` v2 stays in `framework/cardano-onchain` (D8, D8c, D8g). |
 | `capabilities/cardano-wallet-auth` | pure library plus a JS SDK piece | CIP-8 verifier, account credentials, intent envelope, session grants (D13). |
 | `ledgers/asset-payments/{contracts,ledger,client}` | contracts library, state-machine bundle, client | The #109 payment ledger (D14). |
 | `examples/asset-escrow` | example state-machine bundle | The second consumer (D17a). |
@@ -397,18 +397,24 @@ the items before it:
    3. `ExitModeThreadValidator(exitModeThreadPolicyId, anchor identity, forcedInboxPolicyId,
       timeouts)`.
 
+   *(r30)* The thread token is named with `ExitModeThreadValidator`'s hash and minted at that
+   script's enterprise address (D8g §3), so the name follows step 3 and no parameter changes.
+
    Trigger (b) can then pin the inbox policy id without a cycle. This order was reviewer3's M4a
    note.
-4. `VaultId`, then the shard thread policy, `ShardThreadPolicy(seed)`, one per vault;
-5. vault script parameters: the `VaultId` fields, the anchor identity, **`shardThreadPolicyId`
-   only**, `exitModeThreadPolicyId`, the claim key prefix and profile parameters;
+4. `VaultId`, then the shard script `NullifierShardValidator(seed)`, one per vault *(r30)*. It is
+   one multi-purpose script and its own one-shot thread policy, so `shardThreadPolicyId` is the
+   shard script hash and the shard address is its enterprise address;
+5. vault script parameters: the `VaultId` fields, the anchor identity, **`shardThreadPolicyId`**
+   (the shard script hash), `exitModeThreadPolicyId`, the claim key prefix and profile parameters;
 6. vault script hash, and the vault's **enterprise** address (no stake credential);
-7. the shard validator `NullifierShardValidator(shardThreadPolicyId, vaultScriptHash)` and the
-   shard address.
+7. the shard tokens, minted by the shard script at bootstrap: shard `i` is named
+   `[i] ‖ vaultScriptHash` (D8c).
 
-The vault never takes the shard's script hash; it identifies the shard by its thread token. This
-is the order `SettlementVaultValidator.java:54-60` already documents, and it breaks the
-`vaultScriptHash ↔ shardScriptHash` cycle that r2 reintroduced (R3-F1).
+The shard never takes the vault's hash as a parameter: its tokens name the vault, and a shard
+spend requires an input at the vault its token names. The vault pins the shard script hash and
+reads only the shard tokens that name it. The derivation therefore has no
+`vaultScriptHash ↔ shardScriptHash` cycle (R3-F1).
 
 The script hash is **not** part of `VaultId`. It is recorded in the registry next to it.
 
@@ -630,8 +636,8 @@ v1 has no mode switch. A later, opt-in `PROOF_ONLY` option is recorded in D8e.
 **Rules for both redeemers.** These are the safety rules shared by the two paths:
 
 - **V4 — nullifier bijection.** Exactly one input carries a token of this vault's
-  `shardThreadPolicyId`. It is the shard named by `shardIndex`. Spending it necessarily runs the
-  shard validator.
+  `shardThreadPolicyId`. It is the shard named by `shardIndex`, holding the token
+  `[shardIndex] ‖ vaultScriptHash` *(r30)*. Spending it necessarily runs the shard validator.
   - All claim ids route to that shard by their last nibble.
   - The ordered list of ids inserted by the shard redeemer **equals** the ordered list of claim
     ids paid. No insert is missing and none is extra.
@@ -847,6 +853,39 @@ became irreversible within one anchor interval (A-F5). r2 adds a brake that L1 c
   - the stable bootstrap;
   - a first verified advance carrying the approved initial members.
 
+**Readiness gates** *(r31)*. The ledger credits a deposit, to a dedicated vault or a lane, and a claim of a held
+deposit, only once the gateway's L1 setup is verified by finalized, stability-gated observations. Every chain
+configures the observers they need (`anchor-observer-id`, `shard-bootstrap-observer-id`, `exit-mode-observer-id`, and
+with it `forced.*` and a payout observer), and a membership view:
+1. **Anchor.** The bootstrap is recorded only if its datum carries exactly the genesis membership (`epochAt(0)`: member
+   set and threshold) and an anchored height no greater than the app height of the block applying it. Then the first
+   advance above it must carry the genesis membership too (above). The anchor script authorizes an advance against
+   the members of the output it spends, so the genesis threshold signs that first advance, and a bootstrap's own root
+   never backs a credit.
+2. **Shards.** The deposit's vault has a verified shard bootstrap (`asset-shard-bootstrap-v1`, event ordinal the
+   vault's index; a lane's is the open vault's, ordinal 16).
+3. **Exit-mode thread.** The thread is placed: `asset-exit-mode-v1` reports, for the transaction that mints the pinned
+   thread policy, the output holding the token named with the pinned thread validator's hash at that validator's
+   enterprise address with exactly `NORMAL` (claim `ExitThreadPlacementV1`).
+
+The ledger records these facts once (`ap/open-vault-gate` for the anchor and the open vault's shards,
+`ap/ready/shards/<VaultId>`, `ap/ready/thread`). A lane's credit gate (ADR-065 D6) checks its floor, then these gates;
+its status (gate 4) is checked beside it, on direct credit and on `CLAIM_DEPOSIT`.
+
+**Deposits before readiness.** They are recorded, never credited, and never locked:
+- A dedicated vault records one `UNCREDITED(DEPOSITS_PAUSED)`; its record never changes. In normal mode it leaves by a
+  governed sweep (D8d); in exit mode by `RefundUncredited` from the frozen root (D8g). The domain API refuses deposit
+  instructions to a vault that is not ready (`NEVER_CREDITED`).
+- An open-vault deposit is held (`UNCREDITED(PENDING_LISTING)`, ADR-065 D7). Its owner claims it once the gates hold,
+  or releases it for a `RefundReleased` once an anchor covers the release (ADR-065 D9); in exit mode it is refunded
+  from the frozen root.
+- Caveat: these paths need the anchor and the exit-mode thread, so a deposit made before readiness becomes recoverable
+  once the gateway's L1 setup completes, not before.
+
+Before launch (no live anchor), a settling or anchoring node also refuses to start when its forced-inbox check cannot
+decide (the L1 view or committed state cannot be read), after waiting for it, so the anchor bootstrap never follows an
+unchecked inbox (R5).
+
 **Membership handoff.** `anchor.ak` requires a threshold of the input datum's members
 (`anchor.ak:91-99`). Governed membership can change faster than the L1 anchor can follow
 (B-F6). For chains that run this profile:
@@ -883,12 +922,15 @@ anchor still references.
 
 ### D8c. Nullifier layout (new in r2)
 
-**Threads**
+**Threads** *(r30)*
 - Each vault has 16 shard threads.
-- Their one-shot `ShardThreadPolicy` is seeded per vault.
-- The shard validator is parameterized by `(shardThreadPolicyId, vaultScriptHash)`, in the D4 order.
-- A vault therefore never accepts another vault's shard, and a payout can never insert into
-  another vault's nullifier set (A-F9, B-F3).
+- The shard script is parameterized by its seed only, in the D4 order. It is one multi-purpose
+  script and its own one-shot thread policy: its hash is `shardThreadPolicyId`, which the vault
+  pins, and the shard address.
+- The token of shard `i` is `[i] ‖ vaultScriptHash` (29 bytes). A shard spend requires an input at
+  the vault its token names (the CIP-113 variant: `Script(h)` among the withdrawals, ADR-061 D5),
+  and the vault reads only the tokens `[i] ‖ ownHash`. A vault therefore never accepts another
+  vault's shard, and a payout can never insert into another vault's nullifier set (A-F9, B-F3).
 
 **Backends** *(r23)*
 - The shard validator has two interchangeable backends with the same parameters, datum,
@@ -898,16 +940,18 @@ anchor still references.
 - The deployment profile selects one with `shard-backend` (`julc` or `aiken`). The choice is part
   of the pinned script identity: it changes the shard script hash and address, every member's
   observer identity includes it, and a node whose pinned shard hash is not the selected backend's
-  shard of `(shardThreadPolicyId, vaultScriptHash)` fails startup.
-- The shard thread policy is parameterized by its seed only, so it and the vault are the same
-  under either backend. A differential suite runs both backends on the same transactions and
+  shard of the pinned shard seed fails startup *(r30)*: the native shard, or the CIP-113 variant
+  for a CIP-113 vault. The exit app checks the same against its manifest.
+- A differential suite runs both backends on the same transactions, the mint included, and
   requires identical verdicts.
 
 **Bootstrap**
-- Bootstrap mints all 16 tokens to the pinned shard address, each with the empty MPF root. The
-  policy requires every output that receives a token to hold exactly that one token `[i]` and the
-  inline datum `ShardDatumV1(1, i, 32 zero bytes)` (r16). It cannot pin the address; the observer
-  checks that.
+- Bootstrap mints all 16 tokens with the shard script's own mint, which spends the seed *(r30)*.
+  The mint is exactly 16 tokens `[i] ‖ V` of one vault `V`, at +1. Every output that receives a
+  token sits at the shard script's own enterprise address, holds lovelace and exactly that one
+  token, has no reference script, and carries the inline datum `ShardDatumV1(1, i, 32 zero
+  bytes)`. The bootstrap observer also checks that the tokens name the pinned vault and that all 16
+  shards have their output.
 - An observer verifies the bootstrap before deposits are admitted to that vault (D8b gate).
 
 **Batching**
@@ -1121,7 +1165,8 @@ colluding threshold that fabricates a root. §13a covers that case and the later
 - **R1. `ForcedInboxValidator`, minting purpose.** It is one script with two purposes (D4 step 3).
   A mint creates exactly one token, under these conditions:
   - the token name is `requestId = blake2b-256("forced\0" ‖ the first spent input's outRef)`;
-  - the token goes to the inbox address in one output, with a well-formed and size-bounded
+  - the token goes to the inbox address in one output, which *(r30)* holds lovelace and the
+    request token only, with a well-formed and size-bounded
     `ForcedWithdrawalV1(AccountId, VaultId, amount | ALL, recipient, requesterKeyHash,
     postedAtMs)` datum, an exact amount being `1 .. 2^64 − 1` (r16);
   - `postedAtMs == upperBound(validity)`, with a window of at most `maxMintWindowMs` (10 min);
@@ -1165,7 +1210,10 @@ colluding threshold that fabricates a root. §13a covers that case and the later
   `refundAddress` to `ForcedWithdrawalV1` if wallets do not show such UTxOs; this was reviewer3's
   M4a note. The two cases:
   - an inclusion proof shows `forced/<requestId>` under the referenced anchor's root;
-  - the exit-mode thread is `EXIT`.
+  - the exit-mode thread is `EXIT`: *(r30)* a reference input holding exactly one token of the
+    thread policy, at the enterprise script address whose hash is that token's name. The inbox
+    cannot pin the thread hash (that validator takes the inbox policy id); the thread policy mints
+    its token only at the script its name names.
 - **R3. The ledger processes every request.** For every finalized inbox observation, the
   consumer writes exactly one record:
   - either `forced/<requestId> = RESERVED(ClaimId)`, which happens even while `PAUSED`;
@@ -1286,10 +1334,13 @@ colluding threshold that fabricates a root. §13a covers that case and the later
 **3. Exit-mode thread and triggers.**
 - **Thread.** There is one `ExitModeV1` thread per domain: a one-shot token at a pinned address,
   created with `mode = NORMAL` (the policy requires the receiving output to carry `NORMAL`, r16).
-  The `EXIT` continuation holds only lovelace and the thread token and carries no reference
-  script (r16). V11 requires every vault redeemer to reference it and to check
-  the pinned policy, address and datum shape. This is the same authentication V1 applies to the
-  anchor.
+  *(r30)* The token is named with the 28-byte hash of the script it is minted into: the policy
+  mints exactly one token, into exactly one output at the enterprise script address of that name,
+  holding lovelace and the token only, with no reference script. `ExitModeThreadValidator` keeps
+  the name equal to its own hash. The `EXIT` continuation holds only lovelace and the thread token
+  and carries no reference script (r16). V11 requires every vault redeemer to reference it and to
+  check the pinned policy, the token named with the pinned thread hash, that hash's enterprise
+  address and the datum shape. This is the same authentication V1 applies to the anchor.
 - **Entering exit mode.** `EnterExitMode` is permissionless. It moves the thread to
   `EXIT(frozenRoot, frozenHeight, frozenAtMs)`, taken from the referenced anchor. It is valid if
   any one trigger holds:
@@ -3568,3 +3619,20 @@ names "a direct ZeroJ validity proof" as the selected long-term settlement direc
 - **r29** (2026-12-02): M4a closed. §8 records which parts of criteria (12) and (13) are met by tests rather than live
   drills, and gates governed membership on payments domains on the F8 drill. The design is unchanged. Closure
   decided by Fable after the P7 round-2 drills and the network gate (14).
+- **r30** (2026-12-11): the exit-mode thread and shard tokens are named after their scripts
+  (carrier-token provenance). The thread token is named with the thread validator's hash and minted
+  at that script's enterprise address; the vaults, the exit delegates and the inbox look it up by
+  that name (D8g §3, R2). A shard script is its own one-shot thread policy, parameterized by its
+  seed; its tokens are `[i] ‖ vaultScriptHash`, minted at its own address with the empty root, and
+  the vault pins its hash (D4, D8c). Settlement and observer settings pin each shard's seed, and
+  startup and the exit app re-derive the shard from it. A forced-request carrier holds lovelace and
+  the request token only (R1). Every vault, exit-delegate, inbox, thread and shard script hash
+  changes, so deployments are redeployed. Reviewed by Fable and Codex (yano-x#193).
+- **r31** (2026-12-12): readiness gates (D8b). A deposit, to a dedicated vault or a lane, and a held-deposit claim are
+  credited only once the anchor bootstrap with the genesis membership and a first advance under it, the vault's shard
+  bootstrap and the exit-mode thread's placement are finalized; every chain configures the anchor, shard-bootstrap
+  and exit-mode observers. The exit-mode observer reports the thread's placement. Before launch an undecided
+  forced-inbox check refuses the start. How deposits made before readiness are recovered is recorded in D8b.
+  Review: the shard-bootstrap observer's shard pins are bound to the executor's; an inbox scan that reaches its page
+  limit is undecided; the chain counts as launched once committed state records the anchor bootstrap, and committed
+  state is readable while executors start; a lane deposit before the thread is placed is reported as held.

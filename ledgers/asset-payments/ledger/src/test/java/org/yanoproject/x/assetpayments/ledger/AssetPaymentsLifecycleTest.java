@@ -351,6 +351,7 @@ class AssetPaymentsLifecycleTest {
         settings.put(p + "vaults.0.shard-policy-id", AssetPaymentsPayoutTest.SHARD_POLICY);
         settings.put(p + "vaults.0.shard-script-hash", HexFormat.of().formatHex(AssetPaymentsPayoutTest.SHARD_HASH));
         settings.put(p + "vaults.0.shard-address", AssetPaymentsPayoutTest.SHARD_ADDRESS);
+        settings.put(p + "vaults.0.shard-seed", AssetPaymentsPayoutTest.seed(0xa2));
         return settings;
     }
 

@@ -63,7 +63,7 @@ class AppChainPropertyRegistryTest {
 
         assertThat(registry.dynamicNamespaces()).extracting(DynamicNamespaceDefinition::prefix)
                 .containsExactly("anchor-profile.", "anchor.publication.", "block-time.", "capabilities.",
-                        "consensus.", "effects.", "effects.result.",
+                        "consensus.", "effects.", "effects.result.", "gateway.",
                         "machines.", "membership.", "observation.", "observations.", "observers.", "sequencer.",
                         "sinks.", "state-publication-stores.", "state.", "storage.", "topics.", "transport.", "zk.");
         assertThat(registry.dynamicNamespace("effects.result.unknown"))

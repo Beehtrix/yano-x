@@ -55,15 +55,20 @@ public final class DedicatedVaultScripts {
 
     /** The hash of {@code AssetVaultValidator} for these parameters. */
     public static byte[] scriptHash(Parameters p) {
+        return ShardBackend.scriptHash(flat(p));
+    }
+
+    /** The applied {@code AssetVaultValidator} program for these parameters (flat), as a reference script holds it. */
+    public static byte[] flat(Parameters p) {
         VaultPins.Anchor a = p.anchor();
-        return ShardBackend.scriptHash(FlatTemplates.applyData(template(), b(p.domainId().bytes()),
+        return FlatTemplates.applyData(template(), b(p.domainId().bytes()),
                 b(p.asset().policyId()), b(p.asset().assetName()), i(0), i(p.networkId()), b(a.threadPolicyId()),
                 b(a.threadAssetName()), b(a.scriptHash()), b(a.genesisId()), b(a.applicationId()),
                 b(a.commitmentProfile()), b(a.formatFingerprint()), b(p.shardPolicyId()), b(p.exitPolicyId()),
                 b(p.exitScriptHash()), b(p.claimKeyPrefix()), b(p.depositKeyPrefix()), b(p.exitKeyPrefix()),
                 b(p.domainStatusKey()), i(p.maxSettleBatch()), i(p.maxExitBatch()),
                 i(p.continuationFloor().longValueExact()), i(p.exitDelayFloorMs()), i(p.exitDelayCeilingMs()),
-                i(p.maxPauseMs())));
+                i(p.maxPauseMs()));
     }
 
     /** Refuses (with the derived hash) unless the vault derived from {@code p} is {@code pinnedScriptHash}. */

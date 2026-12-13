@@ -355,8 +355,9 @@ class AssetPaymentsForcedWithdrawalTest {
             Chain chain = chain(open());
             chain.block(chain.register(alice), chain.register(bob));
             Observed held = chain.deposit(alice, Map.of(NEWT, BigInteger.TEN));
-            chain.block(held.message(), new AssetPaymentsStateMachineTest().l1(output(USDM_ADDRESS, alice,
-                    lovelace(1_500_000), token(USDM, 100)))[0]);
+            chain.block(chain.anchor(true, MEMBERS, 2), chain.anchor(false, MEMBERS, 2), held.message(),
+                    new AssetPaymentsStateMachineTest().l1(output(USDM_ADDRESS, alice, lovelace(1_500_000),
+                            token(USDM, 100)))[0]);
             Hash32 one = nextRequestId();
             Hash32 two = nextRequestId();
             chain.block(request(chain, one, alice, USDM_VAULT, 7L, alice.address(), alice),
@@ -538,7 +539,7 @@ class AssetPaymentsForcedWithdrawalTest {
         Observed held = chain.deposit(alice, Map.of(NEWT, BigInteger.TEN));
         Message usdm = new AssetPaymentsStateMachineTest().l1(output(USDM_ADDRESS, alice, lovelace(1_500_000),
                 token(USDM, 100)))[0];
-        chain.block(held.message(), usdm);
+        chain.block(chain.anchor(true, MEMBERS, 2), chain.anchor(false, MEMBERS, 2), held.message(), usdm);
         Hash32 credited = GatewayIds.depositId(USDM_VAULT, Hash32.of(filled(32, 0x40)), 0);
         Map<Hash32, ForcedReason> expected = new LinkedHashMap<>();
         List<Message> messages = new java.util.ArrayList<>();
@@ -598,10 +599,8 @@ class AssetPaymentsForcedWithdrawalTest {
     // ------------------------------------------------------------------ settings (R5, D8g §8, I55)
 
     @Test
-    void theForcedInboxIsPartOfTheDigestOnlyWhenConfigured() {
-        AssetPaymentsSettings plain = AssetPaymentsSettings.parse(CHAIN, AssetPaymentsPayoutTest.settings());
+    void theForcedInboxIsPartOfTheDigest() {
         AssetPaymentsSettings withExit = AssetPaymentsSettings.parse(CHAIN, dedicated());
-        assertThat(plain.forced()).isEmpty();
         assertThat(withExit.forced()).hasValueSatisfying(forced -> {
             assertThat(forced.observerId()).isEqualTo(FORCED);
             assertThat(forced.deadlineMs()).isEqualTo(72L * 3_600_000);
@@ -610,12 +609,11 @@ class AssetPaymentsForcedWithdrawalTest {
         Map<String, String> other = dedicated();
         other.put(M + "forced.deadline-ms", String.valueOf(96L * 3_600_000));
         assertThat(AssetPaymentsSettings.parse(CHAIN, other).digest()).isNotEqualTo(withExit.digest());
-        // Only a chain with the inbox accepts its topic.
+        // Every chain configures the inbox (the readiness gates need the exit-mode thread, FW2) and accepts its topic.
         Message request = request(chain(dedicated()), nextRequestId(), alice, USDM_VAULT, 1L, alice.address(), alice);
         com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage message =
                 com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage.builder().topic(request.topic())
                         .body(request.body()).build();
-        assertThat(machine(AssetPaymentsPayoutTest.settings()).validate(message).isAccepted()).isFalse();
         assertThat(machine(dedicated()).validate(message).isAccepted()).isTrue();
     }
 
@@ -719,8 +717,6 @@ class AssetPaymentsForcedWithdrawalTest {
         openWithout.keySet().removeIf(key -> key.startsWith(M + "forced."));
         assertThatThrownBy(() -> AssetPaymentsSettings.parse(CHAIN, openWithout)).hasMessageContaining("forced.* is"
                 + " required");
-        // I55: a chain with neither needs nothing, and its digest has no forced field.
-        assertThat(AssetPaymentsSettings.parse(CHAIN, AssetPaymentsPayoutTest.settings()).forced()).isEmpty();
     }
 
     /** FW1: a settling node's executor derives the scripts from exactly this genesis' escape-hatch values. */
@@ -753,7 +749,8 @@ class AssetPaymentsForcedWithdrawalTest {
         Map<String, String> unknown = dedicated();
         unknown.put(M + "forced.inbox", "x");
         assertThatThrownBy(() -> AssetPaymentsSettings.parse(CHAIN, unknown)).hasMessageContaining("unknown forced");
-        Map<String, String> noPayout = forced(PaymentsHarness.settings());
+        Map<String, String> noPayout = dedicated();
+        noPayout.remove(M + "payout-observer-id");
         assertThatThrownBy(() -> AssetPaymentsSettings.parse(CHAIN, noPayout))
                 .hasMessageContaining("payout-observer-id");
         Map<String, String> noExit = dedicated();

@@ -566,15 +566,16 @@ fn output_index(outputs: List<Output>, address: Data, index: Int) -> Int {
   }
 }
 
-/// The ids that inputs carrying the shard thread token `[shard_index]`
-/// insert, concatenated in redeemer order; with exactly one shard input that
-/// is that shard's insert list.
+/// The ids that inputs carrying the shard thread token
+/// `[shard_index] ‖ custody_hash` insert, concatenated in redeemer order; with
+/// exactly one shard input that is that shard's insert list.
 pub fn shard_inserts(
   tx: Transaction,
   shard_policy: ByteArray,
   shard_index: Int,
+  custody_hash: ByteArray,
 ) -> ByteArray {
-  let name = builtin.cons_bytearray(shard_index, #"")
+  let name = builtin.cons_bytearray(shard_index, custody_hash)
   shard_inserts_in(tx.redeemers, tx.inputs, shard_policy, name)
 }
 

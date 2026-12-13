@@ -149,6 +149,7 @@
           "source" : "GENESIS",
           "height" : 0
         },
+        "ready" : true,
         "address" : "addr_test1wqqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqg5c4z9t",
         "scriptHash" : "01010101010101010101010101010101010101010101010101010101",
         "activeFromSlot" : 0,
@@ -178,6 +179,7 @@
           "source" : "GENESIS",
           "height" : 0
         },
+        "ready" : true,
         "address" : "addr_test1wqpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs8kfkz8",
         "scriptHash" : "02020202020202020202020202020202020202020202020202020202",
         "activeFromSlot" : 0,
@@ -279,6 +281,7 @@
           "source" : "GENESIS",
           "height" : 0
         },
+        "ready" : true,
         "address" : "addr_test1wqpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqchrtuy8",
         "scriptHash" : "03030303030303030303030303030303030303030303030303030303",
         "activeFromSlot" : 0,
@@ -348,6 +351,13 @@
           }
         }
       } ],
+      "gateway" : {
+        "ready" : true,
+        "unmet" : { },
+        "depositsOffered" : true,
+        "roles" : null,
+        "manifest" : null
+      },
       "openVault" : null,
       "exitMode" : {
         "frozen" : false,

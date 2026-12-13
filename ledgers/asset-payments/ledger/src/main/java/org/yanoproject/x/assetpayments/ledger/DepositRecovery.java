@@ -59,7 +59,7 @@ final class DepositRecovery {
 
     /** The claim refusals whose deposit becomes claimable once the lane's credit gate opens (D6). */
     private static final Set<String> GATES = Set.of("DEPOSITS_PAUSED", "LANE_NOT_FUNDED", "NOT_BOOTSTRAPPED",
-            "NOT_ANCHORED", "LANE_NOT_LISTED");
+            "NOT_ANCHORED", "THREAD_NOT_PLACED", "LANE_NOT_LISTED");
 
     /** A record's recovery-relevant fields. */
     record Record(DepositRecordV1.Status status, Reason reason, long height) {

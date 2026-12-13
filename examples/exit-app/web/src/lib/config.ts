@@ -8,6 +8,10 @@
  * be changed by ?builder= or in the page. Without one, ?builder= is ignored (a link cannot switch the deployment) and
  * a builder saved or typed in the page is used under a warning. The fee cap may only be lowered or raised up to
  * FEE_CAP_CEILING, and never by a URL.
+ *
+ * A link may carry its own pin, `?manifestPin=` (ADR-072 D8: the payments client links here with the digest its
+ * node serves). It can only add a refusal: the page refuses a builder serving another manifest than the link expects.
+ * It never stands in for the hoster's pin, so it never lets `?builder=` change the builder.
  */
 import { FEE_CAP_CEILING, LIMITS } from './txcheck';
 
@@ -20,6 +24,11 @@ export interface AppConfig {
   fileBuilderUrl?: string;
   /** The hoster's pin of the deployment manifest (lowercase), or null when the site pins none. */
   manifestPin?: string | null;
+  /**
+   * The pin a link carries (`?manifestPin=`, lowercase), or null. It only adds a refusal; it never replaces
+   * {@link manifestPin} and never enables `?builder=`.
+   */
+  linkPin?: string | null;
   /** A ?builder= value ignored because the site pins no manifest. */
   ignoredBuilderUrl?: string | null;
   maxFeeLovelace: bigint;
@@ -51,8 +60,14 @@ export function resolveConfig(file: Record<string, unknown>, search: string, sav
     maxFeeLovelace = BigInt(fee);
   }
   if (maxFeeLovelace > FEE_CAP_CEILING) maxFeeLovelace = FEE_CAP_CEILING;
-  return { builderUrl: normalizeBuilderUrl(builderUrl), builderSource, fileBuilderUrl, manifestPin, ignoredBuilderUrl,
-    maxFeeLovelace };
+  return { builderUrl: normalizeBuilderUrl(builderUrl), builderSource, fileBuilderUrl, manifestPin,
+    linkPin: linkPinOf(search), ignoredBuilderUrl, maxFeeLovelace };
+}
+
+/** The pin a link carries, lowercased; null when the link has none. Any other value is kept, so it refuses. */
+export function linkPinOf(search: string): string | null {
+  const value = new URLSearchParams(search).get('manifestPin')?.trim();
+  return value ? value.toLowerCase() : null;
 }
 
 export function normalizeBuilderUrl(url: string): string {
@@ -104,6 +119,7 @@ export async function loadConfig(location: Pick<Location, 'search'>): Promise<Ap
   try {
     return resolveConfig(file, location.search, savedBuilder());
   } catch {
-    return resolveConfig(file, '', null);
+    // A link's pin only adds a refusal, so it is kept when the rest of the link is dropped.
+    return { ...resolveConfig(file, '', null), linkPin: linkPinOf(location.search) };
   }
 }

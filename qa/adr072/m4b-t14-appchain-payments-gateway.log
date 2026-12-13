@@ -1,0 +1,74 @@
+# ADR-072 T14: qa/harness/appchain-payments-gateway.sh (release-QA appchain-payments-gateway) on Yaci DevKit
+# Distribution: yano-x-jvm-0.1.0-pre6.zip (sha256 aa2071eafac8067a...) from feat/adr-072-m4b at 60c83f4ce merged with #214 on a local run branch; ports HTTP 7781-7783, N2N 13981-13983
+[00:29:36] T10 steps 1-3: the ceremony with the standard commands (alice lead, bob relayer, carol owner)
+[00:29:50] 1. new (paydemo, network devkit, gateway: ADA and the drill token f5ef57f53273c44b66afeff899c7b6aece419c7056e3ba1d87441787.4d342d4452494c4c2d544f4b454e2d5553444d2d33322d425954452d4e414d45); request x3
+✓ Wrote ./paydemo.draft.yaml
+[00:29:53] 2. gateway prepare (alice); seal
+✓ Funded the deployer with 321 test ADA from DevKit's faucet
+✓ Sealed $SCRATCH/m4b-t14r5/run/paydemo.chain
+[00:30:19] join alice (fingerprint ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b)
+✓ Joined paydemo (ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b) in $SCRATCH/m4b-t14r5/run/alice
+[00:30:21] join bob (fingerprint ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b)
+✓ Joined paydemo (ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b) in $SCRATCH/m4b-t14r5/run/bob
+[00:30:23] join carol (fingerprint ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b)
+✓ Joined paydemo (ff7e-4b8d-e90c-c64d-78f5-9824-506e-c89b) in $SCRATCH/m4b-t14r5/run/carol
+[00:30:25] start alice
+✓ Node alice is up at http://127.0.0.1:7781
+[00:30:35] start bob
+✓ Node bob is up at http://127.0.0.1:7782
+[00:30:46] start carol
+✓ Node carol is up at http://127.0.0.1:7783
+[00:30:57] 3. anchor (alice); gateway deploy (alice); gateway verify x3
+✓ Stopped alice; its data is kept
+✓ Node alice is up at http://127.0.0.1:7781
+✓ Funded it with 100 test ADA from DevKit's faucet
+✓ This node anchors pay (anchor thread confirmed)
+✓ Deployed; wrote the deploy record ./paydemo.pay.gateway.json
+✓ The bootstrap transactions match the sealed gateway
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+✓ The bootstrap transactions match the sealed gateway
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+✓ The bootstrap transactions match the sealed gateway
+✓ Every vault is ready on this node's ledger
+✓ Wrote the reference-script outpoints into this node's configuration
+[00:39:37] gateway role owner (carol), gateway role relayer (bob)
+✓ Funded the settlement fee wallet with 50 test ADA from DevKit's faucet
+✓ This node is the gateway's owner: it builds and submits Settle and Accept, paying from addr_test1vq22e6klkk6cealpx8agepvqazmlkkcwhq3lrlv6mcsn2eca6namm; every member still co-signs
+✓ Funded the settlement fee wallet with 50 test ADA from DevKit's faucet
+✓ This node is an exit relayer: it relays eligible exits, paying from addr_test1vrydsc8v6v6nvmrrswjv5lcym7n4f4qrye8tsltnd7n7agglx7r8m; every member still co-signs
+✓ Stopped alice; its data is kept
+✓ Node alice is up at http://127.0.0.1:7781
+✓ Stopped bob; its data is kept
+✓ Node bob is up at http://127.0.0.1:7782
+✓ Stopped carol; its data is kept
+✓ Node carol is up at http://127.0.0.1:7783
+[00:40:27] gateway manifest (alice): the chain's yano-x-exit-manifest/v1, recorded for GatewayDevnet
+✓ Wrote $SCRATCH/m4b-t14r5/run/manifest/paydemo.pay.exit-manifest.json  digest 21cdc3e078b272e51dd6d59100494ebe7687ba971282b884a91ca706890531e9
+[00:40:29] the drill token: minted by the harness issuer and sent to DevKit's wallet accounts
+[00:40:57] ready
+  PASS new, request x3, gateway prepare, seal, join x3 --expect-fingerprint, start x3, anchor, gateway deploy, verify x3, roles
+  PASS every member: gateway ready, deposits offered, the manifest file's digest
+  PASS roles: carol owner, bob relayer, alice co-signs
+    at height 20: ["be79750c97dddfa7339463018eeeb16b6cd29b3e531c0367878668970517ac95","096462f9f26bf098f80def30c547ba6e05e16e792f4cedb518668f23b14f96a3","ad59978771479c091d6c7531080c4748498ae7a37de6309ce51d8d046df2be5b"]
+  PASS members agree: genesis id, capability digest, state root at a common height
+[00:40:59] T10 step 4: register; deposit ADA and the token; credited on every member; accepted into custody
+  PASS the ADA deposit is credited on every member
+  PASS the token deposit is credited on every member
+  PASS Accept (carol's owner, co-signed) moves both deposits into custody
+    user1 vault 0: {"user":"user1","vault":0,"amount":"20000000","vaultLovelace":"0"}
+    user1 vault 1: {"user":"user1","vault":1,"amount":"5000000","vaultLovelace":"3000000"}
+[00:47:34] T10 step 5: transfer to a second registered account; the receipt verifies
+  PASS the transfer's receipt verifies under the L1-anchored root
+  PASS user2's balance is 5 ADA on every member
+[00:47:44] T10 step 6: withdraw; reserved, settled by carol's owner with a threshold co-sign, PAID; paid on L1
+  PASS the claim is PAID
+  PASS the payout output is in user1's wallet
+[00:48:16] T10 step 8: restart every member; catch-up; the gateway stays ready; a second deposit credits
+  PASS the gateway is ready on every member after the restart
+    at height 71: ["be79750c97dddfa7339463018eeeb16b6cd29b3e531c0367878668970517ac95","096462f9f26bf098f80def30c547ba6e05e16e792f4cedb518668f23b14f96a3","63ae167efe2dbffe8bcd4e213f8a27a0cc2747e0352967e44d7aa53bd3e4892f"]
+  PASS members agree after the restart
+  PASS the second deposit is credited on every member
+VERDICT: PASS
+EXIT=0

@@ -181,9 +181,8 @@ public final class ObservationQualificationConfig {
         }
         var config = AppChainConfigParser.parse(settings);
         AppChainEffectsConfig.from(config).consensusProfile(config); // a malformed profile fails here, as on a node
-        // ADR-071: every chain's identity carries the per-block entry format; there is no other index.
-        return StateCommitmentIdentity.fromSettings(settings).withApplicationProfile(
-                FinalizedBlockMessageRootIndex.formatDigest());
+        // ADR-071: every chain's identity carries the per-block entry format; there is no other index (ADR-072 D3 fold).
+        return org.yanoproject.x.framework.api.appchain.genesis.EffectiveStateIdentity.of(settings);
     }
 
     /** Read declarative dependencies without loading or activating any plugin implementation. */

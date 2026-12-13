@@ -38,6 +38,9 @@ export interface ClientConfig {
   forcedInboxPolicyId: string;
 }
 
+/** The exit app's documentation: the exit link when the deployment hosts no exit app (it carries no manifest pin). */
+export const EXIT_APP_DOCS_URL = 'https://github.com/bloxbean/yano-x/blob/main/examples/exit-app/README.md';
+
 const DEFAULTS: ClientConfig = {
   nodeUrl: '/api/v1',
   chainId: '',
@@ -46,7 +49,7 @@ const DEFAULTS: ClientConfig = {
   explorerTxUrl: '',
   networkLabel: '',
   maxDepositFeeLovelace: '2000000',
-  exitAppUrl: 'https://github.com/bloxbean/yano-x/blob/main/examples/exit-app/README.md',
+  exitAppUrl: EXIT_APP_DOCS_URL,
   l1ApiUrl: '',
   anchorThreadUnit: '',
   forcedInboxAddress: '',

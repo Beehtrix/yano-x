@@ -1,5 +1,6 @@
 package org.yanoproject.x.assets.cardano.gateway;
 
+import org.yanoproject.x.assets.contracts.ExitManifestV1;
 import org.yanoproject.x.proofs.cbor.CborBounds;
 import com.bloxbean.cardano.client.api.TransactionEvaluator;
 import com.bloxbean.cardano.client.api.model.EvaluationResult;
@@ -113,7 +114,7 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
         NodeServices node = new NodeServices(settings, l1, committed, context.protocolParams(), evaluator,
                 context::submitTx, clock, NodeServices.proofsOf(context));
         int network = settings.vaults().domain().addressNetworkId();
-        Optional<ForcedInboxGuard> inboxGuard = inboxGuard(config, settings, context, l1, committed);
+        Optional<ForcedInboxGuard> inboxGuard = inboxGuard(config, settings, context, l1, committed, clock);
         AssetSettlementSettings.Tasks taskSettings = settings.tasks();
         // D15: every node may reconcile; it only reads its own L1 view and committed state.
         ReconciliationTask reconciliation = taskSettings.reconciliationIntervalMs() > 0
@@ -124,6 +125,7 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
         if (!settings.owner()) {
             if (!taskSettings.exitRelayer()) {
                 CosignOnly product = new CosignOnly(cosign, null, null, reconciliation);
+                product.publishDocuments(ExitManifestV1.documents(config));
                 if (schedule && reconciliation != null) {
                     SettlementTasks tasks = new SettlementTasks(context.chainId());
                     tasks.every(taskSettings.reconciliationIntervalMs(), "asset reconciliation",
@@ -144,6 +146,7 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
             DepositAcceptor acceptor = taskSettings.acceptIntervalMs() > 0
                     ? DepositAcceptor.provedOnly(node, assembly, wallet) : null;
             CosignOnly product = new CosignOnly(cosign, relayer, acceptor, reconciliation);
+            product.publishDocuments(ExitManifestV1.documents(config));
             if (schedule) {
                 SettlementTasks tasks = new SettlementTasks(context.chainId());
                 tasks.every(taskSettings.exitRelayIntervalMs(), "exit relayer", relayer::runOnce);
@@ -171,6 +174,7 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
                 ? new DepositAcceptor(node, cosign, memberKey, assembly, wallet) : null;
         ExitRelayTask relayer = taskSettings.exitRelayer() ? new ExitRelayTask(node, assembly, wallet) : null;
         executor.wire(acceptor, relayer);
+        executor.publishDocuments(ExitManifestV1.documents(config));
         if (schedule && (acceptor != null || relayer != null || reconciliation != null)) {
             SettlementTasks tasks = new SettlementTasks(context.chainId());
             if (acceptor != null) tasks.every(taskSettings.acceptIntervalMs(), "deposit acceptor", acceptor::runOnce);
@@ -187,27 +191,65 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
      * ADR-059 R5 / I24 (M4a): on a node that settles or anchors (both carry this executor), a forced request the ledger
      * never recorded refuses the start while the chain has no live anchor yet, so anchoring never begins on a domain
      * anyone can end by trigger (b); after launch it is a loud alert, here and in every reconciliation pass
-     * ({@link ForcedInboxGuard}).
+     * ({@link ForcedInboxGuard}). Before launch a scan that cannot decide (the L1 view or committed state cannot be
+     * read) refuses the start too, so the anchor bootstrap never follows an unchecked inbox. The chain is launched when
+     * L1 shows a live anchor or committed state has recorded the anchor bootstrap.
+     *
+     * <p>ADR-072 T9: the guard also becomes the check the anchor leader runs inside its bootstrap, just before it
+     * submits: a fresh scan from an L1 view at most the stability window old ({@link ForcedInboxGuard#bootstrapCheck}).
      */
     static Optional<ForcedInboxGuard> inboxGuard(Map<String, String> config, AssetSettlementSettings settings,
                                                  AppChainEffectContext context, NodeL1View l1,
-                                                 CommittedClaims committed) {
+                                                 CommittedClaims committed, LongSupplier clock) {
+        return inboxGuard(config, settings, context, l1, committed, INBOX_CHECK_WAIT_MS, clock);
+    }
+
+    /**
+     * How long, before launch, startup waits for an undecided inbox scan to decide (a starting node may not follow L1
+     * yet) before it refuses the start.
+     */
+    static final long INBOX_CHECK_WAIT_MS = 180_000L;
+    private static final long INBOX_CHECK_POLL_MS = 2_000L;
+
+    static Optional<ForcedInboxGuard> inboxGuard(Map<String, String> config, AssetSettlementSettings settings,
+                                                 AppChainEffectContext context, NodeL1View l1,
+                                                 CommittedClaims committed, long waitMs, LongSupplier clock) {
         String inbox = config.get(AssetSettlementSettings.FORCED_INBOX);
         if (inbox == null || inbox.isBlank()) return Optional.empty();
         ForcedInboxGuard guard = new ForcedInboxGuard(HexFormat.of().parseHex(inbox.trim()),
                 settings.vaults().domain().addressNetworkId(), context.l1UtxoView(), l1, committed, settings.slots(),
                 settings.stabilityWindow().toMillis());
-        boolean launched = !settings.pins().isEmpty() && l1.anchor(settings.pins().getFirst())
-                .filter(anchored -> anchored.datum().height() >= 1).isPresent();
-        // Before launch any unrecorded request is an orphan (L1 delivery has no baseline yet); after it, only one
-        // unrecorded past the stability window plus the margin.
-        ForcedInboxGuard.Scan scan = guard.scan(!launched);
+        long deadline = System.currentTimeMillis() + waitMs;
+        boolean launched;
+        ForcedInboxGuard.Scan scan;
+        while (true) {
+            // Launched: a live anchor on L1, or the anchor bootstrap already recorded in committed state (a restart
+            // whose L1 view is not readable yet).
+            launched = (!settings.pins().isEmpty() && l1.anchor(settings.pins().getFirst())
+                    .filter(anchored -> anchored.datum().height() >= 1).isPresent())
+                    || committed.openVaultGate().map(CommittedClaims.Gate::anchorBootstrap).orElse(false);
+            // Before launch any unrecorded request is an orphan (L1 delivery has no baseline yet); after it, only one
+            // unrecorded past the stability window plus the margin.
+            scan = guard.scan(!launched);
+            if (launched || scan.unknown().isEmpty() || System.currentTimeMillis() >= deadline) break;
+            LOG.warn("forced inbox check undecided before launch, retrying: {}", scan.unknown().get());
+            try {
+                Thread.sleep(INBOX_CHECK_POLL_MS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
         if (scan.unknown().isPresent()) {
+            // Before launch an undecided scan refuses the start, so the anchor bootstrap waits for a decided one.
+            if (!launched) throw new IllegalStateException(guard.undecided(scan.unknown().get()));
             LOG.warn("forced inbox check deferred to the reconciliation passes: {}", scan.unknown().get());
         } else if (!scan.orphans().isEmpty()) {
             if (!launched) throw new IllegalStateException(guard.refusal(scan.orphans()));
             LOG.error("{}; the chain is past launch, so this node runs: alert only", guard.describe(scan.orphans()));
         }
+        context.registerAnchorBootstrapCheck(() -> guard.bootstrapCheck(clock.getAsLong(),
+                settings.stabilityWindow().toMillis()));
         return Optional.of(guard);
     }
 
@@ -479,6 +521,17 @@ public final class AssetSettlementExecutorFactory implements AppEffectExecutorFa
 
         void ownTasks(AutoCloseable tasks) {
             this.tasks = tasks;
+        }
+
+        private volatile Map<String, String> documents = Map.of();
+
+        void publishDocuments(Map<String, String> documents) {
+            this.documents = Map.copyOf(documents);
+        }
+
+        @Override
+        public Optional<String> publicDocument(String name) {
+            return Optional.ofNullable(documents.get(name));
         }
 
         @Override

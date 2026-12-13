@@ -25,15 +25,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code ExitModeThreadPolicy(seed)}, {@code ForcedInboxValidator(domain, anchor identity, exitModeThreadPolicyId,
  * forcedKeyPrefix, maxMintWindowMs)} (policy id = script hash = inbox address), {@code ExitModeThreadValidator(
  * exitModeThreadPolicyId, anchor identity, forcedInboxPolicyId, timeouts, forcedKeyPrefix, domainStatusKey)}; then per
- * vault: {@code VaultId}, {@code AssetShardThreadPolicy(seed)}, {@code AssetVaultValidator(VaultId fields, network,
- * anchor identity, shardThreadPolicyId, exitModeThreadPolicyId, exitModeScriptHash, key prefixes, profile)}, the
- * vault's enterprise address, and last {@code AssetShardValidator(shardThreadPolicyId, vaultScriptHash)}. A CIP-113
- * vault (ADR-061 D2) replaces the vault and shard steps with {@code ProgrammableVaultExitDelegate(vault parameters,
- * plbHash, maxInlineDatumBytes)}, then {@code ProgrammableVaultValidator(the same, exitDelegateHash)}, the vault smart
- * wallet {@code base(Script(PLB), Script(h))}, and last {@code ProgrammableShardValidator(shardThreadPolicyId, h)}.
- * The ADR-065 open vault (D1, D14): {@code OpenVaultExitDelegate(open vault parameters)}, then
- * {@code OpenVaultValidator(the same, exitDelegateHash)}, its enterprise address, and last
- * {@code AssetShardValidator(openShardThreadPolicyId, openVaultScriptHash)}.
+ * vault: {@code VaultId}, {@code AssetShardValidator(seed)} (the shard script is its own thread policy, so
+ * shardThreadPolicyId = shard script hash = shard address), {@code AssetVaultValidator(VaultId fields, network,
+ * anchor identity, shardThreadPolicyId, exitModeThreadPolicyId, exitModeScriptHash, key prefixes, profile)} and the
+ * vault's enterprise address; the shard tokens are {@code [i] ‖ vaultScriptHash}. A CIP-113 vault (ADR-061 D2) takes
+ * {@code ProgrammableShardValidator(seed)}, then {@code ProgrammableVaultExitDelegate(vault parameters, plbHash,
+ * maxInlineDatumBytes)}, {@code ProgrammableVaultValidator(the same, exitDelegateHash)} and the vault smart wallet
+ * {@code base(Script(PLB), Script(h))}; its shard tokens are {@code [i] ‖ h}. The ADR-065 open vault (D1, D14):
+ * {@code AssetShardValidator(seed)}, {@code OpenVaultExitDelegate(open vault parameters)}, then
+ * {@code OpenVaultValidator(the same, exitDelegateHash)} and its enterprise address.
  */
 class GatewayArtifactBundleTest extends ContractTest {
     private static final Path RESOURCES = Path.of("src/main/resources/META-INF/plutus");
@@ -46,13 +46,12 @@ class GatewayArtifactBundleTest extends ContractTest {
             new Artifact(ExitModeThreadPolicy.class, "minting"),
             new Artifact(ForcedInboxValidator.class, "minting,spending"),
             new Artifact(ExitModeThreadValidator.class, "spending"),
-            new Artifact(AssetShardThreadPolicy.class, "minting"),
             new Artifact(AssetVaultValidator.class, "spending"),
-            new Artifact(AssetShardValidator.class, "spending"),
+            new Artifact(AssetShardValidator.class, "minting,spending"),
             // ADR-061: a CIP-113 vault's exit delegate e, custody script h and shard binding variant, in that order.
             new Artifact(ProgrammableVaultExitDelegate.class, "rewarding,certifying"),
             new Artifact(ProgrammableVaultValidator.class, "rewarding,certifying"),
-            new Artifact(ProgrammableShardValidator.class, "spending"),
+            new Artifact(ProgrammableShardValidator.class, "minting,spending"),
             // ADR-065: the open vault's exit delegate e, then the open vault (its shard is AssetShardValidator).
             new Artifact(OpenVaultExitDelegate.class, "rewarding,certifying"),
             new Artifact(OpenVaultValidator.class, "spending"));

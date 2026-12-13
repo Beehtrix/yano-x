@@ -105,8 +105,8 @@ class AssetPaymentsParallelParityTest {
         for (int i = 0; i < WALLETS; i++) wallets.add(TestWallet.of(0x10 + i));
         TestWallet alice = wallets.getFirst();
         Map<Long, List<StateMachineConformance.CorpusMessage>> script = new LinkedHashMap<>();
-        script.put(1L, wallets.stream().map(wallet -> owner(wallet, WalletAuthorizer.REGISTER_ACCOUNT,
-                PaymentsBodies.REGISTER_ACCOUNT)).toList());
+        script.put(1L, OpenVaultFixture.ready(PaymentsHarness.settings(), wallets.stream().map(wallet -> owner(wallet,
+                WalletAuthorizer.REGISTER_ACCOUNT, PaymentsBodies.REGISTER_ACCOUNT)).toList()));
         script.put(2L, deposits());
 
         byte[] sessionSeed = filled(32, 0x45);
@@ -152,7 +152,7 @@ class AssetPaymentsParallelParityTest {
                 .chainId(CHAIN)
                 .settings(PaymentsHarness.settings())
                 .blocks(8)
-                .messagesPerBlock(PER_BLOCK)
+                .messagesPerBlock(PER_BLOCK + OpenVaultFixture.READY_MESSAGES)
                 .runs(4)
                 .parallelThreads(0, 8)
                 .restartAtHeight(4)

@@ -22,6 +22,8 @@ public final class DomainApiContext {
     public static final int MAX_CONFIG_DEPTH = 8;
     public static final int MAX_CONFIG_NODES = 2_048;
     public static final int MAX_CONFIG_KEY_LENGTH = 160;
+    /** The largest effect document (ADR-072 D8) a domain route may read, in characters. */
+    public static final int MAX_EFFECT_DOCUMENT_CHARS = 256 * 1024;
     public static final int MAX_CONFIG_VALUE_LENGTH = 8_192;
     public static final int MAX_CONFIG_CHARACTERS = 64 * 1024;
 
@@ -310,6 +312,21 @@ public final class DomainApiContext {
             anchorPublicationStatus(String chainId) {
                 return Objects.requireNonNull(delegate.anchorPublicationStatus(DomainApiValidation.chainId(chainId)),
                         "queryService.anchorPublicationStatus() must not return null");
+            }
+
+            @Override
+            public java.util.Optional<String> effectDocument(String chainId, String name) {
+                if (name == null || name.isEmpty() || name.length() > 128 || !name.matches("[a-z0-9][a-z0-9./-]*")) {
+                    throw new IllegalArgumentException("document name is 1-128 lowercase ASCII characters");
+                }
+                java.util.Optional<String> document = Objects.requireNonNull(
+                        delegate.effectDocument(DomainApiValidation.chainId(chainId), name),
+                        "queryService.effectDocument() must not return null");
+                if (document.isPresent() && document.get().length() > MAX_EFFECT_DOCUMENT_CHARS) {
+                    throw new IllegalStateException("effect document " + name + " is larger than "
+                            + MAX_EFFECT_DOCUMENT_CHARS + " characters");
+                }
+                return document;
             }
         };
     }

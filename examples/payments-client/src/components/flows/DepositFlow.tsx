@@ -11,6 +11,7 @@ import { formatUnits } from '../../lib/amounts';
 import { walletAssets } from '../../lib/deposit';
 import { explorerLink, short, inputTicker, vaultLabel } from '../../lib/display';
 import { describeCode, errorMessage } from '../../lib/errors';
+import { depositUnavailable, exitAppHref, hostedExitApp, manifestDigest } from '../../lib/gateway';
 import { assetNameText, unitOf, type AssetRef } from '../../lib/lanes';
 import { depositQuery, useAccountView, usePayments } from '../../state';
 import { Button, ErrorBox, Field, inputClass, Modal } from '../../ui';
@@ -56,7 +57,8 @@ export function sheetOutcome(verdict: Verdict | undefined, pending: boolean): Sh
 const UNLISTED = 'unit:';
 
 export function DepositFlow({ onClose, initialVault }: { onClose: () => void; initialVault?: string }) {
-  const { api, info, flow, track, wallet, account } = usePayments();
+  const { api, config, info, flow, track, wallet, account } = usePayments();
+  const digest = manifestDigest(info?.gateway);
   const view = useAccountView().data;
   const vaults = info?.vaults ?? [];
   const [choice, setChoice] = useState(initialVault ?? vaults[0]?.vaultId ?? '');
@@ -85,6 +87,7 @@ export function DepositFlow({ onClose, initialVault }: { onClose: () => void; in
   } catch (error) {
     targetError = errorMessage(error);
   }
+  const unavailable = depositUnavailable(vault, info?.gateway);
   const frozen = !!info?.exitMode?.frozen;
   const unit = vault ? unitOf(vault.asset) : null;
   // The node's verdict for exactly this target at the chain's current point, re-read whenever the point or freeze
@@ -149,8 +152,16 @@ export function DepositFlow({ onClose, initialVault }: { onClose: () => void; in
           </Field>
           {frozen && <ErrorBox>{describeCode('EXIT_MODE')}</ErrorBox>}
           {targetError && <ErrorBox>{targetError}</ErrorBox>}
-          {vault && !vault.depositsEnabled && (
-            <ErrorBox>Deposits of {vaultLabel(vault)} are paused ({vault.status}). {describeCode('DEPOSITS_PAUSED')}</ErrorBox>
+          {vault && !vault.depositsEnabled && (unavailable
+            ? <ErrorBox data-testid="deposit-unavailable">{unavailable}</ErrorBox>
+            : <ErrorBox>Deposits of {vaultLabel(vault)} are paused ({vault.status}). {describeCode('DEPOSITS_PAUSED')}</ErrorBox>
+          )}
+          {vault && digest && (
+            <p className="text-[11px] text-muted" data-testid="deposit-manifest">Deployment manifest{' '}
+              <span className="break-all font-mono" title={digest}>{short(digest, 10)}</span>
+              {config?.exitAppUrl && hostedExitApp(config.exitAppUrl) && <>{' · '}<a href={exitAppHref(config.exitAppUrl, digest)} target="_blank"
+                rel="noopener noreferrer" data-testid="deposit-exit-link"
+                className="font-medium text-accent-strong hover:underline">exit app pinned to it</a></>}</p>
           )}
           {verdict.isError && !verdict.isFetching && (
             <div className="flex flex-wrap items-center gap-2" data-testid="deposit-verdict-error">

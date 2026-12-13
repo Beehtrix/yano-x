@@ -143,6 +143,9 @@ class AssetPaymentsComponentLayoutTest {
     void aSettlingNodesAnchorApplicationIsTheChainsStateMachineId() {
         String e = "effects.executors.asset-settlement.";
         Map<String, String> composite = new LinkedHashMap<>(AssetPaymentsForcedWithdrawalTest.dedicated());
+        // A composite's pinned anchor carries the chain's state machine id.
+        composite.put("anchor-profile.pinned.application-id", "declarative-composite");
+        composite.put("observers." + OpenVaultFixture.ANCHOR + ".anchor.application-id", "declarative-composite");
         composite.put(M + "component-id", "payments");
         composite.put(e + "owner", "false");
         composite.put(e + "component-id", "payments");

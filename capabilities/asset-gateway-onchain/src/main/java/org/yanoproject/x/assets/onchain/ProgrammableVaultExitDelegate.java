@@ -231,7 +231,7 @@ public final class ProgrammableVaultExitDelegate {
                 && MpfOnChainVerifier.verifyInclusion(proof, frozenRoot)
                 && Builtins.indexByteString(escapeId, 31) % 16 == exit.shardIndex().longValue()
                 && Builtins.equalsByteString(ProgrammableVaultLib.shardInserts(tx, shardThreadPolicyId,
-                exit.shardIndex()), escapeId)
+                exit.shardIndex(), custodyHash), escapeId)
                 && ProgrammableVaultLib.allAccepted(vaults, assetPolicyId, assetName)
                 && ProgrammableVaultLib.foreignInputs(tx.inputs(), vault, shardThreadPolicyId).equals(BigInteger.ONE)
                 && outputs.size() > 1

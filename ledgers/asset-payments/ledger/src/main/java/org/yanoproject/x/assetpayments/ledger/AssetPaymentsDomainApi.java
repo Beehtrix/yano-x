@@ -17,6 +17,7 @@ import org.yanoproject.x.assetpayments.contracts.PaymentsRecords;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords.AccountRecordV1;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords.ReceiptV1;
 import org.yanoproject.x.assetpayments.contracts.PaymentsRecords.RegistryEntryV1;
+import org.yanoproject.x.assets.contracts.ExitManifestV1;
 import org.yanoproject.x.assets.contracts.AssetAccounts;
 import org.yanoproject.x.assets.contracts.AssetId;
 import org.yanoproject.x.assets.contracts.CardanoAddresses;
@@ -146,6 +147,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
     static final String KYC_MESSAGE = "payments.kyc-message";
     static final String VAULT_FROZEN = "payments.vault-frozen";
     static final String VAULT_ISSUER_RECEIPTS = "payments.vault-issuer-receipts";
+    /** ADR-072 D8: this node's deployment manifest (yano-x-exit-manifest/v1). */
+    static final String DEPLOYMENT = "payments.deployment";
     static final List<DomainApiRoute> ROUTES = DomainApiRouteSet.validateAndOrder(List.of(
             route(INFO, DomainHttpMethod.GET, "info"),
             route(ACCOUNT, DomainHttpMethod.GET, "accounts/{account_id}"),
@@ -174,7 +177,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
             route(KYC_ENCODE, DomainHttpMethod.POST, "kyc/attestations/encode"),
             route(KYC_MESSAGE, DomainHttpMethod.POST, "kyc/attestations/message"),
             route(VAULT_FROZEN, DomainHttpMethod.GET, "vaults/{vault_id}/frozen"),
-            route(VAULT_ISSUER_RECEIPTS, DomainHttpMethod.GET, "vaults/{vault_id}/issuer-receipts")));
+            route(VAULT_ISSUER_RECEIPTS, DomainHttpMethod.GET, "vaults/{vault_id}/issuer-receipts"),
+            route(DEPLOYMENT, DomainHttpMethod.GET, "deployment")));
     /** Pages of {@code claims-of} an account view reads to total its reserved claims. */
     static final int RESERVED_PAGES = 8;
     /** How often a route that combines committed reads is read again when the chain commits in between. */
@@ -238,6 +242,7 @@ final class AssetPaymentsDomainApi implements DomainApi {
         try {
             return switch (request.routeId()) {
                 case INFO -> info(info.get());
+                case DEPLOYMENT -> deployment(info.get());
                 case ACCOUNT -> account(info.get(), accountId(request));
                 case SESSIONS -> sessions(info.get(), accountId(request));
                 case WITHDRAWALS -> withdrawals(info.get(), accountId(request), request.queryParameters());
@@ -322,26 +327,44 @@ final class AssetPaymentsDomainApi implements DomainApi {
             return view;
         }).orElse(null));
         OpenState open = openState(chain);
+        Map<Hash32, List<String>> readiness = readiness(chain);
+        Deployment deployment = deploymentOf(chain);
         List<Object> vaults = new ArrayList<>();
         for (RegistryEntryV1 vault : chain.info().vaults()) {
             Map<String, Object> view = entryView(chain, vault);
-            view.put("address", vault.vaultAddress());
-            view.put("scriptHash", HEX.formatHex(vault.scriptHash()));
+            // ADR-072 D6: until a dedicated vault is ready, its address and script hash are not offered (its registry
+            // record, which carries them, neither), deposits are off and the unmet gates say why.
+            List<String> unmet = readiness.getOrDefault(vault.vaultId(), List.of());
+            boolean ready = unmet.isEmpty();
+            if (readiness.containsKey(vault.vaultId())) {
+                view.put("ready", ready);
+                if (!ready) view.put("unmet", unmet);
+            }
+            if (ready) {
+                view.put("address", vault.vaultAddress());
+                view.put("scriptHash", HEX.formatHex(vault.scriptHash()));
+            }
             view.put("activeFromSlot", vault.activeFromSlot());
             view.put("addedAtHeight", vault.addedAtHeight());
-            view.put("depositsEnabled", vault.status().depositsEnabled());
+            // ADR-072 D8, I73: a gateway vault is offered for deposits only once this node has verified reference
+            // outpoints, a node-local rule on top of the ledger's readiness.
+            boolean offered = !readiness.containsKey(vault.vaultId()) || deployment.unverified().isEmpty();
+            view.put("depositsEnabled", ready && offered && vault.status().depositsEnabled());
             // ADR-066 D9: a controlled asset's current controls, next to its ISSUER_CONTROLLED label.
             Map<String, Object> current = vault.controls().isPresent() ? currentControls(chain, vault.vaultId())
                     : null;
             // ADR-066 D5a (K7): transfers run only while neither the members' status nor the issuer pauses them.
             view.put("transfersEnabled", Availability.transfersEnabled(vault, current != null
                     && Boolean.TRUE.equals(current.get("issuerPaused"))));
-            view.put("proof", proof(chain, AssetPaymentsContract.registryKey(vault.vaultId()), vault.encode()));
+            if (ready) {
+                view.put("proof", proof(chain, AssetPaymentsContract.registryKey(vault.vaultId()), vault.encode()));
+            }
             if (isLane(chain, vault)) view.putAll(open.laneView(vault.vaultId()));
             if (current != null) view.put("controls", current);
             vaults.add(view);
         }
         out.put("vaults", vaults);
+        out.put("gateway", gatewayView(readiness, deployment));
         out.put("openVault", open.view());
         out.put("exitMode", open.exitModeView());
         out.put("trust", trust(chain));
@@ -855,7 +878,7 @@ final class AssetPaymentsDomainApi implements DomainApi {
 
     /** D6 gates whose deposit is held as PENDING_LISTING (D7) and can still become creditable. */
     private static final Set<String> HOLDING_GATES = Set.of("LANE_NOT_LISTED", "LANE_NOT_FUNDED", "NOT_BOOTSTRAPPED",
-            "NOT_ANCHORED");
+            "NOT_ANCHORED", "THREAD_NOT_PLACED");
 
     /**
      * What the ledger would record for a deposit of {@code amount} and {@code lovelace} now ({@code exact}: those
@@ -1146,6 +1169,19 @@ final class AssetPaymentsDomainApi implements DomainApi {
         Hash32 vaultId = vault.vaultId();
         DomainApiResponse programmable = programmableVault(vault);
         if (programmable != null) return programmable;
+        Map<Hash32, List<String>> readiness = readiness(chain);
+        List<String> unmet = readiness.getOrDefault(vaultId, List.of());
+        if (!unmet.isEmpty()) {
+            return error(409, "VAULT_NOT_READY", "this vault is not ready yet (" + String.join(", ", unmet)
+                    + "); a deposit sent now is recorded uncredited");
+        }
+        if (readiness.containsKey(vaultId)) {
+            Optional<String> unverified = deploymentOf(chain).unverified();
+            if (unverified.isPresent()) {
+                return error(409, "REFERENCE_SCRIPTS_NOT_VERIFIED", "this node does not offer deposits yet: "
+                        + unverified.get());
+            }
+        }
         if (!vault.status().depositsEnabled()) {
             return error(409, "DEPOSITS_PAUSED", "this vault does not credit deposits now");
         }
@@ -2035,6 +2071,101 @@ final class AssetPaymentsDomainApi implements DomainApi {
         view.put("kind", LANE);
         view.put("listing", null);
         return view;
+    }
+
+    /** ADR-072 D6: each dedicated vault's unmet readiness gates at the INFO point; an empty list is a ready vault. */
+    private Map<Hash32, List<String>> readiness(Chain chain) {
+        return PaymentsViewQueries.decodeReadiness(at(chain, PaymentsViewQueries.READINESS, new byte[0]).payload());
+    }
+
+    /**
+     * ADR-072 D8: the gateway's readiness, ready once every dedicated vault is, with the unmet gates by vault; whether
+     * this node offers deposits (its reference outpoints are verified) and, when it has one, its deployment manifest's
+     * digest and path.
+     */
+    private static Map<String, Object> gatewayView(Map<Hash32, List<String>> readiness, Deployment deployment) {
+        Map<String, Object> unmet = new LinkedHashMap<>();
+        readiness.forEach((vaultId, gates) -> {
+            if (!gates.isEmpty()) unmet.put(vaultId.hex(), gates);
+        });
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("ready", unmet.isEmpty());
+        view.put("unmet", unmet);
+        view.put("depositsOffered", deployment.unverified().isEmpty());
+        view.put("roles", deployment.roles().orElse(null));
+        deployment.unverified().ifPresent(reason -> view.put("depositsNotOffered", reason));
+        if (deployment.manifest().isPresent()) {
+            Map<String, Object> manifest = new LinkedHashMap<>();
+            manifest.put("digest", ExitManifestV1.digest(deployment.manifest().get()));
+            manifest.put("path", ExitManifestV1.PATH);
+            view.put("manifest", manifest);
+        } else {
+            view.put("manifest", null);
+        }
+        return view;
+    }
+
+    /**
+     * ADR-072 D8: this node's deployment, from the manifest inputs its settlement executor publishes: why it does not
+     * offer deposits ({@code unverified}, empty once its reference outpoints are verified), and its manifest.
+     */
+    record Deployment(Optional<String> unverified, Optional<String> manifest, Optional<String> manifestRefusal,
+                      Optional<Map<String, Object>> roles) {
+    }
+
+    private Deployment deploymentOf(Chain chain) {
+        Optional<String> document = context.queryService().effectDocument(chain.id(), ExitManifestV1.INPUTS_DOCUMENT);
+        Optional<Map<String, Object>> roles = Optional.empty();
+        try {
+            Optional<String> rolesDocument = context.queryService().effectDocument(chain.id(),
+                    ExitManifestV1.ROLES_DOCUMENT);
+            if (rolesDocument.isPresent()) {
+                roles = Optional.of(json.readValue(rolesDocument.get(),
+                        new com.fasterxml.jackson.core.type.TypeReference<java.util.TreeMap<String, Object>>() { }));
+            }
+        } catch (java.io.IOException malformed) {
+            roles = Optional.empty();
+        }
+        if (document.isEmpty()) {
+            String reason = "this node's settlement executor publishes no gateway settings";
+            return new Deployment(Optional.of(reason), Optional.empty(), Optional.of(reason), roles);
+        }
+        Map<String, String> inputs;
+        try {
+            inputs = json.readValue(document.get(), new com.fasterxml.jackson.core.type.TypeReference<
+                    java.util.TreeMap<String, String>>() { });
+        } catch (java.io.IOException malformed) {
+            String reason = "this node's settlement executor publishes unreadable gateway settings";
+            return new Deployment(Optional.of(reason), Optional.empty(), Optional.of(reason), roles);
+        }
+        List<String> missing = ExitManifestV1.missing(inputs);
+        Optional<String> unverified = missing.isEmpty() ? Optional.empty() : Optional.of("the reference-script"
+                + " outpoints are not verified on this node (" + String.join(", ", missing) + "); gateway verify"
+                + " writes them");
+        PaymentsViewQueries.DataAvailabilityView da = PaymentsViewQueries.DataAvailabilityView.decode(
+                at(chain, PaymentsViewQueries.DATA_AVAILABILITY, new byte[0]).payload());
+        try {
+            return new Deployment(unverified, Optional.of(ExitManifestV1.json(inputs,
+                    new ExitManifestV1.DataAvailability(da.mode(), da.checkpointIntervalBlocks()))), Optional.empty(),
+                    roles);
+        } catch (IllegalArgumentException incomplete) {
+            return new Deployment(unverified, Optional.empty(), Optional.of(incomplete.getMessage()), roles);
+        }
+    }
+
+    /** ADR-072 D8: {@code payments/deployment}, this node's {@code yano-x-exit-manifest/v1}. */
+    private DomainApiResponse deployment(Chain chain) {
+        Deployment deployment = deploymentOf(chain);
+        if (deployment.manifest().isEmpty()) {
+            return error(404, "NO_DEPLOYMENT_MANIFEST", "this node has no deployment manifest: "
+                    + deployment.manifestRefusal().orElse("unknown"));
+        }
+        try {
+            return ok(json.readValue(deployment.manifest().get(), new com.fasterxml.jackson.core.type.TypeReference<
+                    LinkedHashMap<String, Object>>() { }));
+        } catch (java.io.IOException unreachable) {
+            throw new IllegalStateException(unreachable);
+        }
     }
 
     /** A lane: a native asset's registry entry under {@code laneId(asset)}, ordinal 1 (D2). */

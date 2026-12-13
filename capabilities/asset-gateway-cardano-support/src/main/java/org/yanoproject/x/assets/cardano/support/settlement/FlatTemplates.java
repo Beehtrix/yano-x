@@ -57,6 +57,22 @@ final class FlatTemplates {
         return writer.toByteArray();
     }
 
+    /** The Plutus Data CBOR of a non-negative integer, shortest form. */
+    static byte[] cborUnsigned(long value) {
+        if (value < 0) throw new IllegalArgumentException("negative");
+        if (value < 24) return new byte[] {(byte) value};
+        int size = value < 0x100 ? 1 : value < 0x10000 ? 2 : value < 0x1_0000_0000L ? 4 : 8;
+        byte[] out = new byte[1 + size];
+        out[0] = (byte) (switch (size) {
+            case 1 -> 0x18;
+            case 2 -> 0x19;
+            case 4 -> 0x1a;
+            default -> 0x1b;
+        });
+        for (int i = 0; i < size; i++) out[1 + i] = (byte) (value >>> (8 * (size - 1 - i)));
+        return out;
+    }
+
     /** The definite-length CBOR byte string of {@code value} (the CBOR of {@code B value}, and a script's bytes). */
     static byte[] cborBytes(byte[] value) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(value.length + 5);

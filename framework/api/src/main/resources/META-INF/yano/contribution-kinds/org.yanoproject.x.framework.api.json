@@ -30,6 +30,12 @@
       "trustTier": "CONSENSUS"
     },
     {
+      "key": "genesis-derivation",
+      "serviceInterface": "org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivationProvider",
+      "manifestRequired": true,
+      "trustTier": "CONSENSUS"
+    },
+    {
       "key": "l1-observer",
       "serviceInterface": "org.yanoproject.x.framework.api.appchain.l1view.L1ObserverProvider",
       "manifestRequired": false,

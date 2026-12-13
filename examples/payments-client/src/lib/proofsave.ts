@@ -333,7 +333,8 @@ export async function buildSavedProofs(info: Info, holder: Holder, sources: Save
     }
     return listed.outputs.filter((out) => depositShaped(out.datumHex));
   };
-  for (const vault of info.vaults.filter((v) => v.kind !== 'LANE')) {
+  // A gateway vault that is not ready yet has no address (ADR-072 D6), and no deposit to prove.
+  for (const vault of info.vaults.filter((v) => v.kind !== 'LANE' && !!v.address)) {
     for (const out of await read(vault.address)) {
       const mine = namesKey(out.datumHex, holder.keyHashes);
       if (!mine && !held.has(vault.vaultId)) continue;

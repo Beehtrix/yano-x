@@ -287,7 +287,8 @@ final class TestChain {
         vault.put("address", Codec.bech32(pins.vaultAddress()));
         vault.put("continuationFloor", Long.toString(FLOOR));
         vault.putObject("shard").put("policyId", Codec.hex(pins.shardPolicyId()))
-                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()));
+                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()))
+                .put("seed", pins.shardSeed().toString());
         vault.putObject("referenceScripts").put("vault", Codec.outpoint(d.vaultRef().outpoint()))
                 .put("shard", Codec.outpoint(d.shardRef().outpoint()));
         return m;
@@ -304,7 +305,8 @@ final class TestChain {
         open.put("exitDelegateHash", Codec.hex(pins.open().exitDelegateHash()));
         open.put("continuationFloor", Long.toString(FLOOR));
         open.putObject("shard").put("policyId", Codec.hex(pins.shardPolicyId()))
-                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()));
+                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()))
+                .put("seed", pins.shardSeed().toString());
         open.putObject("referenceScripts").put("vault", Codec.outpoint(o.vaultRef().outpoint()))
                 .put("shard", Codec.outpoint(o.shardRef().outpoint()))
                 .put("delegate", Codec.outpoint(o.delegateRef().outpoint()));
@@ -332,7 +334,8 @@ final class TestChain {
         vault.put("continuationFloor", Long.toString(FLOOR));
         vault.put("maxInlineDatumBytes", programmable.deployment().maxInlineDatumBytes());
         vault.putObject("shard").put("policyId", Codec.hex(pins.shardPolicyId()))
-                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()));
+                .put("scriptHash", Codec.hex(pins.shardScriptHash())).put("address", Codec.bech32(pins.shardAddress()))
+                .put("seed", pins.shardSeed().toString());
         vault.putObject("referenceScripts").put("vault", Codec.outpoint(c.vaultRef().outpoint()))
                 .put("shard", Codec.outpoint(c.shardRef().outpoint()));
         ObjectNode d = vault.putObject("deployment");
