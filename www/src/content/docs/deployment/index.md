@@ -14,6 +14,7 @@ machine, then set it up for real with the other operators.
 | Run a payments ledger with other operators | [Run a payments chain](/deployment/payments-chain/) | An `asset-payments` chain set up with the same ceremony, where its settings go, and what users do with it |
 | Run a payments gateway on preview, preprod or mainnet | [Payments gateway runbook](/deployment/payments-gateway-runbook/) | The pre-flight, budget, a preprod rehearsal, recovery, membership changes, user exits, monitoring and the mainnet gates |
 | Add or remove a member, or add another application | [Grow and change it](/deployment/add-chain/) | One command per operator, without resetting anything |
+| Follow a chain from a read-only node | [Follow a chain without joining it](/deployment/add-chain/#follow-a-chain-without-joining-it) | A full copy of the chain that answers reads and does not vote |
 | Run your node on a server | [Run your node on a server](/deployment/operators/) | A systemd service, open ports, and the cloud route for the showcase |
 | Size nodes and plan for a load | [Sizing and performance](/deployment/sizing/) | Measured throughput with its conditions, storage per payment, node sizes, and what to tune |
 
