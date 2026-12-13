@@ -1,0 +1,223 @@
+plugins {
+    id 'com.gradleup.shadow'
+}
+
+dependencies {
+    compileOnly project(':framework:api')
+    // Embed only this repository's code (as ledgers/eutxo does): cbor, CCL, BouncyCastle, Jackson and Guava
+    // come from the host, which loads plugins parent-first, so bundled copies would be dead weight.
+    implementation(project(':ledgers:asset-payments:contracts')) {
+        transitive = false
+    }
+    implementation(project(':capabilities:cardano-wallet-auth')) {
+        transitive = false
+    }
+    implementation(project(':capabilities:asset-gateway-contracts')) {
+        transitive = false
+    }
+    // ADR-066 D8: the composite component-key encoding the key layout uses, and the binding IR the domain API reads
+    // a payments component's ingress topic from.
+    implementation(project(':composition:contracts')) {
+        transitive = false
+    }
+    compileOnly libs.yaci.core
+    compileOnly libs.cardano.client.crypto
+    compileOnly libs.cbor
+    // The payments domain API (#109 §7): its deposit builder and JSON use the host's CCL and Jackson.
+    compileOnly libs.cardano.client.core
+    compileOnly libs.cardano.client.address
+    compileOnly libs.cardano.client.common
+    compileOnly libs.cardano.client.quicktx
+    compileOnly libs.jackson.databind
+    // The host provides SLF4J (parent-first), as it does for the gateway capability.
+    compileOnly libs.slf4j.api
+
+    testImplementation project(':framework:api')
+    testImplementation rootProject.ext.yanoModule('yano-runtime')
+    // Yano's runtime no longer re-exports the X framework (ADR-064 D1).
+    testImplementation project(':framework:core')
+    // ADR-059 D8g §7 (r28): the startup checks run from init() inside a real AppChainSubsystem, whose L1 wiring
+    // decides whether the node co-signs.
+    testImplementation project(':framework:cardano')
+    // ADR-066 D8: the composite domain API test commits a real canonical composite profile, and the payments
+    // component runs inside a declarative composite.
+    testImplementation project(':composition:runtime')
+    // ADR-066 D8 (Codex N2): the host's catalog facade around the installed payments plugin.
+    testImplementation project(':framework:host-adapter')
+    // C2: the chain's settings go through the framework's config parser into the provider.
+    testImplementation project(':framework:config')
+    // The in-process ingress test drives real L1 block bytes through the deposit observer.
+    testImplementation project(':capabilities:asset-gateway-cardano')
+    // The in-process settlement test builds a Settle with the support library's builder and body check.
+    testImplementation project(':capabilities:asset-gateway-cardano-support')
+    testImplementation libs.cardano.client.mpf
+    // ADR-059 D14 (r28): the receipt-proof vectors the web client shares are checked with the Java verifier.
+    testImplementation project(':framework:proof-verifier')
+    testImplementation libs.yaci.core
+    testImplementation libs.cardano.client.address
+    testImplementation libs.cardano.client.common
+    testImplementation libs.cardano.client.core
+    testImplementation libs.cardano.client.crypto
+    testImplementation libs.cardano.client.quicktx
+    testImplementation libs.jackson.databind
+    testImplementation libs.cbor
+    testImplementation libs.slf4j.api
+    testImplementation libs.junit.jupiter.api
+    testRuntimeOnly libs.junit.jupiter.engine
+    testRuntimeOnly libs.junit.platform.launcher
+    testImplementation libs.assertj.core
+}
+
+java {
+    sourceCompatibility = 25
+    targetCompatibility = 25
+}
+
+tasks.named('compileJava') {
+    options.compilerArgs.removeAll { it.startsWith('-Aproject=') }
+}
+
+// ADR-067 M3 (V2): the whole ledger suite again, with every harness block applied under the framework's parallel
+// executor (4 threads, min-run 1; an aborted attempt is applied again serially) and compared, block by block, with the
+// legacy machine. Not part of check; run it with the payments executor gates.
+tasks.register('executorParityTest', Test) {
+    group = 'verification'
+    description = 'Runs the asset-payments ledger suite with every harness block under the parallel executor'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    systemProperty 'payments.executor.threads', '4'
+    systemProperty 'payments.executor.min-run', '1'
+}
+
+tasks.named('shadowJar') {
+    archiveBaseName.set(rootProject.ext.artifactByPath[project.path].artifactId.toString())
+    archiveClassifier.set('bundle')
+    reproducibleFileOrder = true
+    preserveFileTimestamps = false
+    mergeServiceFiles()
+    exclude 'org/yanoproject/api/**', 'org/yanoproject/x/framework/api/**',
+            'org/yanoproject/x/framework/cardano/api/**'
+    exclude 'com/bloxbean/cardano/yaci/**'
+    exclude 'com/bloxbean/cardano/client/**'
+    exclude 'co/nstant/in/cbor/**'
+    exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class'
+}
+
+tasks.register('verifyAssetPaymentsLedgerArtifactBoundaries') {
+    group = 'verification'
+    description = 'Verifies the asset-payments bundle embeds its contracts but no host, Cardano or gateway classes'
+    dependsOn tasks.named('jar'), tasks.named('shadowJar')
+    inputs.files(tasks.named('jar').flatMap { it.archiveFile },
+            tasks.named('shadowJar').flatMap { it.archiveFile })
+
+    doLast {
+        def entries = { File archive ->
+            new java.util.zip.ZipFile(archive).withCloseable { zip ->
+                zip.entries().collect { entry -> entry.name }.toSet()
+            }
+        }
+        def thinEntries = entries(tasks.named('jar').get().archiveFile.get().asFile)
+        def bundleEntries = entries(tasks.named('shadowJar').get().archiveFile.get().asFile)
+        def forbiddenPrefixes = [
+                'org/yanoproject/api/',
+                'org/yanoproject/x/framework/api/',
+                'org/yanoproject/x/framework/cardano/api/',
+                'com/bloxbean/cardano/yaci/',
+                'com/bloxbean/cardano/client/',
+                'co/nstant/in/cbor/',
+                // D2: the deterministic payment ledger never depends on the gateway bundle.
+                'org/yanoproject/x/assets/cardano/',
+                'org/bouncycastle/',
+                'com/fasterxml/',
+                'com/google/',
+                'META-INF/versions/',
+                'META-INF/services/java.security.Provider'
+        ]
+        def forbidden = bundleEntries.findAll { entry ->
+            forbiddenPrefixes.any { prefix -> entry.startsWith(prefix) }
+        }
+        if (!forbidden.isEmpty()) {
+            throw new GradleException(
+                    'Asset-payments bundle embeds host, Cardano or gateway classes: '
+                            + forbidden.toList().sort().take(10))
+        }
+        def contractClass = 'org/yanoproject/x/assetpayments/contracts/PaymentsMessageV1.class'
+        def walletClass = 'org/yanoproject/x/walletauth/WalletAuthorizer.class'
+        def providerClass = 'org/yanoproject/x/assetpayments/ledger/AssetPaymentsStateMachineProvider.class'
+        if (thinEntries.contains(contractClass) || !bundleEntries.contains(contractClass)
+                || !bundleEntries.contains(walletClass)
+                || !thinEntries.contains(providerClass) || !bundleEntries.contains(providerClass)) {
+            throw new GradleException('Asset-payments thin/bundle class boundary is incomplete')
+        }
+        def manifests = bundleEntries.findAll { it.startsWith('META-INF/yano/plugins/') && it.endsWith('.json') }
+        if (manifests != ['META-INF/yano/plugins/org.yanoproject.x.asset-payments.json'] as Set) {
+            throw new GradleException("Asset-payments bundle manifests are not isolated: ${manifests}")
+        }
+    }
+}
+
+// Bundle load smoke: both ADR-059 bundles are loaded the way the host loads plugins (a child class
+// loader, parent-first, over only the integrated yano.jar) and their main paths run. This is what
+// shows that embedding only this repository's code (transitive = false) leaves nothing missing.
+def integratedYanoJar = project(':distribution:jvm').layout.buildDirectory.file('yano.jar')
+sourceSets {
+    bundleSmoke {
+        java.srcDir 'src/bundleSmoke/java'
+    }
+}
+dependencies {
+    bundleSmokeImplementation files(integratedYanoJar)
+}
+tasks.named('compileBundleSmokeJava') {
+    dependsOn ':distribution:jvm:quarkusBuild'
+    options.compilerArgs.removeAll { it.startsWith('-Aproject=') }
+}
+tasks.register('verifyAssetGatewayBundlesLoad', JavaExec) {
+    group = 'verification'
+    description = 'Loads the asset-gateway and asset-payments bundles over the integrated yano.jar and runs them'
+    def gatewayBundle = project(':capabilities:asset-gateway-cardano').tasks.named('shadowJar')
+    dependsOn tasks.named('shadowJar'), gatewayBundle, tasks.named('compileBundleSmokeJava'),
+            ':distribution:jvm:quarkusBuild'
+    classpath = files(integratedYanoJar) + sourceSets.bundleSmoke.output
+    mainClass = 'org.yanoproject.x.assetpayments.smoke.BundleSmoke'
+    argumentProviders.add({
+        [gatewayBundle.get().archiveFile.get().asFile.absolutePath,
+         tasks.named('shadowJar').get().archiveFile.get().asFile.absolutePath]
+    } as CommandLineArgumentProvider)
+}
+
+tasks.register('verifyAssetPaymentsLedgerDependencyGraph') {
+    group = 'verification'
+    description = 'D2: the payment ledger runtime graph never includes the gateway bundle, Julc or ZeroJ'
+
+    doLast {
+        def forbidden = configurations.runtimeClasspath.incoming.resolutionResult.allComponents
+                .collect { component -> component.id.displayName }
+                .findAll { identity ->
+                    def lower = identity.toLowerCase(java.util.Locale.ROOT)
+                    lower.contains('julc') || lower.contains('zeroj')
+                            || lower.contains('asset-gateway-cardano')
+                }
+        if (!forbidden.isEmpty()) {
+            throw new GradleException(
+                    "Asset-payments runtime dependency boundary is violated: ${forbidden.sort()}")
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyAssetPaymentsLedgerArtifactBoundaries'),
+            tasks.named('verifyAssetPaymentsLedgerDependencyGraph'),
+            tasks.named('verifyAssetGatewayBundlesLoad')
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            pom {
+                name = 'Yano X Asset Payments Ledger'
+                description = 'The #109 multi-asset payment ledger state machine (ADR-059 D14): ingress, transfers and payout confirmation'
+            }
+        }
+    }
+}

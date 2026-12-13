@@ -22,6 +22,10 @@ Package `org.yanoproject.x.framework.proof`:
   values and proof wires to 1 MiB.
 - `MpfProofWirePreflight`: non-recursive structural preflight of the MPF proof CBOR
   before it reaches the upstream verifier.
+- `OutcomeProofVerifier`: `verifyFor` checks an outcome-record proof (ADR-059 D14)
+  against the expected source and lookup key (and, for a saved receipt, height and
+  ordinal), the record's Merkle path, the `~ox/root/<height>` leaf, and that leaf's
+  state proof under a trusted root.
 - `TopicPolicyProofVerifier`: offline verification of `topic-policy-v1` proofs
   against a trusted parent root (`verify`, `verifyDigest`).
 

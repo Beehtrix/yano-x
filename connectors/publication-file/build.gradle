@@ -1,0 +1,57 @@
+ext.runtimePluginBundleId = 'org.yanoproject.x.publication.file'
+ext.runtimePluginExcludedBundleIds = []
+apply from: rootProject.file('gradle/runtime-plugin-bundle.gradle')
+
+// ADR-059 D8g §7: the local `file` state-publication store, for demos and tests only. Dependency-free: it
+// compiles against the host-provided application-ledger API and the JDK alone.
+dependencies {
+    compileOnly(project(':framework:api')) {
+        transitive = false
+    }
+    testImplementation(project(':framework:api')) {
+        transitive = false
+    }
+}
+
+java {
+    sourceCompatibility = 25
+    targetCompatibility = 25
+}
+
+tasks.named('compileJava') {
+    options.compilerArgs.removeAll { it.startsWith('-Aproject=') }
+}
+
+tasks.register('verifyPublicationFileBundle') {
+    group = 'verification'
+    description = 'The file store bundle stays dependency-free: only its own classes'
+    dependsOn tasks.named('shadowJar')
+    inputs.file(tasks.named('shadowJar').flatMap { it.archiveFile })
+    doLast {
+        def bundle = tasks.named('shadowJar').get().archiveFile.get().asFile
+        new java.util.zip.ZipFile(bundle).withCloseable { zip ->
+            // No third-party code: only this store's own classes (slf4j comes from the host).
+            def foreign = zip.entries().collect { it.name }.findAll { name ->
+                name.endsWith('.class') && !name.startsWith('org/yanoproject/x/publication/file/')
+            }
+            if (!foreign.isEmpty()) {
+                throw new GradleException("The file store bundle must stay dependency-free: ${foreign}")
+            }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyPublicationFileBundle')
+}
+
+publishing {
+    publications {
+        mavenJava(MavenPublication) {
+            pom {
+                name = 'Yano X Local File State-Publication Store'
+                description = 'Demo-only local file store for published app-chain state (ADR-059)'
+            }
+        }
+    }
+}

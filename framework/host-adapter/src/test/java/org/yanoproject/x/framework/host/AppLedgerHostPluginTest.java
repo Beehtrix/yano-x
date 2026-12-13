@@ -37,6 +37,8 @@ import org.yanoproject.x.framework.api.plugin.domain.LocalReadModelContext;
 import org.yanoproject.x.framework.api.plugin.domain.LocalReadModelProvider;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerManager;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime;
+import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
+import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -53,6 +55,39 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 class AppLedgerHostPluginTest {
+    @Test
+    void parallelExecutionThreadsDefaultToSerialAndRejectInvalidValues() {
+        assertThat(AppLedgerHostPlugin.parallelThreads(null)).isZero();
+        assertThat(AppLedgerHostPlugin.parallelThreads(" ")).isZero();
+        assertThat(AppLedgerHostPlugin.parallelThreads("0")).isZero();
+        assertThat(AppLedgerHostPlugin.parallelThreads(" 5 ")).isEqualTo(5);
+        assertThat(AppLedgerHostPlugin.parallelThreads(8)).isEqualTo(8);
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelThreads("-1"))
+                .hasMessageContaining("yano.app-chain.execution.parallel.threads");
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelThreads("257"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelThreads("eight"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void theParallelExecutorDefaultsToOffAndRejectsInvalidValues() {
+        ParallelBlockExecution defaults = AppLedgerHostPlugin.parallelBlockExecution(null, null);
+        assertThat(defaults).isSameAs(ParallelBlockExecution.OFF);
+        assertThat(defaults.enabled()).isFalse();
+        ParallelBlockExecution shadow = AppLedgerHostPlugin.parallelBlockExecution(" shadow ", "16");
+        assertThat(shadow.mode()).isEqualTo(ParallelExecutionMode.SHADOW);
+        assertThat(shadow.minRun()).isEqualTo(16);
+        assertThat(AppLedgerHostPlugin.parallelBlockExecution("on", " ").minRun())
+                .isEqualTo(ParallelBlockExecution.DEFAULT_MIN_RUN);
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelBlockExecution("fast", null))
+                .hasMessageContaining("yano.app-chain.execution.parallel.mode");
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelBlockExecution("on", "0"))
+                .hasMessageContaining("yano.app-chain.execution.parallel.min-run");
+        assertThatThrownBy(() -> AppLedgerHostPlugin.parallelBlockExecution("on", "many"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void constructionFailureClosesPreviouslyConstructedChains() {
         Harness harness = new Harness();

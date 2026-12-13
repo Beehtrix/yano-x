@@ -10,11 +10,13 @@ import org.slf4j.Logger;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppLedgerOperatingProfile;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
+import org.yanoproject.x.framework.api.appchain.consensus.ConsensusDigests;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProfileV1;
@@ -42,7 +44,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -74,16 +79,17 @@ class AppChainEngineIdentityValidationTest {
                 AppMessage small = signedMessage(signer, CHAIN, ObservationTopics.RESULT, new byte[]{1}, 2);
                 AppMessage later = signedMessage(signer, CHAIN, ObservationTopics.RESULT, new byte[]{2}, 3);
                 Method fit = AppChainEngine.class.getDeclaredMethod("fitToBlockBytes", long.class,
-                        byte[].class, AppChainEngine.L1Ref.class, long.class, List.class, int.class);
+                        byte[].class, AppChainEngine.L1Ref.class, long.class, List.class, int.class, long.class);
                 fit.setAccessible(true);
+                long limit = engine.freshProposalMaxBytes(1);
                 List<AppMessage> retained = List.of(large, small);
                 assertThat((List<?>) fit.invoke(engine, 1L, AppBlock.GENESIS_PREV_HASH,
-                        null, 1L, List.of(small), 0)).isEqualTo(List.of(small));
+                        null, 1L, List.of(small), 0, limit)).isEqualTo(List.of(small));
                 assertThat((List<?>) fit.invoke(engine, 1L, AppBlock.GENESIS_PREV_HASH,
-                        null, 1L, retained, 0)).isEmpty();
+                        null, 1L, retained, 0, limit)).isEmpty();
                 assertThat(retained).containsExactly(large, small);
                 assertThat((List<?>) fit.invoke(engine, 1L, AppBlock.GENESIS_PREV_HASH,
-                        null, 1L, List.of(small, large, later), 0)).isEqualTo(List.of(small));
+                        null, 1L, List.of(small, large, later), 0, limit)).isEqualTo(List.of(small));
             } finally {
                 engine.close();
                 engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -279,8 +285,10 @@ class AppChainEngineIdentityValidationTest {
                     AppBlock.BLOCK_VERSION, CHAIN, List.of(), signer.publicKey()),
                     signer, AppChainConfig.MAX_MEMBERS + 1);
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(paddedCert)));
-            verify(logger, timeout(5_000)).warn(
-                    "Catch-up block cert verification FAILED at height {} — rejecting", 1L);
+            // More signatures than members is not a valid certificate encoding (ADR-068 M1).
+            verify(logger, timeout(5_000).times(2)).warn(
+                    "Catch-up block rejected (errorType={})",
+                    "java.lang.IllegalArgumentException");
             assertThat(ledger.tipHeight()).isZero();
 
             AppBlock certificateBase = block(AppBlock.BLOCK_VERSION, CHAIN,
@@ -290,8 +298,13 @@ class AppChainEngineIdentityValidationTest {
                 engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(
                         certificateBase.withCert(invalid))));
             }
-            verify(logger, timeout(5_000).times(5)).warn(
+            // Duplicate, non-member and invalid signatures fail verification; a 63-byte signature is
+            // not a valid certificate encoding and fails decoding.
+            verify(logger, timeout(5_000).times(3)).warn(
                     "Catch-up block cert verification FAILED at height {} — rejecting", 1L);
+            verify(logger, timeout(5_000).times(3)).warn(
+                    "Catch-up block rejected (errorType={})",
+                    "java.lang.IllegalArgumentException");
             assertThat(ledger.tipHeight()).isZero();
 
             AppBlock first = certify(withConsensusProfileRoot(block(
@@ -370,8 +383,13 @@ class AppChainEngineIdentityValidationTest {
                         ConsensusCodec.TOPIC_CERT, certNotice, sequence++));
             }
 
-            verify(logger, timeout(5_000).times(5)).warn(
+            // Duplicate, non-member and invalid signatures fail verification; a 63-byte signature and
+            // more signatures than members are not valid certificate encodings and fail decoding.
+            verify(logger, timeout(5_000).times(3)).warn(
                     "Cert verification FAILED for height {} — rejecting", 1L);
+            verify(logger, timeout(5_000).times(2)).error(
+                    "Error handling consensus message on {} (errorType={})",
+                    ConsensusCodec.TOPIC_CERT, "java.lang.IllegalArgumentException");
             assertThat(ledger.tipHeight()).isZero();
         } finally {
             engine.close();
@@ -427,7 +445,7 @@ class AppChainEngineIdentityValidationTest {
                     nextBlock(first, 105_001, proposer.publicKey()), 2));
             verify(logger, timeout(5_000)).warn(
                     "Proposal timestamp is more than {} ms ahead of the local clock at height {} "
-                            + "— rejecting", 5_000L, 2L);
+                            + "— not voting yet", 5_000L, 2L);
             assertThat(voted.getCount()).isEqualTo(1);
             assertThat(ledger.tipHeight()).isEqualTo(1);
 
@@ -439,6 +457,69 @@ class AppChainEngineIdentityValidationTest {
             engine.close();
             engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);
             ledger.close();
+        }
+    }
+
+    /** ADR-059 framework addition 8: the opt-in backward bound, and its absence by default. */
+    @Test
+    void backwardBlockTimeBoundRejectsBackdatedFreshProposalsOnlyWhenConfigured(@TempDir Path directory)
+            throws Exception {
+        AppMessageSigner proposer = new AppMessageSigner(HexUtil.encodeHexString(filled(53)));
+        AppMessageSigner follower = new AppMessageSigner(HexUtil.encodeHexString(filled(54)));
+        Set<String> members = Set.of(proposer.publicKeyHex(), follower.publicKeyHex());
+        for (boolean bounded : new boolean[] {false, true}) {
+            AppChainConfig config = AppChainConfig.builder(CHAIN)
+                    .signingKeyHex(HexUtil.encodeHexString(filled(54)))
+                    .memberKeysHex(members)
+                    .proposerKeyHex(proposer.publicKeyHex())
+                    .threshold(1)
+                    .stateCommitmentIdentity(TestStateCommitments.MPF)
+                    .pluginSettings(bounded
+                            ? Map.of(AppChainConsensusProfile.BLOCK_MAX_BACKWARD_SKEW_SETTING, "10000")
+                            : Map.of())
+                    .build();
+            Logger logger = mock(Logger.class);
+            AppLedgerStore ledger = new AppLedgerStore(
+                    directory.resolve("ledger-" + bounded).toString(), logger);
+            CountDownLatch voted = new CountDownLatch(1);
+            AppChainEngine engine = new AppChainEngine(
+                    config, ledger, new AppMsgPool(10), new NoOpMachine(), follower,
+                    new MemberGroup(members, 1), new AlwaysSequencer(), 60_000, 10,
+                    config.blockMaxBytes(), (topic, body) -> {
+                        if (ConsensusCodec.TOPIC_PREPARE.equals(topic)) {
+                            voted.countDown();
+                        }
+                        return null;
+                    }, logger);
+            engine.setWallClock(() -> 100_000);
+            try {
+                // Certified history is never judged against the voter's clock.
+                AppBlock first = certify(withConsensusProfileRoot(atTime(block(
+                        AppBlock.BLOCK_VERSION, CHAIN, List.of(), proposer.publicKey()), 50_000),
+                        config, ledger), proposer);
+                engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(first)));
+                awaitTip(ledger, 1);
+
+                engine.onConsensusMessage(proposal(proposer,
+                        nextBlock(first, 89_999, proposer.publicKey()), 2));
+                if (bounded) {
+                    verify(logger, timeout(5_000)).warn(
+                            "Proposal timestamp is more than {} ms behind the local clock at height {} "
+                                    + "— rejecting", 10_000L, 2L);
+                    assertThat(voted.getCount()).isEqualTo(1);
+                    // Exactly at the bound is valid.
+                    engine.onConsensusMessage(proposal(proposer,
+                            nextBlock(first, 90_000, proposer.publicKey()), 3));
+                }
+                assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
+                verify(logger, bounded ? times(1) : never()).warn(
+                        eq("Proposal timestamp is more than {} ms behind the local clock at height {} "
+                                + "— rejecting"), any(Object.class), any(Object.class));
+            } finally {
+                engine.close();
+                engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                ledger.close();
+            }
         }
     }
 
@@ -518,6 +599,9 @@ class AppChainEngineIdentityValidationTest {
                     if (ConsensusCodec.TOPIC_PROPOSE.equals(topic)) {
                         proposed.set(AppBlockCodec.deserialize(body));
                         published.countDown();
+                    } else if (ConsensusCodec.TOPIC_PROPOSE_COMPACT.equals(topic)) {
+                        proposed.set(CompactProposalCodec.decode(body, config.blockMaxBytes()).header());
+                        published.countDown();
                     }
                     return null;
                 }, logger);
@@ -528,11 +612,17 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(first)));
             awaitTip(ledger, 1);
 
-            engine.setWallClock(() -> 40_000);
+            // 10 s behind the parent: past this proposer's own 5 s forward-skew bound, so it does not propose.
+            AtomicLong clock = new AtomicLong(40_000);
+            engine.setWallClock(clock::get);
             assertThat(pool.add(signedMessage(proposer, CHAIN, "payload", 1)))
                     .isEqualTo(AppMsgPool.AddResult.ADDED);
             engine.proposeTick();
+            assertThat(published.await(300, TimeUnit.MILLISECONDS)).isFalse();
 
+            // 4 s behind: within the bound, it proposes, stamped at the parent's time.
+            clock.set(46_000);
+            engine.proposeTick();
             assertThat(published.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(proposed.get().height()).isEqualTo(2);
             assertThat(proposed.get().timestamp()).isEqualTo(50_000);
@@ -584,10 +674,10 @@ class AppChainEngineIdentityValidationTest {
             engine.onConsensusMessage(proposal(follower, fresh, 1));
             verify(logger, timeout(5_000)).warn(
                     "Proposal timestamp is more than {} ms ahead of the local clock at height {} "
-                            + "— rejecting", 5_000L, 2L);
+                            + "— not voting yet", 5_000L, 2L);
             assertThat(voted.getCount()).isEqualTo(1);
 
-            // The same far-future value prepared at view 0 may be re-proposed at view 1.
+            // The same far-future value prepared at view 0 may be re-proposed, with its origin bytes, in view 1.
             AppBlock prepared = nextBlock(first, 200_000, proposer.publicKey());
             CertifiedConsensusCodec.QuorumCertificate preparedQc =
                     new CertifiedConsensusCodec.QuorumCertificate(
@@ -598,13 +688,14 @@ class AppChainEngineIdentityValidationTest {
                                             CertifiedConsensusCodec.Phase.PREPARE, 2, 0, context,
                                             AppBlockCodec.blockHash(prepared),
                                             AppBlockCodec.valueHash(prepared))))));
-            AppBlock recovery = atView(nextBlock(first, 200_000, follower.publicKey()), 1,
-                    newView(proposer, context, CertifiedConsensusCodec.encodeQc(preparedQc)));
-            engine.onConsensusMessage(proposal(follower, recovery, 2));
+            byte[] reproposal = CertifiedConsensusCodec.encodeRepropose(1,
+                    newView(proposer, context, CertifiedConsensusCodec.encodeQc(preparedQc)),
+                    AppBlockCodec.serialize(prepared));
+            engine.onConsensusMessage(signedMessage(follower, CHAIN, ConsensusCodec.TOPIC_REPROPOSE, reproposal, 2));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Certified history is not re-judged against the voter's clock.
-            engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(recovery, proposer))));
+            engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(prepared, proposer))));
             awaitTip(ledger, 2);
         } finally {
             engine.close();
@@ -737,14 +828,14 @@ class AppChainEngineIdentityValidationTest {
     }
 
     private static AppBlock certify(AppBlock block, AppMessageSigner signer) {
-        byte[] hash = AppChainEngine.commitDigest(block);
+        byte[] hash = ConsensusDigests.commit(block, block.view());
         return block.withCert(new FinalityCert(FinalityCert.SCHEME_ED25519,
                 List.of(new FinalityCert.Signature(signer.publicKey(), signer.sign(hash)))));
     }
 
     private static List<FinalityCert> invalidCertificates(
             AppBlock block, AppMessageSigner signer, AppMessageSigner otherMember) {
-        byte[] hash = AppChainEngine.commitDigest(block);
+        byte[] hash = ConsensusDigests.commit(block, block.view());
         FinalityCert.Signature valid = new FinalityCert.Signature(
                 signer.publicKey(), signer.sign(hash));
         FinalityCert.Signature validOther = new FinalityCert.Signature(

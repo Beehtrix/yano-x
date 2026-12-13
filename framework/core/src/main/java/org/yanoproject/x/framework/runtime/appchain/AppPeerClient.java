@@ -22,9 +22,14 @@ import org.yanoproject.runtime.util.LifecycleFailures;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
@@ -39,7 +44,13 @@ import java.util.function.LongSupplier;
  * and mux already support it.
  */
 final class AppPeerClient implements AppPeerLink {
-    private static final int REPLAY_QUEUE_LIMIT = 200;
+    /**
+     * Recent messages re-offered after a reconnect (ADR-060 D1): sized for a short outage at the study's rates,
+     * so a tunnel blip does not lose the backlog the per-connection Yaci queue held.
+     */
+    static final int REPLAY_QUEUE_LIMIT = 10_000;
+    /** Byte bound for the replay queue: messages up to a whole block each must not pin unbounded heap per peer. */
+    static final long REPLAY_QUEUE_MAX_BYTES = 64L * 1024 * 1024;
     private static final Runnable NOOP = () -> { };
     private static final long NEGOTIATION_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
 
@@ -84,7 +95,24 @@ final class AppPeerClient implements AppPeerLink {
      * Bounded recent-message cache. Entries remain here after being offered so
      * an agent reset during TCP reconnect cannot lose an unacknowledged body.
      */
-    private final Deque<AppMessage> replayQueue = new ArrayDeque<>();
+    private final LinkedHashSet<AppMessage> replayQueue = new LinkedHashSet<>();
+    /** Sum of the replay queue's message sizes. Guarded by {@link #replayQueue}. */
+    private long replayBytes;
+    /**
+     * Ordinary messages the ready agent has not accepted yet, oldest first; guarded by {@link #replayQueue}. The
+     * head is offered again before anything newer, so a full agent queue delays later sender-seqs instead of
+     * letting them overtake (ADR 008.1.1). Rebuilt from the replay cache on every negotiation. Consensus and
+     * anchor envelopes never wait here: they go straight to the agent's priority lane (ADR-060 D2).
+     */
+    private final Deque<AppMessage> unoffered = new ArrayDeque<>();
+    /** Whether {@link #unoffered} is non-empty; written under {@link #replayQueue}, read lock-free. */
+    private volatile boolean hasUnoffered;
+    private final AtomicBoolean retryScheduled = new AtomicBoolean();
+    /**
+     * Bound of the ordinary lane of the agents this link creates: the transport's sized
+     * {@code maxPendingMessages} (ADR-060 D1); a test seam may lower it before the first connect.
+     */
+    int agentQueueLimit;
 
     private volatile PeerTransport client;
     private volatile AppMsgSubmissionAgent agent;
@@ -158,6 +186,7 @@ final class AppPeerClient implements AppPeerLink {
         this.beforeTransportStart = Objects.requireNonNull(beforeTransportStart, "beforeTransportStart");
         this.beforeDelegateStart = Objects.requireNonNull(beforeDelegateStart, "beforeDelegateStart");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+        this.agentQueueLimit = appMsgConfig.getMaxPendingMessages();
     }
 
     AppPeerClient(AppChainConfig.AppPeer peer, long protocolMagic,
@@ -224,26 +253,89 @@ final class AppPeerClient implements AppPeerLink {
                 return;
             }
             long now = System.currentTimeMillis() / 1000;
-            replayQueue.removeIf(queued -> queued.isExpired(now));
             if (message.isExpired(now)
                     || message.getSize() > appMsgConfig.getMaxMessageSize()
                     || (!appMsgConfig.getChainIds().isEmpty()
                     && !appMsgConfig.getChainIds().contains(message.getChainId()))) {
                 return;
             }
-            if (replayQueue.contains(message)) {
-                return;
+            // AppMessage equality is its 32-byte id, so membership is O(1). A message already queued here may
+            // still go to the live agent below: proposal re-gossip and observation re-diffusion re-send on purpose,
+            // and the agent may have refused the first copy; its own duplicate check is O(1).
+            boolean added = replayQueue.add(message);
+            if (added) {
+                replayBytes += message.getSize();
+                // The oldest entries make room, by count and by bytes: O(1) amortized. Expired entries are dropped
+                // when the queue is replayed. The hold-back shares this bound: unoffered is a subsequence of this
+                // cache in the same order, so an evicted entry still held back can only be its head; eviction only
+                // loses, never reorders.
+                Iterator<AppMessage> oldest = replayQueue.iterator();
+                while (replayQueue.size() > REPLAY_QUEUE_LIMIT || replayBytes > REPLAY_QUEUE_MAX_BYTES) {
+                    AppMessage evicted = oldest.next();
+                    replayBytes -= evicted.getSize();
+                    oldest.remove();
+                    if (evicted.equals(unoffered.peekFirst())) {
+                        unoffered.pollFirst();
+                    }
+                }
+                hasUnoffered = !unoffered.isEmpty();
             }
-            if (replayQueue.size() >= REPLAY_QUEUE_LIMIT) {
-                replayQueue.pollFirst();
-            }
-            replayQueue.addLast(message);
 
             AppMsgSubmissionAgent currentAgent = agent;
             PeerTransport currentClient = client;
             if (currentAgent != null && readyAgent == currentAgent
                     && currentClient != null && currentClient.isRunning()) {
-                currentAgent.enqueueMessage(message);
+                if (AppChainSystemTopics.isPriorityDiffusion(message.getTopic())) {
+                    // ADR-060 D2: consensus and anchor envelopes bypass the ordinary hold-back into the agent's
+                    // priority lane. A full lane drops this copy; the replay cache and re-gossip recover it.
+                    currentAgent.enqueueMessage(message);
+                } else if (added) {
+                    unoffered.addLast(message);
+                    offerPendingLocked(currentAgent);
+                } else if (unoffered.isEmpty()) {
+                    // A deliberate re-send of a cached message; while older ones are held back it would overtake.
+                    currentAgent.enqueueMessage(message);
+                }
+            }
+        }
+    }
+
+    /** Offer the not-yet-accepted messages in order, stopping at the first the agent cannot take yet. */
+    private void offerPendingLocked(AppMsgSubmissionAgent target) {
+        AppMessage head;
+        while ((head = unoffered.peekFirst()) != null) {
+            if (AgentOffer.offer(target, head, agentQueueLimit) == AgentOffer.Result.RETRY) {
+                break;
+            }
+            unoffered.pollFirst();
+        }
+        hasUnoffered = !unoffered.isEmpty();
+    }
+
+    /**
+     * Called from the agent's listener, which runs while the event loop holds the agent's monitor: taking
+     * {@link #replayQueue} there would invert the submitters' order (queue, then agent) and deadlock. The
+     * retry therefore runs on another thread.
+     */
+    private void scheduleRetry(AppMsgSubmissionAgent target) {
+        if (!hasUnoffered || !retryScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            CompletableFuture.runAsync(() -> {
+                retryScheduled.set(false);
+                retryPending(target);
+            });
+        } catch (RejectedExecutionException rejected) {
+            retryScheduled.set(false); // the keep-alive tick and the next enqueue still retry
+        }
+    }
+
+    /** Offer what a full agent queue held back, now that the peer has drained some of it. */
+    private void retryPending(AppMsgSubmissionAgent target) {
+        synchronized (replayQueue) {
+            if (!shutdown && readyAgent == target && agent == target) {
+                offerPendingLocked(target);
             }
         }
     }
@@ -298,7 +390,7 @@ final class AppPeerClient implements AppPeerLink {
 
         disposeClient();
 
-        AppMsgSubmissionAgent newAgent = new AppMsgSubmissionAgent(appMsgConfig);
+        AppMsgSubmissionAgent newAgent = new AppMsgSubmissionAgent(appMsgConfig, agentQueueLimit);
         newAgent.addListener(new AppMsgSubmissionListener() {
             @Override
             public void onDisconnect() {
@@ -307,6 +399,8 @@ final class AppPeerClient implements AppPeerLink {
                         readyAgent = null;
                         awaitingInitAckEpoch = -1;
                         connectionEpoch++;
+                        unoffered.clear(); // the next negotiation re-offers the whole replay cache
+                        hasUnoffered = false;
                     }
                 }
             }
@@ -332,11 +426,13 @@ final class AppPeerClient implements AppPeerLink {
 
             @Override
             public void handleRequestMessageIds(MsgRequestMessageIds request) {
+                scheduleRetry(newAgent); // the request acknowledged earlier ids, freeing queue space
                 newAgent.sendNextMessage();
             }
 
             @Override
             public void handleRequestMessages(MsgRequestMessages request) {
+                scheduleRetry(newAgent);
                 newAgent.sendNextMessage();
             }
         });
@@ -450,18 +546,79 @@ final class AppPeerClient implements AppPeerLink {
         }
     }
 
-    /** Caller owns {@link #replayQueue}'s monitor. */
+    /**
+     * Consensus and anchor envelopes replayed after a reconnect: only the most recent ones matter, since older rounds
+     * are finalized or re-gossiped, and stale proposals (whole blocks) would crowd the priority lane (ADR-060 D1).
+     */
+    private static final int REPLAY_PRIORITY_LIMIT = 256;
+
+    /**
+     * Caller owns {@link #replayQueue}'s monitor. Re-offers the replay cache: ordinary messages in arrival order
+     * through {@link #unoffered}, then the newest consensus and anchor envelopes, oldest first, to the priority lane.
+     */
     private void offerReplayQueueLocked(AppMsgSubmissionAgent target) {
         long now = System.currentTimeMillis() / 1000;
-        replayQueue.removeIf(queued -> queued.isExpired(now));
-        for (AppMessage queued : replayQueue) {
+        List<AppMessage> priority = new ArrayList<>();
+        unoffered.clear();
+        Iterator<AppMessage> it = replayQueue.iterator();
+        while (it.hasNext()) {
+            AppMessage queued = it.next();
+            if (queued.isExpired(now)) {
+                replayBytes -= queued.getSize();
+                it.remove();
+            } else if (AppChainSystemTopics.isPriorityDiffusion(queued.getTopic())) {
+                priority.add(queued);
+            } else {
+                // Ordinary messages keep arrival order, so a sender's seqs are re-offered in order.
+                unoffered.addLast(queued);
+            }
+        }
+        offerPendingLocked(target);
+        for (AppMessage queued : replayedPriority(priority, appMsgConfig.getMaxPendingPriorityBytes())) {
             target.enqueueMessage(queued);
         }
+    }
+
+    @Override
+    public QueueStatus queueStatus() {
+        AppMsgSubmissionAgent current = agent;
+        int heldBack;
+        int replay;
+        synchronized (replayQueue) {
+            heldBack = unoffered.size();
+            replay = replayQueue.size();
+        }
+        return QueueStatus.ofAgent(current, heldBack, replay);
+    }
+
+    /**
+     * The priority envelopes a reconnect re-offers, from {@code priority} in arrival order: the newest ones that fit
+     * {@link #REPLAY_PRIORITY_LIMIT} and the lane's byte budget ({@code maxBytes}; none when not positive), so the
+     * bounded lane keeps the current round rather than stale proposals. Returned oldest first, so a round's proposal
+     * reaches the peer ahead of its votes (ADR-060 D1).
+     */
+    static List<AppMessage> replayedPriority(List<AppMessage> priority, long maxBytes) {
+        List<AppMessage> chosen = new ArrayList<>();
+        long bytes = 0;
+        for (int i = priority.size() - 1; i >= 0 && chosen.size() < REPLAY_PRIORITY_LIMIT; i--) {
+            AppMessage queued = priority.get(i);
+            if (maxBytes > 0 && bytes + queued.getSize() > maxBytes) {
+                break; // the newest suffix that fits; older envelopes are older rounds
+            }
+            bytes += queued.getSize();
+            chosen.add(queued);
+        }
+        java.util.Collections.reverse(chosen);
+        return chosen;
     }
 
     /** Periodic keep-alive heartbeat; no-op when disconnected. */
     @Override
     public void keepAliveTick() {
+        AppMsgSubmissionAgent currentAgent = agent;
+        if (currentAgent != null) {
+            retryPending(currentAgent);
+        }
         KeepAliveAgent ka = keepAliveAgent;
         if (ka != null && isConnected()) {
             try {
@@ -489,6 +646,9 @@ final class AppPeerClient implements AppPeerLink {
         } finally {
             synchronized (replayQueue) {
                 replayQueue.clear();
+                replayBytes = 0;
+                unoffered.clear();
+                hasUnoffered = false;
             }
         }
         if (failure != null) {

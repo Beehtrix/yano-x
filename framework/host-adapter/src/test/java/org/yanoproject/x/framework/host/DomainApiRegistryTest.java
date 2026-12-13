@@ -144,6 +144,7 @@ class DomainApiRegistryTest {
                 route("oversized", "oversized", DomainApiAccess.READ),
                 route("missing", "missing", DomainApiAccess.READ),
                 route("unavailable", "unavailable", DomainApiAccess.READ),
+                route("integrity", "integrity", DomainApiAccess.READ),
                 route("unexpected", "unexpected", DomainApiAccess.READ)), request -> {
             return switch (request.routeId()) {
                 case "oversized" -> new DomainApiResponse(
@@ -153,6 +154,8 @@ class DomainApiRegistryTest {
                         DomainApiException.Code.NOT_FOUND, "plugin missing secret");
                 case "unavailable" -> throw new DomainApiException(
                         DomainApiException.Code.UNAVAILABLE, "plugin outage secret");
+                case "integrity" -> throw new DomainApiException(
+                        DomainApiException.Code.INTEGRITY, "an outcome leaf lacks its rows");
                 default -> throw new IllegalStateException("unexpected plugin secret");
             };
         }, new AtomicInteger());
@@ -171,6 +174,10 @@ class DomainApiRegistryTest {
             assertDispatchFailure(registry, "unavailable",
                     DomainApiException.Code.UNAVAILABLE,
                     "Domain API service is unavailable");
+            // ADR-059 D14 (r28): a node integrity fault keeps its code, which hosts map to 500 INTEGRITY.
+            assertDispatchFailure(registry, "integrity",
+                    DomainApiException.Code.INTEGRITY,
+                    "Committed records failed an integrity check on this node");
             DomainApiException unexpected = dispatchFailure(registry, "unexpected");
             assertThat(unexpected.code()).isEqualTo(DomainApiException.Code.FAILED);
             assertThat(unexpected).hasMessage("Domain API handler failed");

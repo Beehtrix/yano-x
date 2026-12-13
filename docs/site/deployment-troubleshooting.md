@@ -68,6 +68,7 @@ until every node reports the same tip height and root.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `429 … pending pool is full (10000 messages) — retry later` | The member's pending pool is full, 10,000 messages by default. Inbound gossip is dropped and counted too. | Retry with backoff. Raise `pool.max-messages` for the chain (it must be at least `block.max-messages`), or drain faster with a shorter `block.interval-ms` or a larger `block.max-messages`. |
+| `429 … pending pool is at its local submission limit (7500 of 10000 messages) — retry later` | The pool holds `pool.local-submit-limit-percent` (75% by default) of its capacity. The rest is kept for relayed copies of other members' messages. | Retry with backoff. The same remedies as a full pool apply; lower the share only if relayed copies are being dropped (`drops.pool_full`). |
 | `503 Submissions are paused (admin)` | An operator paused submissions. | Resume them with the privileged `/admin/resume` route. |
 | `400` with a code | The state machine refused the command at admission. | Fix the command; nothing was queued. |
 

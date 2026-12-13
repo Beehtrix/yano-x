@@ -1,0 +1,126 @@
+package org.yanoproject.x.assetpayments.ledger;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
+import org.yanoproject.x.composite.CompositeStateKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.TreeMap;
+import java.util.function.UnaryOperator;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * ADR-066 D7 (r16): the r28 comparison against an independent baseline. {@code r28-baseline-v1.json} holds, per
+ * block, the payment state, effects and receipts of {@link R28Scenario} as the ledger produced them before ADR-059
+ * r28 ({@code ae0a399f0}, receipts at {@code ap/receipt/}). Running the same scenario now must give:
+ * <ul>
+ *   <li>the same payment state, apart from the removed {@code ap/receipt/} keys and the domain record's settings
+ *       digest, which r28 extends with the data-availability settings (every other field of the record equal);</li>
+ *   <li>the same effects;</li>
+ *   <li>receipts as outcome records whose bodies are the baseline's {@code ap/receipt/} values byte for byte, keyed
+ *       by the intent id; in a composite, under the component id, only for accepted intents.</li>
+ * </ul>
+ * The composite's own records (profile, generations, workflow receipts) are not payment state: its committed
+ * profile carries the component configuration, which r28 extends, so they are compared only through the payments
+ * component's namespace.
+ */
+class R28BaselineTest {
+    static final JsonNode BASELINE = load();
+    static final String RECEIPT = HexFormat.of().formatHex("ap/receipt/".getBytes());
+
+    static JsonNode load() {
+        try {
+            return new ObjectMapper().readTree(Path.of("src/test/resources/asset-payments/r28-baseline-v1.json")
+                    .toFile());
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    @Test
+    void standaloneStateEffectsAndReceiptsMatchThePreR28Baseline() {
+        PaymentsHarness ledger = new PaymentsHarness(AssetPaymentsWithdrawalTest.settings(), true);
+        List<R28Scenario.Block> blocks = new R28Scenario().standalone(ledger);
+        String domain = HexFormat.of().formatHex(AssetPaymentsContract.domainKey());
+        compare(BASELINE.path("standalone"), blocks, key -> key, domain, ledger.outcomes, "asset-payments");
+    }
+
+    @Test
+    void compositeStateAndReceiptsMatchThePreR28Baseline() {
+        AssetPaymentsCompositeTest.Composite chain = R28Scenario.compositeChain();
+        List<R28Scenario.Block> blocks = new R28Scenario().composite(chain);
+        String payments = HexFormat.of().formatHex(CompositeStateKeys.componentKey("payments",
+                "ap/".getBytes()));
+        String domain = HexFormat.of().formatHex(CompositeStateKeys.componentKey("payments",
+                AssetPaymentsContract.domainKey()));
+        compare(BASELINE.path("composite"), blocks, key -> key.startsWith(payments) ? key : null, domain,
+                chain.outcomes, "payments");
+    }
+
+    static void compare(JsonNode baseline, List<R28Scenario.Block> blocks, UnaryOperator<String> payment,
+                        String domainKey, List<OutcomeRecordV1> outcomes, String source) {
+        assertThat(blocks).hasSize(baseline.size());
+        for (int index = 0; index < blocks.size(); index++) {
+            long height = index + 1;
+            JsonNode expected = baseline.get(index);
+            TreeMap<String, String> before = new TreeMap<>();
+            expected.path("state").fields().forEachRemaining(entry -> {
+                if (payment.apply(entry.getKey()) != null && !entry.getKey().contains(RECEIPT)) {
+                    before.put(entry.getKey(), entry.getValue().asText());
+                }
+            });
+            TreeMap<String, String> now = new TreeMap<>();
+            blocks.get(index).state().forEach((key, value) -> {
+                if (payment.apply(key) != null) now.put(key, value);
+            });
+            assertThat(now.keySet()).as("payment state keys at height %d", height).isEqualTo(before.keySet());
+            now.forEach((key, value) -> {
+                if (key.equals(domainKey)) {
+                    sameDomainRecordApartFromTheDigest(before.get(key), value);
+                } else {
+                    assertThat(value).as("%s at height %d", key, height).isEqualTo(before.get(key));
+                }
+            });
+            List<String> effects = new ArrayList<>();
+            expected.path("effects").forEach(effect -> effects.add(effect.asText()));
+            assertThat(blocks.get(index).effects()).as("effects at height %d", height).isEqualTo(effects);
+            TreeMap<String, String> receipts = new TreeMap<>();
+            expected.path("receipts").fields().forEachRemaining(entry -> receipts.put(entry.getKey(),
+                    entry.getValue().asText()));
+            TreeMap<String, String> emitted = new TreeMap<>();
+            outcomes.stream().filter(record -> record.height() <= height).forEach(record -> {
+                assertThat(record.source()).isEqualTo(source);
+                emitted.put(HexFormat.of().formatHex(record.lookupKey()), HexFormat.of().formatHex(record.body()));
+            });
+            assertThat(emitted).as("receipts up to height %d", height).isEqualTo(receipts);
+        }
+    }
+
+    /**
+     * {@code DomainRecordV1 = [1, domain_id, address_network_id, network_magic, chain_id, genesis_id, application_id,
+     * profile_id, profile_version, settings_digest]}: every field equal but the digest, which differs.
+     */
+    static void sameDomainRecordApartFromTheDigest(String before, String now) {
+        List<co.nstant.in.cbor.model.DataItem> old = items(before);
+        List<co.nstant.in.cbor.model.DataItem> current = items(now);
+        assertThat(current).hasSize(10);
+        assertThat(current.subList(0, 9)).isEqualTo(old.subList(0, 9));
+        assertThat(current.get(9)).isNotEqualTo(old.get(9));
+    }
+
+    static List<co.nstant.in.cbor.model.DataItem> items(String hex) {
+        try {
+            return ((co.nstant.in.cbor.model.Array) new co.nstant.in.cbor.CborDecoder(new java.io.ByteArrayInputStream(
+                    HexFormat.of().parseHex(hex))).decode().getFirst()).getDataItems();
+        } catch (co.nstant.in.cbor.CborException malformed) {
+            throw new IllegalStateException(malformed);
+        }
+    }
+}

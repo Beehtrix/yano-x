@@ -47,7 +47,8 @@ public record AppBlockHeader(int version, String chainId, long height,
 
     public byte[] blockHash() { return AppBlockCodec.blockHash(this); }
     public byte[] valueHash() { return AppBlockCodec.valueHash(this); }
-    public byte[] commitDigest() { return ConsensusDigests.commit(this); }
+    /** The commit digest a certificate signed in {@code certifyingView} carries (ADR-068 D6). */
+    public byte[] commitDigest(long certifyingView) { return ConsensusDigests.commit(this, certifyingView); }
 
     @Override public byte[] consensusContextDigest() { return consensusContextDigest.clone(); }
     @Override public byte[] prevHash() { return prevHash.clone(); }

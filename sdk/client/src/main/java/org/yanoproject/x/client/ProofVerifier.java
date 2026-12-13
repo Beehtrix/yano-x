@@ -9,6 +9,7 @@ import org.yanoproject.x.framework.proof.MpfProofWirePreflight;
 import org.yanoproject.x.framework.api.appchain.AppAnchorCommitment;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotProofBundleCodec;
 import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotCanonicalCodec;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
@@ -318,12 +319,13 @@ public final class ProofVerifier {
                 return false;
             }
             AppChainClient.FinalityCertificate certificate = proof.finalityCertificate();
-            if (certificate.scheme() != 0 || certificate.signatures().isEmpty()
-                    || certificate.signatures().size() > MAX_MEMBERS) {
+            Long certifyingView = certifyingView(certificate, header.view());
+            if (certifyingView == null || certificate.signatures().isEmpty()
+                    || certificate.signatures().size() > AppChainConfig.MAX_MEMBERS) {
                 return false;
             }
             Set<String> seen = new HashSet<>();
-            byte[] commitDigest = header.commitDigest();
+            byte[] commitDigest = header.commitDigest(certifyingView);
             int valid = 0;
             for (AppChainClient.FinalitySignature signature : certificate.signatures()) {
                 if (signature == null || !canonicalHex(signature.signerHex(), HASH_BYTES)
@@ -350,6 +352,22 @@ public final class ProofVerifier {
         } catch (Exception | StackOverflowError malformed) {
             return false;
         }
+    }
+
+    /**
+     * ADR-068 D6: the view the certificate's signatures sign. Scheme 0 certifies the header view and
+     * carries no view; scheme 1 carries a view greater than the header view and its signers in ascending
+     * order. Anything else is null.
+     */
+    private static Long certifyingView(AppChainClient.FinalityCertificate certificate, long headerView) {
+        if (certificate.scheme() == AppChainClient.FinalityCertificate.SCHEME_HEADER_VIEW) {
+            return certificate.view() == null ? headerView : null;
+        }
+        if (certificate.scheme() == AppChainClient.FinalityCertificate.SCHEME_CERTIFIED_VIEW) {
+            return certificate.view() != null && certificate.view() > headerView
+                    && certificate.canonicalSignerOrder() ? certificate.view() : null;
+        }
+        return null;
     }
 
     /**
@@ -400,10 +418,15 @@ public final class ProofVerifier {
         }
     }
 
-    /** Raw MPF exclusion verification. */
+    /**
+     * Raw MPF exclusion verification. Besides the MPF check, a terminal
+     * {@code Leaf} at an odd cursor must not read as a branch, and a terminal
+     * {@code Fork} at an odd cursor must not read as the key's own leaf
+     * ({@link MpfProofWirePreflight#acceptsExclusion}).
+     */
     public static boolean verifyExclusion(byte[] expectedRoot, byte[] key, byte[] proofWire) {
         if (!validInputs(expectedRoot, key, null, proofWire)
-                || !MpfProofWirePreflight.accepts(proofWire)) {
+                || !MpfProofWirePreflight.acceptsExclusion(proofWire, key)) {
             return false;
         }
         try {

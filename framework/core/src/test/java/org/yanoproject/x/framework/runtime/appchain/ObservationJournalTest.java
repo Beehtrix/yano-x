@@ -9,6 +9,8 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationTick;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationTopics;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 
@@ -36,6 +38,24 @@ class ObservationJournalTest {
             assertThat(journal.pendingTick(later, () -> heartbeat(later, 2)).getSenderSeq()).isEqualTo(2);
             assertThat(journal.entries()).isEqualTo(1);
             assertThat(journal.bytes()).isLessThan(2048);
+        }
+    }
+
+    /** The retained tick is judged against the tick replay domain, not the member's ordinary floor. */
+    @Test
+    void retainedHeartbeatIsKeptWhileOnlyTheOrdinaryFloorIsAboveIt(@TempDir Path directory) {
+        byte[] body = new ObservationTick(1, ObservationAnchorType.VERIFIED_L1_SLOT, 100).encode();
+        AppMessage retained = heartbeat(body, 3);
+        try (AppLedgerStore ledger = ledger(directory)) {
+            ObservationJournal journal = new ObservationJournal(ledger, filled(1), "chain",
+                    filled(2), filled(3), 10, 4096);
+            journal.pendingTick(body, () -> retained);
+            // The member's ordinary messages finalized up to seq 5; no tick has been finalized.
+            ledger.metaPutBytes("sender_seq_" + new String(filled(2), StandardCharsets.UTF_8),
+                    ByteBuffer.allocate(Long.BYTES).putLong(5).array());
+            assertThat(ledger.senderSeq(filled(2))).isEqualTo(5);
+            assertThat(journal.pendingTick(body, () -> { throw new AssertionError("must reuse retained tick"); })
+                    .getMessageId()).isEqualTo(retained.getMessageId());
         }
     }
 

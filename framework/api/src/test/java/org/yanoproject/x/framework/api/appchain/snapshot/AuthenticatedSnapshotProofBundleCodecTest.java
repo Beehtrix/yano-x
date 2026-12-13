@@ -64,6 +64,57 @@ class AuthenticatedSnapshotProofBundleCodecTest {
         assertThat(proofSubstituted.bundleCommitment()).isNotEqualTo(original.bundleCommitment());
     }
 
+    @Test
+    void schemeZeroAndSchemeOneHoldersOfOneBlockMakeTheSameStatementInDifferentBundles() {
+        // ADR-068 T8(c): two members hold the same block, one with the certificate of its header view
+        // (scheme 0), one with the certificate of a later recovery view (scheme 1).
+        AuthenticatedSnapshotProofBundleV1 schemeZero = bundle();
+        StateProofEnvelope zero = schemeZero.descriptorProof();
+        StateProofEnvelope one = new StateProofEnvelope(zero.proofSchemaVersion(), zero.chainId(), zero.blockHash(),
+                zero.proof(), new FinalityCert(FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW, 1,
+                List.of(new FinalityCert.Signature(repeated(7), repeated(9, 64)))));
+        var schemeOne = new AuthenticatedSnapshotProofBundleV1(1, schemeZero.descriptorBytes(), one,
+                schemeZero.snapshotProof(), schemeZero.anchor());
+
+        AuthenticatedSnapshotProofBundleV1 decoded = AuthenticatedSnapshotProofBundleCodec.decode(
+                schemeOne.canonicalBytes());
+        assertThat(decoded.canonicalBytes()).containsExactly(schemeOne.canonicalBytes());
+        assertThat(decoded.descriptorProof().finalityCertificate().scheme())
+                .isEqualTo(FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW);
+        assertThat(decoded.descriptorProof().finalityCertificate().view()).isEqualTo(1);
+
+        assertThat(decoded.statementCommitment()).containsExactly(schemeZero.statementCommitment());
+        assertThat(decoded.descriptorProof().blockHash()).containsExactly(zero.blockHash());
+        assertThat(decoded.descriptorProof().proof().snapshot().height()).isEqualTo(zero.proof().snapshot().height());
+        assertThat(decoded.descriptorProof().proof().snapshot().stateRoot())
+                .containsExactly(zero.proof().snapshot().stateRoot());
+        assertThat(decoded.bundleCommitment()).isNotEqualTo(schemeZero.bundleCommitment());
+    }
+
+    @Test
+    void rejectsMoreFinalityCertificateSignaturesThanMembers() {
+        AuthenticatedSnapshotProofBundleV1 original = bundle();
+        for (int count : List.of(32, 33)) {
+            List<FinalityCert.Signature> signatures = new java.util.ArrayList<>();
+            for (int index = 1; index <= count; index++) {
+                signatures.add(new FinalityCert.Signature(repeated(index), repeated(8, 64)));
+            }
+            StateProofEnvelope envelope = original.descriptorProof();
+            var withCount = new AuthenticatedSnapshotProofBundleV1(1, original.descriptorBytes(),
+                    new StateProofEnvelope(envelope.proofSchemaVersion(), envelope.chainId(), envelope.blockHash(),
+                            envelope.proof(), new FinalityCert(FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW, 1,
+                            signatures)), original.snapshotProof(), original.anchor());
+            byte[] encoded = withCount.canonicalBytes();
+            if (count == 32) {
+                assertThat(AuthenticatedSnapshotProofBundleCodec.decode(encoded).descriptorProof()
+                        .finalityCertificate().signatures()).hasSize(32);
+            } else {
+                assertThatThrownBy(() -> AuthenticatedSnapshotProofBundleCodec.decode(encoded))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
+        }
+    }
+
     private static AuthenticatedSnapshotProofBundleV1 bundle() {
         var profile = StateCommitmentProfiles.MPF;
         byte[] chainGeneration = repeated(1);

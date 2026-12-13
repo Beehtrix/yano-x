@@ -151,12 +151,14 @@ tasks.register('verifyAdr025DependencyBaseline') {
     group = 'verification'
     description = 'Fails unless ADR-025 contract/proof tests resolve the pinned CCL development baseline'
     doLast {
-        def expected = libs.versions.cardano.client.lib.get()
-        def required = [
-                'cardano-client-merkle-patricia-forestry',
-                'cardano-client-jellyfish-merkle',
-                'cardano-client-crypto'
-        ] as Set
+        // The expected version per module comes from the catalog: MPF takes the temporary batch-update snapshot
+        // (cardano-client-mpf-batch, ADR-067 M1b); JMT and crypto stay on cardano-client-lib.
+        def expectedVersions = [
+                'cardano-client-merkle-patricia-forestry': libs.versions.cardano.client.mpf.batch.get(),
+                'cardano-client-jellyfish-merkle'        : libs.versions.cardano.client.lib.get(),
+                'cardano-client-crypto'                  : libs.versions.cardano.client.lib.get()
+        ]
+        def required = expectedVersions.keySet()
         def resolved = configurations.testRuntimeClasspath.incoming.resolutionResult.allComponents
                 .findAll { component ->
                     component.id instanceof
@@ -172,10 +174,10 @@ tasks.register('verifyAdr025DependencyBaseline') {
         if (!missing.isEmpty()) {
             throw new GradleException("ADR-025 CCL baseline is missing modules: ${missing.sort()}")
         }
-        def wrong = resolved.findAll { module, version -> version != expected }
+        def wrong = resolved.findAll { module, version -> version != expectedVersions[module] }
         if (!wrong.isEmpty()) {
             throw new GradleException(
-                    "ADR-025 requires CCL ${expected}; resolved incompatible modules ${wrong}")
+                    "ADR-025 requires CCL ${expectedVersions}; resolved incompatible modules ${wrong}")
         }
         logger.lifecycle('ADR-025 CCL dependency baseline verified: {}', resolved.toSorted())
     }

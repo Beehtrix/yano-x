@@ -1,6 +1,8 @@
 package org.yanoproject.x.framework.api.appchain.transition;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
+import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityIds;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
@@ -14,13 +16,16 @@ import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationResult;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
+import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSeriesDescriptorV1;
 
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /** Generic same-transaction decorator for the optional finalized-message state index. */
 public final class FinalizedMessageIndexedStateMachine implements AppStateMachine {
@@ -84,6 +89,29 @@ public final class FinalizedMessageIndexedStateMachine implements AppStateMachin
         return delegate.validatePrivilegedSystemSubmission(topic, body);
     }
     @Override public Map<String, Object> operationalStatus() { return delegate.operationalStatus(); }
+    @Override public OptionalLong proofRetentionFloor(AppStateReader committedState) {
+        return delegate.proofRetentionFloor(committedState);
+    }
+    @Override public AdmissionResult validateForBlock(
+            AppMessage message, AdmissionContext context) {
+        return delegate.validateForBlock(message, context);
+    }
+    @Override public OptionalLong outcomeRetentionMs(AppStateReader committed) {
+        return delegate.outcomeRetentionMs(committed);
+    }
+    @Override public List<DisclosureRule>
+    publicStatePrefixes() {
+        return delegate.publicStatePrefixes();
+    }
+
+    @Override public OptionalLong publicationCheckpointIntervalBlocks() {
+        return delegate.publicationCheckpointIntervalBlocks();
+    }
+
+    @Override public OptionalLong anchorTargetHint(AppStateReader committedState, AppStateReader anchoredState,
+                                                   long anchoredHeight) {
+        return delegate.anchorTargetHint(committedState, anchoredState, anchoredHeight);
+    }
     @Override public java.util.List<AuthenticatedSnapshotSeriesDescriptorV1> authenticatedSnapshotSeries() {
         return delegate.authenticatedSnapshotSeries();
     }
@@ -104,6 +132,15 @@ public final class FinalizedMessageIndexedStateMachine implements AppStateMachin
                         FinalizedMessageProofSubjectProvider.SUBJECT_ID, 1, "",
                         FinalizedMessageIndex.LOGICAL_NAMESPACE, "state-proof",
                         FinalizedMessageProofSubjectProvider.DESCRIPTOR.descriptorDigest()));
+    }
+
+    /**
+     * ADR-067 M3: the wrapped machine's opt-in to the parallel executor, and its commit-only prefixes. The finalized-message index
+     * writes only after the machine's {@code apply} returns, so it holds no writes across a run.
+     */
+    @Override
+    public ParallelExecutionSupport parallelExecution() {
+        return delegate.parallelExecution();
     }
 
     @Override

@@ -86,6 +86,12 @@ final class NamespacedStateViews {
             return query.committedHeight();
         }
 
+        /** The committed block's time is the chain's, not a component's: delegated unscoped, like the height. */
+        @Override
+        public java.util.OptionalLong committedBlockTimestampMs() {
+            return query.committedBlockTimestampMs();
+        }
+
         @Override
         public boolean authenticatedSnapshotOnline(String seriesId, long sequence) {
             return query.authenticatedSnapshotOnline(scopedSeries(seriesId), sequence);

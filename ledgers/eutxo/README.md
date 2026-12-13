@@ -42,6 +42,8 @@ Profile v2 accepts canonical Conway transactions with:
 - ADA only;
 - zero L2 fee;
 - at most 64 inputs and 64 outputs; and
+- every CBOR declared length (strings, arrays, maps) within the input, checked before
+  decoding; and
 - optional validity start/TTL interpreted at the app block's stable L1 slot.
 
 Plutus V1/V2, native scripts, minting, native assets, collateral, reference

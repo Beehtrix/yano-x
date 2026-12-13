@@ -1,6 +1,8 @@
 package org.yanoproject.x.composite;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
 import org.yanoproject.x.composite.contracts.CompositeGovernanceStatusV1;
 import org.yanoproject.x.composite.contracts.CompositeProfileEpochV1;
@@ -9,6 +11,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipView;
 import org.yanoproject.x.framework.api.appchain.AppQueryException;
+import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight;
@@ -29,9 +32,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /** Deterministic authenticated state protocol for ADR-015 profile epochs. */
 final class CompositeProfileGovernanceRuntime {
+    private static final Logger log = LoggerFactory.getLogger(CompositeProfileGovernanceRuntime.class);
     private static final int PROPOSAL_CODEC_VERSION = 1;
     private static final int MAX_PROPOSAL_STATE_BYTES = 72 * 1024;
     private static final int DRAIN_CODEC_VERSION = 1;
@@ -424,9 +429,31 @@ final class CompositeProfileGovernanceRuntime {
             if (height >= proposal.begin.activationHeight()) {
                 return null;
             }
+            if (proposal.status != Status.SCHEDULED && !keepsCatalogInvariants(state, proposal)) {
+                return null;
+            }
             proposal.status = Status.SCHEDULED;
         }
         return proposal;
+    }
+
+    /**
+     * The transition checks that need the target's executables. SEAL must not run them: a member may seal before it
+     * deploys the target bundle, and its local catalog would then decide the committed state. Scheduling needs every
+     * member's READY, which attests the target is in its catalog (ADR-015 7.2), so here each node holds it; one that
+     * does not stops, as it would at activation, instead of committing a different state.
+     */
+    private boolean keepsCatalogInvariants(AppStateReader state, Proposal proposal) {
+        catalog.require(proposal.begin.targetProfileDigest());
+        try {
+            validateCatalogTransition(state, CompositeProfileCodec.decode(activeProfile(state)),
+                    CompositeProfileCodec.decode(proposal.profileBytes()), proposal.begin.activationHeight());
+            return true;
+        } catch (IllegalArgumentException refused) {
+            log.warn("Composite profile proposal for target {} is voided at scheduling: {}",
+                    HexFormat.of().formatHex(proposal.begin.targetProfileDigest()), refused.getMessage());
+            return false;
+        }
     }
 
     private void validateTransition(AppStateReader state,
@@ -456,6 +483,54 @@ final class CompositeProfileGovernanceRuntime {
         List<Drain> drains = transitionDrains(base, target, activationHeight,
                 pruneDrains(readDrains(state), activationHeight));
         validateTransitionQuota(target, activationHeight, drains);
+    }
+
+    /** The checks of {@link #keepsCatalogInvariants}: each reads the products of the local executable catalog. */
+    private void validateCatalogTransition(AppStateReader state,
+                                           CompositeProfile base,
+                                           CompositeProfile target,
+                                           long activationHeight) {
+        // ADR-066 D8, framework item 6: a component that retains custody (its liabilities and its proof-retention
+        // floor) is never retired, so it stays in every target profile, open-ended.
+        for (ComponentDescriptor oldDescriptor : base.components()) {
+            var product = catalog.componentProducts().get(oldDescriptor.generation());
+            if (product == null) {
+                // A missing executable can only stop this node, never void the proposal.
+                throw new IllegalStateException("component product is absent: " + oldDescriptor.generation());
+            }
+            if (!product.product().retainsCustody()) continue;
+            // Active from the transition height on and open-ended: a replacement starting later leaves a gap.
+            // Codex P3: and the replacement retains custody itself, so a later transition cannot retire it.
+            boolean retained = target.components().stream().anyMatch(candidate ->
+                    candidate.componentId().equals(oldDescriptor.componentId()) && candidate.untilHeight() == 0
+                            && candidate.fromHeight() <= activationHeight
+                            && retainsCustody(candidate));
+            if (!retained) {
+                throw new IllegalArgumentException("a component that retains custody cannot be retired: "
+                        + oldDescriptor.componentId());
+            }
+        }
+        // ADR-059 additions 13 and 15: the outcome retention and the disclosure set are genesis-pinned.
+        Function<ComponentDescriptor, AppStateMachine> products = descriptor -> {
+                    var product = catalog.componentProducts().get(descriptor.generation());
+                    if (product == null) {
+                        throw new IllegalStateException("component product is absent: " + descriptor.generation());
+                    }
+                    return product.product();
+                };
+        if (!CompositeOutcomePins.retention(base.components(), products, state)
+                .equals(CompositeOutcomePins.retention(target.components(), products, state))) {
+            throw new IllegalArgumentException("an activation must keep the genesis outcome retention");
+        }
+        if (!CompositeOutcomePins.disclosure(base.components(), products)
+                .equals(CompositeOutcomePins.disclosure(target.components(), products))) {
+            throw new IllegalArgumentException("an activation must keep the genesis disclosure rules");
+        }
+    }
+
+    private boolean retainsCustody(ComponentDescriptor descriptor) {
+        var product = catalog.componentProducts().get(descriptor.generation());
+        return product != null && product.product().retainsCustody();
     }
 
     private List<Drain> transitionDrains(CompositeProfile base,

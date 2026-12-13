@@ -9,6 +9,7 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationTopics;
 import org.yanoproject.x.framework.api.appchain.topics.TopicCommandRules;
 
 import java.util.Objects;
+import java.util.OptionalLong;
 
 /**
  * Single deterministic framework pipeline shared by production and
@@ -16,12 +17,16 @@ import java.util.Objects;
  * ordering; later phases add result incorporation and scheduling here.
  */
 final class SystemInputKernel {
-    record Result(FxKernel.Result effects, ObservationKernel.Result observations) {
+    record Result(FxKernel.Result effects, ObservationKernel.Result observations, OutcomeKernel.Result outcomes) {
+        Result {
+            Objects.requireNonNull(outcomes, "outcomes");
+        }
     }
 
     private final ConsensusProfileGuard consensusProfileGuard;
     private final ObservationProfileGuard observationProfileGuard;
     private final FxKernel effects;
+    private final OutcomeKernel outcomes = new OutcomeKernel();
     private final ObservationKernel observations;
     /** The topic registry (ADR app-layer/039); null on chains that cannot enable topics. */
     private final TopicRegistryKernel topics;
@@ -84,22 +89,29 @@ final class SystemInputKernel {
                 }
             }
         });
+        // ADR-059 addition 15: the retention is read from the parent state, before any write of this kernel.
+        OptionalLong retention = outcomes.retention(machine, state);
         consensusProfileGuard.apply(height, state);
         observationProfileGuard.apply(height, state);
-        AppBlockExecutionContext machineContext = topics != null ? topics.beforeMachine(context, state) : context;
-        Result result;
+        AppBlockExecutionContext topicContext = topics != null ? topics.beforeMachine(context, state) : context;
+        // ADR-059 addition 15: its own step around the machine, on the effects-enabled and -disabled paths alike.
+        OutcomeKernel.Block outcomeBlock = outcomes.begin(machine, topicContext, state, retention);
+        AppBlockExecutionContext machineContext = outcomeBlock.context();
+        FxKernel.Result effectResult;
+        ObservationKernel.Result observationResult;
         if (observations == null) {
             AppObservationEmitter rejecting = AppObservationEmitter.rejecting(
                     "Generic observations are disabled for this chain");
-            result = new Result(effects.apply(machine, machineContext, state, reader, rejecting),
-                    ObservationKernel.Result.NONE);
+            effectResult = effects.apply(machine, machineContext, state, reader, rejecting);
+            observationResult = ObservationKernel.Result.NONE;
         } else {
             ObservationKernel.BlockSession session = observations.begin(
                     machine, machineContext, state, Objects.requireNonNull(
                             observationReader, "observationReader"));
-            FxKernel.Result effectResult = effects.apply(machine, machineContext, state, reader, session);
-            result = new Result(effectResult, session.finish());
+            effectResult = effects.apply(machine, machineContext, state, reader, session);
+            observationResult = session.finish();
         }
+        Result result = new Result(effectResult, observationResult, outcomeBlock.finish(state));
         if (topics != null) {
             topics.afterMachine(height, block.timestamp(), state);
         }

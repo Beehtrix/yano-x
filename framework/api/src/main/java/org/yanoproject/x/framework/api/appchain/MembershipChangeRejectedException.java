@@ -15,6 +15,18 @@ public final class MembershipChangeRejectedException extends IllegalArgumentExce
      */
     public static final String QUORUM_INVALID = "MEMBERSHIP_QUORUM_INVALID";
 
+    /**
+     * The resulting membership leaves a fresh proposal, after the NewView reserve, too little room for one maximal
+     * message (ADR-068 D11 floor).
+     */
+    public static final String REPROPOSE_RESERVE_EXCEEDS_BLOCK_BUDGET = "REPROPOSE_RESERVE_EXCEEDS_BLOCK_BUDGET";
+
+    /**
+     * The chain has not finalized a block past its cutover target yet (ADR-068 D7): the membership after the target
+     * is the one every member's cutover checked, so a direct admin change waits until then.
+     */
+    public static final String CUTOVER_TARGET_NOT_PASSED = "MEMBERSHIP_CUTOVER_TARGET_NOT_PASSED";
+
     private final String code;
 
     public MembershipChangeRejectedException(String code, String message) {

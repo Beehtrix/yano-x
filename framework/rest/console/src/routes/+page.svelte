@@ -758,8 +758,11 @@
         <div><dt class="text-slate-500">State root</dt><dd class="mt-1"><CopyValue value={inspectedBlock.stateRoot} width={56} label="block state root" /></dd></div>
         <div><dt class="text-slate-500">Messages root</dt><dd class="mt-1"><CopyValue value={inspectedBlock.messagesRoot} width={56} label="block messages root" /></dd></div>
         <div><dt class="text-slate-500">Previous block hash</dt><dd class="mt-1"><CopyValue value={inspectedBlock.prevHash} width={56} label="previous block hash" /></dd></div>
-        <div><dt class="text-slate-500">Proposer</dt><dd class="mt-1"><CopyValue value={inspectedBlock.proposer} width={56} label="block proposer" /></dd></div>
+        <div><dt class="text-slate-500">Origin proposer</dt><dd class="mt-1"><CopyValue value={inspectedBlock.proposer} width={56} label="block proposer" /></dd></div>
         <div><dt class="text-slate-500">Certificate signatures</dt><dd class="mt-1">{fmt(inspectedBlock.certSignatures)}</dd></div>
+        {#if inspectedBlock.certifiedView !== undefined}
+          <div><dt class="text-slate-500">Certified view</dt><dd class="mt-1">{fmt(inspectedBlock.certifiedView)}</dd></div>
+        {/if}
         <div><dt class="text-slate-500">Messages</dt><dd class="mt-1">{fmt(inspectedBlock.messages.length)}</dd></div>
       </dl>
       <div class="border-t border-slate-700 p-4">

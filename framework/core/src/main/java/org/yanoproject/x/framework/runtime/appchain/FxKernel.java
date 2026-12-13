@@ -19,6 +19,8 @@ import org.yanoproject.x.framework.api.appchain.effects.FxKeys;
 import org.yanoproject.x.framework.api.appchain.effects.FxResultBody;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndexedStateMachine;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -150,6 +152,7 @@ final class FxKernel {
                 observationSession.advance(machine, machineWriter, rejectingEffects);
             }
             machine.apply(context, machineWriter, rejectingEffects, observations);
+            indexFrameworkState(machine, context, state);
             return Result.NONE;
         }
 
@@ -225,6 +228,7 @@ final class FxKernel {
         }
 
         machine.apply(context, machineWriter, emitter, observations);
+        indexFrameworkState(machine, context, state);
 
         // 4. Commitment leaves.
         byte[] effectsRoot = null;
@@ -325,6 +329,14 @@ final class FxKernel {
         return (height << 20) | (ordinal & 0xFFFFF); // ordinal < max-per-block << 2^20
     }
 
+    /** Framework-owned index records live under {@code ~yano/} and are written past the application guard. */
+    private static void indexFrameworkState(AppStateMachine machine, AppBlockExecutionContext context,
+                                            AppStateWriter state) {
+        if (machine instanceof FinalizedBlockMessageRootIndexedStateMachine indexed) {
+            indexed.indexBlock(context, state);
+        }
+    }
+
     private AppStateWriter guardedWriter(AppStateWriter state, boolean strict) {
         return new AppStateWriter() {
             @Override
@@ -363,6 +375,11 @@ final class FxKernel {
                 if (AppChainConsensusProfileCommitment.isReserved(key)) {
                     throw new IllegalArgumentException(
                             "Application state keys must not use the reserved '~yano/' prefix (ADR-016)");
+                }
+                if (OutcomeKeys.isReserved(key)) {
+                    // ADR-059 addition 15 (R9): reserved on every chain, whatever effects.strict-reserved-prefix says
+                    throw new IllegalArgumentException(
+                            "Application state keys must not use the reserved '~ox/' prefix (ADR-059 addition 15)");
                 }
                 if (strict && FxKeys.isReserved(key)) {
                     // Deterministic on every node — a rejected proposal, never a divergence

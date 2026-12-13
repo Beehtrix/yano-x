@@ -115,7 +115,7 @@ final class ObservationJournal {
                 throw new IllegalStateException("Invalid retained observation tick");
             }
             if (Arrays.equals(body, retained.getBody())
-                    && retained.getSenderSeq() > ledger.senderSeq(retained.getSender())
+                    && retained.getSenderSeq() > ledger.senderSeq(retained) // the tick replay domain
                     && ledger.messageHeight(retained.getMessageId()).isEmpty()) return retained;
         }
         AppMessage message = factory.get();

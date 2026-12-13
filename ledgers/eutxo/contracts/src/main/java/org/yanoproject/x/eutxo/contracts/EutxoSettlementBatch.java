@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.contracts;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborBuilder;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.CborEncoder;
@@ -67,6 +68,7 @@ public record EutxoSettlementBatch(
 
     public static EutxoSettlementBatch decode(byte[] bytes) {
         try {
+            CborBounds.requireLengthsWithin(bytes, CborBounds.DEFAULT_MAX_DEPTH, CborBounds.DEFAULT_MAX_ITEMS);
             List<DataItem> items = new CborDecoder(
                     new ByteArrayInputStream(bytes)).decode();
             if (items.size() != 1 || !(items.getFirst() instanceof Array array)

@@ -1,5 +1,6 @@
 package org.yanoproject.x.framework.api.appchain.transition;
 
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine.AdmissionResult;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
@@ -36,6 +37,20 @@ public interface TransitionKernel<C, F> extends TransitionCapability<C, F> {
      */
     default AdmissionResult admit(C command) {
         return AdmissionResult.accept();
+    }
+
+    /**
+     * Advisory admission on a composite's ingress with what the next block builds on (ADR-059 §7 framework addition
+     * 16): the candidate height, this component's namespaced committed state and the committed tip's timestamp.
+     * The default delegates to command-only admission. Same rules as {@link #admit(Object)}: pure, no writes, and
+     * the reader must not be retained; acceptance does not guarantee approval.
+     *
+     * @param command decoded command
+     * @param context the admission context, whose state is this component's committed view
+     * @return a non-null admission result
+     */
+    default AdmissionResult admit(C command, AdmissionContext context) {
+        return admit(command);
     }
 
     /**
@@ -274,6 +289,15 @@ public interface TransitionKernel<C, F> extends TransitionCapability<C, F> {
 
     /** Returns schemas for native events the kernel can produce; composite baseline events are added by its caller. */
     List<EventDescriptor> events();
+
+    /**
+     * ADR-066 D8: schemas of the after-commit events the owning machine's own {@code apply} records for steps that
+     * never enter the cascade engine (for example L1 observations). A binding may subscribe to one like a native
+     * event; it then fires only after the producing step has committed, from the component's after-commit queue
+     * ({@link AfterCommitEvents}), and can never undo that step. Ids are disjoint from {@link #events()}. Empty by
+     * default: the machine records none.
+     */
+    default List<EventDescriptor> afterCommitEvents() { return List.of(); }
 
     /** Returns the configuration schema and defaults used to normalize committed component configuration. */
     ConfigurationDescriptor configuration();

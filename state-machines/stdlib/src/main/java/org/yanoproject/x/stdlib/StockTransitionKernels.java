@@ -497,8 +497,7 @@ final class StockTransitionKernels {
         } catch (IllegalArgumentException oversized) {
             return TransitionDecision.reject("EVENT_PAYLOAD_TOO_LARGE", "event exceeds composition byte budget");
         }
-        return TransitionDecision.approve(new TransitionPlan(plan.mutations(), plan.effects(), plan.consumptions(),
-                plan.receipts(), List.of(new TransitionEvent(id, payload))));
+        return TransitionDecision.approve(plan.withEvents(List.of(new TransitionEvent(id, payload))));
     }
 
     private static CommandDescriptor.Field field(String name, TransitionScalars.Type type) {

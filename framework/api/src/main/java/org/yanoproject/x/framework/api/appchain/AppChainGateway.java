@@ -6,6 +6,7 @@ import org.yanoproject.x.framework.api.appchain.effects.EffectView;
 import org.yanoproject.x.framework.api.appchain.effects.PendingEffect;
 import org.yanoproject.x.framework.api.appchain.evidence.EvidenceBundle;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
 import org.yanoproject.x.framework.api.appchain.proof.MessageProofPackageV1;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
@@ -27,6 +28,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.function.Function;
 
 /**
@@ -51,7 +54,8 @@ public interface AppChainGateway {
      * @param body  opaque application payload
      * @return the content-derived message id (hex)
      * @throws AppSubmissionRejectedException if local application admission rejects the message
-     * @throws PoolFullException if the local pending pool cannot retain the message
+     * @throws PoolFullException if the local pending pool cannot retain the message, or holds its local submission
+     *                           limit ({@code pool.local-submit-limit-percent}, ADR app-layer/008.1.1 I1.2b)
      */
     String submit(String topic, byte[] body);
 
@@ -340,6 +344,15 @@ public interface AppChainGateway {
     java.util.Optional<Long> messageHeight(byte[] messageId);
 
     /**
+     * This node's view of a message id that is not finalized under that id (ADR app-layer/008.1.1, I1.2b): still
+     * pending, re-sequenced under a new id, or dropped as stale. Empty when the node knows nothing about the id.
+     * Pending state lives in memory only and does not survive a restart of this node.
+     */
+    default java.util.Optional<PendingMessageStatus> pendingMessageStatus(byte[] messageId) {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * Subscribe to finalized blocks (APP_FINAL). The listener is invoked once
      * per block, in height order, on a framework thread — keep it fast and
      * never block; offload heavy work. Close the returned handle to
@@ -410,6 +423,57 @@ public interface AppChainGateway {
     default EffectProofLookup effectProof(
             long height, int ordinal) {
         return EffectProofLookup.notFound(0);
+    }
+
+    /**
+     * ADR-059 §7 framework addition 15: the composed proof of an outcome record of {@code source} with
+     * {@code lookupKey}, against the state root at {@code rootHeight}. Without {@code recordHeight} and
+     * {@code ordinal}, the record is found through the node's lookup index; with them (a saved receipt), the node
+     * can tell rows that retention removed ({@code PRUNED}). An integrity failure is raised as an
+     * {@link IllegalStateException}. The default knows no outcomes.
+     */
+    default OutcomeProofLookup outcomeProof(
+            String source, byte[] lookupKey, OptionalLong recordHeight, OptionalInt ordinal,
+            long rootHeight) {
+        return OutcomeProofLookup.of(
+                OutcomeProofLookup.Status.NOT_INDEXED);
+    }
+
+    /**
+     * ADR-059 §7 framework addition 12: this node's publication and proof-pruning settings for the chain, as its
+     * state machine sees them from {@code init} on (whether it co-signs is known once L1 access is wired). Node-local,
+     * never consensus. Empty by default.
+     */
+    default Optional<org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings>
+    anchorPublication() {
+        return Optional.empty();
+    }
+
+    /**
+     * ADR-059 §7 framework addition 14: this node's publication status for the chain (backfill, the reduced
+     * guarantee while an independent store lags, the override). Node-local, never consensus. Empty when this node
+     * does not publish.
+     */
+    default Optional<org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationStatus>
+    anchorPublicationStatus() {
+        return Optional.empty();
+    }
+
+    /**
+     * ADR-059 design A.6: sets this member's time-boxed publication override, which lowers its own
+     * {@code min-retrievable} to 1 (never 0) until {@code untilMs}, at most 24 hours ahead. A new call replaces the
+     * old one. Persisted, logged and shown in status.
+     *
+     * @throws UnsupportedOperationException when this node runs no publication check
+     * @throws IllegalArgumentException      when {@code untilMs} is not in the next 24 hours or the reason is blank
+     */
+    default void setPublicationOverride(long untilMs, String reason) {
+        throw new UnsupportedOperationException("this node runs no state-publication check");
+    }
+
+    /** Ends this member's publication override; false when none was active. */
+    default boolean clearPublicationOverride() {
+        throw new UnsupportedOperationException("this node runs no state-publication check");
     }
 
     /**
@@ -534,6 +598,18 @@ public interface AppChainGateway {
 
     /** Stage 2: adjust the finality threshold within [1, members]. */
     void setThreshold(int threshold);
+
+    /**
+     * Submit this member's approval to cancel the pending {@code membership.anchor-handoff}
+     * change (ADR-059 D8b). The cancel names the pending change's committed height and takes
+     * effect when the current threshold of members approves the identical command; it then
+     * clears exactly that change. Returns the committed height being cancelled.
+     *
+     * @throws IllegalStateException when no handoff is pending on this node
+     */
+    default long cancelPendingMembershipHandoff() {
+        throw new UnsupportedOperationException("Membership anchor handoff is unavailable");
+    }
 
     /**
      * Re-adopt the static config as a new membership epoch (escape hatch when a

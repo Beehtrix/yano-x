@@ -19,9 +19,19 @@ class AppBlockHeaderTest {
             AppBlockHeader header = AppBlockHeader.from(block);
             assertThat(header.blockHash()).isEqualTo(AppBlockCodec.blockHash(block));
             assertThat(header.valueHash()).isEqualTo(AppBlockCodec.valueHash(block));
-            assertThat(header.commitDigest()).isEqualTo(ConsensusDigests.commit(block));
-            assertThat(header.commitDigest()).isNotEqualTo(header.blockHash());
-            assertThat(header.commitDigest()).isNotEqualTo(ConsensusDigests.prepare(block));
+            assertThat(header.commitDigest(view)).isEqualTo(ConsensusDigests.commit(block, view));
+            assertThat(header.commitDigest(view)).isEqualTo(ConsensusDigests.certifiedCommit(block));
+            assertThat(header.commitDigest(view)).isNotEqualTo(header.blockHash());
+            assertThat(header.commitDigest(view)).isNotEqualTo(ConsensusDigests.prepare(block, view));
+            assertThat(header.commitDigest(view + 1)).isEqualTo(ConsensusDigests.commit(block, view + 1))
+                    .isEqualTo(ConsensusDigests.certifiedCommit(block.withCert(
+                            FinalityCert.of(view, view + 1, List.of()))))
+                    .isNotEqualTo(header.commitDigest(view));
+            int headerView = view;
+            if (view > 0) {
+                assertThatThrownBy(() -> header.commitDigest(headerView - 1))
+                        .isInstanceOf(IllegalArgumentException.class);
+            }
             header.stateRoot()[0] = 99;
             header.justificationDigest()[0] = 99;
             assertThat(header.blockHash()).isEqualTo(AppBlockCodec.blockHash(block));

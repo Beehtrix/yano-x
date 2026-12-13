@@ -6,17 +6,17 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "366033c40f303d73e930bd1ff98c455eb4bd24e548f442b0b092bcff99bcebb7",
-    "linkedCompositeJarSha256" : "a9f39e1993f64610364f1ef5214321e048e56ca087c4b60f51b462e10b061bdb"
+    "jarSha256" : "b9158d45dccdc795e1fc136973413d45d36e8054e9e8b58304e115e3ea45d966",
+    "linkedCompositeJarSha256" : "3c7f5695e68c054965b75f5c7e526413bf585f2cfae4680bf7f04f3dd460f548"
   },
   "host" : {
-    "version" : "0.1.0-pre20-9370f5a-SNAPSHOT",
-    "coreApiJarSha256" : "104761a8e288959d4b3471e85969f1724b9635e37ec100837fbfd24fc9dbbc04",
-    "runtimeJarSha256" : "b56ef85f60c9b8a5980b0b53ac567d4a6703e35b70722a46a508a815dfe3f1b9"
+    "version" : "0.1.0-pre22",
+    "coreApiJarSha256" : "44f80a8a4727da33b2a5e355a02c1da202a05f6098a53fd9ebab21c7a876508e",
+    "runtimeJarSha256" : "af66d85f3554f07a5d4aae416b01bc63fe2fa56672f115eabdefec9647604b54"
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:f65bb7e1c64238604245007ac5bec42c9d16e3ffe2b97ea31777994cb0720741",
+    "fingerprint" : "sha256:f16922eb9dd48d910cef708d405be6126f400993ea9b1221d2b2bf8467bf4f9c",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -24,19 +24,19 @@
     "bundles" : [ {
       "id" : "org.yanoproject.x.composite",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:55fb08c551bdfefc9c188281cba6e627bdc86ee2c1775e2cd4c5bb042581f0cd",
+      "digest" : "sha256:fce03846f2a942ba4e64f84418b224faa3d9a654f8ca2ed668867d121b6483e1",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.role-workflow",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:5a1f723c8d89988ef56f41db71d8c488313fb0c784689a819d176f50b4c23612",
+      "digest" : "sha256:9f2c1812014c8558cd34f064745cd6c08f02d59157cc384d571c4f1f21bd3361",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.stdlib",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:3c5bff124c595c23848aae971224d29811cb84930171078f89c317614d4ae6e7",
+      "digest" : "sha256:0fac16e58d08f7a8ad51b0a6a54c774602bde82a35a8495ff8bfc95896c3fe81",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     } ]
@@ -59,17 +59,17 @@
   }, {
     "role" : "priorResult",
     "state" : "read",
-    "bytes" : "8873",
-    "sha256" : "706f8d6e8f8b7fbec13e360ce5eaf41c1a6ac1a979fcd5a342deabd692163108"
+    "bytes" : "8889",
+    "sha256" : "8f583a90a14c9454d34945f3feba7574174bf0170774ceab5b07214928caa9ae"
   } ],
   "documentFormat" : "yaml",
   "result" : {
-    "irHex" : "8801781b79616e6f2d782d62696e64696e672d66756e6374696f6e732d76316d79616e6f2d782d63656c2d7631018287677265636f7264736b6b762d7265676973747279727265636f7264732e636f6d6d616e642e7631a16c76616c75652d666f726d6174637261770001808765617564697469646f632d747261696c7061756469742e636f6d6d616e642e7631a00001808081856c61756469742d7265636f7264677265636f72647378186b762d72656769737472792e656e7472792d7075742e76318182028301038302626c74828301006b76616c75654c656e67746882001864840065617564697466617070656e6484018268656e74697479496483026368657881830000636b65798269656e747279486173688300006976616c75654861736882697265666572656e63658201697075626c69736865648d0818201910001a0001000002081a000100001880101a000100001a001000001a0200000004",
-    "irSha256" : "f8a9da81f0e03c4575f71e1e2083698529957b3cc19515f757d3b207a79780c7",
+    "irHex" : "8801781b79616e6f2d782d62696e64696e672d66756e6374696f6e732d76316d79616e6f2d782d63656c2d7631018288677265636f7264736b6b762d7265676973747279727265636f7264732e636f6d6d616e642e7631a16c76616c75652d666f726d617463726177000180808865617564697469646f632d747261696c7061756469742e636f6d6d616e642e7631a0000180808081856c61756469742d7265636f7264677265636f72647378186b762d72656769737472792e656e7472792d7075742e76318182028301038302626c74828301006b76616c75654c656e67746882001864840065617564697466617070656e6484018268656e74697479496483026368657881830000636b65798269656e747279486173688300006976616c75654861736882697265666572656e63658201697075626c69736865648e0818201910001a0001000002081a000100001880101a000100001a001000001a02000000041820",
+    "irSha256" : "61bab4a2e74b5882516c29a9c170bc3ef7271473cbd345630482babab71cd57b",
     "profile" : {
-      "digestHex" : "b53efbd10de8bc4b53085adaef6316a2429028387190ab17c7d75e70c0a2b360",
+      "digestHex" : "8f88b2dc6c5e3c2d6d6ac9c8ab66e6c137ed40e1551dcc9d85cbc1670103ea8d",
       "schemaVersion" : 2,
-      "executionVersion" : "1.2.0"
+      "executionVersion" : "1.3.0"
     },
     "counts" : {
       "components" : 2,
@@ -78,16 +78,16 @@
     "rehearsal" : {
       "continuationOnly" : false,
       "fromPriorResult" : true,
-      "priorPostStateSha256" : "5831aecf8e37b1a2b7ea0a6098271627edc596e72f28dd794fd80295bbdfb866",
+      "priorPostStateSha256" : "0a28c848926b55d163e15616066312b0044be54beefb401441dc00de69237bb8",
       "assumptions" : {
         "height" : "2",
         "timestamp" : "456",
         "stateRootHex" : "0000000000000000000000000000000000000000000000000000000000000000",
         "pendingEffects" : "0"
       },
-      "executionIdentity" : "1215c2f35163ac1c72318a6896240e278580d33b385f889bb957cc177c0dc3e0",
+      "executionIdentity" : "7ebfaffbb5d98728a5a33fb16772a313607b251ffd5f59fc2368346515103b88",
       "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
-      "postStateSha256" : "35260cc4b2bfc4233ddf7db24f09742683eefae8c12fe09586b6badcf2ba1dd4",
+      "postStateSha256" : "d4fd5e702e3a1a6a2ee283a5d71f9c5824abdb96a4aae8390fbaa8d9f99c5399",
       "stateChangeCount" : 9,
       "messages" : [ {
         "messageIndex" : 0,
@@ -444,6 +444,12 @@
     "locatesLastCondition" : "never"
   }, {
     "code" : "RESERVED_ACCOUNTING_KEY",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RESERVED_AFTER_QUEUE_KEY",
     "category" : "contract-violation",
     "origin" : "either",
     "levels" : [ "step" ],

@@ -156,7 +156,7 @@ export function clauseLocation(entry, step) {
 const LIMIT_NAMES = ['maxCascadeDepth', 'maxDerivedPerSourceMessage', 'maxDerivedPerBlock', 'maxEventPayloadBytes',
   'maxLookupsPerCondition', 'maxFunctionCallsPerMapping', 'maxFunctionInputBytes', 'maxExpressionNodes',
   'maxExpressionDepth', 'maxExpressionValueBytes', 'maxExpressionWorkPerCascade', 'maxExpressionWorkPerBlock',
-  'maxRulesPerComponent'];
+  'maxRulesPerComponent', 'afterEventsPerBlock'];
 // ADR-031.3 policy-plane vocabulary: field types by wire ordinal, scopes by wire ordinal, and use sites. ADR-031.4
 // adds the reads and write-element scopes, the rule-key use site (lookup keys and read keys), and the rule reads.
 const FIELD_TYPE_NAMES = ['integer', 'text', 'bytes', 'boolean', 'text-set'];

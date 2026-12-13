@@ -244,6 +244,14 @@ class ObservationRuntimeClusterTest {
                             ObservationTopics.RESULT.equals(message.getTopic()));
                     assertThat(node.query("result", new byte[0]).payload()).isEmpty();
                 }
+                // The members' round timers see the retained certificate as work through a
+                // read-only probe, which never signs or sequences an input of its own.
+                AppChainSubsystem member = subsystems.get(1);
+                long ownSeqBefore = ownSeq(member);
+                for (int probe = 0; probe < 100; probe++) {
+                    assertThat(member.systemWorkPending()).isTrue();
+                }
+                assertThat(ownSeq(member)).isEqualTo(ownSeqBefore);
                 // A single faulty validator may now fail-stop. Four honest validators must
                 // recover through certified view change without re-signing external reports.
                 proposer.stop();
@@ -422,6 +430,12 @@ class ObservationRuntimeClusterTest {
                 return CryptoConfiguration.INSTANCE.getSigningProvider().sign(message, seed);
             }
         };
+    }
+
+    private static long ownSeq(AppChainSubsystem node) throws Exception {
+        Field field = AppLedgerRuntime.class.getDeclaredField("senderSeq");
+        field.setAccessible(true);
+        return ((java.util.concurrent.atomic.AtomicLong) field.get(node)).get();
     }
 
     private static void omitObservationResults(AppChainSubsystem proposer) throws Exception {

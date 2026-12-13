@@ -47,6 +47,19 @@ class AppChainSubmissionResourceTest {
         }
     }
 
+    @Test
+    void effectCancellationThatWasNotPooledIsNotReportedAsCancelled() {
+        try (Response response = resource("cancelEffect", new PoolFullException("busy"))
+                .cancelEffect(7, 0, "operator-cancel")) {
+            assertEquals(429, response.getStatus());
+            assertEquals(Map.of("error", "busy"), response.getEntity());
+        }
+        try (Response response = resource("cancelEffect", new IllegalStateException("stopping"))
+                .cancelEffect(7, 0, "operator-cancel")) {
+            assertEquals(503, response.getStatus());
+        }
+    }
+
     private static void assertRejected(String pluginReason, String code) {
         try (Response response = resource(new AppSubmissionRejectedException(pluginReason))
                 .submit(new AppChainResource.ChainScopedResource.SubmitRequest("topic", "body", null))) {
@@ -56,9 +69,13 @@ class AppChainSubmissionResourceTest {
     }
 
     private static AppChainResource.ChainScopedResource resource(RuntimeException failure) {
+        return resource("submit", failure);
+    }
+
+    private static AppChainResource.ChainScopedResource resource(String operation, RuntimeException failure) {
         AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(AppChainGateway.class.getClassLoader(),
                 new Class<?>[]{AppChainGateway.class}, (proxy, method, args) -> {
-                    if (method.getName().equals("submit")) {
+                    if (method.getName().equals(operation)) {
                         throw failure;
                     }
                     throw new AssertionError("Unexpected gateway operation: " + method.getName());

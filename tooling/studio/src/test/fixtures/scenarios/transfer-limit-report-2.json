@@ -6,17 +6,17 @@
   "producer" : {
     "tool" : "yano-x-devtools",
     "version" : "0.1.0-pre6",
-    "jarSha256" : "366033c40f303d73e930bd1ff98c455eb4bd24e548f442b0b092bcff99bcebb7",
-    "linkedCompositeJarSha256" : "a9f39e1993f64610364f1ef5214321e048e56ca087c4b60f51b462e10b061bdb"
+    "jarSha256" : "b9158d45dccdc795e1fc136973413d45d36e8054e9e8b58304e115e3ea45d966",
+    "linkedCompositeJarSha256" : "3c7f5695e68c054965b75f5c7e526413bf585f2cfae4680bf7f04f3dd460f548"
   },
   "host" : {
-    "version" : "0.1.0-pre20-9370f5a-SNAPSHOT",
-    "coreApiJarSha256" : "104761a8e288959d4b3471e85969f1724b9635e37ec100837fbfd24fc9dbbc04",
-    "runtimeJarSha256" : "b56ef85f60c9b8a5980b0b53ac567d4a6703e35b70722a46a508a815dfe3f1b9"
+    "version" : "0.1.0-pre22",
+    "coreApiJarSha256" : "44f80a8a4727da33b2a5e355a02c1da202a05f6098a53fd9ebab21c7a876508e",
+    "runtimeJarSha256" : "af66d85f3554f07a5d4aae416b01bc63fe2fa56672f115eabdefec9647604b54"
   },
   "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
   "catalog" : {
-    "fingerprint" : "sha256:f65bb7e1c64238604245007ac5bec42c9d16e3ffe2b97ea31777994cb0720741",
+    "fingerprint" : "sha256:f16922eb9dd48d910cef708d405be6126f400993ea9b1221d2b2bf8467bf4f9c",
     "pluginApi" : {
       "major" : 3,
       "level" : 14
@@ -24,19 +24,19 @@
     "bundles" : [ {
       "id" : "org.yanoproject.x.composite",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:55fb08c551bdfefc9c188281cba6e627bdc86ee2c1775e2cd4c5bb042581f0cd",
+      "digest" : "sha256:fce03846f2a942ba4e64f84418b224faa3d9a654f8ca2ed668867d121b6483e1",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.role-workflow",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:5a1f723c8d89988ef56f41db71d8c488313fb0c784689a819d176f50b4c23612",
+      "digest" : "sha256:9f2c1812014c8558cd34f064745cd6c08f02d59157cc384d571c4f1f21bd3361",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     }, {
       "id" : "org.yanoproject.x.stdlib",
       "version" : "0.1.0-pre6",
-      "digest" : "sha256:3c5bff124c595c23848aae971224d29811cb84930171078f89c317614d4ae6e7",
+      "digest" : "sha256:0fac16e58d08f7a8ad51b0a6a54c774602bde82a35a8495ff8bfc95896c3fe81",
       "digestMode" : "ARTIFACT_CLOSURE",
       "selected" : true
     } ]
@@ -59,17 +59,17 @@
   }, {
     "role" : "priorResult",
     "state" : "read",
-    "bytes" : "6165",
-    "sha256" : "fe1b08674409ba550b4f1424d8b24fa095a1efa42af5b5dd929b9726029fea9b"
+    "bytes" : "6177",
+    "sha256" : "2de3afa244688c8e6f76f10fd63e87e0e4793f210cb7823d513eba9b0a4e884e"
   } ],
   "documentFormat" : "yaml",
   "result" : {
-    "irHex" : "8801781b79616e6f2d782d62696e64696e672d66756e6374696f6e732d76316d79616e6f2d782d63656c2d763101818766706f696e74736862616c616e63657371706f696e74732e636f6d6d616e642e7631a1666d696e74657260000181826e7472616e736665722d6c696d6974a1696d6178416d6f756e7419271081866e7472616e736665722d6c696d6974775452414e534645525f4c494d49545f4558434545444544687472616e736665728183696d6178416d6f756e7400f6808182028301038302626c658283010166616d6f756e74830102696d6178416d6f756e74808d0818201910001a0001000002081a000100001880101a000100001a001000001a0200000004",
-    "irSha256" : "fcfe65aa411c38febbbd080abf12d8ac33caac576e1f0e96bcb8dfa8126b7ed3",
+    "irHex" : "8801781b79616e6f2d782d62696e64696e672d66756e6374696f6e732d76316d79616e6f2d782d63656c2d763101818866706f696e74736862616c616e63657371706f696e74732e636f6d6d616e642e7631a1666d696e74657260000181826e7472616e736665722d6c696d6974a1696d6178416d6f756e741927108081866e7472616e736665722d6c696d6974775452414e534645525f4c494d49545f4558434545444544687472616e736665728183696d6178416d6f756e7400f6808182028301038302626c658283010166616d6f756e74830102696d6178416d6f756e74808e0818201910001a0001000002081a000100001880101a000100001a001000001a02000000041820",
+    "irSha256" : "f2453f10fb651880aad6c7e98562651882862d849b716f295297168db0ca4b9b",
     "profile" : {
-      "digestHex" : "e1493dd87fa4f915ce39d7d5aff689a9812bfc04b017311c2844714f35f82de4",
+      "digestHex" : "e69a80a48fcc9c5fdd668a4ae8015a0a94189a54ce6d6408616db705c96a869e",
       "schemaVersion" : 2,
-      "executionVersion" : "1.2.0"
+      "executionVersion" : "1.3.0"
     },
     "counts" : {
       "components" : 1,
@@ -78,16 +78,16 @@
     "rehearsal" : {
       "continuationOnly" : false,
       "fromPriorResult" : true,
-      "priorPostStateSha256" : "6083567aa2bfe435a4cffa45933a87d325d2eec733e1158f50853e3e2f3d8e20",
+      "priorPostStateSha256" : "e2f7175384d2b5c62132fcfca150b9907caf58acce0c3397954eebc602e93ff7",
       "assumptions" : {
         "height" : "2",
         "timestamp" : "2000",
         "stateRootHex" : "0000000000000000000000000000000000000000000000000000000000000000",
         "pendingEffects" : "0"
       },
-      "executionIdentity" : "de1c3d5aa0c99a4a62135ceaabe34aa2b73451878df9bbc81be26d3404cce4eb",
+      "executionIdentity" : "f35e34cf3c483174f5110b63cbf779bd51909e0e20937d0221ae7f5567996ff9",
       "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
-      "postStateSha256" : "ad82e82c1d4db05e2d2e34ff23df92d272c70fa3e35c890a7fb298f5cb9f14bc",
+      "postStateSha256" : "d5ce164b896a1c4ce6530cc249f3c5ee0e363b6178284190e4fe60817eb26a25",
       "stateChangeCount" : 8,
       "messages" : [ {
         "messageIndex" : 0,
@@ -330,6 +330,12 @@
     "locatesLastCondition" : "never"
   }, {
     "code" : "RESERVED_ACCOUNTING_KEY",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RESERVED_AFTER_QUEUE_KEY",
     "category" : "contract-violation",
     "origin" : "either",
     "levels" : [ "step" ],

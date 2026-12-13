@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { asciiHex, boundedPretty, hexSha256, PRODUCT_ID, SHA256, STATE_KEY } from './verification';
+import {
+  asciiHex, boundedPretty, finalizedBlockMessageStateKey, hexSha256, PRODUCT_ID, SHA256, STATE_KEY,
+} from './verification';
 
 describe('capability verification helpers', () => {
   it('hashes the exact bytes represented by canonical hex', async () => {
@@ -14,5 +16,12 @@ describe('capability verification helpers', () => {
     expect(PRODUCT_ID.test('proposal-42')).toBe(true);
     expect(asciiHex('proposal-42')).toBe('70726f706f73616c2d3432');
     expect(boundedPretty({ value: 'x'.repeat(100) }, 20)).toContain('truncated');
+  });
+
+  it('derives the reserved literal block-record key from the height', async () => {
+    expect(await finalizedBlockMessageStateKey(258)).toBe(
+      // ASCII '~yano/finalized-block-messages/v1/block/' then uint64-be 258
+      '7e79616e6f2f66696e616c697a65642d626c6f636b2d6d657373616765732f76312f626c6f636b2f0000000000000102');
+    await expect(finalizedBlockMessageStateKey(0)).rejects.toThrow('positive');
   });
 });

@@ -11,9 +11,15 @@ import java.math.BigInteger;
 public final class BlockMessageRootOnChainVerifier {
     public static final long MAX_MESSAGES = 10000;
     public static final long MAX_PATH_DEPTH = 14;
+    public static final long MAX_HEIGHT = 9223372036854775807L;
+    /** ASCII {@code ~yano/finalized-block-messages/v1/block/}: the index namespace followed by {@code block/}. */
+    static final byte[] BLOCK_KEY_PREFIX = new byte[] {
+            0x7e, 0x79, 0x61, 0x6e, 0x6f, 0x2f, 0x66, 0x69, 0x6e, 0x61, 0x6c, 0x69,
+            0x7a, 0x65, 0x64, 0x2d, 0x62, 0x6c, 0x6f, 0x63, 0x6b, 0x2d, 0x6d, 0x65,
+            0x73, 0x73, 0x61, 0x67, 0x65, 0x73, 0x2f, 0x76, 0x31, 0x2f, 0x62, 0x6c,
+            0x6f, 0x63, 0x6b, 0x2f};
 
-    public record Claim(MpfOnChainVerifier.Proof blockRecordProof,
-                        byte[] expectedBlockKey, BigInteger expectedHeight,
+    public record Claim(MpfOnChainVerifier.Proof blockRecordProof, BigInteger expectedHeight,
                         byte[] messageId, BigInteger messageIndex,
                         BigInteger messageCount, JulcList<byte[]> siblings) { }
     private record UInt(BigInteger value, long next) { }
@@ -26,8 +32,10 @@ public final class BlockMessageRootOnChainVerifier {
     /** Verify the nested proof after the calling validator authenticates {@code stateRoot}. */
     public static boolean verifyAtRoot(Claim claim, byte[] stateRoot) {
         if (Builtins.lengthOfByteString(stateRoot) != 32
+                || claim.expectedHeight().signum() <= 0
+                || claim.expectedHeight().compareTo(BigInteger.valueOf(MAX_HEIGHT)) > 0
                 || !Builtins.equalsByteString(claim.blockRecordProof().key(),
-                claim.expectedBlockKey())
+                blockKey(claim.expectedHeight()))
                 || !MpfOnChainVerifier.verifyInclusion(claim.blockRecordProof(), stateRoot)) {
             return false;
         }
@@ -60,6 +68,11 @@ public final class BlockMessageRootOnChainVerifier {
             width = (width + 1) / 2;
         }
         return valid && width == 1 && Builtins.equalsByteString(node, record.messagesRoot());
+    }
+
+    /** Reserved block-record key for {@code height}: namespace || "block/" || uint64-be height. */
+    public static byte[] blockKey(BigInteger height) {
+        return Builtins.appendByteString(BLOCK_KEY_PREFIX, Builtins.integerToByteString(true, 8, height));
     }
 
     private static BlockRecord decodeRecord(byte[] value) {

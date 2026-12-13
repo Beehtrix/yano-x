@@ -29,6 +29,29 @@ class AppChainConfigParserTest {
                 .containsExactly(AppChainConfigParser.parse(values));
     }
 
+    /** ADR 008.1.1 I1.2b: the node-local accepted-message settings reach the runtime from flat and indexed config. */
+    @Test
+    void acceptedMessageSettingsAreForwardedFromFlatAndIndexedConfig() {
+        Map<String, Object> values = base();
+        values.put("pool.local-submit-limit-percent", 60);
+        values.put("message.resequence.max-attempts", "5");
+        values.put("message.resequence.max-per-commit", "32");
+        values.put("block.propose-on-commit", false);
+        values.put("block.min-interval-ms", "250");
+        Map<String, Object> flat = new LinkedHashMap<>();
+        values.forEach((key, value) -> flat.put("yano.app-chain." + key, value));
+        for (AppChainConfig config : List.of(AppChainConfigParser.parseChains(flat, false).getFirst(),
+                AppChainConfigParser.parseChains(Map.of("yano.app-chain.chains", List.of(values)), false)
+                        .getFirst())) {
+            assertThat(config.pluginSettings())
+                    .containsEntry("pool.local-submit-limit-percent", "60")
+                    .containsEntry("message.resequence.max-attempts", "5")
+                    .containsEntry("message.resequence.max-per-commit", "32")
+                    .containsEntry("block.propose-on-commit", "false")
+                    .containsEntry("block.min-interval-ms", "250");
+        }
+    }
+
     @Test
     void standaloneProfileIsAdditiveAndCannotBeSilentlyOverridden() {
         Map<String, Object> values = base();
@@ -138,9 +161,28 @@ class AppChainConfigParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("effects.result.signerz");
         assertThat(AppChainConfigParser.strictOwnershipDomains())
-                .containsExactlyInAnyOrder("effects.result.", "state.", "block-time.", "topics.");
+                .containsExactlyInAnyOrder("effects.result.", "state.", "block-time.", "topics.",
+                        "anchor-profile.", "anchor.publication.");
 
         settings.remove("effects.result.signerz");
+        // membership. stays open for plugin strategies, but the consensus-committed handoff
+        // switch is exact: a near-miss spelling fails instead of silently reading as off.
+        settings.put("membership.custom-strategy.option", "plugin-owned");
+        settings.put("membership.anchor-handoff", "true");
+        settings.put("membership.anchor-handoff-gate", "asset-anchor-v1");
+        AppChainConfigParser.validateStrict(settings);
+        for (String typo : new String[] {"membership.anchor-handof", "membership.anchorhandoff",
+                "membership.anchor.handoff", "membership.handoff", "membership.anchor-handoff-gates"}) {
+            settings.put(typo, "true");
+            assertThatThrownBy(() -> AppChainConfigParser.validateStrict(settings))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(typo)
+                    .hasMessageContaining("membership.anchor-handoff");
+            settings.remove(typo);
+        }
+        settings.remove("membership.custom-strategy.option");
+        settings.remove("membership.anchor-handoff");
+        settings.remove("membership.anchor-handoff-gate");
         settings.put("block-time.max-forward-skew-ms", "2000");
         settings.put("topics.mode", "enabled");
         settings.put("topics.creation.registrars.keys", MEMBER);

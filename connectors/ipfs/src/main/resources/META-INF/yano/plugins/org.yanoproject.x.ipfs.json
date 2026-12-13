@@ -5,6 +5,7 @@
   "yanoApi": { "min": 3, "max": 3, "minLevel": 4 },
   "dependencies": [],
   "contributions": [
-    { "kind": "effect-executor", "name": "ipfs", "provider": "org.yanoproject.x.ipfs.effects.IpfsEffectExecutorFactory" }
+    { "kind": "effect-executor", "name": "ipfs", "provider": "org.yanoproject.x.ipfs.effects.IpfsEffectExecutorFactory" },
+    { "kind": "state-publication-store", "name": "ipfs", "provider": "org.yanoproject.x.ipfs.publication.IpfsPublicationStoreFactory" }
   ]
 }

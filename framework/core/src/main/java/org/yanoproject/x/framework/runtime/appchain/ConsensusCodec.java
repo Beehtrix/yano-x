@@ -26,12 +26,27 @@ final class ConsensusCodec {
             new CborStructurePreflight.Limits(
                     MAX_CERT_NOTICE_BYTES, 4, 128, AppChainConfig.MAX_MEMBERS,
                     AppChainConfig.MAX_FINALITY_CERT_HEADROOM_BYTES);
+    /**
+     * The largest body a persisted envelope carries: the re-proposal of a cutover's legacy value (ADR-068 D7), a
+     * maximal block without its finality certificate plus a maximal NewView and the re-proposal framing,
+     * {@code P + R(n) + 64} at the largest profile. Every other re-proposal stays within {@code P + 64} (D11).
+     */
+    static final int MAX_PERSISTED_PROPOSAL_BYTES = Math.toIntExact(AppChainConfig.MAX_BLOCK_BYTES
+            - AppChainConfig.MAX_FINALITY_CERT_HEADROOM_BYTES
+            + AppChainEngine.newViewReserve(AppChainConfig.MAX_MEMBERS)
+            + CertifiedConsensusCodec.REPROPOSE_FRAMING_BYTES);
     private static final CborStructurePreflight.Limits ENVELOPE_CBOR_LIMITS =
             new CborStructurePreflight.Limits(
-                    Math.toIntExact(AppChainConfig.MAX_BLOCK_BYTES),
-                    4, 64, 16, AppChainConfig.MAX_MESSAGE_BYTES);
+                    MAX_PERSISTED_PROPOSAL_BYTES + 1024,
+                    4, 64, 16, MAX_PERSISTED_PROPOSAL_BYTES);
 
     static final String TOPIC_PROPOSE = "~consensus/propose";
+    /** ADR-070 D2: a proposal carrying the header, ordered message ids, sizes and auth digest, and inline inputs. */
+    static final String TOPIC_PROPOSE_COMPACT = "~consensus/propose-compact";
+    /** ADR-070 D8: a member that cannot rebuild a compact proposal asks its proposer for the full proposal. */
+    static final String TOPIC_NEED_FULL = "~consensus/need-full";
+    /** ADR-068 D3: a recovered prepared value, re-proposed with its origin block bytes. */
+    static final String TOPIC_REPROPOSE = "~consensus/repropose";
     static final String TOPIC_PREPARE = "~consensus/prepare";
     static final String TOPIC_PREPARED = "~consensus/prepared";
     static final String TOPIC_COMMIT = "~consensus/commit";

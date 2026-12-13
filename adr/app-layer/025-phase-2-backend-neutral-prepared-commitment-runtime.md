@@ -37,6 +37,13 @@ overlay. Reads first see frozen candidate mutations and then the durable CCL
 stages those operations with CCL's existing namespace prefix into the shared
 ledger batch.
 
+A candidate keeps its key writes in a buffer, the last write per key, and
+applies them to the trie only when its root is needed: on `stateRoot()` and in
+`prepare()`. Reads see the buffer first. A key written many times in one block
+then costs one trie update. The root is a function of the final key set, so it
+is the same as applying each write as it comes; this needs no versioning and
+changes no root, proof, encoding or genesis-selected setting.
+
 This changes persistence timing, not the MPF algorithm, hash function, node
 codec, key hashing, root calculation, or native proof wire codec. A direct CCL
 baseline and the prepared runtime produce identical legacy roots and inclusion

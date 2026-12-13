@@ -1,6 +1,8 @@
 package org.yanoproject.x.framework.api.appchain.transition;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
+import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityIds;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
@@ -14,13 +16,16 @@ import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationResult;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
+import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSeriesDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSourceCommitmentV1;
 
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalLong;
 
 /** Same-transaction framework decorator for ADR-037's default block-root bridge. */
 public final class FinalizedBlockMessageRootIndexedStateMachine implements AppStateMachine {
@@ -81,6 +86,29 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
         return delegate.validatePrivilegedSystemSubmission(topic, body);
     }
     @Override public Map<String, Object> operationalStatus() { return delegate.operationalStatus(); }
+    @Override public OptionalLong proofRetentionFloor(AppStateReader committedState) {
+        return delegate.proofRetentionFloor(committedState);
+    }
+    @Override public AdmissionResult validateForBlock(
+            AppMessage message, AdmissionContext context) {
+        return delegate.validateForBlock(message, context);
+    }
+    @Override public OptionalLong outcomeRetentionMs(AppStateReader committed) {
+        return delegate.outcomeRetentionMs(committed);
+    }
+    @Override public List<DisclosureRule>
+    publicStatePrefixes() {
+        return delegate.publicStatePrefixes();
+    }
+
+    @Override public OptionalLong publicationCheckpointIntervalBlocks() {
+        return delegate.publicationCheckpointIntervalBlocks();
+    }
+
+    @Override public OptionalLong anchorTargetHint(AppStateReader committedState, AppStateReader anchoredState,
+                                                   long anchoredHeight) {
+        return delegate.anchorTargetHint(committedState, anchoredState, anchoredHeight);
+    }
     @Override public java.util.List<AuthenticatedSnapshotSeriesDescriptorV1> authenticatedSnapshotSeries() {
         return delegate.authenticatedSnapshotSeries();
     }
@@ -99,13 +127,22 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
                         "maximumWritesPerBlock", config.enabled() ? "1" : "0",
                         "retentionProfile", config.retentionProfile(),
                         "keyNamespace", FinalizedBlockMessageRootIndex.LOGICAL_NAMESPACE,
-                        "keyDerivation", "sha256(namespace || block/ || uint64-be height)"),
+                        "keyDerivation", "namespace || block/ || uint64-be height"),
                 AppCapabilityManifest.Origin.LAUNCHER_ENABLED));
         return config.enabled() ? manifest.withProofSubject(
                 new AppCapabilityManifest.ProofSubject(
                         FinalizedBlockMessageRootIndex.SUBJECT_ID, 1, "",
                         FinalizedBlockMessageRootIndex.LOGICAL_NAMESPACE, "state-proof",
                         FinalizedBlockMessagesProofSubjectProvider.DESCRIPTOR.descriptorDigest())) : manifest;
+    }
+
+    /**
+     * ADR-067 M3: the wrapped machine's opt-in to the parallel executor, and its commit-only prefixes. The finalized block-message index
+     * writes only after the machine's {@code apply} returns, so it holds no writes across a run.
+     */
+    @Override
+    public ParallelExecutionSupport parallelExecution() {
+        return delegate.parallelExecution();
     }
 
     @Override
@@ -121,14 +158,12 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
     public void apply(AppBlockExecutionContext context, AppStateWriter writer,
                       AppEffectEmitter effects) {
         delegate.apply(context, writer, effects);
-        index(context, writer, effects);
     }
 
     @Override
     public void apply(AppBlockExecutionContext context, AppStateWriter writer,
                       AppEffectEmitter effects, AppObservationEmitter observations) {
         delegate.apply(context, writer, effects, observations);
-        index(context, writer, effects);
     }
 
     @Override
@@ -145,14 +180,18 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
         delegate.onObservationResult(context, result, writer, effects, observations);
     }
 
-    private void index(AppBlockExecutionContext context, AppStateWriter writer,
-                       AppEffectEmitter effects) {
+    /**
+     * Writes this block's record and, at height 1, the profile record. The framework kernel calls this after the
+     * application transition with the framework state writer: the keys sit under the reserved {@code ~yano/}
+     * prefix, which the application state writer refuses.
+     */
+    public void indexBlock(AppBlockExecutionContext context, AppStateWriter writer) {
         if (!config.enabled()) return;
         if (context.block().height() == 1) {
-            if (writer.get(FinalizedBlockMessageRootIndex.CONFIG_KEY).isPresent()) {
+            if (writer.get(FinalizedBlockMessageRootIndex.configKey()).isPresent()) {
                 throw new IllegalStateException("finalized block-message config already exists");
             }
-            writer.put(FinalizedBlockMessageRootIndex.CONFIG_KEY, config.canonicalBytes());
+            writer.put(FinalizedBlockMessageRootIndex.configKey(), config.canonicalBytes());
         } else {
             verifyConfig(writer);
         }
@@ -160,7 +199,8 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
         if (writer.get(key).isPresent()) {
             throw new IllegalStateException("finalized block-message height already exists");
         }
-        TransitionPlans.commit(FinalizedBlockMessageRootIndex.plan(context, config), writer, effects);
+        TransitionPlans.commit(FinalizedBlockMessageRootIndex.plan(context, config), writer,
+                AppEffectEmitter.rejecting("the finalized block-message index emits no effects"));
     }
 
     @Override public void onEffectResult(AppBlockExecutionContext context, EffectResult result,
@@ -172,7 +212,7 @@ public final class FinalizedBlockMessageRootIndexedStateMachine implements AppSt
     }
 
     private void verifyConfig(AppStateReader state) {
-        byte[] retained = state.get(FinalizedBlockMessageRootIndex.CONFIG_KEY).orElseThrow(() ->
+        byte[] retained = state.get(FinalizedBlockMessageRootIndex.configKey()).orElseThrow(() ->
                 new IllegalStateException("finalized block-message config is absent"));
         if (!MessageDigest.isEqual(retained, config.canonicalBytes())) {
             throw new IllegalStateException("finalized block-message config is incompatible");

@@ -175,6 +175,12 @@ public final class DomainApiContext {
             }
 
             @Override
+            public PricingParameters pricingParameters() {
+                return Objects.requireNonNull(delegate.pricingParameters(),
+                        "l1Transactions.pricingParameters() must not return null");
+            }
+
+            @Override
             public SpendableInput selectSpendableInput(String sourceAddress) {
                 return Objects.requireNonNull(
                         delegate.selectSpendableInput(l1Address(sourceAddress)),
@@ -265,6 +271,45 @@ public final class DomainApiContext {
                 return Objects.requireNonNull(
                         delegate.query(validatedChainId, validatedPath, params.clone()),
                         "queryService.query() must not return null");
+            }
+
+            @Override
+            public org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup outcomeProof(
+                    String chainId, String source, byte[] lookupKey, java.util.OptionalLong recordHeight,
+                    java.util.OptionalInt ordinal, java.util.OptionalLong rootHeight) {
+                String validatedChainId = DomainApiValidation.chainId(chainId);
+                org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1.requireSource(source);
+                byte[] key = org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1
+                        .requireLookupKey(lookupKey).clone();
+                Objects.requireNonNull(recordHeight, "recordHeight");
+                Objects.requireNonNull(ordinal, "ordinal");
+                Objects.requireNonNull(rootHeight, "rootHeight");
+                if (recordHeight.isPresent() != ordinal.isPresent()) {
+                    throw new IllegalArgumentException("recordHeight and ordinal go together");
+                }
+                return Objects.requireNonNull(delegate.outcomeProof(validatedChainId, source, key, recordHeight,
+                        ordinal, rootHeight), "queryService.outcomeProof() must not return null");
+            }
+
+            @Override
+            public java.util.Optional<org.yanoproject.x.framework.api.appchain.AppAnchorCommitment> latestAnchor(
+                    String chainId) {
+                return Objects.requireNonNull(delegate.latestAnchor(DomainApiValidation.chainId(chainId)),
+                        "queryService.latestAnchor() must not return null");
+            }
+
+            @Override
+            public java.util.Optional<org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings>
+            anchorPublication(String chainId) {
+                return Objects.requireNonNull(delegate.anchorPublication(DomainApiValidation.chainId(chainId)),
+                        "queryService.anchorPublication() must not return null");
+            }
+
+            @Override
+            public java.util.Optional<org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationStatus>
+            anchorPublicationStatus(String chainId) {
+                return Objects.requireNonNull(delegate.anchorPublicationStatus(DomainApiValidation.chainId(chainId)),
+                        "queryService.anchorPublicationStatus() must not return null");
             }
         };
     }

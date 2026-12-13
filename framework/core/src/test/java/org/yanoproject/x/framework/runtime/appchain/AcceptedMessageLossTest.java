@@ -1,0 +1,744 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import com.bloxbean.cardano.client.crypto.KeyGenUtil;
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AuthScheme;
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.AppMsgSubmissionConfig;
+import com.bloxbean.cardano.yaci.events.impl.SimpleEventBus;
+import org.assertj.core.api.InstanceOfAssertFactories;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.LoggerFactory;
+import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
+import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.AppLedgerOperatingProfile;
+import org.yanoproject.x.framework.api.appchain.AppStateMachine;
+import org.yanoproject.x.framework.api.appchain.AppStateWriter;
+import org.yanoproject.x.framework.api.appchain.PendingMessageStatus;
+import org.yanoproject.x.framework.api.appchain.PoolFullException;
+import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
+import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
+import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
+import org.yanoproject.x.framework.config.AppChainConfigParser;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Messages a node answered 202 for but that were never finalized (ADR 008.1.1, I1.2b and I1.2c): the local soft
+ * limit, the purge at commit, re-sequencing of own orphans, and first-sighting order on the inbound path.
+ */
+@Timeout(180)
+class AcceptedMessageLossTest {
+    private static final String TOPIC = "orders";
+
+    @TempDir
+    Path directory;
+
+    /** I1.2b: a local submission is refused at the soft limit; relayed copies may still fill the pool. */
+    @Test
+    void localSubmissionsStopAtTheSoftLimitWhileRelayedCopiesStillPool() throws Exception {
+        try (Node node = follower("soft-limit", 61, builder -> builder.poolMaxMessages(8).maxBlockMessages(8))) {
+            for (int index = 0; index < 6; index++) {
+                node.runtime.submit(TOPIC, new byte[] {(byte) index});
+            }
+            assertThatThrownBy(() -> node.runtime.submit(TOPIC, new byte[] {99}))
+                    .isInstanceOf(PoolFullException.class)
+                    .hasMessageContaining("local submission limit (6 of 8 messages)");
+
+            AppMessageSigner peer = new AppMessageSigner(HexFormat.of().formatHex(seed(161)));
+            for (int seq = 1; seq <= 3; seq++) {
+                node.runtime.onInboundMessages(List.of(signed(peer, "soft-limit", seq, new byte[] {(byte) seq})));
+            }
+            assertThat(node.runtime.pendingMessagesForTesting()).as("relayed copies fill the pool to capacity")
+                    .hasSize(8);
+            assertThat(drops(node.runtime)).containsEntry("pool_soft_limit", 1L).containsEntry("pool_full", 1L);
+            assertThat(node.runtime.status()).containsEntry("poolLocalSubmitLimit", 6);
+        }
+    }
+
+    /**
+     * I1.2c, deterministically: thread 1 has marked N seen and is held before pooling it; thread 2 skips N as a
+     * duplicate and must not pool or relay N+1 before thread 1 pooled N. Without the sender stripe thread 2 pools
+     * N+1 first, and a block cut then holds N+1 without N.
+     */
+    @Test
+    void inboundCopiesArePooledAndRelayedInFirstSightingOrder() throws Exception {
+        try (Node node = follower("sighting-order", 62, builder -> { })) {
+            AppMessageSigner peer = new AppMessageSigner(HexFormat.of().formatHex(seed(162)));
+            AppMessage first = signed(peer, "sighting-order", 10, new byte[] {1});
+            AppMessage second = signed(peer, "sighting-order", 11, new byte[] {2});
+            CountDownLatch firstSighted = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            node.runtime.afterInboundSightingForTesting = message -> {
+                if (message.getMessageIdHex().equals(first.getMessageIdHex())) {
+                    firstSighted.countDown();
+                    await(release);
+                }
+            };
+            ExecutorService inbound = Executors.newFixedThreadPool(2);
+            try {
+                var one = inbound.submit(() -> node.runtime.onInboundMessages(List.of(first)));
+                assertThat(firstSighted.await(10, TimeUnit.SECONDS)).isTrue();
+                Thread[] two = new Thread[1];
+                var other = inbound.submit(() -> {
+                    two[0] = Thread.currentThread();
+                    node.runtime.onInboundMessages(List.of(first, second));
+                });
+                awaitTrue("the second thread waits on the sender stripe", () -> {
+                    Thread thread = two[0];
+                    return thread != null && thread.getState() == Thread.State.WAITING || other.isDone();
+                });
+                assertThat(ids(node.runtime.pendingMessagesForTesting())).as("N+1 not pooled before N")
+                        .doesNotContain(second.getMessageIdHex());
+                release.countDown();
+                one.get(10, TimeUnit.SECONDS);
+                other.get(10, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+                inbound.shutdownNow();
+            }
+            assertThat(ids(node.runtime.pendingMessagesForTesting()))
+                    .containsExactly(first.getMessageIdHex(), second.getMessageIdHex());
+            assertThat(ids(node.transport.relayed(m -> Arrays.equals(m.getSender(), first.getSender()))))
+                    .containsExactly(first.getMessageIdHex(), second.getMessageIdHex());
+        }
+    }
+
+    /**
+     * I1.2b end to end on two members: the proposer's full pool drops the relayed copy of the follower's message
+     * m1 and the follower's m2 is finalized first. The follower purges the now-stale entries at commit, sequences
+     * m1 again under a new seq, and that copy is finalized exactly once; the old id points to it.
+     */
+    @Test
+    void relayedCopyDroppedByAFullPoolIsResequencedAndFinalizedOnce() throws Exception {
+        relayedCopyDroppedByAFullPool(false);
+    }
+
+    /** The same on a chain with {@code message.enforce-sender-seq}: the new copy is an ordinary envelope. */
+    @Test
+    void relayedCopyDroppedByAFullPoolIsResequencedOnAnEnforcingChain() throws Exception {
+        relayedCopyDroppedByAFullPool(true);
+    }
+
+    private void relayedCopyDroppedByAFullPool(boolean enforce) throws Exception {
+        String chain = "resequence-" + enforce;
+        try (Cluster cluster = new Cluster(chain, 63, enforce)) {
+            Node proposer = cluster.proposer;
+            Node follower = cluster.follower;
+            // A stale-to-be copy only the follower pools: signed by the proposer, below its future floor.
+            AppMessageSigner proposerKey = new AppMessageSigner(HexFormat.of().formatHex(seed(63)));
+            AppMessage strayCopy = signed(proposerKey, chain, 1_000, new byte[] {'x'});
+            cluster.toProposer.drop(m -> m.getMessageIdHex().equals(strayCopy.getMessageIdHex()));
+            follower.runtime.onInboundMessages(List.of(strayCopy));
+            assertThat(ids(follower.runtime.pendingMessagesForTesting())).contains(strayCopy.getMessageIdHex());
+
+            // m1 reaches the proposer only once its pool is full.
+            byte[] bodyOne = {'m', '1'};
+            CountDownLatch proposerFull = new CountDownLatch(1);
+            cluster.toProposer.holdUntil(m -> Arrays.equals(m.getBody(), bodyOne), proposerFull);
+            long tip = awaitNextBlock(proposer.runtime, () -> proposer.runtime.submit(TOPIC, new byte[] {'w'}));
+            String idOne = follower.runtime.submit(TOPIC, bodyOne);
+            for (int index = 0; index < 4; index++) {
+                proposer.runtime.submit(TOPIC, new byte[] {'p', (byte) index});
+            }
+            assertThat(proposer.runtime.tipHeight()).as("still inside one block interval").isEqualTo(tip);
+            proposerFull.countDown();
+            awaitTrue("the proposer's full pool dropped m1", () -> drops(proposer.runtime).getOrDefault(
+                    "pool_full", 0L) >= 1);
+            awaitTrue("the burst finalized and the pool has room again", () -> proposer.runtime.tipHeight() > tip
+                    && follower.runtime.tipHeight() > tip);
+
+            String idTwo = follower.runtime.submit(TOPIC, new byte[] {'m', '2'});
+            awaitTrue("m2 final on both", () -> isFinal(proposer.runtime, idTwo) && isFinal(follower.runtime, idTwo));
+
+            awaitTrue("m1 re-sequenced and final on both", () -> {
+                PendingMessageStatus status = follower.runtime.pendingMessageStatus(hex(idOne)).orElse(null);
+                return status != null && status.state() == PendingMessageStatus.State.RESEQUENCED
+                        && isFinal(proposer.runtime, status.currentMessageId())
+                        && isFinal(follower.runtime, status.currentMessageId());
+            });
+            String idAgain = follower.runtime.pendingMessageStatus(hex(idOne)).orElseThrow().currentMessageId();
+            assertThat(idAgain).isNotEqualTo(idOne);
+            assertThat(isFinal(follower.runtime, idOne)).as("the orphan itself is never finalized").isFalse();
+            AppMessage again = finalizedMessage(follower.runtime, idAgain);
+            assertThat(again.getBody()).containsExactly(bodyOne);
+            assertThat(again.getSenderSeq()).isGreaterThan(finalizedMessage(follower.runtime, idTwo).getSenderSeq());
+
+            // Exactly once: a few more blocks change nothing.
+            for (int index = 0; index < 2; index++) {
+                awaitNextBlock(proposer.runtime, () -> proposer.runtime.submit(TOPIC, new byte[] {'z'}));
+            }
+            assertThat(finalizedBodies(follower.runtime, bodyOne)).isEqualTo(1);
+            assertThat(follower.runtime.status().get("ownMessages")).asInstanceOf(
+                    InstanceOfAssertFactories.MAP).containsEntry("resequenced", 1L);
+            assertThat(drops(follower.runtime)).containsEntry("own_orphaned", 1L)
+                    .containsKey("stale_purged");
+            assertThat(ids(follower.runtime.pendingMessagesForTesting()))
+                    .as("the stale copy was purged at commit").doesNotContain(strayCopy.getMessageIdHex());
+            assertThat(isFinal(proposer.runtime, strayCopy.getMessageIdHex())).isFalse();
+        }
+    }
+
+    /** I1.2b: an orphan is sequenced again once, under a new seq, and its old id aliases the new one. */
+    @Test
+    void orphanIsResequencedOnceWithAlias() throws Exception {
+        try (Node node = proposer("orphan-single", 64, builder -> { })) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(64)));
+            // Accepted, then lost everywhere: tracked as own pending but never pooled.
+            AppMessage lost = signed(key, "orphan-single", 1_000, new byte[] {'l'});
+            node.runtime.ownPendingForTesting().track(lost, null);
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("lost re-sequenced and final", () -> node.runtime.pendingMessageStatus(hex(
+                    lost.getMessageIdHex())).map(status -> isFinal(node.runtime, status.currentMessageId()))
+                    .orElse(false));
+            String again = node.runtime.pendingMessageStatus(hex(lost.getMessageIdHex())).orElseThrow()
+                    .currentMessageId();
+            assertThat(finalizedMessage(node.runtime, again).getSenderSeq()).isGreaterThan(1_000);
+            awaitNextBlock(node.runtime, () -> node.runtime.submit(TOPIC, new byte[] {'z'}));
+            assertThat(finalizedBodies(node.runtime, new byte[] {'l'})).isEqualTo(1);
+            assertThat(resequenced(node.runtime)).isEqualTo(1L);
+        }
+    }
+
+    /**
+     * I1.2b: an id the message index shows finalized is never sequenced again, even when it is (wrongly) still
+     * tracked with a seq at or below the floor. Fails without the index check: the body is then finalized twice.
+     */
+    @Test
+    void finalizedIdIsNeverResequenced() throws Exception {
+        try (Node node = proposer("orphan-finalized", 66, builder -> { })) {
+            String finalized = node.runtime.submit(TOPIC, new byte[] {'f'});
+            // The commit callback has run once the id is no longer tracked.
+            awaitTrue("finalized and settled", () -> isFinal(node.runtime, finalized)
+                    && !node.runtime.ownPendingForTesting().isPending(finalized));
+            node.runtime.ownPendingForTesting().track(finalizedMessage(node.runtime, finalized), null);
+
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final and the pass done", () -> isFinal(node.runtime, trigger)
+                    && !node.runtime.ownPendingForTesting().isPending(finalized));
+            // Anything the pass sequenced is pooled before this one, so it is final once this one is.
+            String after = node.runtime.submit(TOPIC, new byte[] {'u'});
+            awaitTrue("after final, nothing pending", () -> isFinal(node.runtime, after)
+                    && node.runtime.ownPendingForTesting().pendingCount() == 0);
+
+            assertThat(finalizedBodies(node.runtime, new byte[] {'f'})).as("never re-sequenced").isEqualTo(1);
+            assertThat(resequenced(node.runtime)).isZero();
+        }
+    }
+
+    /** Codex 1: a full tracker refuses new local submissions with 429 and never evicts an unexpired 202. */
+    @Test
+    void fullTrackerRefusesLocalSubmissionsInsteadOfEvicting() throws Exception {
+        try (Node node = follower("tracker-full", 67, builder -> builder.poolMaxMessages(4).maxBlockMessages(4)
+                .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id(),
+                        AppLedgerRuntime.LOCAL_SUBMIT_LIMIT_PERCENT_SETTING, "100")))) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(67)));
+            // Two tracked messages no longer in the pool (as after a proposer dropped them).
+            AppMessage first = signed(key, "tracker-full", 1, new byte[] {'a'});
+            node.runtime.ownPendingForTesting().track(first, null);
+            node.runtime.ownPendingForTesting().track(signed(key, "tracker-full", 2, new byte[] {'b'}), null);
+            node.runtime.submit(TOPIC, new byte[] {'c'});
+            node.runtime.submit(TOPIC, new byte[] {'d'});
+            assertThat(node.runtime.pendingMessagesForTesting()).as("the pool still has room").hasSize(2);
+            assertThatThrownBy(() -> node.runtime.submit(TOPIC, new byte[] {'e'}))
+                    .isInstanceOf(PoolFullException.class);
+            assertThat(node.runtime.ownPendingForTesting().isPending(first.getMessageIdHex())).isTrue();
+            assertThat(node.runtime.ownPendingForTesting().pendingCount()).isEqualTo(4);
+        }
+    }
+
+    /** Round 2, 1: a full tracker refuses client submissions only; governance is still signed and pooled. */
+    @Test
+    void fullTrackerStillPoolsGovernanceUntracked() throws Exception {
+        try (Node node = follower("tracker-full-gov", 70, builder -> builder.poolMaxMessages(4).maxBlockMessages(4))) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(70)));
+            for (int seq = 1; seq <= 4; seq++) {
+                node.runtime.ownPendingForTesting().track(signed(key, "tracker-full-gov", seq,
+                        new byte[] {(byte) seq}), null);
+            }
+            assertThat(node.runtime.pendingMessagesForTesting()).isEmpty();
+            assertThatThrownBy(() -> node.runtime.submit(TOPIC, new byte[] {'c'}))
+                    .isInstanceOf(PoolFullException.class);
+
+            byte[] command = AppLedgerTestFixtures.governanceCommand(1, seed(170), 2, 1);
+            String id = node.runtime.submitGovernance("~governance/membership", command);
+            assertThat(ids(node.runtime.pendingMessagesForTesting())).containsExactly(id);
+            assertThat(node.runtime.ownPendingForTesting().isPending(id)).as("pooled untracked").isFalse();
+        }
+    }
+
+    /** Round 2, 2: floors cached from a previous ledger are forgotten when a ledger is opened again. */
+    @Test
+    void restartForgetsCachedFloors() throws Exception {
+        try (Node node = follower("floor-restart", 71, builder -> { })) {
+            AppMessageSigner peer = new AppMessageSigner(HexFormat.of().formatHex(seed(171)));
+            node.runtime.poolForTesting().rememberFloor(peer.publicKey(), 100); // as from a replaced ledger
+            node.runtime.onInboundMessages(List.of(signed(peer, "floor-restart", 75, new byte[] {1})));
+            assertThat(drops(node.runtime)).containsEntry("stale_seq", 1L);
+
+            node.runtime.stop();
+            node.runtime.start();
+            AppMessage admitted = signed(peer, "floor-restart", 76, new byte[] {2});
+            node.runtime.onInboundMessages(List.of(admitted));
+            assertThat(ids(node.runtime.pendingMessagesForTesting())).contains(admitted.getMessageIdHex());
+        }
+    }
+
+    /** Round 2, 4: a pooled copy of a finalized seq-0 envelope leaves the pool instead of holding its head. */
+    @Test
+    void finalizedSeqZeroCopyDoesNotHoldThePoolHead() throws Exception {
+        try (Node node = proposer("seq-zero-head", 72, builder -> builder.maxBlockMessages(1))) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(72)));
+            AppMessage seqZero = signed(key, "seq-zero-head", 0, new byte[] {'0'});
+            node.runtime.onInboundMessages(List.of(seqZero));
+            awaitTrue("seq-0 final", () -> isFinal(node.runtime, seqZero.getMessageIdHex()));
+            // A later block proves the seq-0 commit settled (its pool removal ran) before the copy goes back.
+            String settle = node.runtime.submit(TOPIC, new byte[] {'s'});
+            awaitTrue("settled", () -> isFinal(node.runtime, settle));
+            assertThat(node.runtime.poolForTesting().add(seqZero)).isEqualTo(AppMsgPool.AddResult.ADDED);
+
+            String next = node.runtime.submit(TOPIC, new byte[] {'n'});
+            awaitTrue("the next message is final", () -> isFinal(node.runtime, next), 15);
+            assertThat(ids(node.runtime.pendingMessagesForTesting())).doesNotContain(seqZero.getMessageIdHex());
+        }
+    }
+
+    /** Round 2, 5: an orphan whose admission is unavailable is skipped, and does not use up the per-commit bound. */
+    @Test
+    void unavailableAdmissionDoesNotStarveTheNextOrphan() throws Exception {
+        AppChainConfig config = AppChainConfig.builder("orphan-unavailable")
+                .signingKeyHex(HexFormat.of().formatHex(seed(73)))
+                .memberKeysHex(Set.of(publicKeyHex(seed(73)))).proposerKeyHex(publicKeyHex(seed(73))).threshold(1)
+                .blockIntervalMs(20).poolMaxMessages(10_000).stateMachineId(OrderedLogStateMachine.ID)
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id(),
+                        AppLedgerRuntime.RESEQUENCE_MAX_PER_COMMIT_SETTING, "1"))
+                .build();
+        try (Node node = new Node(config, directory.resolve("orphan-unavailable").toString(), null, null,
+                new RefusingLog(new byte[] {'r'}, new byte[] {'u'})).start()) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(73)));
+            AppMessage unavailable = signed(key, "orphan-unavailable", 1_000, new byte[] {'u'});
+            AppMessage lost = signed(key, "orphan-unavailable", 1_001, new byte[] {'l'});
+            node.runtime.ownPendingForTesting().track(unavailable, null);
+            node.runtime.ownPendingForTesting().track(lost, null);
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("lost re-sequenced and final", () -> node.runtime.pendingMessageStatus(hex(
+                    lost.getMessageIdHex())).map(status -> isFinal(node.runtime, status.currentMessageId()))
+                    .orElse(false));
+            assertThat(node.runtime.ownPendingForTesting().atOrBelow(1_000, 1)).singleElement()
+                    .satisfies(entry -> assertThat(entry.resequenced()).as("not an attempt").isZero());
+        }
+    }
+
+    /** Fable: a message admission now refuses ends as dropped-stale at once instead of being gossiped again. */
+    @Test
+    void orphanThatAdmissionNowRefusesIsDroppedStaleWithoutResequencing() throws Exception {
+        try (Node node = new Node(proposerConfig("orphan-refused", 68), directory.resolve("orphan-refused")
+                .toString(), null, null, new RefusingLog(new byte[] {'r'}, null)).start()) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(68)));
+            AppMessage refused = signed(key, "orphan-refused", 1_000, new byte[] {'r'});
+            node.runtime.ownPendingForTesting().track(refused, null);
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("refused settled", () -> node.runtime.ownPendingForTesting().pendingCount() == 0);
+            assertThat(node.runtime.pendingMessageStatus(hex(refused.getMessageIdHex())))
+                    .hasValueSatisfying(status -> assertThat(status.state())
+                            .isEqualTo(PendingMessageStatus.State.DROPPED_STALE));
+            assertThat(resequenced(node.runtime)).isZero();
+            assertThat(drops(node.runtime)).containsEntry("own_dropped_stale", 1L);
+        }
+    }
+
+    /** Codex 3: a non-default setting reaches the runtime through the real configuration parser. */
+    @Test
+    void settingsReachTheRuntimeThroughTheConfigurationParser() throws Exception {
+        byte[] seed = seed(69);
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("chain-id", "parsed-settings");
+        values.put("signing-key", HexFormat.of().formatHex(seed));
+        values.put("members", publicKeyHex(seed));
+        values.put("sequencer.proposer", publicKeyHex(seed));
+        values.put("threshold", "1");
+        values.put("pool.max-messages", "10000");
+        values.put("pool.local-submit-limit-percent", "40");
+        values.put("consensus.operating-profile", AppLedgerOperatingProfile.STANDALONE.id());
+        AppChainConfig parsed = AppChainConfigParser.parse(values);
+        AppChainConfig config = AppChainConfig.builder(parsed.chainId()).signingKeyHex(parsed.signingKeyHex())
+                .memberKeysHex(parsed.memberKeysHex()).proposerKeyHex(parsed.proposerKeyHex()).threshold(1)
+                .poolMaxMessages(parsed.poolMaxMessages()).stateMachineId(OrderedLogStateMachine.ID)
+                .stateCommitmentIdentity(TestStateCommitments.MPF).pluginSettings(parsed.pluginSettings()).build();
+        try (Node node = new Node(config, directory.resolve("parsed-settings").toString(), null, null).start()) {
+            assertThat(node.runtime.status()).containsEntry("poolLocalSubmitLimit", 4_000);
+        }
+    }
+
+    /** I1.2b: an expired orphan is dropped, not sequenced again; with re-sequencing off it reports DROPPED_STALE. */
+    @Test
+    void expiredOrphanIsDroppedAndDisabledResequencingReportsDroppedStale() throws Exception {
+        try (Node node = proposer("orphan-limits", 65, builder -> builder.pluginSettings(Map.of(
+                AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id(),
+                AppLedgerRuntime.RESEQUENCE_MAX_ATTEMPTS_SETTING, "0")))) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(65)));
+            long now = System.currentTimeMillis() / 1000;
+            AppMessage expired = signed(key, "orphan-limits", 1_000, new byte[] {'e'}, now - 1);
+            AppMessage stale = signed(key, "orphan-limits", 1_001, new byte[] {'s'}, now + 600);
+            node.runtime.ownPendingForTesting().track(expired, null);
+            node.runtime.ownPendingForTesting().track(stale, null);
+
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("orphans settled", () -> node.runtime.ownPendingForTesting().pendingCount() == 0);
+
+            assertThat(node.runtime.pendingMessageStatus(hex(expired.getMessageIdHex()))).isEmpty();
+            assertThat(node.runtime.pendingMessageStatus(hex(stale.getMessageIdHex())))
+                    .hasValueSatisfying(status -> assertThat(status.state())
+                            .isEqualTo(PendingMessageStatus.State.DROPPED_STALE));
+            assertThat(drops(node.runtime)).containsEntry("own_expired", 1L).containsEntry("own_dropped_stale", 1L)
+                    .containsEntry("own_orphaned", 1L);
+            assertThat(finalizedBodies(node.runtime, new byte[] {'s'})).isZero();
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static long awaitNextBlock(AppLedgerRuntime runtime, Runnable submit) throws InterruptedException {
+        long before = runtime.tipHeight();
+        submit.run();
+        awaitTrue("next block", () -> runtime.tipHeight() > before);
+        return runtime.tipHeight();
+    }
+
+    private static boolean isFinal(AppLedgerRuntime runtime, String id) {
+        return runtime.messageHeight(hex(id)).isPresent();
+    }
+
+    private static AppMessage finalizedMessage(AppLedgerRuntime runtime, String id) {
+        AppBlock block = runtime.block(runtime.messageHeight(hex(id)).orElseThrow()).orElseThrow();
+        return block.messages().stream().filter(m -> m.getMessageIdHex().equals(id)).findFirst().orElseThrow();
+    }
+
+    private static int finalizedBodies(AppLedgerRuntime runtime, byte[] body) {
+        int count = 0;
+        for (long height = 1; height <= runtime.tipHeight(); height++) {
+            for (AppMessage message : runtime.block(height).orElseThrow().messages()) {
+                if (Arrays.equals(message.getBody(), body)) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    private static long resequenced(AppLedgerRuntime runtime) {
+        return (Long) ((Map<?, ?>) runtime.status().get("ownMessages")).get("resequenced");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Long> drops(AppLedgerRuntime runtime) {
+        return (Map<String, Long>) runtime.status().get("drops");
+    }
+
+    private static byte[] hex(String id) {
+        return HexFormat.of().parseHex(id);
+    }
+
+    private static List<String> ids(List<AppMessage> messages) {
+        return messages.stream().map(AppMessage::getMessageIdHex).toList();
+    }
+
+    private static AppMessage signed(AppMessageSigner key, String chain, long seq, byte[] body) {
+        return signed(key, chain, seq, body, System.currentTimeMillis() / 1000 + 600);
+    }
+
+    private static AppMessage signed(AppMessageSigner key, String chain, long seq, byte[] body, long expiresAt) {
+        byte[] signedBody = AppMessage.signedBodyBytes(chain, TOPIC, key.publicKey(), seq, expiresAt, body);
+        return AppMessage.builder()
+                .messageId(AppMessage.computeMessageId(chain, TOPIC, key.publicKey(), seq, expiresAt, body))
+                .chainId(chain).topic(TOPIC).sender(key.publicKey()).senderSeq(seq).expiresAt(expiresAt)
+                .body(body).authScheme(AuthScheme.ED25519.getValue()).authProof(key.sign(signedBody)).build();
+    }
+
+    private static void awaitTrue(String what, BooleanSupplier condition) throws InterruptedException {
+        awaitTrue(what, condition, 60);
+    }
+
+    private static void awaitTrue(String what, BooleanSupplier condition, int seconds) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("timed out: " + what);
+            }
+            Thread.sleep(5);
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("latch not released");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(interrupted);
+        }
+    }
+
+    private static byte[] seed(int fill) {
+        byte[] seed = new byte[32];
+        Arrays.fill(seed, (byte) fill);
+        return seed;
+    }
+
+    private static String publicKeyHex(byte[] seed) {
+        return HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
+    }
+
+    private static AppChainConfig.Builder baseConfig(String chainId, byte[] seed) {
+        return AppChainConfig.builder(chainId)
+                .signingKeyHex(HexFormat.of().formatHex(seed))
+                .blockIntervalMs(20)
+                .poolMaxMessages(10_000)
+                .stateMachineId(OrderedLogStateMachine.ID)
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING,
+                        AppLedgerOperatingProfile.STANDALONE.id()));
+    }
+
+    private static AppChainConfig proposerConfig(String chainId, int fill) {
+        String self = publicKeyHex(seed(fill));
+        return baseConfig(chainId, seed(fill)).memberKeysHex(Set.of(self)).proposerKeyHex(self).threshold(1).build();
+    }
+
+    /** A single member that proposes: accepted messages finalize. */
+    private Node proposer(String chainId, int fill, Consumer<AppChainConfig.Builder> customize) {
+        byte[] seed = seed(fill);
+        String self = publicKeyHex(seed);
+        AppChainConfig.Builder builder = baseConfig(chainId, seed).memberKeysHex(Set.of(self)).proposerKeyHex(self)
+                .threshold(1);
+        customize.accept(builder);
+        return new Node(builder.build(), directory.resolve(chainId).toString(), null, null).start();
+    }
+
+    /** Another member proposes, so nothing leaves this node's pool. */
+    private Node follower(String chainId, int fill, Consumer<AppChainConfig.Builder> customize) {
+        byte[] seed = seed(fill);
+        AppChainConfig.Builder builder = baseConfig(chainId, seed)
+                .memberKeysHex(Set.of(publicKeyHex(seed), publicKeyHex(seed(fill + 100))))
+                .proposerKeyHex(publicKeyHex(seed(fill + 100)))
+                .threshold(2)
+                .peers(List.of(new AppChainConfig.AppPeer("apphost", 13337)));
+        customize.accept(builder);
+        Link link = new Link(chainId, "apphost:13337");
+        return new Node(builder.build(), directory.resolve(chainId).toString(), link, "apphost:13337").start();
+    }
+
+    /**
+     * Two members linked in process: the proposer holds a pool of four (one block) so a burst fills it; the follower
+     * is the ingress. Each direction is one FIFO link, as a real peer link is.
+     */
+    private final class Cluster implements AutoCloseable {
+        final Node proposer;
+        final Node follower;
+        final Link toProposer;
+        final Link toFollower;
+
+        Cluster(String chainId, int fill, boolean enforce) {
+            byte[] proposerSeed = seed(fill);
+            byte[] followerSeed = seed(fill + 100);
+            Set<String> members = Set.of(publicKeyHex(proposerSeed), publicKeyHex(followerSeed));
+            Consumer<AppChainConfig.Builder> common = builder -> builder.memberKeysHex(members)
+                    .proposerKeyHex(publicKeyHex(proposerSeed)).threshold(2).blockIntervalMs(1_500)
+                    .maxBlockMessages(4).enforceSenderSeq(enforce);
+            AppChainConfig.Builder proposerConfig = baseConfig(chainId, proposerSeed)
+                    .poolMaxMessages(4)
+                    .peers(List.of(new AppChainConfig.AppPeer("follower", 1)))
+                    .pluginSettings(Map.of(AppLedgerOperatingProfile.SETTING,
+                            AppLedgerOperatingProfile.STANDALONE.id(),
+                            AppLedgerRuntime.LOCAL_SUBMIT_LIMIT_PERCENT_SETTING, "100"));
+            common.accept(proposerConfig);
+            AppChainConfig.Builder followerConfig = baseConfig(chainId, followerSeed)
+                    .peers(List.of(new AppChainConfig.AppPeer("proposer", 1)));
+            common.accept(followerConfig);
+            this.toFollower = new Link(chainId, "follower:1");
+            this.toProposer = new Link(chainId, "proposer:1");
+            this.proposer = new Node(proposerConfig.build(), directory.resolve(chainId + "-p").toString(),
+                    toFollower, "follower:1");
+            this.follower = new Node(followerConfig.build(), directory.resolve(chainId + "-f").toString(),
+                    toProposer, "proposer:1");
+            toFollower.target = follower.runtime;
+            toProposer.target = proposer.runtime;
+            proposer.start();
+            follower.start();
+        }
+
+        @Override
+        public void close() {
+            try {
+                follower.close();
+            } finally {
+                proposer.close();
+            }
+        }
+    }
+
+    private static final class Node implements AutoCloseable {
+        final AppLedgerRuntime runtime;
+        final Link transport;
+        private final SimpleEventBus events = new SimpleEventBus();
+
+        Node(AppChainConfig config, String storage, Link transport, String endpoint) {
+            this(config, storage, transport, endpoint, new OrderedLogStateMachine());
+        }
+
+        Node(AppChainConfig config, String storage, Link transport, String endpoint, AppStateMachine machine) {
+            this.transport = transport;
+            this.runtime = new AppLedgerRuntime(config, 424242, events, machine, storage,
+                    PluginProviderRegistry.empty(), LoggerFactory.getLogger(AcceptedMessageLossTest.class));
+            if (transport != null) {
+                runtime.wireSharedTransport(transport, Set.of(endpoint));
+            }
+        }
+
+        Node start() {
+            runtime.start();
+            return this;
+        }
+
+        @Override
+        public void close() {
+            try {
+                runtime.close();
+            } finally {
+                try {
+                    if (transport != null) {
+                        transport.link.shutdownNow();
+                    }
+                } finally {
+                    events.close();
+                }
+            }
+        }
+    }
+
+    /** The ordered log, with local admission refusing one body and failing (unavailable) for another. */
+    private static final class RefusingLog implements AppStateMachine {
+        private final OrderedLogStateMachine delegate = new OrderedLogStateMachine();
+        private final byte[] refused;
+        private final byte[] failing;
+
+        RefusingLog(byte[] refused, byte[] failing) {
+            this.refused = refused;
+            this.failing = failing;
+        }
+
+        @Override
+        public String id() { return delegate.id(); }
+
+        @Override
+        public AppCapabilityManifest capabilityManifest() { return delegate.capabilityManifest(); }
+
+        @Override
+        public Optional<TransitionKernel<?, ?>> transitionKernel() { return delegate.transitionKernel(); }
+
+        @Override
+        public List<ProofSubjectProvider> proofSubjectProviders() { return delegate.proofSubjectProviders(); }
+
+        @Override
+        public AdmissionResult validateForBlock(AppMessage message, AdmissionContext context) {
+            if (failing != null && Arrays.equals(message.getBody(), failing)) {
+                throw new IllegalStateException("admission state unavailable");
+            }
+            return Arrays.equals(message.getBody(), refused) ? AdmissionResult.reject("REFUSED_NOW")
+                    : delegate.validateForBlock(message, context);
+        }
+
+        @Override
+        public void apply(AppBlockExecutionContext context, AppStateWriter writer, AppEffectEmitter effects) {
+            delegate.apply(context, writer, effects);
+        }
+    }
+
+    /**
+     * One FIFO peer link that records what is put on it and, when it has a target, delivers it there on one thread.
+     * A test can drop a message or hold one (and everything behind it, as a real link does) until a latch opens.
+     */
+    private static final class Link extends SharedAppTransport {
+        final ExecutorService link = Executors.newSingleThreadExecutor();
+        private final List<AppMessage> enqueued = new ArrayList<>();
+        private final Map<Predicate<AppMessage>, CountDownLatch> holds = new HashMap<>();
+        private volatile Predicate<AppMessage> drop = message -> false;
+        volatile AppLedgerRuntime target;
+
+        Link(String chainId, String endpoint) {
+            super(AppMsgSubmissionConfig.builder().chainIds(Set.of(chainId)).build(), Set.of(endpoint),
+                    LoggerFactory.getLogger("in-process-link"));
+        }
+
+        void drop(Predicate<AppMessage> predicate) {
+            this.drop = predicate;
+        }
+
+        synchronized void holdUntil(Predicate<AppMessage> predicate, CountDownLatch latch) {
+            holds.put(predicate, latch);
+        }
+
+        synchronized List<AppMessage> relayed(Predicate<AppMessage> filter) {
+            return enqueued.stream().filter(filter).toList();
+        }
+
+        @Override
+        boolean isUp(String endpointKey) {
+            return true;
+        }
+
+        @Override
+        synchronized AgentOffer.Result enqueue(String endpointKey, AppMessage message) {
+            enqueued.add(message);
+            AppLedgerRuntime receiver = target;
+            if (receiver == null || drop.test(message)) {
+                return AgentOffer.Result.ACCEPTED;
+            }
+            CountDownLatch hold = holds.entrySet().stream().filter(entry -> entry.getKey().test(message))
+                    .map(Map.Entry::getValue).findFirst().orElse(null);
+            link.execute(() -> {
+                if (hold != null) {
+                    await(hold);
+                }
+                receiver.onInboundMessages(List.of(message));
+            });
+            return AgentOffer.Result.ACCEPTED;
+        }
+
+        @Override
+        boolean requestCatchUp(String endpointKey, String chainId, long fromHeight, long toHeight,
+                               AppPeerClient.CatchUpHandler handler) {
+            return false;
+        }
+    }
+}

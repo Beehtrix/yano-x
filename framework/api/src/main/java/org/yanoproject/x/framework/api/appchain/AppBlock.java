@@ -14,7 +14,10 @@ import java.util.Objects;
  * @param chainId      app-chain identity
  * @param height       global per-chain sequence (genesis app block = 1)
  * @param consensusContextDigest digest binding chain, membership and profiles
- * @param view         certified-consensus view at this height
+ * @param view         origin view: the certified-consensus view of this value's first proposal. A value recovered
+ *                     in a later view is re-proposed with its origin block bytes (ADR-068 D2), so {@code view},
+ *                     {@code proposer} and {@code justification} are fixed for the value; the view its certificate
+ *                     was signed in is the certificate's ({@link FinalityCert#certifyingView(long)})
  * @param prevHash     hash of the previous app block (32 zero bytes at height 1)
  * @param l1Slot       stable L1 reference slot observed by the proposer (0 if unavailable)
  * @param l1BlockHash  stable L1 reference block hash (empty if unavailable)
@@ -22,9 +25,11 @@ import java.util.Objects;
  * @param messagesRoot merkle root over the ordered message ids
  * @param stateRoot    state commitment root AFTER applying this block
  * @param messages     ordered full message envelopes
- * @param proposer     proposer's Ed25519 public key
- * @param justification canonical new-view evidence (empty in view zero)
- * @param cert         finality certificate (empty signatures while proposed)
+ * @param proposer     origin proposer's Ed25519 public key
+ * @param justification canonical new-view evidence of the origin view (empty in view zero)
+ * @param cert         finality certificate (empty signatures while proposed, and never seen by execution); a
+ *                     scheme-1 certificate's
+ *                     view is greater than {@code view} (ADR-068 D5)
  */
 public record AppBlock(int version,
                        String chainId,
@@ -64,6 +69,9 @@ public record AppBlock(int version,
         proposer = proposer.clone();
         justification = justification != null ? justification.clone() : new byte[0];
         cert = cert != null ? cert : FinalityCert.empty();
+        if (!cert.canonicalFor(view)) {
+            throw new IllegalArgumentException("Scheme-1 certificate view must exceed the header view");
+        }
     }
 
     public AppBlock(int version,

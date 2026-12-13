@@ -206,7 +206,7 @@ class BindingAuthoringLanguageConformanceTest {
         }
         var defaults = BindingIrV1.Limits.DEFAULT;
         assertThat(limits.getFirst().get("default")).isEqualTo(Integer.toString(defaults.maxCascadeDepth()));
-        assertThat(limits.getLast().get("default")).isEqualTo(Integer.toString(defaults.maxRulesPerComponent()));
+        assertThat(limits.getLast().get("default")).isEqualTo(Integer.toString(defaults.afterEventsPerBlock()));
     }
 
     private static BindingIrV1.Limits limitsWith(int position, int value) {
@@ -216,10 +216,10 @@ class BindingAuthoringLanguageConformanceTest {
                 defaults.maxFunctionCallsPerMapping(), defaults.maxFunctionInputBytes(), defaults.maxExpressionNodes(),
                 defaults.maxExpressionDepth(), defaults.maxExpressionValueBytes(),
                 defaults.maxExpressionWorkPerCascade(), defaults.maxExpressionWorkPerBlock(),
-                defaults.maxRulesPerComponent()};
+                defaults.maxRulesPerComponent(), defaults.afterEventsPerBlock()};
         values[position] = value;
         return new BindingIrV1.Limits(values[0], values[1], values[2], values[3], values[4], values[5], values[6],
-                values[7], values[8], values[9], values[10], values[11], values[12]);
+                values[7], values[8], values[9], values[10], values[11], values[12], values[13]);
     }
 
     @Test

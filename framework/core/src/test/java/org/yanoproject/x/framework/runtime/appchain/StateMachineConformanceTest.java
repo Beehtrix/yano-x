@@ -32,6 +32,28 @@ class StateMachineConformanceTest {
                 .assertDeterministic();
     }
 
+    /** ADR-067 M2 parity mode: a machine that opts in gives the same outcomes with the executor off, on and shadow. */
+    @Test
+    void parallelExecutorParityMode_comparesRunsWithAndWithoutTheExecutor() {
+        StateMachineConformance.builder(provider("parallel-reference", ParallelReferenceMachine::new))
+                .blocks(6)
+                .messagesPerBlock(80)
+                .runs(4)
+                .parallelThreads(0, 4, 8, 2)
+                .parallelModes(org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode.OFF,
+                        org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode.ON,
+                        org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode.SHADOW,
+                        org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode.ON)
+                .parallelMinRun(4)
+                .messageGenerator((height, index, random) -> new StateMachineConformance.CorpusMessage(
+                        ParallelReferenceMachine.TRANSFER, ((random.nextInt(4) == 0 ? "hot" : "u" + random.nextInt(30))
+                        + ":" + (random.nextInt(3) == 0 ? "shop" : "u" + random.nextInt(30)) + ":"
+                        + (1 + random.nextInt(200))).getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                .stateProbe("shop", ParallelReferenceMachine.account("shop"))
+                .stateProbe("log-length", ParallelReferenceMachine.bytes("q/seq"))
+                .assertDeterministic();
+    }
+
     @Test
     void nondeterministicMachine_failsWithPreciseDiff() {
         AppStateMachineProvider bad = provider("wall-clock-machine", WallClockMachine::new);

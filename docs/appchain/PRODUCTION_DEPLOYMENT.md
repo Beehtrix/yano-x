@@ -118,6 +118,20 @@ deliberate act:
 A UI served over HTTPS cannot call a service over plain HTTP. Either serve both over HTTPS, or host
 the UI behind the same reverse proxy as the service so they share an origin.
 
+**CPU.** `yano.app-chain.execution.parallel.threads` (default `0`, serial) lets a node apply a block's
+state writes, and read ahead the state it is about to read, on a bounded pool. It is node-local and
+changes no result, so members may differ. Give a node at most about half of its CPU share, for example
+`5` for each of three nodes on a 32-vCPU host. Enable it on a minority of members first. See the user
+guide §7. `yano.app-chain.execution.parallel.mode` (default `off`; inert below `threads: 2`) switches the
+parallel block executor for state machines that opt in; run it as `shadow` (votes the serial result, counts mismatches, never
+trips) before `on`, and keep serial voters in every quorum while it is qualified (ADR-067 §9). With `on`, a
+divergence trips the whole node to serial execution until restart. Keep
+`yano.app-chain.execution.parallel.min-run` at its default (64): a very low value with many short runs
+costs near-quadratic time in a block's writes. See the user guide §7 ("as shipped in M2"). The standalone
+payments ledger opts in (M3); measured through the MPF store it saved applying-thread CPU at 8 threads but
+little wall time, and lost at 1 thread, so leave `mode` at `off` unless your own measurement shows a gain
+(user guide §7, "The payments ledger").
+
 ## 5. Anchoring to Cardano
 
 The demo anchors to a devnet the cluster runs itself. In production, anchoring is what turns
@@ -150,6 +164,16 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - **Cardano History** answers from the L1 data its node observed. Proofs are pinned to the latest
   L1-confirmed commitment, so its chain must be anchored.
 - **The eUTxO ledger** is experimental and for disposable test funds only.
+- **The payments ledger (`asset-payments`)** pins a data-availability mode in its genesis, and the mode decides
+  whether customers can still exit with every operator gone. Only `published` guarantees that: every anchor advance's
+  state change is published to stores, and members check it before they co-sign. Choose the mode before genesis; it
+  cannot change later. In `published`, each co-signing member names at least one store run independently of the
+  members, such as an auditor's or a regulator's, with `independent=true`; on a mainnet domain the node will not start
+  without one, and a local `file` store never counts. Disclosed state (balances by account, claims, deposits) is
+  public in that mode. See [state publication](STATE_PUBLICATION.md#production-checklist).
+- **The anchor leader** of a payments ledger is custody-relevant for liveness: if no anchor advance or heartbeat
+  lands for `forced.heartbeat-timeout-ms`, anyone can end the domain through exit mode. Prepare a standby member and
+  follow the [leader handover runbook](ANCHOR_LEADER_HANDOVER.md).
 
 ## 8. Before you go live
 
@@ -159,6 +183,8 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - TLS terminates in front of every reachable endpoint, and the node API is not among them.
 - Anchoring, if used, has a funded key that is backed up and access-controlled.
 - Retention is decided, backups are tested, and a member can be restored.
+- For a payments ledger: the data-availability mode is chosen and stated to customers; in `published`, an independent
+  store is in place, root age pages an operator, and a leader handover has been rehearsed.
 - Every verifier knows which trust level they require.
 - Each component's classification and its deferred stages are written down where the operator's
   stakeholders can read them.

@@ -414,7 +414,7 @@ catch-up, restart, and anchor state.
 | Missing release asset for `yanoVersion` | SNAPSHOT or staged Yano version | Supply `-PyanoJvmDist` with the exact matching ZIP |
 | `join` or `start` refuses the plugin bundles | `plugins/` differs from the sealed set (a JAR added, removed or rebuilt) | Install exactly the sealed JARs, or after an agreed upgrade run `join <app>.chain --accept-bundles` |
 | Node refuses to start with a catalog error | Two bundles provide the same contribution | Install exactly one of them |
-| `POST /messages` returns 429 | Pending pool full — backpressure working | Back off and retry; tune `pool.max-messages` deliberately |
+| `POST /messages` returns 429 | Pending pool at its local submission limit (75% by default) or full — backpressure working | Back off and retry; tune `pool.max-messages` deliberately |
 | Message rejected, `drops.stale_seq` | Per-sender seq at or below the last finalized seq — a replay | Do not reuse envelopes; seq gaps are fine and meaningless |
 | Product routes return 404, CLI exit code 3 | Cardano History has no finalized fact yet | Wait for the next stable L1 epoch transition. Never synthesize a value |
 | Proof says `INTERNAL_CONSISTENCY_ONLY` | The root is not pinned by the caller, a finality policy, or a checked L1 output | Pin the root, or verify the Cardano output independently |

@@ -76,6 +76,13 @@ An app-final proof is not automatically a Cardano-anchored proof; see
 6. Check event, work, fan-out, receipt and effect bounds. The
    [rejection-code table](../DECLARATIVE_BINDINGS.md#why-did-a-binding-not-fire)
    distinguishes them.
+7. For an after-commit event (a deposit recorded, a payout confirmed), the
+   source is the queued event, not a message: query its receipt under
+   `blake2b-256("after" ‖ componentId ‖ u64(eventId))`. A budget-stopped event
+   fires in a later block. A non-zero `afterDropped` in the workflow's
+   operational status means the queue was full and the event was dropped (the
+   state change itself committed); see
+   [owned topics and after-commit events](../DECLARATIVE_BINDINGS.md#owned-topics-and-after-commit-events).
 
 Reproduce with the exact document/IR, plugin catalog and explicit context, using
 appropriate pre-block state, message order and height. For multi-block rehearsals,
@@ -182,13 +189,16 @@ from the same trusted deployment records as the profiles.
 
 Success means byte-exact profile reconstruction only. It does not prove replay,
 binary semantic equivalence, migration safety, historical proof correctness or
-effect-result compatibility. The current stock provider executes version 1.2.0,
-and IR or receipts written before ADR-031.3 (versions 1.1.0 and 1.0.0) fail decode
-with a "predates ADR-031.3" error. ADR-031.4 then changed the rule layout in
-place without changing that version: IR whose admission rules were written
-before it, and receipts that record a rule failure, fail decode with a
-"predates ADR-031.4" error. Re-create such experimental chains from their YAML;
-do not upgrade them in place or rewrite their identity markers. The
+effect-result compatibility. The current stock provider executes version 1.3.0
+(ADR-066: owned topics, the `afterEventsPerBlock` limit and after-commit
+events). IR or receipts written before ADR-031.3 (versions 1.1.0 and 1.0.0) fail
+decode with a "predates ADR-031.3" error. ADR-031.4 changed the rule layout in
+place: IR whose admission rules were written before it, and receipts that record
+a rule failure, fail decode with a "predates ADR-031.4" error. Any IR written
+before ADR-066, version 1.2.0 included, fails decode with a "predates ADR-066"
+error. Every declarative chain that predates ADR-066 must be re-created from its
+YAML with this release; do not upgrade it in place or rewrite its identity
+markers. The
 [upgrade reference](../DECLARATIVE_BINDINGS_UPGRADES.md#check-a-candidate-bundle-set-without-touching-retained-state)
 steps through what `profile-check` does.
 

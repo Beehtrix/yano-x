@@ -1,6 +1,7 @@
 package org.yanoproject.x.composite;
 
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
+import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.effects.EffectId;
 
 import java.io.ByteArrayInputStream;
@@ -66,6 +67,12 @@ public final class CompositeStateKeys {
 
     public static byte[] componentKey(String componentId, byte[] localKey) {
         return CompositeCommitmentV1.componentKey(componentId, localKey);
+    }
+
+    /** A read-only view of one component's namespace over the composite's committed state. */
+    public static AppStateReader componentReader(
+            String componentId, AppStateReader committed) {
+        return NamespacedStateViews.reader(componentId, committed);
     }
 
     public static byte[] governanceConfigKey() {

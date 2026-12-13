@@ -385,6 +385,9 @@ final class AppChainStateCli {
                 blockNode.put("justificationDigest", block.justificationDigestHex());
                 ObjectNode certificate = node.putObject("finalityCertificate");
                 certificate.put("scheme", proof.finalityCertificate().scheme());
+                if (proof.finalityCertificate().view() != null) {
+                    certificate.put("view", proof.finalityCertificate().view()); // ADR-068 D8, scheme 1
+                }
                 ArrayNode signatures = certificate.putArray("signatures");
                 proof.finalityCertificate().signatures().forEach(signature -> {
                     ObjectNode item = signatures.addObject();

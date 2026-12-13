@@ -1,0 +1,91 @@
+; =============================================================================
+; ADR-065 asset gateway: on-chain ABI of the open vault, version 1
+; =============================================================================
+; Extends asset-gateway-onchain-v1.cddl, whose definitions (claim, exit_claim,
+; inclusion_proof, absence_proof, sweep_asset, deposit_datum_v1, sweep_paid_v1,
+; shard_datum_v1, insert, shard_redeemer, exit_mode_v1) apply unchanged.
+; Everything here is Plutus Data. Constr(i, fields) is written #6.(121+i)([...])
+; for i < 7 and #6.(1280+i-7)([...]) for 7 <= i < 128.
+
+hash32 = bytes .size 32
+hash28 = bytes .size 28
+raw_addr = bytes .size (1 .. 128)
+
+; ---------------------------------------------------------------------------
+; Identifiers (D2); GatewayDomain is the 32-byte domain id
+; ---------------------------------------------------------------------------
+;   laneId(asset) = VaultId(GatewayDomain, asset, 1)
+;                 = blake2b-256("yano-asset-gateway-vault-v1\0" || CBOR [domain_id, [policy, name], 1])
+;   OpenVaultId   = blake2b-256("yano-asset-gateway-open-vault-v1\0" || CBOR [domain_id])
+;   laneOf(value) = laneId((p, n)) when the value holds exactly one native asset (p, n), else OpenVaultId
+; Dedicated vaults use ordinal 0, so a lane id never equals a dedicated vault id. DepositId, ClaimId and
+; the exit-leaf and escape ids are the ADR-059 formulas with the lane id (or OpenVaultId) as the vault id.
+
+; ---------------------------------------------------------------------------
+; Scripts (D3, D14). Derivation: e first, then the open vault, then its shard.
+; ---------------------------------------------------------------------------
+;   e          = OpenVaultExitDelegate(open vault parameters)
+;   open vault = OpenVaultValidator(open vault parameters, e)          ; spend; enterprise address
+;   shard      = AssetShardValidator(openShardThreadPolicyId, openVaultScriptHash)
+; open vault parameters: AssetVaultValidator's without asset_policy_id, asset_name and vault_ordinal.
+; e's handlers: withdraw runs the EXIT-only actions; publish accepts only RegisterCredential
+; (TxCert constructor 0); spend and every other purpose fail.
+
+; ---------------------------------------------------------------------------
+; Outputs at the open address (D4)
+; ---------------------------------------------------------------------------
+lane_continuation_v1 = #6.125([lane_id: hash32, ids: [0*64 hash32]])   ; shape code 5
+lane_top_up_v1       = #6.126([lane_id: hash32])                        ; shape code 6, lovelace only
+; Accepted custody of lane L (payouts, Consolidate, the sweep exclusion): lane_continuation_v1(L, _)
+; holding lovelace alone, or lovelace and exactly one native asset whose laneId is L (so a value
+; with two or more assets is never custody, even under lane_continuation_v1(OpenVaultId, _)), or
+; lane_top_up_v1(L) holding lovelace alone. vault_continuation_v1, floor_top_up_v1 and
+; migration_in_v1 are never accepted at the open vault and never created by it (V21).
+; Deposits use deposit_datum_v1 unchanged; their lane is laneOf(value).
+
+; ---------------------------------------------------------------------------
+; Redeemers (D3). One action per transaction (V13): the lead (first) open-vault input
+; carries the action; every other open-vault input carries the identical redeemer or Follow.
+; ---------------------------------------------------------------------------
+lane = #6.121([policy_id: hash28, asset_name: bytes .size (0..32)])   ; AssetId; no ADA lane
+; Decoded strictly by both scripts: the redeemer's constructor has exactly the fields below,
+; the lane is exactly this constructor 0 with two fields, and delegated_action_v1 exactly
+; constructor 0 with two fields. Nested Data (claims, proofs, sweep assets) is read
+; positionally, as in asset-gateway-onchain-v1.cddl.
+
+open_vault_redeemer =
+    #6.121([claims: [+ claim], shard_index: 0..15, lane: lane])               ; 0 Settle (NORMAL)
+  / #6.122([exits: [+ exit_claim], status_proof: inclusion_proof,
+            shard_index: 0..15, lane: lane])                                  ; 1 Exit
+  / #6.123([claim_id: hash32, recipient: raw_addr, reserved_height: uint,
+            reserved_at_ms: uint, assets: [* sweep_asset], proof: inclusion_proof,
+            status_proof: inclusion_proof, sequence: uint, shard_index: 0..15])  ; 2 SweepExit (V20)
+  / #6.124([lane: lane])                                                      ; 3 AcceptCosigned (NORMAL)
+  / #6.125([proofs: [+ inclusion_proof], lane: lane])                         ; 4 AcceptProved
+  / #6.126([proof: absence_proof])                                            ; 5 RefundAbsent (EXIT, e)
+  / #6.127([proof: inclusion_proof])                                          ; 6 RefundUncredited (EXIT, e)
+  / #6.1280([holder_id: bytes .size (1..64), holder_key_hash: hash28,
+             amount: uint, vault_lovelace: uint, recipient: raw_addr,
+             proof: inclusion_proof, shard_index: 0..15, lane: lane])         ; 7 BalanceExit (EXIT, e)
+  / #6.1281([lane: lane])                                                     ; 8 Consolidate (EXIT, e)
+  / #6.1282([])                                                               ; 9 Follow (non-lead inputs only)
+  / #6.1283([proof: inclusion_proof])                                         ; 10 RefundReleased (NORMAL, V22)
+
+; The EXIT-only actions 5 to 8 run in e. For them the open vault's lead input requires the
+; exit-mode thread in EXIT and exactly one withdrawal, of Script(e), whose reward redeemer is
+delegated_action_v1 = #6.121([open_vault_script_hash: hash28, action: open_vault_redeemer])
+; e requires the lead open-vault input's spend redeemer to equal `action`, EXIT itself, no
+; certificate, exactly its own withdrawal, and the action's full rules. Neither script
+; constrains the withdrawal's amount.
+
+; Lane binding (V19, V20): Settle, Exit, BalanceExit and Consolidate spend accepted custody of
+; laneId(lane) only; AcceptCosigned and AcceptProved spend deposit-shaped inputs with
+; laneOf(value) == laneId(lane); every continuation is lane_continuation_v1(laneId(lane), ids)
+; holding a lane-clean value and is the only output at the open address. SweepExit and the
+; refunds take the id from the one spent input as laneOf(value). The floor (continuation lovelace
+; >= continuation_floor) applies to the continuations of Settle, Exit and BalanceExit only (V23).
+; Accept and Consolidate keep the native assets exactly and at least the inputs' lovelace, and
+; every refund pays the datum's refund address exactly the input's native assets and at least
+; its lovelace (V25). RefundReleased proves deposit/<DepositId> = UNCREDITED with reason
+; RELEASED (17) under the referenced anchor's root, signed by refund_key_hash, with no other
+; script input, no shard input and no output at the open address (V22).

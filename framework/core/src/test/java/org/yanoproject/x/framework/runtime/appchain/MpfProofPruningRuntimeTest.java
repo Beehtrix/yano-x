@@ -132,6 +132,13 @@ class MpfProofPruningRuntimeTest {
             ledger.advanceMpfProofPruneWatermark(2);
             assertThat(ledger.mpfProofPruneWatermark()).isEqualTo(2);
             assertThat(ledger.mpfProofGcCompletedWatermark()).isZero();
+        }
+        // The watermark is served from memory: a reopen in the interrupted state must load the durable visible
+        // watermark (2), not the completed one (0), so height 1 stays hidden before GC is retried.
+        try (AppLedgerStore ledger = ledger(directory.resolve("ledger"))) {
+            assertThat(ledger.mpfProofPruneWatermark()).isEqualTo(2);
+            assertThat(ledger.mpfProofGcCompletedWatermark()).isZero();
+            assertThat(ledger.stateBackend().snapshot(1)).isEmpty();
 
             assertThat(ledger.pruneStateProofsBefore(2)).isGreaterThanOrEqualTo(0);
 

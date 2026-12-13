@@ -17,6 +17,7 @@ def supportedServicePaths = [
         'META-INF/services/org.yanoproject.x.framework.api.appchain.signer.SignerProviderFactory',
         'META-INF/services/org.yanoproject.x.framework.cardano.api.effects.AppEffectExecutorFactory',
         'META-INF/services/org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSinkFactory',
+        'META-INF/services/org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory',
         'META-INF/services/org.yanoproject.x.framework.api.plugin.domain.DomainApiProvider',
         'META-INF/services/org.yanoproject.x.framework.api.plugin.domain.LocalReadModelProvider',
         'META-INF/services/org.yanoproject.api.plugin.operations.PluginHealthProvider',

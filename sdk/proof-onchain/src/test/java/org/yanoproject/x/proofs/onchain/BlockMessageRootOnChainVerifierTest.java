@@ -28,26 +28,69 @@ class BlockMessageRootOnChainVerifierTest extends ContractTest {
         byte[] key = FinalizedBlockMessageRootIndex.blockKey(9);
         byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(
                 9, messageId, 1).canonicalBytes();
-        byte[] path = nibbles(Blake2bUtil.blake2bHash256(key));
-        byte[] suffix = encodeLeafSuffix(path);
-        byte[] root = Blake2bUtil.blake2bHash256(concat(
-                suffix, Blake2bUtil.blake2bHash256(value)));
-        var proof = new MpfOnChainVerifier.Proof(key, value, suffix, JulcList.empty());
-        var claim = new BlockMessageRootOnChainVerifier.Claim(proof, key,
+        byte[] root = singleLeafRoot(key, value);
+        var proof = new MpfOnChainVerifier.Proof(key, value, leafSuffix(key), JulcList.empty());
+        var claim = new BlockMessageRootOnChainVerifier.Claim(proof,
                 BigInteger.valueOf(9), messageId, BigInteger.ZERO, BigInteger.ONE,
                 JulcList.empty());
 
         assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(claim, root)).isTrue();
         assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(claim, filled(8))).isFalse();
         assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(new
-                BlockMessageRootOnChainVerifier.Claim(proof, filled(8), BigInteger.valueOf(9),
+                BlockMessageRootOnChainVerifier.Claim(proof, BigInteger.valueOf(10),
                 messageId, BigInteger.ZERO, BigInteger.ONE, JulcList.empty()), root)).isFalse();
         assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(new
-                BlockMessageRootOnChainVerifier.Claim(proof, key, BigInteger.valueOf(10),
+                BlockMessageRootOnChainVerifier.Claim(proof, BigInteger.ZERO,
                 messageId, BigInteger.ZERO, BigInteger.ONE, JulcList.empty()), root)).isFalse();
         assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(new
-                BlockMessageRootOnChainVerifier.Claim(proof, key, BigInteger.valueOf(9),
+                BlockMessageRootOnChainVerifier.Claim(proof, BigInteger.valueOf(9),
                 filled(6), BigInteger.ZERO, BigInteger.ONE, JulcList.empty()), root)).isFalse();
+    }
+
+    @Test
+    void blockKeyMatchesTheOffChainIndexKey() {
+        JulcEval eval = JulcEval.forClass(BlockMessageRootOnChainVerifier.class);
+        for (long height : new long[] {1, 9, 255, 256, 65536, 4294967296L, Long.MAX_VALUE}) {
+            byte[] expected = FinalizedBlockMessageRootIndex.blockKey(height);
+            assertThat(BlockMessageRootOnChainVerifier.blockKey(BigInteger.valueOf(height)))
+                    .as("height %d", height).isEqualTo(expected);
+            assertThat(eval.call("blockKey", BigInteger.valueOf(height)).asByteString())
+                    .as("compiled, height %d", height).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void compiledVerifierRejectsHeightsOutsideTheKeyRange() {
+        JulcEval eval = JulcEval.forClass(BlockMessageRootOnChainVerifier.class);
+        byte[] messageId = filled(7);
+        byte[] key = FinalizedBlockMessageRootIndex.blockKey(9);
+        byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(9, messageId, 1).canonicalBytes();
+        byte[] root = singleLeafRoot(key, value);
+        for (BigInteger height : List.of(BigInteger.ZERO, BigInteger.ONE.shiftLeft(63))) {
+            assertThat(eval.call("verifyAtRoot", claimData(key, value, leafSuffix(key), height, messageId,
+                    0, 1, List.of()), root).asBoolean()).as("height %s", height).isFalse();
+        }
+    }
+
+    @Test
+    void blockRecordMustSitAtTheHeightKey() {
+        byte[] messageId = filled(7);
+        byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(
+                9, messageId, 1).canonicalBytes();
+        JulcEval eval = JulcEval.forClass(BlockMessageRootOnChainVerifier.class);
+        for (byte[] key : List.of(FinalizedBlockMessageRootIndex.blockKey(10), filled(8))) {
+            byte[] root = singleLeafRoot(key, value);
+            var proof = new MpfOnChainVerifier.Proof(key, value, leafSuffix(key), JulcList.empty());
+            assertThat(MpfOnChainVerifier.verifyInclusion(proof, root)).isTrue();
+            var claim = new BlockMessageRootOnChainVerifier.Claim(proof, BigInteger.valueOf(9),
+                    messageId, BigInteger.ZERO, BigInteger.ONE, JulcList.empty());
+            assertThat(BlockMessageRootOnChainVerifier.verifyAtRoot(claim, root)).isFalse();
+            assertThat(eval.call("verifyAtRoot", claimData(key, value, leafSuffix(key), 9, messageId,
+                    0, 1, List.of()), root).asBoolean()).isFalse();
+        }
+        byte[] key = FinalizedBlockMessageRootIndex.blockKey(9);
+        assertThat(eval.call("verifyAtRoot", claimData(key, value, leafSuffix(key), 9, messageId,
+                0, 1, List.of()), singleLeafRoot(key, value)).asBoolean()).isTrue();
     }
 
     /**
@@ -97,14 +140,30 @@ class BlockMessageRootOnChainVerifierTest extends ContractTest {
         }
         byte[] key = FinalizedBlockMessageRootIndex.blockKey(9);
         byte[] value = new FinalizedBlockMessageRootIndex.BlockRecord(9, level.get(0), count).canonicalBytes();
-        byte[] suffix = encodeLeafSuffix(nibbles(Blake2bUtil.blake2bHash256(key)));
-        byte[] root = Blake2bUtil.blake2bHash256(concat(suffix, Blake2bUtil.blake2bHash256(value)));
+        PlutusData claim = claimData(key, value, leafSuffix(key), 9, messageId, claimed, count, siblings);
+        return eval.call("verifyAtRoot", claim, singleLeafRoot(key, value)).asBoolean();
+    }
+
+    private static PlutusData claimData(byte[] key, byte[] value, byte[] suffix, long height,
+                                        byte[] messageId, long index, long count, List<PlutusData> siblings) {
+        return claimData(key, value, suffix, BigInteger.valueOf(height), messageId, index, count, siblings);
+    }
+
+    private static PlutusData claimData(byte[] key, byte[] value, byte[] suffix, BigInteger height,
+                                        byte[] messageId, long index, long count, List<PlutusData> siblings) {
         PlutusData proof = PlutusData.constr(0, PlutusData.bytes(key), PlutusData.bytes(value),
                 PlutusData.bytes(suffix), PlutusData.list());
-        PlutusData claim = PlutusData.constr(0, proof, PlutusData.bytes(key), PlutusData.integer(9),
-                PlutusData.bytes(messageId), PlutusData.integer(claimed), PlutusData.integer(count),
+        return PlutusData.constr(0, proof, PlutusData.integer(height),
+                PlutusData.bytes(messageId), PlutusData.integer(index), PlutusData.integer(count),
                 PlutusData.list(siblings.toArray(PlutusData[]::new)));
-        return eval.call("verifyAtRoot", claim, root).asBoolean();
+    }
+
+    private static byte[] leafSuffix(byte[] key) {
+        return encodeLeafSuffix(nibbles(Blake2bUtil.blake2bHash256(key)));
+    }
+
+    private static byte[] singleLeafRoot(byte[] key, byte[] value) {
+        return Blake2bUtil.blake2bHash256(concat(leafSuffix(key), Blake2bUtil.blake2bHash256(value)));
     }
 
     private static byte[] nibbles(byte[] path) {

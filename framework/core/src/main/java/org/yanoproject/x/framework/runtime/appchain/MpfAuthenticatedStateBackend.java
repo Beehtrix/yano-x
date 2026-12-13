@@ -8,7 +8,10 @@ import com.bloxbean.cardano.vds.mpf.rocksdb.gc.GcReport;
 import com.bloxbean.cardano.vds.mpf.rocksdb.gc.strategy.OnDiskMarkSweepStrategy;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
+import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.state.AuthenticatedStateBackend;
 import org.yanoproject.x.framework.api.appchain.state.CandidateState;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
@@ -19,23 +22,57 @@ import org.yanoproject.x.framework.api.appchain.state.StateSnapshot;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.StampedLock;
 
 /** CCL MPF adapter with side-effect-free candidates and external-batch preparation. */
 final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     private static final byte[] EMPTY_ROOT = new byte[32];
+    private static final Logger log = LoggerFactory.getLogger(MpfAuthenticatedStateBackend.class);
 
     private final AppLedgerStore ledger;
     private final RocksDbNodeStore durableNodes;
+    /**
+     * Committed nodes across blocks, read through by every trie this backend opens over the durable store. Integrity
+     * checks, retained-root verification after a prune, pruning itself and the exporter's walker read the store.
+     */
+    private final MpfNodeCache nodeCache;
     private final StateCommitmentIdentity identity;
     private final StateCommitFaultInjector faults;
     /** Candidates/proofs are readers; destructive reachability GC is the sole writer. */
     private final StampedLock access = new StampedLock();
+    /** Export leases (ADR-059 addition 14, design A.2): heights a running export reads, which pruning keeps. */
+    private final Set<ExportLease> leases = ConcurrentHashMap.newKeySet();
+    /** The node's parallel-execution pool (ADR-067 D11); a candidate keeps the one it was opened with. */
+    private volatile ParallelExecution parallel = ParallelExecution.SERIAL;
+    /** Flushes applied as one batch, and batches that failed and were replayed by the per-key loop (D7). */
+    private final AtomicLong batchFlushes = new AtomicLong();
+    private final AtomicLong flushFallbacks = new AtomicLong();
+    /** Read-ahead (ADR-067 D6): keys queued, keys read into a cache, and reads a cache answered. */
+    private final LongAdder prefetchQueued = new LongAdder();
+    private final LongAdder prefetchFilled = new LongAdder();
+    private final LongAdder prefetchHits = new LongAdder();
+    /**
+     * Value bytes the frozen readers of one candidate may add to its read cache (ADR-067 D6, M2): node-local; past
+     * it a trie read is answered but not cached, which costs only speed.
+     */
+    static final long FROZEN_READ_CACHE_BUDGET_BYTES = 64L * 1024 * 1024;
+    private volatile long frozenReadCacheBudgetBytes = FROZEN_READ_CACHE_BUDGET_BYTES;
 
     MpfAuthenticatedStateBackend(
             AppLedgerStore ledger,
@@ -45,6 +82,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     ) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.durableNodes = Objects.requireNonNull(durableNodes, "durableNodes");
+        this.nodeCache = MpfNodeCache.overCommitted(durableNodes, MpfNodeCache.defaultMaxBytes());
         this.identity = Objects.requireNonNull(identity, "identity");
         this.faults = Objects.requireNonNull(faults, "faults");
         if (!StateCommitmentProfiles.MPF.equals(identity.profile())) {
@@ -63,8 +101,50 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         return identity;
     }
 
+    /**
+     * Selects how later candidates flush their writes (ADR-067 D14): with {@code threads = 0} the per-key loop, as
+     * before; above that the trie's batch update over the node's pool. The root is the same either way.
+     */
+    void useParallelExecution(ParallelExecution parallel) {
+        this.parallel = Objects.requireNonNull(parallel, "parallel");
+    }
+
+    /** Flushes applied as one batch so far. */
+    long batchFlushes() {
+        return batchFlushes.get();
+    }
+
+    /** Batch flushes that failed and were replayed by the per-key loop so far. */
+    long flushFallbacks() {
+        return flushFallbacks.get();
+    }
+
+    /** Tests only: the per-candidate byte budget of frozen-reader cache fills. */
+    void frozenReadCacheBudgetBytes(long bytes) {
+        this.frozenReadCacheBudgetBytes = bytes;
+    }
+
+    /** Whether later candidates read ahead on {@link CandidateState#prefetch} ({@code threads > 0}). */
+    boolean prefetches() {
+        return parallel.enabled();
+    }
+
+    /** {@code [keys queued, keys read ahead, reads answered by a read cache]} of every candidate so far. */
+    long[] prefetchCounts() {
+        return new long[]{prefetchQueued.sum(), prefetchFilled.sum(), prefetchHits.sum()};
+    }
+
     @Override
     public CandidateState beginCandidate(long baseHeight, byte[] baseRoot, long targetHeight) {
+        return beginCandidate(baseHeight, baseRoot, targetHeight, parallel);
+    }
+
+    /**
+     * A candidate that flushes and reads ahead with {@code parallel} instead of the backend's pool: the explicit
+     * serial path ({@link ParallelExecution#SERIAL}) of an ADR-067 D7 retry or a D8 recheck.
+     */
+    CandidateState beginCandidate(long baseHeight, byte[] baseRoot, long targetHeight, ParallelExecution parallel) {
+        Objects.requireNonNull(parallel, "parallel");
         long stamp = access.readLock();
         try {
             byte[] expectedRoot = committedRoot();
@@ -77,7 +157,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                         "candidate target height must immediately follow its base");
             }
             MpfCandidate candidate = new MpfCandidate(
-                    baseHeight, expectedRoot, targetHeight, stamp);
+                    baseHeight, expectedRoot, targetHeight, stamp, parallel);
             faults.at(StateCommitFaultInjector.FaultPoint.AFTER_CANDIDATE_OPEN);
             return candidate;
         } catch (RuntimeException | Error failure) {
@@ -97,8 +177,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         if (height == 0) {
             return Optional.of(new StateSnapshot(identity, 0, EMPTY_ROOT));
         }
-        return ledger.block(height)
-                .map(AppBlock::stateRoot)
+        return ledger.committedStateRoot(height)
                 .map(root -> new StateSnapshot(identity, height, root));
     }
 
@@ -111,7 +190,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 if (height == 0) {
                     return Optional.empty();
                 }
-                return Optional.ofNullable(new MpfTrie(durableNodes, snapshot.stateRoot())
+                return Optional.ofNullable(new MpfTrie(nodeCache, snapshot.stateRoot())
                         .get(canonicalKey));
             });
         } finally {
@@ -128,7 +207,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 if (height == 0) {
                     return Optional.empty();
                 }
-                MpfTrie trie = new MpfTrie(durableNodes, snapshot.stateRoot());
+                MpfTrie trie = new MpfTrie(nodeCache, snapshot.stateRoot());
                 Optional<byte[]> proof = trie.getProofWire(canonicalKey);
                 if (proof.isEmpty()) {
                     return Optional.empty();
@@ -169,13 +248,49 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         return ledger.tipHeight() == 0 ? 0 : ledger.mpfProofPruneWatermark();
     }
 
+    /**
+     * Recomputes, under the backend's write lock (no candidate open, so no block can commit meanwhile), the height to
+     * prune below from the committed state at the locked tip: a retention decision read before the lock may predate a
+     * block that changed it.
+     */
+    @FunctionalInterface
+    interface LockedRetention {
+        long retainFrom(long tip, AppStateReader committed);
+    }
+
     @Override
     public int pruneBefore(long retainFromHeight) {
+        return pruneBefore(retainFromHeight, null);
+    }
+
+    /**
+     * {@link #pruneBefore(long)}, with {@code recheck} applied under the write lock: the prune goes no further than it
+     * allows, and prunes nothing when it allows nothing or only heights already pruned.
+     */
+    int pruneBefore(long requestedHeight, LockedRetention recheck) {
         long stamp = access.writeLock();
         int deleted;
+        long retainFromHeight = requestedHeight;
         try {
             long tip = ledger.tipHeight();
             long current = oldestProvableHeight();
+            if (recheck != null) {
+                long allowed = recheck.retainFrom(tip, lockedReader(tip));
+                if (allowed < retainFromHeight) {
+                    if (allowed <= 0 || allowed <= current) {
+                        return 0;
+                    }
+                    retainFromHeight = allowed;
+                }
+            }
+            // Export leases, honored under the write lock: no export loses the roots it is walking.
+            long leased = lowestActiveLease(tip);
+            if (leased < retainFromHeight) {
+                if (leased <= current) {
+                    return 0;
+                }
+                retainFromHeight = leased;
+            }
             if (retainFromHeight < current) {
                 throw new IllegalArgumentException(
                         "MPF proof pruning cannot restore an older proof height");
@@ -216,6 +331,12 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                         options);
             } catch (Exception failure) {
                 throw new RuntimeException("MPF reachability pruning failed", failure);
+            } finally {
+                // The sweep deleted nodes no retained root reaches. Every read of a pruned height is refused by the
+                // watermark before the trie is opened, so a cached copy could not be served; the cache is still
+                // emptied, even after a failed sweep, so that every cached node is also stored. Sweeps are opt-in and
+                // hourly by default, and each marks the whole reachable trie, so one refill costs little beside it.
+                nodeCache.clear();
             }
             verifyRetainedRoots(retained);
             deleted = report.deleted > Integer.MAX_VALUE
@@ -228,6 +349,114 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         ledger.compactMpfNodes();
         ledger.completeMpfProofGc(retainFromHeight);
         return deleted;
+    }
+
+    /**
+     * Registers an export lease on {@code height} under a brief read lock, after checking that its proofs are still
+     * retained (design A.2). Pruning then keeps every height from the lowest active lease on, until the lease is
+     * closed or the tip passes {@code tipAtAcquire + maxAgeBlocks}, when it expires and pruning ignores it.
+     *
+     * @throws IllegalStateException when {@code height} is no longer provable: the export must restart at a newer
+     *                               height
+     */
+    ExportLease acquireExportLease(long height, long maxAgeBlocks) {
+        if (maxAgeBlocks < 1) {
+            throw new IllegalArgumentException("lease age must be positive");
+        }
+        long stamp = access.readLock();
+        try {
+            long tip = ledger.tipHeight();
+            if (height < 1 || height > tip || height < oldestProvableHeight()) {
+                throw new IllegalStateException("state at height " + height + " is not retained (provable "
+                        + oldestProvableHeight() + ".." + tip + ")");
+            }
+            long expiresAfterTip = tip > Long.MAX_VALUE - maxAgeBlocks ? Long.MAX_VALUE : tip + maxAgeBlocks;
+            ExportLease lease = new ExportLease(height, expiresAfterTip);
+            leases.add(lease);
+            return lease;
+        } finally {
+            access.unlockRead(stamp);
+        }
+    }
+
+    /** The lowest height an active lease holds, dropping expired leases; {@code Long.MAX_VALUE} without one. */
+    private long lowestActiveLease(long tip) {
+        long lowest = Long.MAX_VALUE;
+        for (ExportLease lease : leases) {
+            if (tip > lease.expiresAfterTip) {
+                lease.expired = true;
+                leases.remove(lease);
+            } else {
+                lowest = Math.min(lowest, lease.height);
+            }
+        }
+        return lowest;
+    }
+
+    /** One export lease: the height it keeps, until it is closed or expires. */
+    final class ExportLease implements AutoCloseable {
+        private final long height;
+        private final long expiresAfterTip;
+        private volatile boolean expired;
+
+        private ExportLease(long height, long expiresAfterTip) {
+            this.height = height;
+            this.expiresAfterTip = expiresAfterTip;
+        }
+
+        long height() {
+            return height;
+        }
+
+        /**
+         * True while pruning still honors the lease: not closed, and the committed tip not past its deadline. Expiry
+         * is visible from the tip at once, before any prune drops the lease.
+         */
+        boolean active() {
+            return !expired && leases.contains(this) && ledger.tipHeight() <= expiresAfterTip;
+        }
+
+        /** The last committed tip at which the lease still holds. */
+        long expiresAfterTip() {
+            return expiresAfterTip;
+        }
+
+        @Override
+        public void close() {
+            leases.remove(this);
+        }
+    }
+
+    /** The node store the walker reads; nodes are immutable by hash. */
+    RocksDbNodeStore nodes() {
+        return durableNodes;
+    }
+
+    /** The cross-block node cache (node-local; never part of a root, proof or digest). */
+    MpfNodeCache nodeCache() {
+        return nodeCache;
+    }
+
+    /** The committed state at {@code tip}, read without the lock: only for a caller that holds it. */
+    private AppStateReader lockedReader(long tip) {
+        return new AppStateReader() {
+            @Override
+            public Optional<byte[]> get(byte[] key) {
+                Objects.requireNonNull(key, "key");
+                return tip == 0 ? Optional.empty() : snapshot(tip).flatMap(snapshot -> Optional.ofNullable(
+                        new MpfTrie(nodeCache, snapshot.stateRoot()).get(key)));
+            }
+
+            @Override
+            public byte[] stateRoot() {
+                return committedRoot();
+            }
+
+            @Override
+            public long committedHeight() {
+                return tip;
+            }
+        };
     }
 
     private void verifyRetainedRoots(List<StateSnapshot> retained) {
@@ -251,25 +480,64 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         return root != null ? root : EMPTY_ROOT.clone();
     }
 
+    /**
+     * A candidate's writes are kept in a buffer, last write per key, and reach the trie only when the root is needed
+     * ({@link #stateRoot()} or {@link #prepare()}). A key written many times in a block then costs one trie update
+     * instead of one per write. The root depends only on the final key set, so it is the same as applying every write
+     * as it comes; nothing about the commitment, its encoding or the genesis-selected configuration changes.
+     *
+     * <p>Read-ahead (ADR-067 D6, M1). {@link #prefetch} reads base values into a concurrent, block-scoped read cache on
+     * the node's pool while the machine runs. A read answers from, in order: the write buffer; the flushed-value layer,
+     * which keeps the final value (or deletion) of every key flushed earlier in the block for the rest of it; the read
+     * cache; and the trie. Every key the block changed is therefore answered above the cache, before or after a flush,
+     * so a cached base value is only ever returned for a key the block has not changed, whose value is still the base
+     * value. Read-ahead is stopped and joined before every flush and before the candidate is prepared or discarded: no
+     * new key is claimed and every in-flight read has ended, so no pool thread reads the node overlay while the flush
+     * writes it, or after the candidate is released. Reads and roots are the same with read-ahead on or off.</p>
+     *
+     * <p>A fill reads at the trie's root when {@link #prefetch} was called, which after a mid-block flush is not the
+     * block's base root. That is equivalent: a key the block changed before the call is skipped, and one it changes
+     * later is answered above the cache; a key the block has not changed holds its base value at every intermediate
+     * root. Like every candidate method but the fills themselves, {@link #prefetch} runs on the engine thread: the
+     * write buffer, the flushed-value layer and the list of runs are plain fields.</p>
+     */
     private final class MpfCandidate implements CandidateState {
         private final long baseHeight;
         private final byte[] baseRoot;
         private final long targetHeight;
         private final OverlayNodeStore overlay;
         private final MpfTrie trie;
+        private final ParallelExecution parallel;
+        /** Pending writes in first-write order: a value, or {@code null} for a delete. */
+        private final LinkedHashMap<ByteKey, byte[]> pending = new LinkedHashMap<>();
+        /** The final value of every key flushed in this block, {@code null} for a delete; it shadows the read cache. */
+        private final HashMap<ByteKey, byte[]> flushed = new HashMap<>();
+        /** Base values read ahead by pool threads (ADR-067 D6), empty for a key the base does not hold. */
+        private final ConcurrentHashMap<ByteKey, Optional<byte[]>> readCache = new ConcurrentHashMap<>();
+        /** Read-ahead runs started since the last stop; engine thread only. */
+        private final List<Prefetch> prefetches = new ArrayList<>();
+        /** Value bytes frozen readers have added to the read cache; bounded by the backend's budget. */
+        private final AtomicLong frozenCacheBytes = new AtomicLong();
+        private final long frozenCacheBudget = frozenReadCacheBudgetBytes;
+        /** ADR-067 D6 (M2): keys put or deleted since the last {@link #concurrentReader()}; null until one opens. */
+        private Set<ByteKey> sinceFreeze;
+        /** The reader opened last; retired before the trie, the node overlay or the flushed-value layer changes. */
+        private FrozenReader frozen;
         private long accessStamp;
         private boolean closed;
 
         private MpfCandidate(long baseHeight, byte[] baseRoot, long targetHeight,
-                             long accessStamp) {
+                             long accessStamp, ParallelExecution parallel) {
             this.baseHeight = baseHeight;
             this.baseRoot = baseRoot.clone();
             this.targetHeight = targetHeight;
             this.accessStamp = accessStamp;
-            this.overlay = new OverlayNodeStore(durableNodes);
+            this.overlay = new OverlayNodeStore(nodeCache);
             this.trie = baseHeight == 0 && Arrays.equals(baseRoot, EMPTY_ROOT)
                     ? new MpfTrie(overlay)
                     : new MpfTrie(overlay, baseRoot);
+            this.parallel = parallel;
+            this.trie.setParallelBatch(parallel.enabled());
         }
 
         @Override
@@ -290,35 +558,383 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         @Override
         public Optional<byte[]> get(byte[] key) {
             ensureOpen();
-            return Optional.ofNullable(trie.get(requireKey(key)));
+            ByteKey canonical = new ByteKey(requireKey(key));
+            if (pending.containsKey(canonical)) {
+                byte[] value = pending.get(canonical);
+                return value == null ? Optional.empty() : Optional.of(value.clone());
+            }
+            if (flushed.containsKey(canonical)) {
+                byte[] value = flushed.get(canonical);
+                return value == null ? Optional.empty() : Optional.of(value.clone());
+            }
+            Optional<byte[]> cached = readCache.get(canonical);
+            if (cached != null) {
+                prefetchHits.increment();
+                return cached.map(byte[]::clone);
+            }
+            return Optional.ofNullable(trie.get(canonical.bytes()));
+        }
+
+        /**
+         * Starts reading the base values of {@code keys} on the node's pool and returns at once. Keys the block already
+         * changed or already read ahead are skipped. Each pool thread claims keys one at a time and reads them through
+         * its own trie handle at the trie's current root, over the node overlay and, below it, the node cache; the
+         * overlay receives no write until the read-ahead is stopped, and every fill runs under the candidate's read
+         * stamp, which it cannot outlive. With {@code threads = 0} it does nothing; with
+         * {@code threads = 1} the calling thread reads the keys before it returns. Advisory: a failure only leaves keys
+         * unread, which the trie then answers.
+         */
+        @Override
+        public void prefetch(Collection<byte[]> keys) {
+            if (closed || !parallel.enabled() || keys == null || keys.isEmpty()) {
+                return;
+            }
+            try {
+                // A calling thread inside a store batch session must keep its reads; then nothing is read ahead.
+                if (!overlay.supportsConcurrentReads()) {
+                    return;
+                }
+                List<ByteKey> wanted = new ArrayList<>(keys.size());
+                Set<ByteKey> seen = new HashSet<>();
+                for (byte[] key : keys) {
+                    if (key == null || key.length == 0) continue;
+                    ByteKey canonical = new ByteKey(key);
+                    if (pending.containsKey(canonical) || flushed.containsKey(canonical)
+                            || readCache.containsKey(canonical) || !seen.add(canonical)) {
+                        continue;
+                    }
+                    wanted.add(canonical);
+                }
+                if (wanted.isEmpty()) {
+                    return;
+                }
+                prefetchQueued.add(wanted.size());
+                Prefetch run = new Prefetch(wanted, trie.getRootHash());
+                prefetches.add(run); // before any fill starts, so every stop joins it
+                run.start(parallel.executor(), Math.max(1, parallel.threads() - 1));
+            } catch (RuntimeException failure) {
+                log.debug("Read-ahead of {} keys at height {} not started", keys.size(), targetHeight, failure);
+            }
+        }
+
+        /**
+         * Stops every read-ahead run and waits until none of its reads is in flight. Only then may the trie and the
+         * node overlay change, or the candidate be released.
+         */
+        private void stopPrefetch() {
+            if (prefetches.isEmpty()) {
+                return;
+            }
+            prefetches.forEach(Prefetch::stop);
+            prefetches.forEach(Prefetch::join);
+            prefetches.clear();
+        }
+
+        /** One read-ahead run: keys claimed one at a time by up to {@code workers} pool threads. */
+        private final class Prefetch {
+            private final List<ByteKey> keys;
+            private final byte[] root;
+            private final AtomicInteger next = new AtomicInteger();
+            private final AtomicInteger running = new AtomicInteger();
+            private volatile boolean stopped;
+
+            private Prefetch(List<ByteKey> keys, byte[] root) {
+                this.keys = keys;
+                this.root = root;
+            }
+
+            /**
+             * Submits up to {@code workers} fills. Each submission is counted before it is handed over and released
+             * exactly once, by the fill's own {@code finally} or, when the hand-over fails, here: an executor may run
+             * the fill inline and still throw. A rejection leaves the rest to the fills already started; an
+             * {@link Error} (a worker thread that cannot be created) is rethrown once its count is released, so a
+             * later stop never waits for a fill that was never started.
+             */
+            private void start(Executor executor, int workers) {
+                int tasks = Math.min(workers, keys.size());
+                for (int i = 0; i < tasks && !stopped; i++) {
+                    AtomicBoolean released = new AtomicBoolean();
+                    running.incrementAndGet();
+                    try {
+                        executor.execute(() -> fill(released));
+                    } catch (RuntimeException rejected) {
+                        // No idle worker (or the pool is closing): the threads already started read the rest.
+                        release(released);
+                        return;
+                    } catch (Error failure) {
+                        release(released);
+                        throw failure;
+                    }
+                }
+            }
+
+            private void fill(AtomicBoolean released) {
+                try {
+                    // A trie handle per thread: the candidate's own trie is the engine thread's.
+                    MpfTrie reader = new MpfTrie(overlay, root);
+                    int index;
+                    while (!stopped && (index = next.getAndIncrement()) < keys.size()) {
+                        ByteKey key = keys.get(index);
+                        if (readCache.putIfAbsent(key, Optional.ofNullable(reader.get(key.bytes()))) == null) {
+                            prefetchFilled.increment();
+                        }
+                    }
+                } catch (RuntimeException failure) {
+                    // Advisory: the keys left unread are read from the trie when the block asks for them.
+                    log.debug("Read-ahead at height {} stopped early", targetHeight, failure);
+                } finally {
+                    release(released);
+                }
+            }
+
+            private void release(AtomicBoolean released) {
+                if (released.compareAndSet(false, true) && running.decrementAndGet() == 0) {
+                    synchronized (this) {
+                        notifyAll();
+                    }
+                }
+            }
+
+            private void stop() {
+                stopped = true;
+            }
+
+            /** Waits, uninterruptibly, until no read of this run is in flight. */
+            private void join() {
+                boolean interrupted = false;
+                synchronized (this) {
+                    while (running.get() > 0) {
+                        try {
+                            wait();
+                        } catch (InterruptedException interruption) {
+                            interrupted = true;
+                        }
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
 
         @Override
         public void put(byte[] key, byte[] value) {
             ensureOpen();
-            trie.put(requireKey(key), Objects.requireNonNull(value, "value"));
+            ByteKey canonical = new ByteKey(requireKey(key));
+            pending.put(canonical, Objects.requireNonNull(value, "value").clone());
+            if (sinceFreeze != null) {
+                sinceFreeze.add(canonical);
+            }
         }
 
         @Override
         public void delete(byte[] key) {
             ensureOpen();
-            trie.delete(requireKey(key));
+            ByteKey canonical = new ByteKey(requireKey(key));
+            pending.put(canonical, null);
+            if (sinceFreeze != null) {
+                sinceFreeze.add(canonical);
+            }
+        }
+
+        /**
+         * ADR-067 D6 (M2). Seals the write buffer as it stands now into the reader (a copy of its entries; the values
+         * are never mutated) and starts tracking the keys written after it, which {@link #writtenSinceFreeze} answers.
+         * The reader answers from the sealed writes, the flushed-value layer, the read cache and the trie at the root
+         * of the last flush, through a trie handle per reading thread over the node overlay and, below it, the node
+         * cache, under the candidate's read stamp. The sealed writes and the read cache stay above the node cache,
+         * which holds committed nodes only.
+         * Nothing writes the overlay, the trie or the flushed-value layer while the reader is live: every root
+         * computation, prepare and discard retires it first, waiting for reads in flight; a later read throws.
+         */
+        @Override
+        public Optional<AppStateReader> concurrentReader() {
+            ensureOpen();
+            // A calling thread inside a store batch session must keep its reads; then there is no concurrent reader.
+            if (!overlay.supportsConcurrentReads()) {
+                return Optional.empty();
+            }
+            retireFrozen();
+            FrozenReader reader = new FrozenReader(new HashMap<>(pending), trie.getRootHash());
+            frozen = reader;
+            sinceFreeze = new HashSet<>();
+            return Optional.of(reader);
+        }
+
+        @Override
+        public boolean writtenSinceFreeze(byte[] key) {
+            ensureOpen();
+            if (sinceFreeze == null) {
+                throw new IllegalStateException("no concurrent reader was opened on this candidate");
+            }
+            return sinceFreeze.contains(new ByteKey(requireKey(key)));
+        }
+
+        private void retireFrozen() {
+            FrozenReader reader = frozen;
+            if (reader != null) {
+                frozen = null;
+                reader.retire();
+            }
+        }
+
+        /** A read-only view of the candidate at one moment, for concurrent reads (ADR-067 D6). */
+        private final class FrozenReader implements AppStateReader {
+            private final Map<ByteKey, byte[]> sealed;
+            private final byte[] root;
+            /** Trie handles not in use; a handle is used by one thread at a time. */
+            private final ConcurrentLinkedQueue<MpfTrie> handles = new ConcurrentLinkedQueue<>();
+            private final AtomicInteger inFlight = new AtomicInteger();
+            private volatile boolean retired;
+
+            private FrozenReader(Map<ByteKey, byte[]> sealed, byte[] root) {
+                this.sealed = sealed;
+                this.root = root;
+            }
+
+            @Override
+            public Optional<byte[]> get(byte[] key) {
+                ByteKey canonical = new ByteKey(requireKey(key));
+                inFlight.incrementAndGet();
+                try {
+                    if (retired) {
+                        throw new IllegalStateException("concurrent reader retired: the candidate has moved on");
+                    }
+                    if (sealed.containsKey(canonical)) {
+                        byte[] value = sealed.get(canonical);
+                        return value == null ? Optional.empty() : Optional.of(value.clone());
+                    }
+                    if (flushed.containsKey(canonical)) {
+                        byte[] value = flushed.get(canonical);
+                        return value == null ? Optional.empty() : Optional.of(value.clone());
+                    }
+                    Optional<byte[]> cached = readCache.get(canonical);
+                    if (cached != null) {
+                        prefetchHits.increment();
+                        return cached.map(byte[]::clone);
+                    }
+                    MpfTrie handle = handles.poll();
+                    if (handle == null) {
+                        handle = new MpfTrie(overlay, root);
+                    }
+                    byte[] value = handle.get(canonical.bytes());
+                    handles.offer(handle);
+                    // Not in the block's writes when frozen, so this is still the key's base value: it warms the
+                    // read cache the calling thread consults below them, as a read-ahead fill would. A later write
+                    // shadows it there; a flush retires this reader before anything moves.
+                    if (admitToReadCache(value) && readCache.putIfAbsent(canonical, Optional.ofNullable(value)) == null) {
+                        prefetchFilled.increment();
+                    }
+                    return value == null ? Optional.empty() : Optional.of(value.clone());
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+            }
+
+            @Override
+            public byte[] stateRoot() {
+                throw new UnsupportedOperationException("a concurrent candidate reader has no state root");
+            }
+
+            @Override
+            public long committedHeight() {
+                return baseHeight;
+            }
+
+            /** Reserves room for one value in the block's read cache, or refuses when the budget is spent. */
+            private boolean admitToReadCache(byte[] value) {
+                long size = 64L + (value != null ? value.length : 0);
+                long used;
+                do {
+                    used = frozenCacheBytes.get();
+                    if (used + size > frozenCacheBudget) {
+                        return false;
+                    }
+                } while (!frozenCacheBytes.compareAndSet(used, used + size));
+                return true;
+            }
+
+            /** Refuses later reads and waits until no read is in flight. */
+            private void retire() {
+                retired = true;
+                while (inFlight.get() > 0) {
+                    Thread.onSpinWait();
+                }
+                handles.clear();
+            }
         }
 
         @Override
         public byte[] stateRoot() {
             ensureOpen();
+            stopPrefetch();
+            retireFrozen();
+            flush();
             byte[] root = trie.getRootHash();
             return root != null ? root : EMPTY_ROOT.clone();
+        }
+
+        /**
+         * Applies every pending write to the trie, in first-write order, and only then forgets them: a failure part way
+         * leaves them all pending, and applying them again gives the same trie. A delete is always applied, whatever the
+         * key's current presence.
+         *
+         * <p>With parallel execution on (ADR-067 D14) the writes go to the trie as one batch: the subtrees under the
+         * root's children are updated on the node's pool, the calling thread included, and their new nodes are written
+         * to the overlay in nibble order. The overlay declares concurrent reads (it receives no writes while the
+         * subtrees are updated, and holds no thread-bound store session). When the batch fails, the fallback restores
+         * the root this flush started from and replays the buffered final values with the per-key loop (D7); applying
+         * final values again is idempotent, so the result is the same root.</p>
+         */
+        private void flush() {
+            if (pending.isEmpty()) {
+                return;
+            }
+            if (!parallel.enabled() || !applyBatch()) {
+                for (Map.Entry<ByteKey, byte[]> write : pending.entrySet()) {
+                    if (write.getValue() == null) {
+                        trie.delete(write.getKey().bytes());
+                    } else {
+                        trie.put(write.getKey().bytes(), write.getValue().clone());
+                    }
+                }
+            }
+            // The flushed keys stay shadowed above the read cache for the rest of the block.
+            flushed.putAll(pending);
+            pending.clear();
+        }
+
+        private boolean applyBatch() {
+            List<MpfTrie.Mutation> batch = new ArrayList<>(pending.size());
+            for (Map.Entry<ByteKey, byte[]> write : pending.entrySet()) {
+                byte[] key = write.getKey().bytes();
+                batch.add(write.getValue() == null
+                        ? MpfTrie.Mutation.delete(key)
+                        : MpfTrie.Mutation.put(key, write.getValue().clone()));
+            }
+            byte[] startRoot = trie.getRootHash();
+            try {
+                trie.applyBatch(batch, parallel.executor());
+                batchFlushes.incrementAndGet();
+                return true;
+            } catch (RuntimeException failure) {
+                flushFallbacks.incrementAndGet();
+                log.warn("Parallel MPF flush of {} writes at height {} failed; applying them one by one",
+                        batch.size(), targetHeight, failure);
+                trie.setRootHash(startRoot);
+                return false;
+            }
         }
 
         @Override
         public StagedStateCommit prepare() {
             ensureOpen();
+            stopPrefetch();
             faults.at(StateCommitFaultInjector.FaultPoint.BEFORE_PREPARE);
             byte[] root = stateRoot();
             Map<ByteKey, Mutation> mutations = overlay.freeze();
             closed = true;
+            releaseReads();
             StagedStateCommit prepared = new MpfPreparedCommit(
                     baseHeight, baseRoot, targetHeight, root, mutations, takeAccessStamp());
             try {
@@ -333,10 +949,20 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         @Override
         public void discard() {
             if (!closed) {
+                // Joined first: no read of the overlay may outlive the candidate or its read lock.
+                stopPrefetch();
+                retireFrozen();
                 closed = true;
+                pending.clear();
+                releaseReads();
                 overlay.clear();
                 releaseAccess();
             }
+        }
+
+        private void releaseReads() {
+            flushed.clear();
+            readCache.clear();
         }
 
         @Override
@@ -419,6 +1045,27 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             faults.at(StateCommitFaultInjector.FaultPoint.AFTER_BACKEND_STAGE);
         }
 
+        /** The block's batch is durable: its nodes are now stored with exactly these bytes, so the cache may hold them. */
+        @Override
+        public void durable() {
+            if (!staged || closed || mutations == null) {
+                return;
+            }
+            boolean deleted = false;
+            for (Map.Entry<ByteKey, Mutation> entry : mutations.entrySet()) {
+                Mutation mutation = entry.getValue();
+                if (mutation.delete()) {
+                    deleted = true;
+                } else {
+                    nodeCache.admitCommitted(entry.getKey().bytes, mutation.value);
+                }
+            }
+            if (deleted) {
+                // CCL's trie never deletes a node; should one be deleted, no cached copy may outlive it.
+                nodeCache.clear();
+            }
+        }
+
         @Override
         public void close() {
             if (!closed) {
@@ -436,10 +1083,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     }
 
     private static final class OverlayNodeStore implements NodeStore {
-        private final NodeStore durable;
+        private final MpfNodeCache durable;
         private final LinkedHashMap<ByteKey, Mutation> mutations = new LinkedHashMap<>();
 
-        private OverlayNodeStore(NodeStore durable) {
+        private OverlayNodeStore(MpfNodeCache durable) {
             this.durable = durable;
         }
 
@@ -449,8 +1096,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             if (mutation != null) {
                 return mutation.delete() ? null : mutation.value();
             }
-            byte[] value = durable.get(key);
-            return value != null ? value.clone() : null;
+            // The node cache returns a fresh array: a copy of a cached node, or the store's own read.
+            return durable.get(key);
         }
 
         @Override
@@ -461,6 +1108,16 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         @Override
         public void delete(byte[] key) {
             mutations.put(new ByteKey(key), new Mutation(true, null));
+        }
+
+        /**
+         * Concurrent reads are safe while the overlay receives no writes: its map is only read, and the durable store
+         * answers every thread alike unless the calling thread holds a {@code withBatch} session, which it then
+         * reports (ADR-067 D14). Without this the batch update would run every subtree on the calling thread.
+         */
+        @Override
+        public boolean supportsConcurrentReads() {
+            return durable.supportsConcurrentReads();
         }
 
         private Map<ByteKey, Mutation> freeze() {

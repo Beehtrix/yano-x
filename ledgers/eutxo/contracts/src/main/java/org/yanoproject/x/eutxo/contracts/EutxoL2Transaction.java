@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.contracts;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.client.transaction.spec.TransactionBody;
@@ -250,6 +251,7 @@ public record EutxoL2Transaction(
 
     private static TransactionBody decodeBody(byte[] body) {
         try {
+            CborBounds.requireWithinInputSize(body);
             var item = CborSerializationUtil.deserialize(body);
             if (!(item instanceof co.nstant.in.cbor.model.Map map)) {
                 throw new IllegalArgumentException(

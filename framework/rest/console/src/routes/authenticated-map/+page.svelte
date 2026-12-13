@@ -1339,9 +1339,12 @@
           </dl>
           {#if proofPanel.proof.finalityCertificate}
             <div class="mt-3 text-slate-500">Finality certificate scheme
-              <code>{String((proofPanel.proof.finalityCertificate as { scheme?: unknown }).scheme ?? '-')}</code> ·
-              {Array.isArray((proofPanel.proof.finalityCertificate as { signatures?: unknown[] }).signatures)
-                ? ((proofPanel.proof.finalityCertificate as { signatures?: unknown[] }).signatures?.length ?? 0) : 0} member signatures</div>
+              <code>{String(proofPanel.proof.finalityCertificate.scheme ?? '-')}</code> ·
+              {#if typeof proofPanel.proof.finalityCertificate.view === 'number'}
+                certified in view <code>{proofPanel.proof.finalityCertificate.view}</code> ·
+              {/if}
+              {Array.isArray(proofPanel.proof.finalityCertificate.signatures)
+                ? proofPanel.proof.finalityCertificate.signatures.length : 0} member signatures</div>
           {/if}
           {#if proofPanel.message}<div class="mt-2 text-slate-400">{proofPanel.message}</div>{/if}
         </div>

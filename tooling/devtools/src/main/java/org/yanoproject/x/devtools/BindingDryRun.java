@@ -111,7 +111,8 @@ final class BindingDryRun {
         String member = context.membership().members().getFirst();
         machine.init(state, new AppChainInfo(context.chainId(), member, context.membership().members().size()));
         for (AppMessage message : messages) {
-            var admission = machine.validateForBlock(message, fixture.height(), state);
+            var admission = machine.validateForBlock(
+                    AppBlockExecutionContext.machineMessage(message), fixture.height(), state);
             if (!admission.isAccepted()) {
                 throw new IllegalArgumentException("fixture admission rejected: " + describe(admission));
             }

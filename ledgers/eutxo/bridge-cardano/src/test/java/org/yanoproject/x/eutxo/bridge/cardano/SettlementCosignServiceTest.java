@@ -226,4 +226,28 @@ class SettlementCosignServiceTest {
             };
         }
     }
+
+    /** Q3: the fixed-shape co-sign envelopes keep the default depth bound: 129 tags around the version are refused. */
+    @Test
+    void coSignEnvelopesKeepTheDefaultDepthBound() {
+        byte[] request = SettlementCosignService.encodeSignRequest(new byte[] {(byte) 0xa0});
+        byte[] reply = SettlementCosignService.encodeSignature(new byte[32], new byte[64]);
+        org.assertj.core.api.Assertions.assertThat(SettlementCosignService.decodeSignRequest(request)).isNotNull();
+        org.assertj.core.api.Assertions.assertThat(SettlementCosignService.decodeSignature(reply)).isNotNull();
+        org.assertj.core.api.Assertions.assertThat(SettlementCosignService.decodeSignRequest(tagged(request, 1)))
+                .isNotNull();
+        org.assertj.core.api.Assertions.assertThat(SettlementCosignService.decodeSignRequest(tagged(request, 129)))
+                .isNull();
+        org.assertj.core.api.Assertions.assertThat(SettlementCosignService.decodeSignature(tagged(reply, 129)))
+                .isNull();
+    }
+
+    /** Puts {@code tags} one-byte tags before the item after the leading array header. */
+    private static byte[] tagged(byte[] encoded, int tags) {
+        byte[] out = new byte[encoded.length + tags];
+        out[0] = encoded[0];
+        java.util.Arrays.fill(out, 1, 1 + tags, (byte) 0xc6);
+        System.arraycopy(encoded, 1, out, 1 + tags, encoded.length - 1);
+        return out;
+    }
 }

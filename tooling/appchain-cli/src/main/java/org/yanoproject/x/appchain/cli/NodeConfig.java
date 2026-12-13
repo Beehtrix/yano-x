@@ -151,6 +151,20 @@ final class NodeConfig {
                 # This node's own settings, for example connector endpoints or JVM-independent tuning.
                 # yano.sh appchain never rewrites this file, and settings here win over config/node.yaml.
                 # Sealed consensus settings (config/consensus.yaml) cannot be changed here; start refuses.
+                #
+                # Tuning goes here too: the settings the configuration reference marks node-local
+                # (docs/APP_CHAIN_USER_GUIDE.md, section 7). Their defaults are safe, members may use different
+                # values, and a change takes effect at the next start. A node-wide setting sits directly under
+                # yano.app-chain; a chain's own sits under that chain's item of yano.app-chain.chains, in the
+                # order of apps/chain-indexes.json (the first chain is the first item). Nest every key part, as
+                # below; a dotted key such as "pool.max-messages:" is not read. For example, the first chain's
+                # pending pool:
+                #
+                # yano:
+                #   app-chain:
+                #     chains:
+                #       - pool:
+                #           max-messages: 20000
                 """);
     }
 

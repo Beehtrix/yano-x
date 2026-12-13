@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.contracts;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborBuilder;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.CborEncoder;
@@ -119,6 +120,7 @@ public record EutxoBridgeParams(
 
     public static EutxoBridgeParams decode(byte[] bytes) {
         try {
+            CborBounds.requireWithin(bytes);
             List<DataItem> items = new CborDecoder(
                     new ByteArrayInputStream(bytes)).decode();
             if (items.size() != 1 || !(items.getFirst() instanceof Array array)

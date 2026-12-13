@@ -1,4 +1,4 @@
-import type { StateProofEnvelope } from '$lib/api/types';
+import type { FinalityCertificate, StateProofEnvelope } from '$lib/api/types';
 import { STATE_KEY } from './verification';
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -74,8 +74,55 @@ export function parseProofEnvelope(text: string): StateProofEnvelope {
     version: optionalNumberField(parsed, 'version'),
     blockHash: optionalStringField(parsed, 'blockHash'),
     block: objectField(parsed, 'block'),
-    finalityCertificate: objectField(parsed, 'finalityCertificate')
+    finalityCertificate: certificateField(parsed, objectField(parsed, 'block'))
   };
+}
+
+/**
+ * A finality certificate is scheme 0 (no view) or scheme 1 (a view above the block header view,
+ * ADR-068 D5). Any other scheme or a misplaced view is refused at import.
+ */
+function certificateField(
+  parsed: Record<string, unknown>,
+  block: Record<string, unknown> | undefined
+): FinalityCertificate | undefined {
+  const certificate = objectField(parsed, 'finalityCertificate');
+  if (certificate === undefined) return undefined;
+  const { scheme, view, signatures } = certificate;
+  if (scheme !== 0 && scheme !== 1) {
+    throw new Error('Proof finality certificate scheme must be 0 or 1.');
+  }
+  if (scheme === 0 && view !== undefined) {
+    throw new Error('Proof finality certificate scheme 0 carries no view.');
+  }
+  if (scheme === 1) {
+    const headerView = block?.view;
+    if (typeof headerView !== 'number' || !Number.isSafeInteger(headerView) || headerView < 0) {
+      throw new Error('Proof finality certificate scheme 1 needs an integer block header view.');
+    }
+    if (typeof view !== 'number' || !Number.isSafeInteger(view) || view <= headerView) {
+      throw new Error('Proof finality certificate scheme 1 needs a view above the block header view.');
+    }
+  }
+  // At most one signature per member (32 in v1), 32-byte signers and 64-byte signatures; scheme 1 orders its
+  // signers strictly ascending.
+  if (!Array.isArray(signatures) || signatures.length < 1 || signatures.length > 32) {
+    throw new Error('Proof finality certificate needs between 1 and 32 signatures.');
+  }
+  let previous: string | undefined;
+  for (const entry of signatures as unknown[]) {
+    const signer = (entry as { signer?: unknown })?.signer;
+    const signature = (entry as { signature?: unknown })?.signature;
+    if (typeof signer !== 'string' || !SHA256.test(signer)
+      || typeof signature !== 'string' || !/^[0-9a-f]{128}$/.test(signature)) {
+      throw new Error('Proof finality certificate signature entries are malformed.');
+    }
+    if (scheme === 1 && previous !== undefined && signer <= previous) {
+      throw new Error('Proof finality certificate scheme 1 needs ascending distinct signers.');
+    }
+    previous = signer;
+  }
+  return certificate as FinalityCertificate;
 }
 
 export function assessProofBinding(

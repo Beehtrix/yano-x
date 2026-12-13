@@ -95,8 +95,14 @@ final class CascadeHarness implements CompositeWorkflowContext {
     void apply(long height, List<AppMessage> messages) {
         AppBlock block = new AppBlock(1, "chain", height, new byte[32], 0, new byte[0], height,
                 new byte[32], new byte[32], messages, new byte[32], FinalityCert.empty());
-        engine.apply(AppBlockExecutionContext.fromValidatedBlock(block), this);
+        // ADR-059 addition 15: the block's outcome buffer, as the runtime attaches it with the composite's id.
+        var buffer = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(height);
+        engine.apply(AppBlockExecutionContext.fromValidatedBlock(block).withOutcomes(buffer, "composite"), this);
+        outcomes.addAll(buffer.records());
     }
+
+    /** Every outcome record the workflow emitted, in order. */
+    final List<org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1> outcomes = new ArrayList<>();
 
     BindingReceiptV1 receipt(AppMessage message) {
         return BindingReceiptV1.decode(workflow.get(message.getMessageId()).orElseThrow());
@@ -144,6 +150,8 @@ final class CascadeHarness implements CompositeWorkflowContext {
         List<RuleFact> declared = List.of();
         Function<List<Object>, Map<String, Object>> factValues = command -> Map.of();
         String rejectCode;
+        /** When set, an approved plan reports one outcome record: this key and the command's bytes. */
+        byte[] outcomeKey;
         String admissionRejection;
         boolean lenientCodec;
         boolean requestsWork;
@@ -202,7 +210,9 @@ final class CascadeHarness implements CompositeWorkflowContext {
             if (command.get(1) instanceof Long amount) event.put("amount", amount);
             return TransitionDecision.approve(new TransitionPlan(List.of(StateMutation.put(context.messageId(),
                     BindingCbor.encode(command))), List.of(), List.of(), List.of(),
-                    List.of(new TransitionEvent("recorded.v1", TransitionScalars.encode(event)))));
+                    List.of(new TransitionEvent("recorded.v1", TransitionScalars.encode(event))),
+                    outcomeKey == null ? List.of()
+                            : List.of(new TransitionPlan.Outcome(outcomeKey, BindingCbor.encode(command)))));
         }
         @Override public List<RuleFact> ruleFacts() { return declared; }
         @Override public Map<String, Object> ruleFactValues(List<Object> command, TransitionContext context,

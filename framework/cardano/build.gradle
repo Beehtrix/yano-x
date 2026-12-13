@@ -48,3 +48,16 @@ tasks.named('check') { dependsOn tasks.named('integrationTest') }
 tasks.named('integrationTest', Test) {
     classpath = files(tasks.named('jar')) + classpath.filter { !(it in sourceSets.main.output.files) }
 }
+
+// ADR-059 M4a: the three-member publication test runs over the real local `file` store. Its classes only, without
+// the bundle's plugin metadata, so the plugin catalog of the other integration tests never sees a stray bundle.
+def publicationFileClasses = tasks.register('publicationFileTestClasses', Jar) {
+    archiveFileName.set('publication-file-test-classes.jar')
+    destinationDirectory.set(layout.buildDirectory.dir('publication-file-test'))
+    from(project(':connectors:publication-file').sourceSets.main.output) {
+        exclude 'META-INF/**'
+    }
+}
+dependencies {
+    integrationTestImplementation files(publicationFileClasses)
+}

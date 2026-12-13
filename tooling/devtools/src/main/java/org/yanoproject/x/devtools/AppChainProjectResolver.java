@@ -233,6 +233,7 @@ final class AppChainProjectResolver {
         }
         if (hooks != null) {
             hooks.overrides(chain.chainId()).forEach((key, value) -> consensus.put(prefix + key, value));
+            hooks.nodeSettings(chain.chainId()).forEach((key, value) -> nodeTemplate.put(prefix + key, value));
         }
         materializeConsensusDefaults(consensus, prefix);
         if (chain.authenticatedMap() != null) {
@@ -247,6 +248,13 @@ final class AppChainProjectResolver {
                 : materializeBindings(blueprint, chain, consensus, prefix, memberKeys, threshold);
 
         validateWithRuntimeParser(consensus, nodeTemplate, chain.topology().members());
+        if ("custom-plugin".equals(recipe.id()) && !memberKeys.isEmpty()) {
+            Path plugins = pluginsDirectory(blueprint, false);
+            if (plugins != null) {
+                validatePluginMachine(chain.chainId(), consensus, nodeTemplate, prefix, plugins, memberKeys,
+                        threshold);
+            }
+        }
 
         return new AppChainProjectModel.Resolution(
                 blueprint,
@@ -310,6 +318,67 @@ final class AppChainProjectResolver {
         } catch (IOException error) {
             throw new IllegalArgumentException("binding authoring plugin directory could not be read", error);
         }
+    }
+
+    /**
+     * Constructs a custom-plugin chain's state machine from the distribution's plugins with the chain's settings, as
+     * every node does at start, so a setting the machine refuses fails here instead of after every member joined.
+     * This runs the installed plugin's trusted code; it is not a sandbox.
+     */
+    private static void validatePluginMachine(String chainId, Map<String, String> consensus,
+                                              Map<String, String> nodeTemplate, String prefix, Path plugins,
+                                              List<String> members, int threshold) {
+        Map<String, String> suffix = new TreeMap<>();
+        consensus.forEach((key, value) -> {
+            if (key.startsWith(prefix)) suffix.put(key.substring(prefix.length()), value);
+        });
+        nodeTemplate.forEach((key, value) -> {
+            if (key.startsWith(prefix)) suffix.put(key.substring(prefix.length()), value);
+        });
+        // The parser requires these, but no signer or peer is used.
+        suffix.put("signing-key", "00".repeat(32));
+        suffix.put("peers", "");
+        var config = AppChainConfigParser.parse(suffix);
+        var profile = AppChainEffectsConfig.fromSettings(config.pluginSettings()).consensusProfile(config);
+        var identity = StateCommitmentIdentity.fromSettings(config.pluginSettings());
+        var context = new BindingCatalogSession.ContextInput(chainId, identity.settings(), profile,
+                new AppChainMembershipEpoch(0, members, threshold));
+        String machine = config.stateMachineId();
+        BindingPluginEnvironment environment;
+        try {
+            environment = BindingPluginEnvironment.open(plugins);
+        } catch (IOException | IllegalArgumentException unavailable) {
+            // No readable bundles here (a project without a distribution): join checks the plugins instead.
+            return;
+        }
+        try (environment) {
+            var session = new BindingCatalogSession(environment.providers(), context);
+            if (!session.selectors().contains(machine)) {
+                throw new IllegalArgumentException("chain " + chainId + ": no plugin in " + plugins
+                        + " provides state machine " + machine);
+            }
+            session.chainMachine(machine, config.pluginSettings());
+        } catch (RuntimeException failure) {
+            IllegalArgumentException refusal = settingsRefusal(failure);
+            // Only a refusal of the settings fails the seal. A machine that needs what only a running node has
+            // (an L1 view, say) is checked when the node starts, as before.
+            if (refusal == null) return;
+            if (refusal == failure && refusal.getMessage() != null && refusal.getMessage().startsWith("chain ")) {
+                throw refusal;
+            }
+            throw new IllegalArgumentException("chain " + chainId + ": state machine " + machine
+                    + " refuses its settings: " + refusal.getMessage(), failure);
+        }
+    }
+
+    /** The first {@link IllegalArgumentException} in a failure's cause chain, through the plugin facade's wrappers. */
+    private static IllegalArgumentException settingsRefusal(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 16; depth++) {
+            if (current instanceof IllegalArgumentException refusal) return refusal;
+            current = current.getCause() == current ? null : current.getCause();
+        }
+        return null;
     }
 
     static AppChainProjectModel.Blueprint forChain(

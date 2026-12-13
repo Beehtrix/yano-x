@@ -9,8 +9,10 @@ import java.util.Objects;
  * The payload view of a message on a registered topic (ADR app-layer/039 D7a): the original envelope's
  * {@code messageId}, chain, topic, sender and sequence, with {@link #getBody()} returning the verified
  * payload instead of the frame. Machines use the provided {@code messageId} and never recompute it from
- * this body; the finalized block keeps the framed bytes. {@link AppMessage#equals} compares the class and
- * the {@code messageId}, so a view never equals its original envelope.
+ * this body; the finalized block keeps the framed bytes. Like every message a machine receives, the view
+ * carries only signed fields: its {@code authProof} is empty, since transport authentication is verified
+ * before execution and is not part of a message's executable content. {@link AppMessage#equals} compares
+ * the class and the {@code messageId}, so a view never equals its original envelope.
  */
 public final class TopicPayloadMessage extends AppMessage {
     private final TopicMessageView view;
@@ -18,7 +20,7 @@ public final class TopicPayloadMessage extends AppMessage {
     private TopicPayloadMessage(AppMessage original, byte[] payload, TopicMessageView view) {
         super(original.getVersion(), original.getMessageId().clone(), original.getChainId(), original.getTopic(),
                 original.getSender().clone(), original.getSenderSeq(), original.getExpiresAt(), payload.clone(),
-                original.getAuthScheme(), original.getAuthProof().clone());
+                original.getAuthScheme(), new byte[0]);
         this.view = Objects.requireNonNull(view, "view");
     }
 

@@ -7,9 +7,9 @@ Authentication and topic permissions still apply.
 
 | Response | Meaning | Next step |
 |---|---|---|
-| **202** with `messageId` | Locally admitted, retained, and offered for diffusion | Wait for inclusion and inspect the application's result; this is not finality or business success |
+| **202** with `messageId` | Locally admitted, retained, and offered for diffusion; this node keeps it in play until it is finalized or expires (see [What 202 promises](#what-202-promises)) | Wait for inclusion and inspect the application's result; this is not finality or business success |
 | **400** with `code` (and sometimes `details`) | The selected application rejected local admission before pool retention or relay | Correct the command or applicable configuration before submitting again |
-| **429** | The local pending pool is full; the message was not relayed | Retry after backpressure clears |
+| **429** | The local pending pool reached its local submission limit (`pool.local-submit-limit-percent`, 75% of `pool.max-messages` by default) or is full; the message was not relayed | Retry after backpressure clears |
 | **503** | Application admission is unavailable, the chain is stopped/paused, or this node is not a member at the next height (for example a joiner whose membership epoch is scheduled but not yet active) | Investigate node health and operator diagnostics before retrying; a joiner can submit once status `memberActiveForNextBlock` is `true` |
 
 Malformed HTTP input and envelope limits can also produce **400** through the
@@ -45,6 +45,12 @@ current height-selected application configuration, not the genesis profile.
 The callback is read-only, may run concurrently, and must not retain its reader.
 Unexpected callback exceptions or a null result produce generic unavailability,
 not a malformed-command or business-rejection result.
+The callback sees a provisional envelope: topic, body, sender and expiry are
+final, but the message ID, sender-seq and signature are placeholders. The node
+assigns the seq after admission, when it pools and relays the message, so its
+own messages enter the pool in sender-seq order. A submission whose admission
+outlasts its TTL, or spans a node stop, is refused with **503** and nothing is
+pooled or relayed; retry it.
 
 Explicit diffusion-only configurations do not create an application ledger or
 candidate block. They retain the transport-only submission behavior and skip
@@ -63,6 +69,48 @@ State can change between submission and selection. A message accepted locally
 may therefore never be included, and even an included message can fail an
 application rule. Check inclusion and the application's receipt/state rather
 than treating **202** as success.
+
+### What 202 promises
+
+**202** means this node checked the message, signed it, holds it in memory and
+offered it to its peers, and that it keeps the message in play until it is
+finalized or its TTL (`default-ttl-seconds`, 600 s by default) runs out,
+unless this node restarts first. Pending messages live in memory only: a
+**202** does not survive a restart of the node that gave it.
+
+Gossip is best-effort, so a peer can lose the relayed copy (for example when
+its pool is full). Once a later message from this node is finalized first, the
+lost one can never be finalized under its seq. The node then signs the same
+topic, body and expiry again under a new seq, pools it and relays it. Its
+message ID changes; `GET /messages/{oldId}` on this node then answers with the
+finalized message under its new ID (`resequencedFrom` names the old one), or
+**404** with `status: RESEQUENCED` and `currentMessageId` while it is pending.
+`GET /messages/{oldId}/proof` and `/proof-package` answer **404** with the same
+`status` and `currentMessageId`: fetch the proof under `currentMessageId`.
+
+The alias is best effort: it lives on the node that answered 202, in memory,
+until the message's expiry or a restart of that node, and other members never
+have it. A plain **404** for an ID that was answered 202 therefore does not
+prove that the message was not included. IDs your application puts in the
+body, such as a payment's intent ID, never change. An application that is not
+idempotent must carry its own idempotency key in the body and look results up
+by it, or set `message.resequence.max-attempts: 0` so message IDs stay stable
+(lost messages then end as `DROPPED_STALE`).
+
+Before a message is sequenced again, the node runs local admission on it once
+more. A message admission now refuses, and one already sequenced again
+`message.resequence.max-attempts` times (default 3, at most 16), is dropped:
+`GET /messages/{id}` answers **410** with `status: DROPPED_STALE`, and you can
+resubmit it. Re-sequencing starts only once a later message from this node is
+finalized; a lost message with no later one behind it expires at its TTL.
+
+When the network is saturated, the node answers **429** instead of **202**:
+local submissions stop at the local submission limit, so the remaining room in
+every member's pool is kept for relayed copies.
+Governance commands, privileged commands and effect cancels are never refused
+because the node already tracks as many accepted messages as its pool holds. In
+that state they are pooled but not sequenced again if they are lost, so resubmit
+them if they do not finalize.
 
 A finalized business rejection is different from an early **400**: its message
 ID is already consumed. Submit a new signed envelope to retry after correcting

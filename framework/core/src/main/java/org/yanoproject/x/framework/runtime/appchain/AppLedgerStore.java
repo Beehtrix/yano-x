@@ -9,11 +9,14 @@ import org.yanoproject.runtime.util.LifecycleFailures;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.MessageRef;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
+import org.yanoproject.x.framework.api.appchain.codec.CanonicalCborReader;
+import org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter;
 import org.yanoproject.x.framework.api.appchain.effects.EffectOutcome;
 import org.yanoproject.x.framework.api.appchain.effects.EffectProof;
 import org.yanoproject.x.framework.api.appchain.effects.EffectProofLookup;
 import org.yanoproject.x.framework.api.appchain.effects.EffectRecord;
 import org.yanoproject.x.framework.api.appchain.effects.FxKeys;
+import org.yanoproject.x.framework.api.appchain.effects.ListCommitment;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationAnchorType;
@@ -23,9 +26,16 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationRound;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationSubscription;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationSubscriptionStatus;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationTopics;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRootV1;
 import org.yanoproject.x.framework.api.appchain.state.AuthenticatedStateBackend;
+import org.yanoproject.x.framework.api.appchain.state.CandidateState;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
 import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 
 import java.io.File;
@@ -33,11 +43,19 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 
 /**
@@ -79,12 +97,26 @@ public final class AppLedgerStore implements AutoCloseable {
             "app_snapshot_builds_v1".getBytes(StandardCharsets.UTF_8);
     private static final byte[] CF_SNAPSHOT_LIFECYCLE =
             "app_snapshot_lifecycle_v1".getBytes(StandardCharsets.UTF_8);
+    /**
+     * Outcome records and their lookup index (ADR-059 addition 15): consensus-derived, committed atomically with the
+     * block, rebuildable by replay, never in any root.
+     */
+    private static final byte[] CF_OUTCOMES = "app_outcomes".getBytes(StandardCharsets.UTF_8);
     /** CCL's temporary MPF GC mark sets: {@code __vds_gc_marks_<digits>}, and 0.8.0-pre6's {@code marks_<nanoTime>}. */
     private static final List<String> CF_MPF_GC_MARKS_PREFIXES = List.of("__vds_gc_marks_", "marks_");
-    private static final int STANDARD_COLUMN_FAMILY_COUNT = 20;
+    private static final int STANDARD_COLUMN_FAMILY_COUNT = 21;
+    /**
+     * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The 21
+     * column families share one log, and a log file is kept until every family with data in it has flushed, so a
+     * rarely written family would otherwise keep gigabytes of logs alive (RocksDB's default limit is four times the
+     * total memtable size).
+     */
+    static final long MAX_TOTAL_WAL_BYTES = 512L * 1024 * 1024;
 
     private static final byte[] KEY_TIP_HEIGHT = "tip_height".getBytes(StandardCharsets.UTF_8);
     private static final byte[] KEY_TIP_HASH = "tip_hash".getBytes(StandardCharsets.UTF_8);
+    /** The committed tip block's timestamp (ADR-059 addition 16), written with the tip, backfilled on open. */
+    private static final byte[] KEY_TIP_TIMESTAMP = "tip_timestamp".getBytes(StandardCharsets.UTF_8);
     private static final byte[] KEY_STATE_ROOT = "state_root".getBytes(StandardCharsets.UTF_8);
     private static final byte[] KEY_STATE_PROFILE =
             "state_commitment_profile".getBytes(StandardCharsets.UTF_8);
@@ -96,13 +128,14 @@ public final class AppLedgerStore implements AutoCloseable {
             "mpf_proof_prune_watermark";
     private static final String KEY_MPF_PROOF_GC_COMPLETED_WATERMARK =
             "mpf_proof_gc_completed_watermark";
-    private static final String KEY_VOTE_LOCK_PREFIX = "vote_lock_";
 
     private final RocksDB db;
     private final DBOptions dbOptions;
     private final List<ColumnFamilyHandle> cfHandles = new ArrayList<>();
     private final ColumnFamilyHandle blocksCf;
     private final ColumnFamilyHandle metaCf;
+    /** In-memory copy of the durable {@link #KEY_MPF_PROOF_PRUNE_WATERMARK}; see {@link #mpfProofPruneWatermark()}. */
+    private volatile long mpfProofPruneWatermark;
     private final ColumnFamilyHandle msgsCf;
     private final ColumnFamilyHandle queryIndexCf;
     private final ColumnFamilyHandle fxRecordsCf;
@@ -114,12 +147,17 @@ public final class AppLedgerStore implements AutoCloseable {
     private final ColumnFamilyHandle snapshotRootsCf;
     private final ColumnFamilyHandle snapshotBuildsCf;
     private final ColumnFamilyHandle snapshotLifecycleCf;
+    private final ColumnFamilyHandle outcomesCf;
     private final RocksDbNodeStore mpfNodeStore;
     private final SharedRocksDbJmtStore jmtStore;
     private final StateCommitmentIdentity stateCommitmentIdentity;
     private final AuthenticatedStateBackend stateBackend;
+    /** The node's parallel-execution pool (ADR-067 D11), as selected by {@link #useParallelExecution}. */
+    private volatile ParallelExecution parallelExecution = ParallelExecution.SERIAL;
     private final StateCommitFaultInjector stateCommitFaults;
     private final Logger log;
+    /** The last committed height whose block root was resolved; see {@link #committedStateRoot(long)}. */
+    private volatile CommittedRoot lastCommittedRoot;
 
     AppLedgerStore(String path, Logger log) {
         this(path, log, StateCommitmentIdentity.explicit(
@@ -145,7 +183,8 @@ public final class AppLedgerStore implements AutoCloseable {
         new File(path).mkdirs();
         DBOptions openedOptions = new DBOptions()
                 .setCreateIfMissing(true)
-                .setCreateMissingColumnFamilies(true);
+                .setCreateMissingColumnFamilies(true)
+                .setMaxTotalWalSize(MAX_TOTAL_WAL_BYTES);
         RocksDB openedDb;
         try (ColumnFamilyOptions defaultCfOptions = new ColumnFamilyOptions();
              ColumnFamilyOptions mpfCfOptions = new ColumnFamilyOptions()
@@ -170,7 +209,8 @@ public final class AppLedgerStore implements AutoCloseable {
                     new ColumnFamilyDescriptor(CF_SNAPSHOT_BUILDS, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_SNAPSHOT_LIFECYCLE, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_OBSERVATIONS, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_OBSERVATION_RUNTIME, defaultCfOptions)));
+                    new ColumnFamilyDescriptor(CF_OBSERVATION_RUNTIME, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_OUTCOMES, defaultCfOptions)));
             for (byte[] staleMarks : staleMpfGcColumnFamilies(path)) {
                 descriptors.add(new ColumnFamilyDescriptor(staleMarks, defaultCfOptions));
             }
@@ -201,6 +241,8 @@ public final class AppLedgerStore implements AutoCloseable {
             this.snapshotLifecycleCf = cfHandles.get(17);
             this.observationsCf = cfHandles.get(18);
             this.observationRuntimeCf = cfHandles.get(19);
+            this.outcomesCf = cfHandles.get(20);
+            this.mpfProofPruneWatermark = metaLong(KEY_MPF_PROOF_PRUNE_WATERMARK, 1);
             dropStaleMpfGcColumnFamilies();
             this.stateBackend = StateCommitmentProfiles.MPF.id().equals(profileId)
                     ? new MpfAuthenticatedStateBackend(
@@ -210,6 +252,7 @@ public final class AppLedgerStore implements AutoCloseable {
             stateCommitFaults.at(
                     StateCommitFaultInjector.FaultPoint.BEFORE_RESTART_VERIFICATION);
             verifyRetainedStateIdentity();
+            backfillTipTimestamp();
             stateCommitFaults.at(
                     StateCommitFaultInjector.FaultPoint.AFTER_RESTART_VERIFICATION);
             log.info("App ledger opened at {} (tip height: {})", path, tipHeight());
@@ -225,6 +268,84 @@ public final class AppLedgerStore implements AutoCloseable {
 
     AuthenticatedStateBackend stateBackend() {
         return stateBackend;
+    }
+
+    /** The MPF backend's cross-block node cache; empty on another state commitment profile. */
+    Optional<MpfNodeCache> mpfNodeCache() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf ? Optional.of(mpf.nodeCache())
+                : Optional.empty();
+    }
+
+    /** Bounds the MPF node cache ({@code state.mpf-node-cache.max-bytes}, node-local); {@code 0} disables it. */
+    void mpfNodeCacheMaxBytes(long maxBytes) {
+        mpfNodeCache().ifPresent(cache -> cache.resize(maxBytes));
+    }
+
+    /**
+     * Selects the node's parallel-execution pool for this ledger's later state candidates (ADR-067 D11, D14). Only the
+     * MPF profile has a parallel flush; the other profiles ignore it.
+     */
+    void useParallelExecution(ParallelExecution parallel) {
+        Objects.requireNonNull(parallel, "parallel");
+        this.parallelExecution = parallel;
+        if (stateBackend instanceof MpfAuthenticatedStateBackend mpf) {
+            mpf.useParallelExecution(parallel);
+        }
+    }
+
+    /** The node's parallel-execution pool selected for this ledger ({@link ParallelExecution#SERIAL} by default). */
+    ParallelExecution parallelExecution() {
+        return parallelExecution;
+    }
+
+    /**
+     * Whether the runtime binds the ADR-067 executor for this ledger's blocks (D2 condition 3, D6): the MPF profile,
+     * whose candidates serve concurrent reads, with a pool of at least two threads. With one thread the executor has no
+     * worker, so it could only run every task in order, with its own overhead and without the read-ahead; mode
+     * {@code on} or {@code shadow} then runs today's serial path, read-ahead included. The ClassicJmt backend cannot.
+     */
+    boolean supportsParallelExecutor() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend && parallelExecution.threads() >= 2;
+    }
+
+    /**
+     * A candidate on the explicit serial path (ADR-067 D7, D8: {@code threads = 0}, so the per-key flush and no
+     * read-ahead), whatever pool the ledger uses. Other profiles have no parallel path and open their usual candidate.
+     */
+    CandidateState beginSerialCandidate(long baseHeight, byte[] baseRoot, long targetHeight) {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf
+                ? mpf.beginCandidate(baseHeight, baseRoot, targetHeight, ParallelExecution.SERIAL)
+                : stateBackend.beginCandidate(baseHeight, baseRoot, targetHeight);
+    }
+
+    /** Whether this ledger's candidates read ahead on {@code prefetch} (ADR-067 D6): MPF with {@code threads > 0}. */
+    boolean prefetches() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf && mpf.prefetches();
+    }
+
+    /** {@code [keys queued, keys read ahead, reads a read cache answered]} of this ledger's MPF candidates. */
+    long[] prefetchCounts() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf ? mpf.prefetchCounts() : new long[3];
+    }
+
+    /** {@code [batch flushes, flush fallbacks]} of this ledger's MPF candidates; zeros for other profiles. */
+    long[] parallelFlushCounts() {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf
+                ? new long[]{mpf.batchFlushes(), mpf.flushFallbacks()}
+                : new long[2];
+    }
+
+    /**
+     * The exporter of this ledger's published state (ADR-059 addition 14): change sets, checkpoints and export
+     * leases. Only the MPF profile publishes state.
+     *
+     * @throws UnsupportedOperationException on another state commitment profile
+     */
+    public StateExporter stateExporter() {
+        if (!(stateBackend instanceof MpfAuthenticatedStateBackend mpf)) {
+            throw new UnsupportedOperationException("state publication needs the mpf-blake2b256-v1 profile");
+        }
+        return new StateExporter(this, mpf);
     }
 
     byte[] snapshotNode(byte[] key) {
@@ -481,8 +602,19 @@ public final class AppLedgerStore implements AutoCloseable {
         return stateBackend.pruneBefore(retainFromHeight);
     }
 
+    /** {@link #pruneStateProofsBefore(long)} with a retention recheck under the MPF backend's write lock. */
+    int pruneStateProofsBefore(long retainFromHeight, MpfAuthenticatedStateBackend.LockedRetention recheck) {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf
+                ? mpf.pruneBefore(retainFromHeight, recheck) : stateBackend.pruneBefore(retainFromHeight);
+    }
+
+    /**
+     * The oldest height whose MPF state is still retained. Every committed-state read checks it, so it is served
+     * from memory: the durable value is loaded once at open and changes only through
+     * {@link #advanceMpfProofPruneWatermark(long)}.
+     */
     long mpfProofPruneWatermark() {
-        return metaLong(KEY_MPF_PROOF_PRUNE_WATERMARK, 1);
+        return mpfProofPruneWatermark;
     }
 
     long mpfProofGcCompletedWatermark() {
@@ -502,6 +634,7 @@ public final class AppLedgerStore implements AutoCloseable {
         } catch (RocksDBException failure) {
             throw new RuntimeException("Failed to durably advance MPF proof watermark", failure);
         }
+        mpfProofPruneWatermark = retainFromHeight;
     }
 
     void completeMpfProofGc(long retainFromHeight) {
@@ -600,6 +733,7 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     public long tipHeight() {
+        tipReadFault.run();
         byte[] value = getMeta(KEY_TIP_HEIGHT);
         return value != null ? ByteBuffer.wrap(value).getLong() : 0L;
     }
@@ -610,12 +744,40 @@ public final class AppLedgerStore implements AutoCloseable {
      * nodes are immutable, so query reads can subsequently remain fixed to the
      * captured root while new blocks commit.
      */
+    /** The committed tip block's timestamp, 0 before the first block; one meta read. */
+    long tipTimestamp() {
+        byte[] value = getMeta(KEY_TIP_TIMESTAMP);
+        return value != null ? ByteBuffer.wrap(value).getLong() : 0L;
+    }
+
+    /**
+     * On open, the tip timestamp is made equal to the tip block's: written for ledgers committed before it was
+     * kept, and repaired when it no longer matches (a tip committed by a build that did not maintain it).
+     */
+    private void backfillTipTimestamp() {
+        long tip = tipHeight();
+        if (tip > 0) {
+            AppBlock block = block(tip).orElseThrow(() -> new IllegalStateException(
+                    "Committed app-chain tip block is unavailable at height " + tip));
+            byte[] stored = getMeta(KEY_TIP_TIMESTAMP);
+            byte[] expected = longBytes(Math.max(0L, block.timestamp()));
+            if (stored != null && Arrays.equals(stored, expected)) {
+                return;
+            }
+            try (WriteOptions options = new WriteOptions().setSync(true)) {
+                db.put(metaCf, options, KEY_TIP_TIMESTAMP, expected);
+            } catch (RocksDBException e) {
+                throw new RuntimeException("Failed to record the committed tip timestamp", e);
+            }
+        }
+    }
+
     CommittedStateSnapshot captureCommittedState() {
         Snapshot snapshot = db.getSnapshot();
         try (ReadOptions readOptions = new ReadOptions().setSnapshot(snapshot)) {
             byte[] heightBytes = db.get(metaCf, readOptions, KEY_TIP_HEIGHT);
             if (heightBytes == null) {
-                return new CommittedStateSnapshot(0L, new byte[32]);
+                return new CommittedStateSnapshot(0L, new byte[32], 0L);
             }
             if (heightBytes.length != Long.BYTES) {
                 throw new IllegalStateException("Committed app-chain height is malformed");
@@ -624,22 +786,24 @@ public final class AppLedgerStore implements AutoCloseable {
             if (height <= 0) {
                 throw new IllegalStateException("Committed app-chain height must be positive");
             }
-            byte[] blockBytes = db.get(blocksCf, readOptions, heightKey(height));
-            if (blockBytes == null) {
-                throw new IllegalStateException(
-                        "Committed app-chain tip block is unavailable at height " + height);
-            }
-            AppBlock block = AppBlockCodec.deserialize(blockBytes);
-            if (block.height() != height || block.stateRoot().length != 32) {
+            // The snapshot fixes the committed tip; a committed height's block root never changes, so it may
+            // come from the cache instead of decoding the whole tip block on every admission.
+            byte[] blockRoot = committedStateRoot(height).orElseThrow(() -> new IllegalStateException(
+                    "Committed app-chain tip block is unavailable at height " + height));
+            if (blockRoot.length != 32) {
                 throw new IllegalStateException(
                         "Committed app-chain tip block identity is malformed at height " + height);
             }
             byte[] metaRoot = db.get(metaCf, readOptions, KEY_STATE_ROOT);
-            if (metaRoot == null || !Arrays.equals(metaRoot, block.stateRoot())) {
+            if (metaRoot == null || !Arrays.equals(metaRoot, blockRoot)) {
                 throw new IllegalStateException(
                         "Committed app-chain tip block and state root disagree at height " + height);
             }
-            return new CommittedStateSnapshot(height, block.stateRoot());
+            byte[] timestamp = db.get(metaCf, readOptions, KEY_TIP_TIMESTAMP);
+            if (timestamp == null || timestamp.length != Long.BYTES) {
+                throw new IllegalStateException("Committed app-chain tip timestamp is missing at height " + height);
+            }
+            return new CommittedStateSnapshot(height, blockRoot, ByteBuffer.wrap(timestamp).getLong());
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to capture committed app-chain state", e);
         } finally {
@@ -647,9 +811,12 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
-    record CommittedStateSnapshot(long height, byte[] stateRoot) {
+    /**
+     * @param tipTimestampMs the committed tip block's timestamp, 0 before the first block
+     */
+    record CommittedStateSnapshot(long height, byte[] stateRoot, long tipTimestampMs) {
         CommittedStateSnapshot {
-            if (height < 0 || stateRoot == null || stateRoot.length != 32) {
+            if (height < 0 || stateRoot == null || stateRoot.length != 32 || tipTimestampMs < 0) {
                 throw new IllegalArgumentException("Invalid committed app-chain state snapshot");
             }
             stateRoot = stateRoot.clone();
@@ -662,8 +829,34 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     byte[] tipHash() {
+        tipReadFault.run();
         byte[] value = getMeta(KEY_TIP_HASH);
         return value != null ? value : AppBlock.GENESIS_PREV_HASH;
+    }
+
+    /**
+     * The state root committed at {@code height}, without decoding the block on repeated reads. Committed blocks are
+     * append-only after APP_FINAL and a retention rewrite keeps the header, so a height's root never changes; the
+     * last resolved height is remembered because state reads at the tip are made once per pooled message.
+     */
+    Optional<byte[]> committedStateRoot(long height) {
+        CommittedRoot cached = lastCommittedRoot;
+        if (cached != null && cached.height() == height) {
+            return Optional.of(cached.root().clone());
+        }
+        Optional<AppBlock> block = block(height);
+        if (block.isEmpty()) {
+            return Optional.empty();
+        }
+        if (block.get().height() != height) {
+            throw new IllegalStateException("Committed app-chain block identity is malformed at height " + height);
+        }
+        byte[] root = block.get().stateRoot();
+        lastCommittedRoot = new CommittedRoot(height, root.clone());
+        return Optional.of(root);
+    }
+
+    private record CommittedRoot(long height, byte[] root) {
     }
 
     public Optional<AppBlock> block(long height) {
@@ -705,14 +898,114 @@ public final class AppLedgerStore implements AutoCloseable {
      * state (blocks, MPF trie, message index) with no replay. The new member
      * then catches up any blocks after the snapshot over protocol 103.
      *
+     * <p>The returned tip is read back from the checkpoint itself, not from the
+     * live ledger: blocks keep committing while the snapshot is taken, so only
+     * the checkpoint's own contents can describe it.
+     *
      * @param snapshotPath directory to create the checkpoint in (must not exist)
+     * @return the tip and state root the checkpoint holds
      */
-    void createSnapshot(String snapshotPath) {
-        try (org.rocksdb.Checkpoint checkpoint = org.rocksdb.Checkpoint.create(db)) {
+    CheckpointTip createSnapshot(String snapshotPath) {
+        return createSnapshot(snapshotPath, List.of());
+    }
+
+    /** As {@link #createSnapshot(String)}, also reading {@code metaKeys} from the checkpoint. */
+    CheckpointTip createSnapshot(String snapshotPath, Collection<String> metaKeys) {
+        try (Checkpoint checkpoint = Checkpoint.create(db)) {
             checkpoint.createCheckpoint(snapshotPath);
-            log.info("App-chain ledger snapshot created at {} (tip height {})", snapshotPath, tipHeight());
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to snapshot app ledger to " + snapshotPath, e);
+        }
+        afterSnapshotCheckpoint.run();
+        CheckpointTip tip = readCheckpointTip(snapshotPath, metaKeys);
+        log.info("App-chain ledger snapshot created at {} (tip height {})", snapshotPath, tip.height());
+        return tip;
+    }
+
+    /**
+     * Test hook between the checkpoint and reading it back, inert in production;
+     * it lets a test commit a block exactly inside that window.
+     */
+    private volatile Runnable afterSnapshotCheckpoint = () -> { };
+
+    void injectAfterSnapshotCheckpoint(Runnable hook) {
+        this.afterSnapshotCheckpoint = hook != null ? hook : () -> { };
+    }
+
+    /**
+     * Open a checkpoint read-only and read its tip. A read-only open writes no
+     * file (not even the info log), so the files the manifest hashes are exactly
+     * the checkpoint's.
+     */
+    static CheckpointTip readCheckpointTip(String checkpointPath, Collection<String> metaKeys) {
+        List<ColumnFamilyHandle> handles = new ArrayList<>();
+        try (Options listOptions = new Options();
+             DBOptions options = new DBOptions();
+             ColumnFamilyOptions cfOptions = new ColumnFamilyOptions()) {
+            List<String> columnFamilies = RocksDB.listColumnFamilies(listOptions, checkpointPath).stream()
+                    .map(name -> new String(name, StandardCharsets.UTF_8))
+                    .toList();
+            // Read-only open may name a subset of the column families
+            List<ColumnFamilyDescriptor> descriptors = List.of(
+                    new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions),
+                    new ColumnFamilyDescriptor(CF_BLOCKS, cfOptions),
+                    new ColumnFamilyDescriptor(CF_META, cfOptions));
+            RocksDB checkpointDb = RocksDB.openReadOnly(options, checkpointPath, descriptors, handles);
+            try {
+                ColumnFamilyHandle blocks = handles.get(1);
+                ColumnFamilyHandle meta = handles.get(2);
+                byte[] heightBytes = checkpointDb.get(meta, KEY_TIP_HEIGHT);
+                long height = heightBytes != null ? ByteBuffer.wrap(heightBytes).getLong() : 0L;
+                byte[] blockHash = null;
+                if (height > 0) {
+                    byte[] blockBytes = checkpointDb.get(blocks, heightKey(height));
+                    if (blockBytes == null) {
+                        throw new IllegalStateException(
+                                "Snapshot checkpoint has no block at its tip height " + height);
+                    }
+                    blockHash = AppBlockCodec.blockHash(AppBlockCodec.deserialize(blockBytes));
+                }
+                Map<String, byte[]> metaValues = new LinkedHashMap<>();
+                for (String key : metaKeys) {
+                    byte[] value = checkpointDb.get(meta, key.getBytes(StandardCharsets.UTF_8));
+                    if (value != null) {
+                        metaValues.put(key, value);
+                    }
+                }
+                return new CheckpointTip(height, blockHash,
+                        checkpointDb.get(meta, KEY_STATE_ROOT), metaValues, columnFamilies);
+            } finally {
+                handles.forEach(ColumnFamilyHandle::close);
+                checkpointDb.close();
+            }
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read the tip of app ledger snapshot " + checkpointPath, e);
+        }
+    }
+
+    /**
+     * Tip of a snapshot checkpoint and the column families it carries;
+     * {@code blockHash} and {@code stateRoot} are null for an empty ledger.
+     */
+    record CheckpointTip(long height, byte[] blockHash, byte[] stateRoot, Map<String, byte[]> meta,
+                         List<String> columnFamilies) {
+        CheckpointTip {
+            meta = Map.copyOf(meta);
+            columnFamilies = List.copyOf(columnFamilies);
+        }
+
+        byte[] metaBytes(String key) {
+            return meta.get(key);
+        }
+
+        String metaString(String key) {
+            byte[] value = meta.get(key);
+            return value != null ? new String(value, StandardCharsets.UTF_8) : null;
+        }
+
+        long metaLong(String key, long defaultValue) {
+            byte[] value = meta.get(key);
+            return value != null ? ByteBuffer.wrap(value).getLong() : defaultValue;
         }
     }
 
@@ -818,6 +1111,11 @@ public final class AppLedgerStore implements AutoCloseable {
 
     // Generic system inputs have independent replay domains. Proposal-time
     // certificates must never retire a member's pending effect/governance work.
+    /** True when a topic's messages share their sender's ordinary replay domain (all but results and ticks). */
+    static boolean ordinarySeqDomain(String topic) {
+        return !ObservationTopics.RESULT.equals(topic) && !ObservationTopics.TICK.equals(topic);
+    }
+
     static String senderSeqDomain(AppMessage message) {
         String topic = message.getTopic();
         return HexUtil.encodeHexString(message.getSender())
@@ -896,8 +1194,7 @@ public final class AppLedgerStore implements AutoCloseable {
 
     private boolean rootMatchesHeight(long height, byte[] root) {
         return height > 0 && root != null
-                && block(height).map(AppBlock::stateRoot)
-                .filter(blockRoot -> Arrays.equals(blockRoot, root)).isPresent();
+                && committedStateRoot(height).filter(blockRoot -> Arrays.equals(blockRoot, root)).isPresent();
     }
 
     Optional<StateProofEnvelope> stateProofEnvelope(String chainId, byte[] key) {
@@ -1020,6 +1317,37 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
+    /** ADR-070 D10: the full canonical bytes of the block a compact vote lock names, kept until the height commits. */
+    static final String LOCKED_VALUE_PREFIX = "consensus_locked_value_";
+
+    static String lockedValueKey(long height) {
+        return LOCKED_VALUE_PREFIX + height;
+    }
+
+    /**
+     * ADR-070 D10: the vote lock, the locked envelope (a member's; null for a leader, whose envelope is written after
+     * its broadcast as today) and the full block bytes, in one synced batch. With no envelope, the batch deletes the
+     * envelope key: a full envelope locked in an earlier view must never describe this lock (need-full answers).
+     */
+    void putVoteLockWithValue(long height, long view, byte[] blockHash, byte[] envelopeCbor, byte[] lockedValue) {
+        Objects.requireNonNull(lockedValue, "lockedValue");
+        Set<String> keys = new LinkedHashSet<>(List.of(lockedValueKey(height)));
+        checkMetaKeysWriteFault(keys);
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setSync(true)) {
+            batch.put(metaCf, voteLockKey(height), blockHash);
+            batch.put(metaCf, voteLockViewKey(height), ByteBuffer.allocate(Long.BYTES).putLong(view).array());
+            if (envelopeCbor != null) {
+                batch.put(metaCf, voteLockEnvelopeKey(height), envelopeCbor);
+            } else {
+                batch.delete(metaCf, voteLockEnvelopeKey(height));
+            }
+            batch.put(metaCf, lockedValueKey(height).getBytes(StandardCharsets.UTF_8), lockedValue);
+            db.write(options, batch);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to persist vote lock and locked value at height " + height, e);
+        }
+    }
+
     /**
      * The original proposer-signed proposal ENVELOPE this member voted for
      * (ADR 008.2 §2.3) — re-gossiped to finish partial rounds after timeouts
@@ -1038,11 +1366,107 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     private static byte[] voteLockEnvelopeKey(long height) {
-        return (KEY_VOTE_LOCK_PREFIX + "env_" + height).getBytes(StandardCharsets.UTF_8);
+        return ConsensusRecordKeys.voteLockEnvelope(height);
     }
 
     private static byte[] voteLockViewKey(long height) {
-        return (KEY_VOTE_LOCK_PREFIX + "view_" + height).getBytes(StandardCharsets.UTF_8);
+        return ConsensusRecordKeys.voteLockView(height);
+    }
+
+    /**
+     * Stage the removal of every per-height consensus record of {@code height} without reading: deletes of the exact
+     * keys, and one range delete of each {@code <family><height>_} interval that holds that height's view-suffixed
+     * records (no other height's key falls in it).
+     */
+    private void stageConsensusRecordDeletes(WriteBatch batch, long height) throws RocksDBException {
+        for (byte[] key : ConsensusRecordKeys.exactKeys(height)) {
+            batch.delete(metaCf, key);
+        }
+        for (byte[] prefix : ConsensusRecordKeys.suffixedPrefixes(height)) {
+            batch.deleteRange(metaCf, prefix, ConsensusRecordKeys.upperBound(prefix));
+        }
+    }
+
+    private final Object consensusRecordSweepLock = new Object();
+    private int consensusRecordSweepFamily;
+    private byte[] consensusRecordSweepResume;
+    private long consensusRecordSweepCleaned;
+
+    /**
+     * One bounded step of the startup sweep that removes the per-height consensus records of committed heights
+     * that commit-time removal never saw: records written before it existed, or carried in a ledger copied from
+     * another node. Only heights at most {@code tip - RETAINED_HEIGHTS} are touched, so the open height's vote lock
+     * and every record a reader can ask for stay. Each family is scanned once in key order from an in-memory
+     * position; a height skipped because it was still recent is removed by a later commit. Safe to repeat.
+     *
+     * @param maxHeights the most heights cleaned by this step
+     * @param maxKeys the most keys this step examines, whatever heights they name
+     * @return true while families remain to be scanned
+     */
+    boolean sweepConsensusRecords(int maxHeights, int maxKeys) {
+        if (maxHeights <= 0 || maxKeys <= 0) {
+            throw new IllegalArgumentException("sweep bounds must be positive");
+        }
+        synchronized (consensusRecordSweepLock) {
+            List<ConsensusRecordKeys.Family> families = ConsensusRecordKeys.SWEEP_FAMILIES;
+            long bound = tipHeight() - ConsensusRecordKeys.RETAINED_HEIGHTS;
+            TreeSet<Long> heights = new TreeSet<>();
+            int[] visited = {0};
+            try {
+                while (consensusRecordSweepFamily < families.size()
+                        && heights.size() < maxHeights && visited[0] < maxKeys) {
+                    if (scanConsensusRecordFamily(families.get(consensusRecordSweepFamily), bound, heights,
+                            maxHeights, visited, maxKeys)) {
+                        consensusRecordSweepFamily++;
+                        consensusRecordSweepResume = null;
+                    }
+                }
+                if (!heights.isEmpty()) {
+                    try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions()) {
+                        for (long height : heights) {
+                            stageConsensusRecordDeletes(batch, height);
+                        }
+                        db.write(options, batch);
+                    }
+                    consensusRecordSweepCleaned += heights.size();
+                }
+            } catch (RocksDBException failure) {
+                throw new RuntimeException("Failed to sweep committed consensus records", failure);
+            }
+            boolean more = consensusRecordSweepFamily < families.size();
+            if (!more && consensusRecordSweepCleaned > 0) {
+                log.info("Removed the consensus records of {} committed app-chain height(s)",
+                        consensusRecordSweepCleaned);
+                consensusRecordSweepCleaned = 0;
+            }
+            return more;
+        }
+    }
+
+    /** Collect collectible heights from one family within the step's budgets; true when the family is exhausted. */
+    private boolean scanConsensusRecordFamily(ConsensusRecordKeys.Family family, long bound, TreeSet<Long> heights,
+                                              int maxHeights, int[] visited, int maxKeys) throws RocksDBException {
+        try (Slice upper = new Slice(family.upper());
+             ReadOptions options = new ReadOptions().setIterateUpperBound(upper);
+             RocksIterator iterator = db.newIterator(metaCf, options)) {
+            byte[] resume = consensusRecordSweepResume;
+            iterator.seek(resume != null ? resume : family.lower());
+            if (resume != null && iterator.isValid() && Arrays.equals(iterator.key(), resume)) {
+                iterator.next();
+            }
+            while (iterator.isValid() && heights.size() < maxHeights && visited[0] < maxKeys) {
+                byte[] key = iterator.key();
+                long height = ConsensusRecordKeys.height(family, key);
+                if (height >= 1 && height <= bound) {
+                    heights.add(height);
+                }
+                consensusRecordSweepResume = key;
+                visited[0]++;
+                iterator.next();
+            }
+            iterator.status();
+            return !iterator.isValid();
+        }
     }
 
     /**
@@ -1075,6 +1499,7 @@ public final class AppLedgerStore implements AutoCloseable {
         stateCommit.stage(batch);
         stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_LEDGER_STAGE);
         commitBlockWrites(block, blockHash, stateCommit.stateRoot(), batch, metaWrites);
+        stateCommit.durable();
     }
 
     private void validatePreparedStateCommit(AppBlock block, StagedStateCommit stateCommit) {
@@ -1115,6 +1540,7 @@ public final class AppLedgerStore implements AutoCloseable {
             batch.put(blocksCf, heightKey(block.height()), AppBlockCodec.serialize(block));
             batch.put(metaCf, KEY_TIP_HEIGHT, longBytes(block.height()));
             batch.put(metaCf, KEY_TIP_HASH, blockHash);
+            batch.put(metaCf, KEY_TIP_TIMESTAMP, longBytes(Math.max(0L, block.timestamp())));
             batch.put(metaCf, KEY_STATE_ROOT, newStateRoot);
             byte[] heightBytes = longBytes(block.height());
             int index = 0;
@@ -1141,6 +1567,12 @@ public final class AppLedgerStore implements AutoCloseable {
                 byte[] committed = getMeta(key);
                 long floor = Math.max(committed == null ? 0 : ByteBuffer.wrap(committed).getLong(), seqEntry.getValue());
                 batch.put(metaCf, key, longBytes(floor));
+            }
+            // The per-height consensus records of a committed height are never read again (see
+            // ConsensusRecordKeys); remove an older height's records atomically with this commit.
+            long collectible = block.height() - ConsensusRecordKeys.RETAINED_HEIGHTS;
+            if (collectible >= 1) {
+                stageConsensusRecordDeletes(batch, collectible);
             }
             stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_DURABLE_WRITE);
             try (WriteOptions writeOptions = new WriteOptions().setSync(true)) {
@@ -1268,6 +1700,255 @@ public final class AppLedgerStore implements AutoCloseable {
                 return fxExpiredCount();
             }
         };
+    }
+
+    // ------------------------------------------------------------------
+    // Outcome records (ADR-059 addition 15), CF app_outcomes:
+    //   'r'+h(8BE)+ord(4BE)              → OutcomeRecordV1 bytes
+    //   'm'+h(8BE)                       → [count, root]
+    //   'i'+len(source)+source+lookupKey → [height, ordinal], the first record of that key
+    // Meta: outcome_prune_watermark = the highest height whose rows retention removed.
+    // ------------------------------------------------------------------
+
+    static final String OUTCOME_PRUNE_WATERMARK = "outcome_prune_watermark";
+
+    /**
+     * Stage one block's outcome rows into its commit batch. Reads only rows of the heights this block prunes, which
+     * nothing changes between apply and commit, and the index rows of this block's keys, to keep a key's first
+     * record.
+     */
+    void stageOutcomes(WriteBatch batch, long height, OutcomeKernel.Result outcomes) {
+        if (outcomes == null || outcomes.isEmpty()) {
+            return;
+        }
+        try {
+            Set<ByteBuffer> indexedThisBlock = new HashSet<>();
+            for (OutcomeRecordV1 record : outcomes.records()) {
+                batch.put(outcomesCf, outcomeRecordKey(record.height(), record.ordinal()), record.encode());
+                byte[] indexKey = outcomeIndexKey(record.source(), record.lookupKey());
+                if (indexedThisBlock.add(ByteBuffer.wrap(indexKey)) && db.get(outcomesCf, indexKey) == null) {
+                    batch.put(outcomesCf, indexKey, encodePosition(record.height(), record.ordinal()));
+                }
+            }
+            if (outcomes.root() != null) {
+                OutcomeRootV1 root = outcomes.root();
+                batch.put(outcomesCf, outcomeMetaKey(height), CanonicalCborWriter.encode(writer ->
+                        writer.writeArrayHeader(2).writeUint(root.count()).writeBytes(root.root())));
+            }
+            long watermark = -1;
+            for (long pruned : outcomes.prunedHeights()) {
+                // Stream the pruned height's rows: an i/ row goes only if it still points at this record.
+                byte[] prefix = ByteBuffer.allocate(9).put((byte) 'r').putLong(pruned).array();
+                try (RocksIterator rows = db.newIterator(outcomesCf)) {
+                    for (rows.seek(prefix); rows.isValid() && startsWith(rows.key(), prefix); rows.next()) {
+                        OutcomeRecordV1 record = OutcomeRecordV1.decode(rows.value());
+                        byte[] indexKey = outcomeIndexKey(record.source(), record.lookupKey());
+                        byte[] position = db.get(outcomesCf, indexKey);
+                        if (position != null && Arrays.equals(position,
+                                encodePosition(record.height(), record.ordinal()))) {
+                            batch.delete(outcomesCf, indexKey);
+                        }
+                    }
+                    rows.status();
+                }
+                batch.deleteRange(outcomesCf, outcomeRecordKey(pruned, 0), outcomeRecordKey(pruned + 1, 0));
+                batch.delete(outcomesCf, outcomeMetaKey(pruned));
+                watermark = Math.max(watermark, pruned);
+            }
+            if (watermark >= 0 && watermark > outcomePruneWatermark()) {
+                batch.put(metaCf, OUTCOME_PRUNE_WATERMARK.getBytes(StandardCharsets.UTF_8), longBytes(watermark));
+            }
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to stage outcome rows at height " + height, e);
+        }
+    }
+
+    /** The highest height whose outcome rows retention removed, or 0. */
+    long outcomePruneWatermark() {
+        return metaLong(OUTCOME_PRUNE_WATERMARK, 0L);
+    }
+
+    /** The records committed at {@code height}, in ordinal order. */
+    List<OutcomeRecordV1> outcomeRecordsAt(long height) {
+        List<OutcomeRecordV1> records = new ArrayList<>();
+        byte[] prefix = ByteBuffer.allocate(9).put((byte) 'r').putLong(height).array();
+        try (RocksIterator iterator = db.newIterator(outcomesCf)) {
+            for (iterator.seek(prefix); iterator.isValid() && startsWith(iterator.key(), prefix);
+                    iterator.next()) {
+                records.add(OutcomeRecordV1.decode(iterator.value()));
+            }
+        }
+        return records;
+    }
+
+    /** The {@code (height, ordinal)} the index holds for a source and key. */
+    Optional<long[]> outcomeIndex(String source, byte[] lookupKey) {
+        try {
+            byte[] position = db.get(outcomesCf, outcomeIndexKey(source, lookupKey));
+            if (position == null) {
+                return Optional.empty();
+            }
+            CanonicalCborReader reader = CanonicalCborReader.of(position);
+            reader.expectArray(2);
+            long height = reader.readUint();
+            long ordinal = reader.readUint(OutcomeKeys.MAX_OUTCOMES_PER_BLOCK - 1L);
+            reader.requireEnd();
+            return Optional.of(new long[]{height, ordinal});
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read the outcome index", e);
+        }
+    }
+
+    /**
+     * The composed proof of a record against the state root at {@code rootHeight} (ADR-059 D14, R13, R28). The
+     * store classifies every outcome; the REST route only maps it:
+     * <ul>
+     *   <li>{@code NO_ROOT}: no committed block at {@code rootHeight}; {@code STATE_PRUNED}: its proofs are gone,
+     *       including when they go mid-read;</li>
+     *   <li>{@code NOT_INDEXED}: no index row for an id-only lookup, a height or ordinal outside the block, a leaf the
+     *       requested root does not hold, or a saved position that names another record;</li>
+     *   <li>{@code NOT_IN_ROOT}: the requested root precedes the record;</li>
+     *   <li>{@code PRUNED}: only for a saved height and in-range ordinal whose leaf the requested root still holds,
+     *       when retention removed the rows.</li>
+     * </ul>
+     * The authenticated leaf and its count are read first, with the leaf's proof in one backend operation. A
+     * missing row that the leaf says must exist, and that retention did not remove, is an integrity failure, raised
+     * as an {@link IllegalStateException}. The proof keeps only the requested record and the hashes on its path.
+     */
+    OutcomeProofLookup outcomeProof(String source, byte[] lookupKey, OptionalLong recordHeight,
+                                    OptionalInt recordOrdinal, long rootHeight) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(lookupKey, "lookupKey");
+        long tip = tipHeight();
+        if (rootHeight < 1 || rootHeight > tip) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NO_ROOT);
+        }
+        if (rootHeight < stateBackend.oldestProvableHeight()) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.STATE_PRUNED);
+        }
+        boolean explicit = recordHeight.isPresent();
+        long height;
+        int ordinal;
+        if (explicit) {
+            height = recordHeight.getAsLong();
+            ordinal = recordOrdinal.orElseThrow(() -> new IllegalArgumentException(
+                    "a record height needs its ordinal"));
+        } else {
+            Optional<long[]> position = outcomeIndex(source, lookupKey);
+            if (position.isEmpty()) {
+                return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+            }
+            height = position.get()[0];
+            ordinal = (int) position.get()[1];
+        }
+        if (height < 1 || height > tip || ordinal < 0) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+        }
+        if (rootHeight < height) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_IN_ROOT);
+        }
+        // The authenticated leaf and its proof, read together.
+        byte[] stateKey = OutcomeKeys.rootKey(height);
+        Optional<StateProof> leafProof = stateBackend.prove(rootHeight, stateKey);
+        if (leafProof.isEmpty()) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.STATE_PRUNED);
+        }
+        StateProof proven = leafProof.get();
+        if (proven.value() == null) {
+            if (!explicit) {
+                throw new IllegalStateException("outcome index row for " + source + " points at height " + height
+                        + ", whose leaf the root at " + rootHeight + " does not hold");
+            }
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+        }
+        OutcomeRootV1 leaf = OutcomeRootV1.decode(proven.value());
+        if (ordinal >= leaf.count()) {
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+        }
+        Optional<byte[]> meta = outcomeMeta(height);
+        if (meta.isEmpty()) {
+            return missingRows(height, explicit, "metadata");
+        }
+        CanonicalCborReader metaReader = CanonicalCborReader.of(meta.get());
+        metaReader.expectArray(2);
+        int count = (int) metaReader.readUint(OutcomeKeys.MAX_OUTCOMES_PER_BLOCK);
+        byte[] committedRoot = metaReader.readBytesExact(32);
+        metaReader.requireEnd();
+        if (count != leaf.count() || !Arrays.equals(committedRoot, leaf.root())) {
+            throw new IllegalStateException("outcome metadata does not match the state leaf at height " + height);
+        }
+        // Stream the block's rows: keep only the requested record and the path's hashes.
+        ListCommitment.Streaming path = OutcomeKeys.streamingProof(count, ordinal);
+        OutcomeRecordV1 record = null;
+        int seen = 0;
+        byte[] prefix = ByteBuffer.allocate(9).put((byte) 'r').putLong(height).array();
+        try (RocksIterator rows = db.newIterator(outcomesCf)) {
+            for (rows.seek(prefix); rows.isValid() && startsWith(rows.key(), prefix); rows.next()) {
+                OutcomeRecordV1 each = OutcomeRecordV1.decode(rows.value());
+                if (each.height() != height || each.ordinal() != seen || seen >= count) {
+                    throw new IllegalStateException("non-contiguous outcome records at height " + height);
+                }
+                path.add(each.hash());
+                if (seen == ordinal) {
+                    record = each;
+                }
+                seen++;
+            }
+            rows.status();
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read outcome records at height " + height, e);
+        }
+        if (seen != count) {
+            return missingRows(height, explicit, "records");
+        }
+        if (!Arrays.equals(path.root(), committedRoot)) {
+            throw new IllegalStateException("outcome records do not match their metadata at height " + height);
+        }
+        if (!record.source().equals(source) || !Arrays.equals(record.lookupKey(), lookupKey)) {
+            if (!explicit) {
+                throw new IllegalStateException("outcome index row for " + source
+                        + " points at another record at " + height + "/" + ordinal);
+            }
+            return OutcomeProofLookup.of(OutcomeProofLookup.Status.NOT_INDEXED);
+        }
+        return OutcomeProofLookup.available(new OutcomeProof(record.encode(), count, path.path(), proven.value(),
+                stateKey, rootHeight, proven.snapshot().stateRoot(), proven.nativeProof()));
+    }
+
+    /** Rows the leaf says exist are missing: retention removed them, or the side store is damaged. */
+    private OutcomeProofLookup missingRows(long height, boolean explicit, String what) {
+        if (height <= outcomePruneWatermark()) {
+            return OutcomeProofLookup.of(explicit ? OutcomeProofLookup.Status.PRUNED
+                    : OutcomeProofLookup.Status.NOT_INDEXED);
+        }
+        throw new IllegalStateException("outcome root leaf at height " + height + " exists without its side-store "
+                + what + "; rebuild app_outcomes by replay");
+    }
+
+    private Optional<byte[]> outcomeMeta(long height) {
+        try {
+            return Optional.ofNullable(db.get(outcomesCf, outcomeMetaKey(height)));
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read outcome metadata at height " + height, e);
+        }
+    }
+
+    private static byte[] outcomeRecordKey(long height, int ordinal) {
+        return ByteBuffer.allocate(13).put((byte) 'r').putLong(height).putInt(ordinal).array();
+    }
+
+    private static byte[] outcomeMetaKey(long height) {
+        return ByteBuffer.allocate(9).put((byte) 'm').putLong(height).array();
+    }
+
+    private static byte[] outcomeIndexKey(String source, byte[] lookupKey) {
+        byte[] id = source.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(2 + id.length + lookupKey.length).put((byte) 'i').put((byte) id.length).put(id)
+                .put(lookupKey).array();
+    }
+
+    private static byte[] encodePosition(long height, int ordinal) {
+        return CanonicalCborWriter.encode(writer -> writer.writeArrayHeader(2).writeUint(height).writeUint(ordinal));
     }
 
     // ------------------------------------------------------------------
@@ -2487,6 +3168,15 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
+    /** Like {@link #metaPutLong}, but synced to disk before it returns (durable allocation marks). */
+    void metaPutLongSync(String key, long value) {
+        try (WriteOptions options = new WriteOptions().setSync(true)) {
+            db.put(metaCf, options, key.getBytes(StandardCharsets.UTF_8), longBytes(value));
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to write app ledger meta " + key, e);
+        }
+    }
+
     /** Atomically initialize a group of long-valued metadata entries. */
     void metaPutLongs(Map<String, Long> values) {
         metaPutAll(values, Map.of());
@@ -2499,20 +3189,57 @@ public final class AppLedgerStore implements AutoCloseable {
      */
     private volatile Runnable metaWriteFault = () -> { };
 
+    /** Test seam, inert in production: runs before each tip height or hash read, which it may fail. */
+    private volatile Runnable tipReadFault = () -> { };
+
+    void injectTipReadFault(Runnable fault) {
+        this.tipReadFault = fault != null ? fault : () -> { };
+    }
+
     void injectMetaWriteFault(Runnable fault) {
         this.metaWriteFault = fault != null ? fault : () -> { };
     }
 
+    /**
+     * The keyed form of {@link #metaWriteFault} for the consensus storage-failure tests, inert in production: it
+     * sees the keys of every batched or synchronous metadata write before the write and may throw to fail it.
+     */
+    private volatile Consumer<Set<String>> metaKeysWriteFault = keys -> { };
+
+    void injectMetaKeysWriteFault(Consumer<Set<String>> fault) {
+        this.metaKeysWriteFault = fault != null ? fault : keys -> { };
+    }
+
+    private void checkMetaKeysWriteFault(Set<String> keys) {
+        metaKeysWriteFault.accept(Collections.unmodifiableSet(keys));
+    }
+
     /** Atomically write a mixed group of long and byte-valued metadata. */
     public void metaPutAll(Map<String, Long> longValues, Map<String, byte[]> byteValues) {
+        writeMetaGroup(longValues, byteValues, false);
+    }
+
+    /** Like {@link #metaPutAll}, but the write is synced to disk before this method returns. */
+    void metaPutAllSync(Map<String, Long> longValues, Map<String, byte[]> byteValues) {
+        writeMetaGroup(longValues, byteValues, true);
+    }
+
+    private void writeMetaGroup(Map<String, Long> longValues, Map<String, byte[]> byteValues, boolean sync) {
         Objects.requireNonNull(longValues, "longValues");
         Objects.requireNonNull(byteValues, "byteValues");
         if (longValues.isEmpty() && byteValues.isEmpty()) {
             return;
         }
-        metaWriteFault.run();
+        if (!sync) {
+            // Sync writes bypass the unkeyed hook: its tests count the unsynced group writes they fail. The keyed
+            // hook below sees every group write, synced or not.
+            metaWriteFault.run();
+        }
+        Set<String> keys = new LinkedHashSet<>(longValues.keySet());
+        keys.addAll(byteValues.keySet());
+        checkMetaKeysWriteFault(keys);
         try (WriteBatch batch = new WriteBatch();
-             WriteOptions writeOptions = new WriteOptions()) {
+             WriteOptions writeOptions = new WriteOptions().setSync(sync)) {
             for (var entry : longValues.entrySet()) {
                 batch.put(metaCf, entry.getKey().getBytes(StandardCharsets.UTF_8),
                         longBytes(entry.getValue()));
@@ -2541,6 +3268,7 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     void metaPutBytesSync(String key, byte[] value) {
+        checkMetaKeysWriteFault(Set.of(key));
         try (WriteOptions options = new WriteOptions().setSync(true)) {
             db.put(metaCf, options, key.getBytes(StandardCharsets.UTF_8), value);
         } catch (RocksDBException e) {
@@ -2550,6 +3278,7 @@ public final class AppLedgerStore implements AutoCloseable {
 
     void metaPutBytesAllSync(Map<String, byte[]> values) {
         if (values.isEmpty()) return;
+        checkMetaKeysWriteFault(new LinkedHashSet<>(values.keySet()));
         try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setSync(true)) {
             for (var entry : values.entrySet()) {
                 batch.put(metaCf, entry.getKey().getBytes(StandardCharsets.UTF_8),
@@ -2561,11 +3290,63 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
+    /** Deletes a meta entry without forcing it to disk (cleanup a crash may lose harmlessly). */
+    void metaDelete(String key) {
+        try {
+            db.delete(metaCf, key.getBytes(StandardCharsets.UTF_8));
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to delete app ledger meta " + key, e);
+        }
+    }
+
     void metaDeleteSync(String key) {
         try (WriteOptions options = new WriteOptions().setSync(true)) {
             db.delete(metaCf, options, key.getBytes(StandardCharsets.UTF_8));
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to durably delete app ledger meta " + key, e);
+        }
+    }
+
+    /** Every meta key under {@code prefix}, in key order; values are not read. */
+    List<String> metaKeys(String prefix) {
+        byte[] keyPrefix = prefix.getBytes(StandardCharsets.UTF_8);
+        List<String> keys = new ArrayList<>();
+        try (RocksIterator iterator = db.newIterator(metaCf)) {
+            for (iterator.seek(keyPrefix); iterator.isValid() && startsWith(iterator.key(), keyPrefix);
+                 iterator.next()) {
+                keys.add(new String(iterator.key(), StandardCharsets.UTF_8));
+            }
+            iterator.status();
+            return keys;
+        } catch (RocksDBException failure) {
+            throw new RuntimeException("Failed to scan app ledger metadata keys", failure);
+        }
+    }
+
+    /**
+     * ADR-068 §8 first start of a restored store, as one synchronous batch: remove the donor's records (meta keys
+     * and its observation journal) and write this member's own from its sidecar. Either all of it reaches disk or
+     * none.
+     */
+    void resyncReplace(Collection<String> metaDeletes, Map<String, byte[]> metaPuts,
+                       Collection<byte[]> observationDeletes, List<ObservationRuntimeEntry> observationPuts) {
+        try (WriteBatch batch = new WriteBatch();
+             WriteOptions options = new WriteOptions().setSync(true)) {
+            for (String key : metaDeletes) {
+                batch.delete(metaCf, key.getBytes(StandardCharsets.UTF_8));
+            }
+            for (byte[] key : observationDeletes) {
+                batch.delete(observationRuntimeCf, key);
+            }
+            for (Map.Entry<String, byte[]> entry : metaPuts.entrySet()) {
+                batch.put(metaCf, entry.getKey().getBytes(StandardCharsets.UTF_8), entry.getValue());
+            }
+            for (ObservationRuntimeEntry entry : observationPuts) {
+                batch.put(observationRuntimeCf, entry.key(), entry.value());
+            }
+            db.write(options, batch);
+        } catch (RocksDBException failure) {
+            throw new RuntimeException("Failed to replace the donor's records with this member's own", failure);
         }
     }
 
@@ -2765,7 +3546,7 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     private static byte[] voteLockKey(long height) {
-        return (KEY_VOTE_LOCK_PREFIX + height).getBytes(StandardCharsets.UTF_8);
+        return ConsensusRecordKeys.voteLock(height);
     }
 
     private static byte[] heightKey(long height) {

@@ -104,6 +104,7 @@ state:
     enabled: false
     retain-heights: 10000
     interval-seconds: 3600
+    l1-stable-anchor-floor: false
 ```
 
 When enabled, the node retains every root in the configured contiguous height horizon, advances
@@ -112,6 +113,33 @@ compacts the MPF column family. A failure disables further pruning for that runt
 is reported under `stateCommitment.proofPruning`; consensus continues. Cardano History is
 append-only, so a recent retained root still proves facts from older epochs even when the node no
 longer generates a proof against an older anchor height. Already-issued proofs remain verifiable.
+
+`l1-stable-anchor-floor: true` (ADR-059 framework addition 2) also keeps every proof from the
+latest L1-stable anchor height onward:
+`retainFrom = min(tip-derived retention, latest L1-stable anchor height)`. The L1-stable anchor
+height is the highest app height covered by an anchor confirmed at least `l1.stability-depth` L1
+blocks below this node's tip, the same frontier the `L1_ANCHORED` effect gate uses. Until such an
+anchor exists, nothing is pruned. Applications that serve claim proofs against the anchor that L1
+still references, such as the ADR-059 asset gateway, set it so a rolled-back anchor advance never
+leaves the restored anchor without proofs. The payments ledger refuses to start a member that prunes
+without it in `member-retention` mode, and a co-signer that prunes without it in `published` mode (see
+[state publication](STATE_PUBLICATION.md#startup-checks-per-mode)). The floor also clamps operator pruning through
+`AppChainGateway.pruneStateProofsBefore`: a request above the L1-stable anchor height prunes only
+up to it, and nothing while no anchor is L1-stable. While the floor keeps everything, the status
+carries `floorBlockedReason` (for example `l1.stability-depth` is 0, the node has no anchor service
+or no stable L1 point yet, legacy metadata journal entries without an L1 inclusion block, or a
+256-entry confirmation journal holding only anchors newer than the stable point).
+
+A state machine can also name a **proof-retention floor** (`AppStateMachine.proofRetentionFloor`, read
+from committed state before every prune). While it names one, pruning keeps every proof from that
+height onward, on top of the settings above, for the scheduled pass and operator pruning alike: a
+floor at or below 0 keeps everything, a floor below what was already pruned is a no-op, and a floor
+that cannot be read keeps everything for that pass. It is node-local, like the rest of pruning: it
+never enters consensus, the chain identity or the settings digest, and the default names none. The
+status reports it as `retentionFloor`. The asset-payments ledger names the frozen height once it has
+recorded exit mode (ADR-059 D8g §7), so nodes keep serving every proof the user exits prove under the
+frozen root. Everything from the frozen height on is kept, not only that height: after the freeze the
+ledger refuses every intent, reservation and credit, so the state kept above it stays bounded.
 
 ## MPF proof verification in a Cardano validator
 

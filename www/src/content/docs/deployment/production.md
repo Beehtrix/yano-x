@@ -153,6 +153,16 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - **Cardano History** answers from the L1 data its node observed. Proofs are pinned to the latest
   L1-confirmed commitment, so its chain must be anchored.
 - **The eUTxO ledger** is experimental and for disposable test funds only.
+- **The payments ledger (`asset-payments`)** pins a data-availability mode in its genesis, and the mode decides
+  whether customers can still exit with every operator gone. Only `published` guarantees that: every anchor advance's
+  state change is published to stores, and members check it before they co-sign. Choose the mode before genesis; it
+  cannot change later. In `published`, each co-signing member names at least one store run independently of the
+  members, such as an auditor's or a regulator's, with `independent=true`; on a mainnet domain the node will not start
+  without one, and a local `file` store never counts. Disclosed state (balances by account, claims, deposits) is
+  public in that mode. See [state publication](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/STATE_PUBLICATION.md#production-checklist).
+- **The anchor leader** of a payments ledger is custody-relevant for liveness: if no anchor advance or heartbeat
+  lands for `forced.heartbeat-timeout-ms`, anyone can end the domain through exit mode. Prepare a standby member and
+  follow the [leader handover runbook](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/ANCHOR_LEADER_HANDOVER.md).
 
 ## 8. Before you go live
 
@@ -162,6 +172,8 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - TLS terminates in front of every reachable endpoint, and the node API is not among them.
 - Anchoring, if used, has a funded key that is backed up and access-controlled.
 - Retention is decided, backups are tested, and a member can be restored.
+- For a payments ledger: the data-availability mode is chosen and stated to customers; in `published`, an independent
+  store is in place, root age pages an operator, and a leader handover has been rehearsed.
 - Every verifier knows which trust level they require.
 - Each component's classification and its deferred stages are written down where the operator's
   stakeholders can read them.

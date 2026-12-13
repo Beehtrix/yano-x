@@ -425,6 +425,11 @@ config -> [schema-version, max-messages-per-block, retention-profile]
 block/H -> [schema-version, H, messagesRoot, messageCount]
 ```
 
+The physical keys are the literal namespace bytes followed by `config` or by `block/` and the
+8-byte big-endian height, with no hashing, so both sit under the reserved `~yano/` prefix. The
+framework kernel writes them after the application transition, outside the application state writer,
+which refuses that prefix.
+
 The record deliberately excludes `stateRoot` and `blockHash`: both depend on the post-state and
 including either would create a circular commitment. Height, `messagesRoot`, and count are available
 before state commit and are already consensus-visible in the candidate block. The immutable record

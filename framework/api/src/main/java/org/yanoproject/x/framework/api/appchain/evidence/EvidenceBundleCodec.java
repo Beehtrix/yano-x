@@ -358,7 +358,8 @@ public final class EvidenceBundleCodec {
                 || block.l1Slot() == 0 && block.l1BlockHash().length != 0
                 || block.l1Slot() > 0 && block.l1BlockHash().length != 32
                 || block.messages() == null || block.messages().size() > MAX_BLOCK_MESSAGES
-                || block.cert() == null || block.cert().scheme() != FinalityCert.SCHEME_ED25519
+                || block.cert() == null || !block.cert().supportedScheme()
+                || !block.cert().canonicalFor(block.view())
                 || block.cert().signatures().size() > MAX_MEMBERS) {
             return false;
         }

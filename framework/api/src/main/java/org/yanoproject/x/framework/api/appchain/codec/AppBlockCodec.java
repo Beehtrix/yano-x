@@ -151,7 +151,7 @@ public final class AppBlockCodec {
         }
         byte[] proposer = ((ByteString) items.get(12)).getBytes();
         byte[] justification = ((ByteString) items.get(13)).getBytes();
-        FinalityCert cert = parseCert((Array) items.get(14));
+        FinalityCert cert = parseCert(items.get(14));
 
         return new AppBlock(version, chainId, height, contextDigest, view, prevHash,
                 l1Slot, l1BlockHash, timestamp, messagesRoot, stateRoot, messages,
@@ -192,10 +192,14 @@ public final class AppBlockCodec {
     }
 
     private static FinalityCert deserializeCertUnchecked(byte[] bytes) {
-        return parseCert((Array) CborSerializationUtil.deserializeOne(bytes));
+        return parseCert(CborSerializationUtil.deserializeOne(bytes));
     }
 
-    /** Bounded canonical decoder for an untrusted v1 finality certificate. */
+    /**
+     * Bounded canonical decoder for an untrusted finality certificate. A scheme-1 certificate is
+     * canonical only for a block whose header view is below its view; callers holding the header
+     * check that with {@link FinalityCert#certifyingView(long)} (a block decode checks it itself).
+     */
     public static FinalityCert deserializeCertCanonical(byte[] bytes) {
         int maximumBytes = AppChainConfig.MAX_FINALITY_CERT_HEADROOM_BYTES;
         var limits = new CborStructurePreflight.Limits(
@@ -235,6 +239,9 @@ public final class AppBlockCodec {
     private static Array certArray(FinalityCert cert) {
         Array certArr = new Array();
         certArr.add(new UnsignedInteger(cert.scheme()));
+        if (cert.scheme() == FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW) {
+            certArr.add(new UnsignedInteger(cert.view()));
+        }
         Array sigsArr = new Array();
         for (FinalityCert.Signature signature : cert.signatures()) {
             Array sigArr = new Array();
@@ -246,17 +253,43 @@ public final class AppBlockCodec {
         return certArr;
     }
 
-    private static FinalityCert parseCert(Array certArr) {
-        List<DataItem> certItems = certArr.getDataItems();
-        int scheme = ((UnsignedInteger) certItems.get(0)).getValue().intValue();
-        List<FinalityCert.Signature> signatures = new ArrayList<>();
-        for (DataItem sigDI : ((Array) certItems.get(1)).getDataItems()) {
-            List<DataItem> sigItems = ((Array) sigDI).getDataItems();
-            signatures.add(new FinalityCert.Signature(
-                    ((ByteString) sigItems.get(0)).getBytes(),
-                    ((ByteString) sigItems.get(1)).getBytes()));
+    private static FinalityCert parseCert(DataItem item) {
+        if (!(item instanceof Array certArr) || certArr.getDataItems().isEmpty()
+                || !(certArr.getDataItems().getFirst() instanceof UnsignedInteger schemeItem)) {
+            throw invalid("Invalid finality certificate shape");
         }
-        return new FinalityCert(scheme, signatures);
+        List<DataItem> certItems = certArr.getDataItems();
+        int scheme = schemeItem.getValue().intValueExact();
+        boolean certifiedView = scheme == FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW;
+        if (scheme != FinalityCert.SCHEME_ED25519 && !certifiedView
+                || certItems.size() != (certifiedView ? 3 : 2)) {
+            throw invalid("Invalid finality certificate shape");
+        }
+        if (certifiedView && !(certItems.get(1) instanceof UnsignedInteger)
+                || !(certItems.get(certifiedView ? 2 : 1) instanceof Array)) {
+            throw invalid("Invalid finality certificate item type");
+        }
+        long view = certifiedView ? ((UnsignedInteger) certItems.get(1)).getValue().longValueExact() : 0;
+        List<DataItem> encodedSignatures = ((Array) certItems.get(certifiedView ? 2 : 1)).getDataItems();
+        if (encodedSignatures.size() > AppChainConfig.MAX_MEMBERS) {
+            throw invalid("Too many finality certificate signatures");
+        }
+        List<FinalityCert.Signature> signatures = new ArrayList<>();
+        for (DataItem sigDI : encodedSignatures) {
+            if (!(sigDI instanceof Array sigArray) || sigArray.getDataItems().size() != 2
+                    || !(sigArray.getDataItems().get(0) instanceof ByteString)
+                    || !(sigArray.getDataItems().get(1) instanceof ByteString)) {
+                throw invalid("Invalid finality certificate signature");
+            }
+            List<DataItem> sigItems = sigArray.getDataItems();
+            byte[] signer = ((ByteString) sigItems.get(0)).getBytes();
+            byte[] signature = ((ByteString) sigItems.get(1)).getBytes();
+            if (signer.length != 32 || signature.length != AppChainConfig.ED25519_SIGNATURE_BYTES) {
+                throw invalid("Invalid finality certificate signature");
+            }
+            signatures.add(new FinalityCert.Signature(signer, signature));
+        }
+        return new FinalityCert(scheme, view, signatures);
     }
 
     private static int boundedMaximum(long maximumBytes) {

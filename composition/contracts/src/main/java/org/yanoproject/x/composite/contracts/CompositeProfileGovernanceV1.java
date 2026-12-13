@@ -114,6 +114,7 @@ public final class CompositeProfileGovernanceV1 {
     public static Command decode(byte[] encoded) {
         byte[] input = snapshot(encoded, 1, MAX_COMMAND_BYTES);
         try {
+            BindingCbor.requireDeclaredLengthsWithin(input);
             List<DataItem> roots = new CborDecoder(new ByteArrayInputStream(input)).decode();
             if (roots.size() != 1 || !(roots.getFirst() instanceof Array root)
                     || root.isChunked() || root.getDataItems().size() < 2) {

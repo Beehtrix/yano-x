@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.bridge.cardano;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.DataItem;
@@ -151,6 +152,7 @@ public final class SettlementCosignService
             throw new IllegalStateException(
                     "settlement co-sign rounds start only on the owner node");
         }
+        CborBounds.requireWithinInputSize(fullUnsignedTxCbor);
         Transaction transaction = Transaction.deserialize(fullUnsignedTxCbor);
         byte[] unsignedBodyCbor = CborSerializationUtil.serialize(
                 transaction.getBody().serialize());
@@ -298,6 +300,7 @@ public final class SettlementCosignService
             if (body == null || body.length == 0 || body.length > MAX_BODY_BYTES) {
                 return null;
             }
+            CborBounds.requireWithin(body);
             Array array = (Array) CborSerializationUtil.deserialize(body);
             List<DataItem> items = array.getDataItems();
             if (items.size() != 2
@@ -330,6 +333,7 @@ public final class SettlementCosignService
             if (body == null || body.length == 0 || body.length > 512) {
                 return null;
             }
+            CborBounds.requireWithin(body);
             Array array = (Array) CborSerializationUtil.deserialize(body);
             List<DataItem> items = array.getDataItems();
             if (items.size() != 3

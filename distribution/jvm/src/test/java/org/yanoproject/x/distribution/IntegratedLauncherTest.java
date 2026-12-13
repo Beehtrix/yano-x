@@ -63,6 +63,54 @@ class IntegratedLauncherTest {
         assertThat(result.stdout()).endsWith("args=new\n");
     }
 
+    /** ADR-068 D7: {@code appchain cutover} runs the tool from the node's own yano.jar, in the caller directory. */
+    @Test
+    void cutoverRunsFromTheNodeJarInTheCallerDirectory() throws Exception {
+        tool(root.resolve("tools/yano-appchain/bin/yano-appchain"));
+        stubNodeJar(root.resolve("yano.jar"));
+        Path caller = Files.createDirectories(root.resolve("caller"));
+
+        Result result = run(caller, Map.of(), "appchain", "cutover", "report", "--store", "rel/store");
+
+        assertThat(result.exitCode()).as(result.stderr()).isZero();
+        assertThat(result.stdout()).isEqualTo("cutover cwd=" + caller.toRealPath() + "\nargs=report --store rel/store\n");
+    }
+
+    @Test
+    void cutoverWithoutTheNodeJarFails() throws Exception {
+        tool(root.resolve("tools/yano-appchain/bin/yano-appchain"));
+
+        Result result = run(root, Map.of(), "appchain", "cutover", "build");
+
+        assertThat(result.exitCode()).isNotZero();
+        assertThat(result.stderr()).contains("yano.jar not found");
+    }
+
+    /** A jar whose only class is the cutover entry point, printing its directory and arguments. */
+    private void stubNodeJar(Path jar) throws IOException {
+        Path sources = Files.createDirectories(root.resolve("stub-src/org/yanoproject/x/framework/runtime/appchain"));
+        Path source = sources.resolve("AppChainCutover.java");
+        Files.writeString(source, """
+                package org.yanoproject.x.framework.runtime.appchain;
+                public final class AppChainCutover {
+                    public static void main(String[] args) {
+                        System.out.println("cutover cwd=" + System.getProperty("user.dir"));
+                        System.out.println("args=" + String.join(" ", args));
+                    }
+                }
+                """);
+        Path classes = Files.createDirectories(root.resolve("stub-classes"));
+        javax.tools.JavaCompiler compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
+        assertThat(compiler.run(null, null, null, "-d", classes.toString(), source.toString())).isZero();
+        Path compiled = classes.resolve("org/yanoproject/x/framework/runtime/appchain/AppChainCutover.class");
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new java.util.jar.JarEntry(
+                    "org/yanoproject/x/framework/runtime/appchain/AppChainCutover.class"));
+            out.write(Files.readAllBytes(compiled));
+            out.closeEntry();
+        }
+    }
+
     private static void tool(Path path) throws IOException {
         Files.createDirectories(path.getParent());
         Files.writeString(path, "#!/usr/bin/env bash\necho \"cwd=$PWD\"\necho \"args=$*\"\n");

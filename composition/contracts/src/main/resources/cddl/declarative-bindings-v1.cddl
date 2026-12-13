@@ -1,8 +1,9 @@
-; ADR-031.1 canonical data-only binding contracts, amended in place by ADR-031.3 (policy plane) and
-; ADR-031.4 (typed views: state reads, the write-view quantifier, startsWith/size, writeIndex).
+; ADR-031.1 canonical data-only binding contracts, amended in place by ADR-031.3 (policy plane),
+; ADR-031.4 (typed views: state reads, the write-view quantifier, startsWith/size, writeIndex) and
+; ADR-066 D8 (directly owned topics per component; the fourteenth limit, afterEventsPerBlock).
 ; The first rule accepts each envelope. Identifiers are unchanged: IR version 1, functions
 ; "yano-x-binding-functions-v1", dialect "yano-x-cel-v1", BindingReceiptV1. Every amended structure
-; changed its array arity, so bytes produced before either amendment fail strict decode. Structures
+; changed its array arity, so bytes produced before any amendment fail strict decode. Structures
 ; neither amendment touched (a document without rules, a receipt without a rule failure) keep their
 ; bytes and their meaning.
 ; Implementations additionally require definite-length, shortest-form CBOR, canonical map-key
@@ -79,10 +80,13 @@ binding-rules = [] / [1*64 rule: admission-rule]
 ; Topic is nonblank, <=127 UTF-16 units, and may not start with '~'. Config values are
 ; unwrapped scalars (NOT tagged binding-source literals), with all descriptor defaults included.
 ; Attachments keep their authored order: it is the evaluation order within each slot.
+; ADR-066: owned topics are sorted, unique across the document and disjoint from every ingress
+; topic; each is 1..128 printable ASCII bytes, and a '~' topic is only ~l1/<id> or ~governance/<id>.
 binding-component = [id: binding-id, machine: binding-id, topic: tstr,
                      config: ({} / {1*64 binding-name => binding-scalar}),
                      max-effects: 0..1048576, from-height: binding-height,
-                     admission: rule-attachments]
+                     admission: rule-attachments, owned: owned-topics]
+owned-topics = [] / [1*64 owned: tstr]
 rule-attachments = [] / [1*16 attachment: rule-attachment]
 ; Parameters are normalized: every declared parameter is present, defaults filled.
 rule-attachment = [rule: binding-id, params: ({} / {1*16 rule-parameter-name => binding-scalar})]
@@ -174,8 +178,10 @@ binding-limits = [cascade-depth: 1..32, derived-per-source: 1..256, derived-per-
                   event-bytes: 1..65536, lookups-per-condition: 1..4, functions-per-mapping: 1..16,
                   function-input-bytes: 1..65536, expression-nodes: 1..512, expression-depth: 1..32,
                   expression-value-bytes: 1..65536, work-per-cascade: 1..4194304,
-                  work-per-block: 1..67108864, rules-per-component: 1..16]
-; The final limit, maxRulesPerComponent, is appended by ADR-031.3 (default 4).
+                  work-per-block: 1..67108864, rules-per-component: 1..16,
+                  after-events-per-block: 1..4096]
+; maxRulesPerComponent is appended by ADR-031.3 (default 4); afterEventsPerBlock by ADR-066
+; (default 32).
 
 ; ---------------------------------------------------------------------------------------------
 ; Restricted expressions

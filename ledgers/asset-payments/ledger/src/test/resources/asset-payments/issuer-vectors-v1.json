@@ -1,0 +1,888 @@
+{
+  "_comment" : "ADR-066 vectors for the web clients, asserted by IssuerVectorsTest. Wallets are TestWallet.of(1..3): seed = the byte repeated 32 times, CIP-30 signData as TestWallet.signData.",
+  "domainId" : "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
+  "vaultId" : "0202020202020202020202020202020202020202020202020202020202020202",
+  "commandId" : "abababababababababababababababababababababababababababababababab",
+  "notAfterMs" : 1765000000000,
+  "reasonHash" : "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "wallets" : [ {
+    "seed" : "0101010101010101010101010101010101010101010101010101010101010101",
+    "publicKey" : "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+    "keyHash" : "0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06",
+    "address" : "600d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06",
+    "accountId" : "6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f"
+  }, {
+    "seed" : "0202020202020202020202020202020202020202020202020202020202020202",
+    "publicKey" : "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    "keyHash" : "008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079",
+    "address" : "60008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079",
+    "accountId" : "ffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8"
+  }, {
+    "seed" : "0303030303030303030303030303030303030303030303030303030303030303",
+    "publicKey" : "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+    "keyHash" : "8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799",
+    "address" : "608a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799",
+    "accountId" : "d0746b9e0a690f3d20a90a39efecd19977a7d3848624fa7acd147220"
+  } ],
+  "authority" : {
+    "threshold" : 2,
+    "keys" : [ "008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079", "0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06", "8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799" ]
+  },
+  "bodies" : {
+    "FREEZE_ACCOUNT" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "UNFREEZE_ACCOUNT" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028201581c111111111111111111111111111111111111111111111111111111115820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "FORCED_TRANSFER" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028502581c11111111111111111111111111111111111111111111111111111111581c222222222222222222222222222222222222222222222222222222221bffffffffffffffff58205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "FORCED_TRANSFER_SMALL" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028502581c11111111111111111111111111111111111111111111111111111111581c22222222222222222222222222222222222222222222222222222222181958205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "ROTATE_ADMIN" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028203820283581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca0087995820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "SET_ROLE" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b58200202020202020202020202020202020202020202020202020202020202020202830401820283581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca0087995820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "SET_ROLE_CLEAR" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b58200202020202020202020202020202020202020202020202020202020202020202830402805820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "PAUSE_TRANSFERS" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b5820020202020202020202020202020202020202020202020202020202020202020283050158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "RESUME_TRANSFERS" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b5820020202020202020202020202020202020202020202020202020202020202020283050058205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "SET_KYC_POLICY" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b58200202020202020202020202020202020202020202020202020202020202020202820683010082581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb065820abababababababababababababababababababababababababababababababab1b0000019af232b200"
+  },
+  "boundaries" : {
+    "forcedTransferZeroAmount" : {
+      "decodes" : true,
+      "bodyHex" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028502581c11111111111111111111111111111111111111111111111111111111581c222222222222222222222222222222222222222222222222222222220058205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200"
+    },
+    "notAfterLongMax" : {
+      "decodes" : true,
+      "bodyHex" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028201581c111111111111111111111111111111111111111111111111111111115820abababababababababababababababababababababababababababababababab1b7fffffffffffffff"
+    },
+    "notAfterTwoPow63" : {
+      "decodes" : false,
+      "bodyHex" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028201581c111111111111111111111111111111111111111111111111111111115820abababababababababababababababababababababababababababababababab1b8000000000000000"
+    },
+    "kycPolicyDuplicateVerifier" : {
+      "decodes" : false,
+      "bodyHex" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b58200202020202020202020202020202020202020202020202020202020202020202820683010082581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad90790795820abababababababababababababababababababababababababababababababab1b0000019af232b200"
+    },
+    "authorityDuplicateKey" : {
+      "decodes" : false,
+      "bodyHex" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028203820283581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca0087995820abababababababababababababababababababababababababababababababab1b0000019af232b200"
+    }
+  },
+  "signed" : {
+    "signatures" : [ {
+      "coseSign1" : "84582aa201276761646472657373581d600d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06a058b28558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b2005840149bd5dc12532a6e0a1da9fc945743f1065b6987763021c2862e1015d96e58b5fb2e5ab8ffa25051e8721863048f7425540599fa811cff5790dc9b9ddfeed70b",
+      "coseKey" : "a40101032720062158208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    }, {
+      "coseSign1" : "84582aa201276761646472657373581d60008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079a058b28558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b2005840d253634fcbcae8231d1d96f7006f9e10a5a938582342405cfb3a2852d8eca2c69403518b3459b6052cf65a370679c60815319a410f79309645eaaf9277105b07",
+      "coseKey" : "a40101032720062158208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    } ],
+    "body" : "8558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b200",
+    "message" : "828558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b2008283581c0d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb0659012484582aa201276761646472657373581d600d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06a058b28558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b2005840149bd5dc12532a6e0a1da9fc945743f1065b6987763021c2862e1015d96e58b5fb2e5ab8ffa25051e8721863048f7425540599fa811cff5790dc9b9ddfeed70b582aa40101032720062158208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c83581c008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad907907959012484582aa201276761646472657373581d60008b47844d92812fc30d1f0ac9b6fbf38778ccba9db8312ad9079079a058b28558204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b582002020202020202020202020202020202020202020202020202020202020202028300581c1111111111111111111111111111111111111111111111111111111158205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5820abababababababababababababababababababababababababababababababab1b0000019af232b2005840d253634fcbcae8231d1d96f7006f9e10a5a938582342405cfb3a2852d8eca2c69403518b3459b6052cf65a370679c60815319a410f79309645eaaf9277105b07582aa40101032720062158208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+  },
+  "forcedTransferRecord" : "8801582002020202020202020202020202020202020202020202020202020202020202025820abababababababababababababababababababababababababababababababab581c11111111111111111111111111111111111111111111111111111111581c22222222222222222222222222222222222222222222222222222222181958205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e182a",
+  "issuerReceipt" : "8801582002020202020202020202020202020202020202020202020202020202020202025820abababababababababababababababababababababababababababababababab0258205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e0170524543495049454e545f46524f5a454e182b",
+  "issuerReceiptAccepted" : "8801582002020202020202020202020202020202020202020202020202020202020202025820abababababababababababababababababababababababababababababababab04400060182c",
+  "kyc" : {
+    "message" : "8958204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b581c11111111111111111111111111111111111111111111111111111111581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799071b0000019ab697e8001b000001a3185c50005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c159010684582aa201276761646472657373581d608a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799a058948758204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b581c11111111111111111111111111111111111111111111111111111111581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799071b0000019ab697e8001b000001a3185c50005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c158406e9c01957a35ae0e5ea33ed793e92d28e7d8ff9c6566545ed40ff2eb33afd538c304712548a61084f85359b0a5eb2d051f6da468b8271fe670735bd3a2d11305582aa4010103272006215820ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+    "signature" : {
+      "coseSign1" : "84582aa201276761646472657373581d608a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799a058948758204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b581c11111111111111111111111111111111111111111111111111111111581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799071b0000019ab697e8001b000001a3185c50005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c158406e9c01957a35ae0e5ea33ed793e92d28e7d8ff9c6566545ed40ff2eb33afd538c304712548a61084f85359b0a5eb2d051f6da468b8271fe670735bd3a2d11305",
+      "coseKey" : "a4010103272006215820ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    },
+    "revocationBody" : "8758204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b581c11111111111111111111111111111111111111111111111111111111581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799081b0000019ab697e800005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "body" : "8758204b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b581c11111111111111111111111111111111111111111111111111111111581c8a95c8ed588306ea88860b54eb0c65e77dfab999789cc5e6ca008799071b0000019ab697e8001b000001a3185c50005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+  },
+  "responses" : {
+    "aliceAccountId" : "6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+    "bobAccountId" : "ffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+    "info" : {
+      "chainId" : "payments-1",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "intentTopic" : "asset-payments.intents",
+      "submitPath" : "app-chain/chains/payments-1/messages",
+      "intentDomain" : {
+        "tag" : "yano-intent-v1",
+        "networkMagic" : 42,
+        "addressNetworkId" : 0,
+        "chainId" : "payments-1",
+        "genesisId" : "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+        "applicationId" : "asset-payments"
+      },
+      "domainId" : "4b07f7930fd48186063f7df7aa946ccd2401a989b522f33bcc6385e89420de2a",
+      "profileId" : "anchored-claim-vault-v1",
+      "profileVersion" : 1,
+      "maxIntentTtlMs" : 600000,
+      "issuerMaxTtlMs" : 86400000,
+      "actions" : [ "AUTHORIZE_SESSION", "REGISTER_ACCOUNT", "REQUEST_WITHDRAWAL", "REVOKE_SESSION", "ROTATE_OWNER", "TRANSFER" ],
+      "sessionActions" : [ "TRANSFER" ],
+      "depositObserverId" : "deposits",
+      "withdrawalsEnabled" : true,
+      "minAdaPayout" : "1000000",
+      "payoutLovelaceCap" : "2000000",
+      "minQueuedVaultLovelace" : "1300000",
+      "depositDatumBounds" : {
+        "maxBytes" : 16384,
+        "maxDepth" : 16
+      },
+      "domainStatus" : {
+        "status" : "ACTIVE",
+        "sinceHeight" : 0,
+        "sinceMs" : 0,
+        "exitDelayMs" : 86400000,
+        "proof" : {
+          "keyHex" : "61702f646f6d61696e2d737461747573",
+          "valueHex" : "85010000001a05265c00",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f646f6d61696e2d737461747573?height=3"
+        }
+      },
+      "vaults" : [ {
+        "vaultId" : "eaa9aaaf981fc9546aab735490116ba345444a3ced3632f20b86b26bef8391b8",
+        "asset" : {
+          "policyId" : "",
+          "assetName" : "",
+          "unit" : "lovelace",
+          "ada" : true
+        },
+        "ticker" : "ADA",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "address" : "addr_test1wqqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqg5c4z9t",
+        "scriptHash" : "01010101010101010101010101010101010101010101010101010101",
+        "activeFromSlot" : 0,
+        "addedAtHeight" : 0,
+        "depositsEnabled" : true,
+        "transfersEnabled" : true,
+        "proof" : {
+          "keyHex" : "61702f72656769737472792feaa9aaaf981fc9546aab735490116ba345444a3ced3632f20b86b26bef8391b8",
+          "valueHex" : "8a015820eaa9aaaf981fc9546aab735490116ba345444a3ced3632f20b86b26bef8391b8824040581c01010101010101010101010101010101010101010101010101010101783f616464725f7465737431777171737a716770717971737a716770717971737a716770717971737a716770717971737a716770717971737a71673563347a39740000006341444106",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f72656769737472792feaa9aaaf981fc9546aab735490116ba345444a3ced3632f20b86b26bef8391b8?height=3"
+        }
+      }, {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "address" : "addr_test1wqpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs8kfkz8",
+        "scriptHash" : "02020202020202020202020202020202020202020202020202020202",
+        "activeFromSlot" : 0,
+        "addedAtHeight" : 0,
+        "depositsEnabled" : true,
+        "transfersEnabled" : false,
+        "proof" : {
+          "keyHex" : "61702f72656769737472792fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+          "valueHex" : "8c015820ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb82581cf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0445553444d581c02020202020202020202020202020202020202020202020202020202783f616464725f7465737431777170717971737a716770717971737a716770717971737a716770717971737a716770717971737a71677071797173386b666b7a38000000645553444d069458208e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e581c1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d581c3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a581ce5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5190400646a756c63581ce0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e06b79616e6f2d782d74657374015820a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000581cd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1581cd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2581cd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3581cd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2581cd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3581c00000000000000000000000000000000000000000000000000000000581cabababababababababababababababababababababababababababab4084820283581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8581c97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003581ca346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a0f84820181581c7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c820282581c17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040581c339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b820181581cbf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f8083010182581c52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb581cebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f72656769737472792fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb?height=3"
+        },
+        "controls" : {
+          "powers" : [ "FREEZE", "FORCED_TRANSFER", "PAUSE", "KYC" ],
+          "admin" : {
+            "threshold" : 2,
+            "keys" : [ "93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8", "97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003", "a346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a" ],
+            "mOfN" : "2-of-3"
+          },
+          "roles" : {
+            "freezer" : {
+              "enabled" : true,
+              "holder" : {
+                "threshold" : 1,
+                "keys" : [ "7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c" ],
+                "mOfN" : "1-of-1"
+              },
+              "heldByAdmin" : false
+            },
+            "forcedTransfer" : {
+              "enabled" : true,
+              "holder" : {
+                "threshold" : 2,
+                "keys" : [ "17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040", "339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b" ],
+                "mOfN" : "2-of-2"
+              },
+              "heldByAdmin" : false
+            },
+            "pauser" : {
+              "enabled" : true,
+              "holder" : {
+                "threshold" : 1,
+                "keys" : [ "bf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f" ],
+                "mOfN" : "1-of-1"
+              },
+              "heldByAdmin" : false
+            },
+            "kycManager" : {
+              "enabled" : true,
+              "holder" : null,
+              "heldByAdmin" : true
+            }
+          },
+          "kycPolicy" : {
+            "requireSender" : true,
+            "requireReceiver" : true,
+            "verifiers" : [ "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb", "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137" ]
+          },
+          "trustLabels" : [ "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+          "issuerPaused" : true,
+          "issuerPause" : {
+            "reasonHash" : "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+            "commandId" : "8181818181818181818181818181818181818181818181818181818181818181",
+            "height" : 3
+          },
+          "issuerTopic" : "asset-payments.issuer",
+          "kyc" : {
+            "ledgerRequireSender" : true,
+            "ledgerRequireReceiver" : true,
+            "l1Kyc" : "NONE"
+          },
+          "proof" : {
+            "keyHex" : "61702f636f6e74726f6c732fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+            "valueHex" : "84820283581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8581c97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003581ca346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a0f84820181581c7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c820282581c17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040581c339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b820181581cbf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f8083010182581c52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb581cebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f636f6e74726f6c732fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb?height=3"
+          },
+          "pauseProof" : {
+            "keyHex" : "61702f6973737565722d70617573652fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+            "valueHex" : "840158206e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e5820818181818181818181818181818181818181818181818181818181818181818103",
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6973737565722d70617573652fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb?height=3"
+          }
+        }
+      }, {
+        "vaultId" : "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "45555243",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f045555243",
+          "ada" : false
+        },
+        "ticker" : "EURC",
+        "decimals" : 2,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "address" : "addr_test1wqpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqchrtuy8",
+        "scriptHash" : "03030303030303030303030303030303030303030303030303030303",
+        "activeFromSlot" : 0,
+        "addedAtHeight" : 0,
+        "depositsEnabled" : true,
+        "transfersEnabled" : true,
+        "proof" : {
+          "keyHex" : "61702f72656769737472792f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+          "valueHex" : "8c01582033bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e56014582581cf0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f04445555243581c03030303030303030303030303030303030303030303030303030303783f616464725f746573743177717073787163727176707378716372717670737871637271767073787163727176707378716372717670737871636872747579380000006445555243029458208e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e581c1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d581c3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a581ce5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5190400646a756c63581ce0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e06b79616e6f2d782d74657374015820a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000581cd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1581cd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2581cd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3581cd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2581cd3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3581c00000000000000000000000000000000000000000000000000000000581cabababababababababababababababababababababababababababab4084820283581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8581c97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003581ca346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a0f848080808083010181581cebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f72656769737472792f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145?height=3"
+        },
+        "controls" : {
+          "powers" : [ "FREEZE", "FORCED_TRANSFER", "PAUSE", "KYC" ],
+          "admin" : {
+            "threshold" : 2,
+            "keys" : [ "93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8", "97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003", "a346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a" ],
+            "mOfN" : "2-of-3"
+          },
+          "roles" : {
+            "freezer" : {
+              "enabled" : true,
+              "holder" : null,
+              "heldByAdmin" : true
+            },
+            "forcedTransfer" : {
+              "enabled" : true,
+              "holder" : null,
+              "heldByAdmin" : true
+            },
+            "pauser" : {
+              "enabled" : true,
+              "holder" : null,
+              "heldByAdmin" : true
+            },
+            "kycManager" : {
+              "enabled" : true,
+              "holder" : null,
+              "heldByAdmin" : true
+            }
+          },
+          "kycPolicy" : {
+            "requireSender" : true,
+            "requireReceiver" : true,
+            "verifiers" : [ "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137" ]
+          },
+          "trustLabels" : [ "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+          "issuerPaused" : false,
+          "issuerPause" : null,
+          "issuerTopic" : "asset-payments.issuer",
+          "kyc" : {
+            "ledgerRequireSender" : true,
+            "ledgerRequireReceiver" : true,
+            "l1Kyc" : "NONE"
+          },
+          "proof" : {
+            "keyHex" : "61702f636f6e74726f6c732f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+            "valueHex" : "84820283581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8581c97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003581ca346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a0f848080808083010181581cebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f636f6e74726f6c732f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145?height=3"
+          },
+          "pauseProof" : {
+            "keyHex" : "61702f6973737565722d70617573652f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6973737565722d70617573652f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145?height=3"
+          }
+        }
+      } ],
+      "openVault" : null,
+      "exitMode" : {
+        "frozen" : false,
+        "proof" : {
+          "keyHex" : "61702f657869742d6d6f6465",
+          "valueHex" : null,
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f657869742d6d6f6465?height=3"
+        }
+      },
+      "trust" : {
+        "label" : "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH",
+        "dataAvailability" : {
+          "mode" : "member-retention",
+          "label" : "MEMBER_RETENTION",
+          "meaning" : "Exits work while one member organization survives and serves proofs, or with the user's own saved proofs for the frozen root.",
+          "notices" : [ ],
+          "checkpointIntervalBlocks" : 86400,
+          "receiptsRetention" : "forever"
+        }
+      }
+    },
+    "vaultControls" : {
+      "chainId" : "payments-1",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "vault" : {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        }
+      },
+      "declared" : {
+        "powers" : [ "FREEZE", "FORCED_TRANSFER", "PAUSE", "KYC" ],
+        "admin" : {
+          "threshold" : 2,
+          "keys" : [ "93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8", "97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003", "a346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a" ],
+          "mOfN" : "2-of-3"
+        },
+        "roles" : {
+          "freezer" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 1,
+              "keys" : [ "7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c" ],
+              "mOfN" : "1-of-1"
+            },
+            "heldByAdmin" : false
+          },
+          "forcedTransfer" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 2,
+              "keys" : [ "17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040", "339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b" ],
+              "mOfN" : "2-of-2"
+            },
+            "heldByAdmin" : false
+          },
+          "pauser" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 1,
+              "keys" : [ "bf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f" ],
+              "mOfN" : "1-of-1"
+            },
+            "heldByAdmin" : false
+          },
+          "kycManager" : {
+            "enabled" : true,
+            "holder" : null,
+            "heldByAdmin" : true
+          }
+        },
+        "kycPolicy" : {
+          "requireSender" : true,
+          "requireReceiver" : true,
+          "verifiers" : [ "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb", "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137" ]
+        },
+        "trustLabels" : [ "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ]
+      },
+      "controls" : {
+        "powers" : [ "FREEZE", "FORCED_TRANSFER", "PAUSE", "KYC" ],
+        "admin" : {
+          "threshold" : 2,
+          "keys" : [ "93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8", "97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003", "a346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a" ],
+          "mOfN" : "2-of-3"
+        },
+        "roles" : {
+          "freezer" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 1,
+              "keys" : [ "7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c" ],
+              "mOfN" : "1-of-1"
+            },
+            "heldByAdmin" : false
+          },
+          "forcedTransfer" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 2,
+              "keys" : [ "17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040", "339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b" ],
+              "mOfN" : "2-of-2"
+            },
+            "heldByAdmin" : false
+          },
+          "pauser" : {
+            "enabled" : true,
+            "holder" : {
+              "threshold" : 1,
+              "keys" : [ "bf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f" ],
+              "mOfN" : "1-of-1"
+            },
+            "heldByAdmin" : false
+          },
+          "kycManager" : {
+            "enabled" : true,
+            "holder" : null,
+            "heldByAdmin" : true
+          }
+        },
+        "kycPolicy" : {
+          "requireSender" : true,
+          "requireReceiver" : true,
+          "verifiers" : [ "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb", "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137" ]
+        },
+        "trustLabels" : [ "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "issuerPaused" : true,
+        "issuerPause" : {
+          "reasonHash" : "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
+          "commandId" : "8181818181818181818181818181818181818181818181818181818181818181",
+          "height" : 3
+        },
+        "issuerTopic" : "asset-payments.issuer",
+        "kyc" : {
+          "ledgerRequireSender" : true,
+          "ledgerRequireReceiver" : true,
+          "l1Kyc" : "NONE"
+        },
+        "proof" : {
+          "keyHex" : "61702f636f6e74726f6c732fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+          "valueHex" : "84820283581c93c191b1094746961f6f00fba27f3d8eff6a66490baf806d4e179fd8581c97bc4eaed795ef02c97bda145a49cfdeb8380dd6d41526476d36a003581ca346735d06daed73988d5160b49b1860d8fe1cbe929069a564baf86a0f84820181581c7b65bd9e9a42749ea32c43a4629eb4c71e7677c9f2a0b83ae856815c820282581c17cbe01012d15749d5c537c3610d6b17ed7a230a121f08035e59c040581c339c77595cfaae9c5418243b0c22854642fb7c815bfc996e0a56e25b820181581cbf27a1cb6f3b27771691b5bb63b29b6d49d29663de6ac9e83825ec2f8083010182581c52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb581cebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f636f6e74726f6c732fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb?height=3"
+        },
+        "pauseProof" : {
+          "keyHex" : "61702f6973737565722d70617573652fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+          "valueHex" : "840158206e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e5820818181818181818181818181818181818181818181818181818181818181818103",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6973737565722d70617573652fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb?height=3"
+        }
+      }
+    },
+    "aliceControls" : {
+      "chainId" : "payments-1",
+      "accountId" : "6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "held" : false,
+      "hold" : null,
+      "holdProof" : {
+        "keyHex" : "61702f6163636f756e742d686f6c642f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+        "valueHex" : null,
+        "height" : 3,
+        "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6163636f756e742d686f6c642f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f?height=3"
+      },
+      "kyc" : {
+        "checkedAtBlockTimeMs" : 1764000003000,
+        "checkedAtHeight" : 3
+      },
+      "assets" : [ {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "frozen" : false,
+        "freeze" : null,
+        "issuerPaused" : true,
+        "kycVerified" : true,
+        "transfersEnabled" : false,
+        "canSend" : false,
+        "canReceive" : false,
+        "freezeProof" : {
+          "keyHex" : "61702f66726f7a656e2fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb2f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+          "valueHex" : null,
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f66726f7a656e2fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb2f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f?height=3"
+        }
+      }, {
+        "vaultId" : "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "45555243",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f045555243",
+          "ada" : false
+        },
+        "ticker" : "EURC",
+        "decimals" : 2,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "frozen" : false,
+        "freeze" : null,
+        "issuerPaused" : false,
+        "kycVerified" : false,
+        "transfersEnabled" : true,
+        "canSend" : false,
+        "canReceive" : false,
+        "freezeProof" : {
+          "keyHex" : "61702f66726f7a656e2f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e5601452f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+          "valueHex" : null,
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f66726f7a656e2f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e5601452f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f?height=3"
+        }
+      } ]
+    },
+    "bobControls" : {
+      "chainId" : "payments-1",
+      "accountId" : "ffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "held" : false,
+      "hold" : null,
+      "holdProof" : {
+        "keyHex" : "61702f6163636f756e742d686f6c642fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+        "valueHex" : null,
+        "height" : 3,
+        "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6163636f756e742d686f6c642fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8?height=3"
+      },
+      "kyc" : {
+        "checkedAtBlockTimeMs" : 1764000003000,
+        "checkedAtHeight" : 3
+      },
+      "assets" : [ {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "frozen" : false,
+        "freeze" : null,
+        "issuerPaused" : true,
+        "kycVerified" : false,
+        "transfersEnabled" : false,
+        "canSend" : false,
+        "canReceive" : false,
+        "freezeProof" : {
+          "keyHex" : "61702f66726f7a656e2fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb2fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+          "valueHex" : null,
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f66726f7a656e2fba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb2fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8?height=3"
+        }
+      }, {
+        "vaultId" : "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "45555243",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f045555243",
+          "ada" : false
+        },
+        "ticker" : "EURC",
+        "decimals" : 2,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "frozen" : false,
+        "freeze" : null,
+        "issuerPaused" : false,
+        "kycVerified" : false,
+        "transfersEnabled" : true,
+        "canSend" : false,
+        "canReceive" : false,
+        "freezeProof" : {
+          "keyHex" : "61702f66726f7a656e2f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e5601452fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+          "valueHex" : null,
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f66726f7a656e2f33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e5601452fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8?height=3"
+        }
+      } ]
+    },
+    "aliceKyc" : {
+      "chainId" : "payments-1",
+      "accountId" : "6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "checkedAtBlockTimeMs" : 1764000003000,
+      "checkedAtHeight" : 3,
+      "assets" : [ {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "kycEnabled" : true,
+        "requireSender" : true,
+        "requireReceiver" : true,
+        "l1Kyc" : "NONE",
+        "verified" : true,
+        "canSendByKyc" : true,
+        "canReceiveByKyc" : true,
+        "attestations" : [ {
+          "verifier" : "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+          "seq" : 1,
+          "issuedAtMs" : 1764000000000,
+          "expiresAtMs" : 4102444800000,
+          "revoked" : false,
+          "validNow" : true,
+          "claimsHash" : "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+          "proof" : {
+            "keyHex" : "61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+            "valueHex" : "8701581c6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f581c52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb011b0000019ab697e8001b000003bb2cc3d8005820c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb?height=3"
+          }
+        }, {
+          "verifier" : "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "proof" : {
+            "keyHex" : "61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137?height=3"
+          }
+        } ]
+      }, {
+        "vaultId" : "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "45555243",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f045555243",
+          "ada" : false
+        },
+        "ticker" : "EURC",
+        "decimals" : 2,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "kycEnabled" : true,
+        "requireSender" : true,
+        "requireReceiver" : true,
+        "l1Kyc" : "NONE",
+        "verified" : false,
+        "canSendByKyc" : false,
+        "canReceiveByKyc" : false,
+        "attestations" : [ {
+          "verifier" : "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "proof" : {
+            "keyHex" : "61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632f6606b7b53e71d498faa0f1fcff2116f3f10d45b232c7b5d3d821548f2febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137?height=3"
+          }
+        } ]
+      } ]
+    },
+    "bobKyc" : {
+      "chainId" : "payments-1",
+      "accountId" : "ffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e8",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "checkedAtBlockTimeMs" : 1764000003000,
+      "checkedAtHeight" : 3,
+      "assets" : [ {
+        "vaultId" : "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "5553444d",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f05553444d",
+          "ada" : false
+        },
+        "ticker" : "USDM",
+        "decimals" : 6,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "kycEnabled" : true,
+        "requireSender" : true,
+        "requireReceiver" : true,
+        "l1Kyc" : "NONE",
+        "verified" : false,
+        "canSendByKyc" : false,
+        "canReceiveByKyc" : false,
+        "attestations" : [ {
+          "verifier" : "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+          "proof" : {
+            "keyHex" : "61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb?height=3"
+          }
+        }, {
+          "verifier" : "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "proof" : {
+            "keyHex" : "61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137?height=3"
+          }
+        } ]
+      }, {
+        "vaultId" : "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145",
+        "asset" : {
+          "policyId" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "assetName" : "45555243",
+          "unit" : "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f045555243",
+          "ada" : false
+        },
+        "ticker" : "EURC",
+        "decimals" : 2,
+        "status" : "ACTIVE",
+        "trustLabels" : [ "FEDERATED_COSIGNED_WITH_ESCAPE_HATCH", "ISSUER_CONTROLLED", "ISSUER_CAN_FREEZE_ACCOUNTS", "ISSUER_CAN_FORCE_TRANSFERS", "ISSUER_CAN_PAUSE_TRANSFERS", "KYC_POLICY" ],
+        "kind" : "DEDICATED",
+        "listing" : {
+          "source" : "GENESIS",
+          "height" : 0
+        },
+        "kycEnabled" : true,
+        "requireSender" : true,
+        "requireReceiver" : true,
+        "l1Kyc" : "NONE",
+        "verified" : false,
+        "canSendByKyc" : false,
+        "canReceiveByKyc" : false,
+        "attestations" : [ {
+          "verifier" : "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "proof" : {
+            "keyHex" : "61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+            "valueHex" : null,
+            "height" : 3,
+            "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632fffb653a7441f9fa0fcf39b809e3c589d309f1ef68fb7b67c4db2b0e82febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137?height=3"
+          }
+        } ]
+      } ]
+    },
+    "kycVerifiers" : {
+      "chainId" : "payments-1",
+      "committed" : {
+        "height" : 3,
+        "stateRoot" : "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+      },
+      "verifiers" : [ {
+        "sequence" : 1,
+        "verifier" : "ebe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+        "knownSinceHeight" : 1,
+        "trustedBy" : [ "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb", "33bb7586fd67e46217d92af82e53945f4b129400093d4c129ae7aa1a0e560145" ],
+        "proof" : {
+          "keyHex" : "61702f6b79632d76657269666965722febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137",
+          "valueHex" : "8101",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632d76657269666965722febe9de78a37f84cc819c0669791aa0474d4f0a764e54b9f90cfe2137?height=3"
+        }
+      }, {
+        "sequence" : 0,
+        "verifier" : "52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+        "knownSinceHeight" : 1,
+        "trustedBy" : [ "ba8ea2a2d052ce0012a9fbc05b4bfb0b43024c188c5c83310cae20cbffbfecfb" ],
+        "proof" : {
+          "keyHex" : "61702f6b79632d76657269666965722f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb",
+          "valueHex" : "8101",
+          "height" : 3,
+          "proofPath" : "app-chain/chains/payments-1/state/proof/61702f6b79632d76657269666965722f52d37c9d2702e0207e1d40d271cbf5cbc5f41a5741b72098a32689eb?height=3"
+        }
+      } ],
+      "nextBefore" : null
+    }
+  }
+}

@@ -22,24 +22,46 @@ public final class ConsensusDigests {
     private ConsensusDigests() {
     }
 
-    public static byte[] prepare(AppBlock block) {
-        return vote(PREPARE_DOMAIN, block);
-    }
-
-    public static byte[] commit(AppBlock block) {
-        return vote(COMMIT_DOMAIN, block);
-    }
-
-    public static byte[] commit(AppBlockHeader header) {
-        Objects.requireNonNull(header, "header");
-        return vote(COMMIT_DOMAIN, header.height(), header.view(), header.consensusContextDigest(),
-                header.blockHash(), header.valueHash());
-    }
-
-    private static byte[] vote(byte[] domain, AppBlock block) {
+    /** Prepare digest of {@code block} signed in {@code view}, the view of the round (ADR-068 D4). */
+    public static byte[] prepare(AppBlock block, long view) {
         Objects.requireNonNull(block, "block");
-        return vote(domain, block.height(), block.view(), block.consensusContextDigest(),
-                AppBlockCodec.blockHash(block), AppBlockCodec.valueHash(block));
+        return vote(PREPARE_DOMAIN, block.height(), certifyingView(block.view(), view),
+                block.consensusContextDigest(), AppBlockCodec.blockHash(block), AppBlockCodec.valueHash(block));
+    }
+
+    /**
+     * Commit digest of {@code block} signed in {@code view}. A vote binds the view of its round, which
+     * is the header view for a fresh value and a later view for a recovered one (ADR-068 D4, D6).
+     */
+    public static byte[] commit(AppBlock block, long view) {
+        Objects.requireNonNull(block, "block");
+        return vote(COMMIT_DOMAIN, block.height(), certifyingView(block.view(), view),
+                block.consensusContextDigest(), AppBlockCodec.blockHash(block), AppBlockCodec.valueHash(block));
+    }
+
+    /** Commit digest of a certified header signed in {@code view} (ADR-068 D6). */
+    public static byte[] commit(AppBlockHeader header, long view) {
+        Objects.requireNonNull(header, "header");
+        return vote(COMMIT_DOMAIN, header.height(), certifyingView(header.view(), view),
+                header.consensusContextDigest(), header.blockHash(), header.valueHash());
+    }
+
+    /**
+     * The digest every signature of {@code block.cert()} must sign: the commit digest at the
+     * certificate's certifying view (ADR-068 D6).
+     *
+     * @throws IllegalArgumentException when the certificate does not certify a view of this block
+     */
+    public static byte[] certifiedCommit(AppBlock block) {
+        Objects.requireNonNull(block, "block");
+        return commit(block, block.cert().certifyingView(block.view()));
+    }
+
+    private static long certifyingView(long headerView, long view) {
+        if (view < headerView) {
+            throw new IllegalArgumentException("A commit vote cannot precede the header view");
+        }
+        return view;
     }
 
     private static byte[] vote(byte[] domain, long height, long view, byte[] context,

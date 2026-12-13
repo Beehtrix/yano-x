@@ -1,6 +1,8 @@
 {
   "schemaVersion": 1,
   "defaultBundleIds": [
+    "org.yanoproject.x.asset-gateway.cardano",
+    "org.yanoproject.x.asset-payments",
     "org.yanoproject.x.authenticated-map-validators",
     "org.yanoproject.x.cardano-history",
     "org.yanoproject.x.composite",
@@ -13,6 +15,7 @@
     "org.yanoproject.x.ipfs",
     "org.yanoproject.x.kafka",
     "org.yanoproject.x.objectstore.s3",
+    "org.yanoproject.x.publication.file",
     "org.yanoproject.x.role-workflow",
     "org.yanoproject.x.showcase",
     "org.yanoproject.x.stdlib"

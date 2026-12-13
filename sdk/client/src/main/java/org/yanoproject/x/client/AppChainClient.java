@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationHashes;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
@@ -139,6 +140,8 @@ public final class AppChainClient {
             "view", "consensusContextDigest", "proposer", "justificationDigest");
     private static final Set<String> FINALITY_CERTIFICATE_FIELDS = Set.of(
             "scheme", "signatures");
+    private static final Set<String> CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS = Set.of(
+            "scheme", "view", "signatures");
     private static final Set<String> FINALITY_SIGNATURE_FIELDS = Set.of(
             "signer", "signature");
     private static final Set<String> IMPLEMENTATION_METADATA_FIELDS = Set.of(
@@ -697,6 +700,10 @@ public final class AppChainClient {
                 || !outerBlockHash.equals(block.blockHashHex())) {
             throw new AppChainClientException("App-chain proof and certified block differ");
         }
+        // ADR-068 D5: a scheme-1 certificate certifies a view above the header view.
+        if (finality.scheme() == FinalityCertificate.SCHEME_CERTIFIED_VIEW && finality.view() <= block.view()) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
         Proof proof = new Proof(keyHex, resultChainId, rootHex, proofWireHex,
                 valueHex, finalizedAtHeight, committedHeight, proofSchemaVersion,
                 profile, backend, commitmentFormatId, formatFingerprint,
@@ -782,16 +789,27 @@ public final class AppChainClient {
     }
 
     private static FinalityCertificate parseFinalityCertificate(JsonNode certificate) {
-        if (certificate == null || !certificate.isObject()
-                || !hasOnlyFields(certificate, FINALITY_CERTIFICATE_FIELDS)
-                || !hasRequiredFields(certificate, FINALITY_CERTIFICATE_FIELDS)) {
+        if (certificate == null || !certificate.isObject()) {
             throw new AppChainClientException("Invalid app-chain finality certificate");
         }
         JsonNode schemeNode = certificate.get("scheme");
+        // ADR-068 D8: "view" is present exactly when the scheme carries the certifying view.
+        Set<String> fields = schemeNode != null && schemeNode.isIntegralNumber()
+                && schemeNode.canConvertToInt()
+                && schemeNode.intValue() == FinalityCertificate.SCHEME_CERTIFIED_VIEW
+                ? CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS : FINALITY_CERTIFICATE_FIELDS;
+        if (!hasOnlyFields(certificate, fields) || !hasRequiredFields(certificate, fields)) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
         JsonNode signaturesNode = certificate.get("signatures");
+        Long view = fields == CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS
+                ? optionalNonNegativeLong(certificate, "view") : null;
         if (!schemeNode.isIntegralNumber() || !schemeNode.canConvertToInt()
+                || schemeNode.intValue() != FinalityCertificate.SCHEME_HEADER_VIEW
+                && schemeNode.intValue() != FinalityCertificate.SCHEME_CERTIFIED_VIEW
+                || fields == CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS && (view == null || view < 1)
                 || !signaturesNode.isArray() || signaturesNode.isEmpty()
-                || signaturesNode.size() > 64) {
+                || signaturesNode.size() > AppChainConfig.MAX_MEMBERS) {
             throw new AppChainClientException("Invalid app-chain finality certificate");
         }
         List<FinalitySignature> signatures = new ArrayList<>(signaturesNode.size());
@@ -804,7 +822,11 @@ public final class AppChainClient {
                     requiredCanonicalBoundedHex(signature, "signer", 32, 32),
                     requiredCanonicalBoundedHex(signature, "signature", 64, 64)));
         }
-        return new FinalityCertificate(schemeNode.intValue(), signatures);
+        FinalityCertificate parsed = new FinalityCertificate(schemeNode.intValue(), view, signatures);
+        if (parsed.scheme() == FinalityCertificate.SCHEME_CERTIFIED_VIEW && !parsed.canonicalSignerOrder()) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
+        return parsed;
     }
 
     private static int requiredPositiveInt(JsonNode object, String field) {
@@ -2372,9 +2394,38 @@ public final class AppChainClient {
         }
     }
 
-    public record FinalityCertificate(int scheme, List<FinalitySignature> signatures) {
+    /**
+     * Finality certificate as served by the node. Scheme 0 certifies the header view and has no
+     * {@code view}; scheme 1 carries the view it was signed in, greater than the header view, for a
+     * recovered value whose block keeps its origin view (ADR-068 D5, D8).
+     */
+    public record FinalityCertificate(int scheme, Long view, List<FinalitySignature> signatures) {
+        public static final int SCHEME_HEADER_VIEW = 0;
+        public static final int SCHEME_CERTIFIED_VIEW = 1;
+
         public FinalityCertificate {
             signatures = signatures != null ? List.copyOf(signatures) : List.of();
+        }
+
+        /** A certificate of a scheme that carries no view. */
+        public FinalityCertificate(int scheme, List<FinalitySignature> signatures) {
+            this(scheme, null, signatures);
+        }
+
+        /**
+         * True when the signers are in strictly ascending order of their canonical lowercase hex, which
+         * is ascending unsigned signer-byte order: the only order of a scheme-1 certificate.
+         */
+        public boolean canonicalSignerOrder() {
+            for (int index = 1; index < signatures.size(); index++) {
+                FinalitySignature previous = signatures.get(index - 1);
+                FinalitySignature next = signatures.get(index);
+                if (previous == null || next == null || previous.signerHex() == null || next.signerHex() == null
+                        || previous.signerHex().compareTo(next.signerHex()) >= 0) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 

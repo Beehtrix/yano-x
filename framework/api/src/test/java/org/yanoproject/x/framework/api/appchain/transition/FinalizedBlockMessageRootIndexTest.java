@@ -8,6 +8,7 @@ import com.bloxbean.cardano.yaci.core.util.CborSerializationUtil;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfileCommitment;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
@@ -15,6 +16,7 @@ import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,11 +46,10 @@ class FinalizedBlockMessageRootIndexTest {
         var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(), config);
         MapWriter writer = new MapWriter(0);
         AppBlock first = block(1, List.of(message(1), message(2), message(3)));
-        indexed.apply(AppBlockExecutionContext.fromValidatedBlock(first), writer,
-                AppEffectEmitter.rejecting("none"));
+        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(first), writer);
 
         assertThat(writer.values).hasSize(2);
-        assertThat(writer.get(FinalizedBlockMessageRootIndex.CONFIG_KEY))
+        assertThat(writer.get(FinalizedBlockMessageRootIndex.configKey()))
                 .contains(config.canonicalBytes());
         var decoded = FinalizedBlockMessageRootIndex.decode(writer.get(
                 FinalizedBlockMessageRootIndex.blockKey(1)).orElseThrow());
@@ -58,8 +59,7 @@ class FinalizedBlockMessageRootIndexTest {
 
         writer.height = 1;
         AppBlock empty = block(2, List.of());
-        indexed.apply(AppBlockExecutionContext.fromValidatedBlock(empty), writer,
-                AppEffectEmitter.rejecting("none"));
+        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(empty), writer);
         assertThat(writer.values).hasSize(3);
         var emptyRecord = FinalizedBlockMessageRootIndex.decode(writer.get(
                 FinalizedBlockMessageRootIndex.blockKey(2)).orElseThrow());
@@ -68,12 +68,34 @@ class FinalizedBlockMessageRootIndexTest {
     }
 
     @Test
+    void reservedLiteralKeysSitUnderTheFrameworkPrefix() {
+        byte[] key = FinalizedBlockMessageRootIndex.blockKey(258);
+        byte[] prefix = "~yano/finalized-block-messages/v1/block/".getBytes(StandardCharsets.US_ASCII);
+        assertThat(Arrays.copyOf(key, prefix.length)).isEqualTo(prefix);
+        assertThat(Arrays.copyOfRange(key, prefix.length, key.length))
+                .isEqualTo(new byte[] {0, 0, 0, 0, 0, 0, 1, 2});
+        assertThat(FinalizedBlockMessageRootIndex.configKey())
+                .isEqualTo("~yano/finalized-block-messages/v1/config".getBytes(StandardCharsets.US_ASCII));
+        assertThat(AppChainConsensusProfileCommitment.isReserved(key)).isTrue();
+        assertThat(AppChainConsensusProfileCommitment.isReserved(FinalizedBlockMessageRootIndex.configKey())).isTrue();
+    }
+
+    @Test
+    void applicationTransitionLeavesTheIndexToTheFramework() {
+        var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(),
+                FinalizedBlockMessageRootIndex.Config.primary(true, 10));
+        MapWriter writer = new MapWriter(0);
+        indexed.apply(AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1)))),
+                writer, AppEffectEmitter.rejecting("none"));
+        assertThat(writer.values).isEmpty();
+    }
+
+    @Test
     void disabledProfileAddsNoStateAndPublishesNoSubject() {
         var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(),
                 FinalizedBlockMessageRootIndex.Config.primary(false, 10));
         MapWriter writer = new MapWriter(0);
-        indexed.apply(AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1)))),
-                writer, AppEffectEmitter.rejecting("none"));
+        indexed.indexBlock(AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1)))), writer);
         assertThat(writer.values).isEmpty();
         assertThat(indexed.capabilityManifest().crossCutting().getFirst().enabled()).isFalse();
         assertThat(indexed.capabilityManifest().proofSubjects()).isEmpty();
@@ -85,13 +107,12 @@ class FinalizedBlockMessageRootIndexTest {
         var indexed = new FinalizedBlockMessageRootIndexedStateMachine(noop(), config);
         MapWriter writer = new MapWriter(0);
         var context = AppBlockExecutionContext.fromValidatedBlock(block(1, List.of(message(1))));
-        indexed.apply(context, writer, AppEffectEmitter.rejecting("none"));
-        assertThatThrownBy(() -> indexed.apply(context, writer,
-                AppEffectEmitter.rejecting("none"))).isInstanceOf(IllegalStateException.class)
+        indexed.indexBlock(context, writer);
+        assertThatThrownBy(() -> indexed.indexBlock(context, writer)).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("already exists");
 
         MapWriter retained = new MapWriter(5);
-        retained.put(FinalizedBlockMessageRootIndex.CONFIG_KEY,
+        retained.put(FinalizedBlockMessageRootIndex.configKey(),
                 FinalizedBlockMessageRootIndex.Config.primary(true, 9).canonicalBytes());
         assertThatThrownBy(() -> indexed.init(retained,
                 new AppChainInfo("chain", "00".repeat(32), 1)))

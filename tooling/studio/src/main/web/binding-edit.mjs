@@ -25,7 +25,8 @@ export function addComponent(draft, component) {
   next.components.push({id: component.id, machine: component.machine, topic: component.topic ?? null,
     config: component.config ?? null, maxEffectsPerBlock: component.maxEffectsPerBlock ?? null,
     fromHeight: component.fromHeight ?? null, admission: component.admission ?? null,
-    payloadSchemas: component.payloadSchemas ?? null});
+    payloadSchemas: component.payloadSchemas ?? null,
+    ...(component.ownedTopics == null ? {} : {ownedTopics: component.ownedTopics})});
   return next;
 }
 

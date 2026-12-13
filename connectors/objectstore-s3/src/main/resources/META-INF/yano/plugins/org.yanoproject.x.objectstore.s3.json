@@ -5,6 +5,7 @@
   "yanoApi": { "min": 3, "max": 3, "minLevel": 4 },
   "dependencies": [],
   "contributions": [
-    { "kind": "effect-executor", "name": "objectstore-s3", "provider": "org.yanoproject.x.objectstore.s3.effects.ObjectStoreS3EffectExecutorFactory" }
+    { "kind": "effect-executor", "name": "objectstore-s3", "provider": "org.yanoproject.x.objectstore.s3.effects.ObjectStoreS3EffectExecutorFactory" },
+    { "kind": "state-publication-store", "name": "s3", "provider": "org.yanoproject.x.objectstore.s3.publication.S3PublicationStoreFactory" }
   ]
 }
