@@ -4295,13 +4295,23 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void handleCertNotice(AppMessage envelope) {
         ConsensusCodec.CertNotice notice = ConsensusCodec.decodeCertNotice(envelope.getBody());
-        if (notice.height() <= ledger.tipHeight()) {
+        long tip = ledger.tipHeight();
+        if (notice.height() <= tip) {
             return; // already committed
+        }
+        if (notice.height() > tip + 1) {
+            // This member is behind: every live notice ahead of its next height lands here until certified catch-up
+            // (protocol 103) brings it to the group's tip. Expected, and frequent while catching up.
+            log.debug("Cert notice for height {} ahead of local tip {}; certified catch-up applies it",
+                    notice.height(), tip);
+            return;
         }
         if (pendingRound == null || notice.height() != pendingRound.block.height()
                 || !Arrays.equals(notice.blockHash(), pendingRound.blockHash)) {
-            log.warn("Cert notice for height {} but no matching pending round (catch-up arrives in M4)",
-                    notice.height());
+            // At the next height: this member missed the proposal, or holds a value from an earlier view that the
+            // group did not commit. One notice per peer that commits the height; certified catch-up fetches the block.
+            log.info("Cert notice for next height {} does not match this member's pending round; "
+                    + "certified catch-up applies it", notice.height());
             return;
         }
         FinalityCert cert = AppBlockCodec.deserializeCertCanonical(notice.certBytes());
