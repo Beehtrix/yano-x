@@ -1,6 +1,6 @@
 # ADR-067 — Deterministic parallel execution of app-chain blocks
 
-- **Status:** Proposed (2026-12-10, r7). r2 answers the first design review; r3 folds in the second round; r4
+- **Status:** Accepted (2026-12-13, r9) by the maintainer; ships experimental, `mode` off by default. r2 answers the first design review; r3 folds in the second round; r4
   applies Fable's rulings on the third (Fable: accepted). r7 records M2 and M3 as shipped (PR #169, #170:
   experimental, `mode` off by default) in "As shipped (r7)" notes; the decisions above each note are kept as
   written. See the revision history.
@@ -1123,3 +1123,4 @@ reused as senders, one hot key). M3's gate (V2, V5, V6) is met; **M4 is still no
 - **r8 (2026-12-13):** records the V5 devnet cluster PASS on PR #170's head `73e5eb4aa` (4 members, mixed executor
   settings, 81,820 messages in 521 blocks, parity at five checkpoints, 0 divergences and 0 shadow mismatches,
   restart and catch-up under other settings) in a §12 "Status (r8)" note. No decision changes.
+- **r9** (2026-12-13): Accepted by the maintainer. Implemented by #169 (M2) and #170 (M3), experimental and off by default; M4 not started.
