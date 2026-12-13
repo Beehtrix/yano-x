@@ -1001,6 +1001,17 @@ seeded scenarios, plus 48 on real MPF candidates), V3 and V4; M3 passed V2 (`Ass
 off against on at 2, 4 and 8 threads, three seeds, a restart and every V2 generator, diagnostics included) and V6 on
 the laptop (§10). V5, the 4-node devnet cluster, is not recorded in either PR. **M4 is not started.**
 
+*Status (r8).* **V5 passed** on PR #170's head `73e5eb4aa` (2026-12-10): a 4-member asset-payments chain (threshold
+3 of 4) on a DevKit L1, every node on a different executor setting (off; shadow at 4 threads; on at 8 threads; on at
+4 threads with `min-run` 16). 81,820 messages finalized in 521 blocks (507 with 64 or more messages), including hot
+merchant load, registrations, session grants and session-signed transfers, and a governance hold and resume
+mid-load. At five checkpoints every node had the same state root, block hash, messages root, profile, genesis and
+capability-manifest digest; certificates carried 3 signatures, proofs matched, and the final L1 anchor covers
+height 521 on all nodes. The executor engaged on the `on` and `shadow` nodes with 0 aborts, 0 serial retries and 0
+divergences; the shadow node checked 522 blocks with 0 mismatches and no node tripped. Two nodes restarted under
+other settings (on to off, off to on) and caught up with parity. About 30% of tasks were re-executed (recipients
+reused as senders, one hot key). M3's gate (V2, V5, V6) is met; **M4 is still not started.**
+
 ## 13. Risks
 
 | Risk | Mitigation |
@@ -1109,3 +1120,6 @@ the laptop (§10). V5, the 4-node devnet cluster, is not recorded in either PR. 
   under the executor; diagnostics buffered per attempt, verification replays suppressed; one `decideIntent` /
   `mergeIntent` path. D16 and §10: the WAN run-6 gate result and the laptop measurements. Rows P6 and W3 updated;
   §8.1 and the status line aligned. §12: M2 and M3 implemented, experimental, off by default; M4 not started.
+- **r8 (2026-12-13):** records the V5 devnet cluster PASS on PR #170's head `73e5eb4aa` (4 members, mixed executor
+  settings, 81,820 messages in 521 blocks, parity at five checkpoints, 0 divergences and 0 shadow mismatches,
+  restart and catch-up under other settings) in a §12 "Status (r8)" note. No decision changes.
