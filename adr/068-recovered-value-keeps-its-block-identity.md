@@ -1,9 +1,9 @@
 # ADR-068 — A recovered prepared value keeps its block identity
 
-- **Status:** Proposed (2026-12-08, r12). Design only; no production code. r2–r10 fold in nine review rounds
+- **Status:** Proposed (2026-12-08, r12). r2–r10 fold in nine review rounds
   (Fable accepted r8; Codex); see the revision history.
-- **Prerequisite:** the commit-after-timeout safety fix (D10), branch `fix/no-commit-after-timeout` (local head
-  `73e13eb4c`, PR to `main` pending). ADR-068 must not land before it.
+- **Prerequisite:** the commit-after-timeout safety fix (D10), branch `fix/no-commit-after-timeout` (PR #144, head
+  `73e13eb4c`), merged into `integ/payments-final`. ADR-068 must not land before it.
 - **Amends:** core Yano ADR app-layer/036 §4.2 (a value carried into a higher view is re-proposed with the higher
   view, a new proposer and a new justification) and §4.7 (every finalized view > 0 block carries its new-view
   justification). Since ADR-064 the application ledger is owned by Yano X, so the amendment is made here. A
@@ -403,6 +403,10 @@ they mean origin view and origin proposer. The leader of a historical view `v` a
 `block.prevHash()` (the seed `leaderFor` uses, `:1866-1871`), the consensus context, membership and sequencer
 policy at `h`; that rule covers the views `leaderFor` selects (every view > 0, and view 0 under the built-in fixed
 and rotating modes). For a custom sequencer mode's view 0, the block's recorded origin proposer is authoritative.
+*Amended by ADR-073 (r13):* in `fixed` mode the leader of `(h, v)` is no longer seeded by `prevHash`; it follows from
+the parent block's proposer (the sticky view), the fixed proposer committed in the consensus profile and the
+hand-back heights (073-D1–D3, D9). `rotating` keeps the hash seed above; its L1-slot window rule is removed (073-D7).
+Historical blocks are judged by their certificate, not by re-deriving the leader, in every built-in mode (073-D5).
 Webhook and Kafka payloads (`api/sink/AppBlockJson.java`, used by `WebhookSink` and
 `KafkaStreamSink`) are unchanged. The SDK and the exit app ship in the same release as the node. An old SDK rejects
 the extra field and fails closed.
@@ -725,6 +729,9 @@ the retained-state rules.
   showcase script and distribution contracts; the smoke-release ZIP gate; consensus guide, CDDL and operator guide
   updated. Retained deployments cut over per D7.
 
+*Status (r13).* M0–M3 are implemented: M1 in #154, M2 in #159, M3 in #163 and M0 in #167 (a stack in that order),
+all merged into `integ/payments-final` together with the D10 prerequisite (#144). The decisions above are unchanged.
+
 ## 10. Risks
 
 - **Round view versus header view.** Any call site left on `block.view()` signs or checks the wrong view. M2 greps
@@ -880,3 +887,7 @@ the retained-state rules.
 - **r12 (2026-12-08):** Fable's r10 acceptance edits, verbatim: the voting-off list includes the prepared QC; the
   marker records the pruning floor and the operator clears the hold after every member is at `T`; §8 step 4 defers to
   the cutover tool when every member is stopped and notes that an aborted first start needs a fresh snapshot copy.
+- **r13 (2026-12-13):** records that M0–M3 shipped (#154 M1, #159 M2, #163 M3, #167 M0) and that the D10
+  prerequisite (`fix/no-commit-after-timeout`, #144) is merged into `integ/payments-final`; the header drops "design
+  only" and "PR to main pending". D8 notes that ADR-073 amends how a historical view's leader is derived in `fixed`
+  mode and removes the rotating L1-slot window rule. No decision changes.
