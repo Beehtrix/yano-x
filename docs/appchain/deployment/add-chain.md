@@ -108,7 +108,7 @@ same chain, compare its height and state root with a member's (use each node's
 HTTP port):
 
 ```bash
-curl -fsS http://127.0.0.1:9195/api/v1/app-chain/chains/supply/status \
+curl -fsS http://127.0.0.1:9195/api/v1/app-chain/chains/orders/status \
   | jq '{tipHeight, stateRoot, memberActiveForNextBlock}'
 ```
 
@@ -118,7 +118,7 @@ curl -fsS http://127.0.0.1:9195/api/v1/app-chain/chains/supply/status \
 Submitting through the observer is refused with HTTP `503`:
 
 ```json
-{"error":"This node is not an active member of app-chain 'supply'; no block can include its submissions"}
+{"error":"This node is not an active member of app-chain 'orders'; no block can include its submissions"}
 ```
 
 This `503` does not clear with time, so applications must submit through a
@@ -244,7 +244,7 @@ new chain. If bob moves, each other operator runs:
 | `orders: still waiting for …` and exit code 3 | The chain has not made enough blocks yet, or other operators have not approved. Send traffic, or run again later. |
 | `dave.member was made for another application (invite …)` | The card was made for a different `.chain`. Ask dave to run `request supply.chain`. |
 | `The sealed roster of supply already lists carol` from `request` | A replacement node cannot reuse a sealed name. Remove the old member, then request under a new name such as `carol-2`. |
-| `This node is not an active member of app-chain 'supply'; no block can include its submissions` (HTTP `503`) | This node is an [observer](#follow-a-chain-without-joining-it), or a member that was removed. Submit through a member. |
+| `This node is not an active member of app-chain 'orders'; no block can include its submissions` (HTTP `503`) | This node is an [observer](#follow-a-chain-without-joining-it), or a member that was removed. Submit through a member. |
 | `alice is the fixed proposer of orders; the runtime refuses to remove it.` | With fixed sequencing the lead cannot be removed. Losing the lead's key means sealing a new application. |
 
 **Next:** [run your node on a server](operators.md).
