@@ -49,8 +49,10 @@ for the built-in machine. Its transition logic is
   per-chain (each chain has its own peer list). The union transport is
   permissive (max of all chains' size/TTL limits); each chain's own limits
   are re-applied per message — with one carve-out: bodies on reserved `~`
-  topics may be as large as `block.max-bytes`, because a consensus proposal
-  body IS a whole serialized block.
+  topics may be as large as `block.max-bytes`, because a full proposal, a
+  re-proposal or the answer to a `~consensus/need-full` request carries a
+  whole serialized block. A fresh proposal is normally compact: block header,
+  message ids and inline L1 inputs only (§4.1.1).
 - **Everything per-chain is independent**: ledger, state machine, member
   set, sequencer mode, block cadence, anchor policy. Chains share only the
   node's networking and its L1 view.
@@ -139,9 +141,9 @@ outside the hash, so it can be attached with `withCert`.
 
 ## 4. The consensus round
 
-Consensus messages are ordinary signed envelopes on `propose`, `repropose`,
-`prepare`, `prepared`, `commit`, `timeout`, `new-view`, and `cert` topics under
-`~consensus/`. Votes and certificates use canonical, bounded CBOR and
+Consensus messages are ordinary signed envelopes on `propose-compact`,
+`propose`, `need-full`, `repropose`, `prepare`, `prepared`, `commit`,
+`timeout`, `new-view`, and `cert` topics under `~consensus/`. Votes and certificates use canonical, bounded CBOR and
 domain-separated signatures.
 
 ### 4.1 Proposing
@@ -169,7 +171,8 @@ leader from committed context on every node, so only that member proceeds:
    Reserved `~` topics bypass application admission — a state machine cannot
    veto governance or consensus traffic.
 4. Build and **apply locally** to compute the real `stateRoot`, persist the
-   `(height, view, blockHash)` prepare lock, broadcast the proposal and PREPARE.
+   `(height, view, blockHash)` prepare lock, broadcast the compact proposal
+   (§4.1.1) and PREPARE.
 
 No pending messages → no block. An idle chain produces nothing.
 
@@ -195,11 +198,67 @@ dropped. The leader applies the same bound to its own fresh block against its
 own clock before it gathers inputs or signs anything; if its clock has stepped
 back behind the parent's stamp, it does not propose until the clock catches up.
 
+### 4.1.1 Compact proposals (ADR-070)
+
+A fresh proposal goes out in **compact form** on `~consensus/propose-compact`.
+It is the only proposal format; there is no setting that turns it off. Members
+already hold almost every message of the block, because the messages were
+gossiped to every member before the leader selected them. The compact form
+therefore carries:
+
+- the block header, proposer and justification, which fix the block hash, so a
+  member knows `(height, view, blockHash)` before it holds any body;
+- every message id and its size, in block order;
+- a digest over every message's signature bytes, so exactly one full block
+  matches the proposal and the rebuild is byte-exact;
+- inline, the messages members cannot have from gossip: the leader's L1
+  inputs and observation results, and any other message its own pool does not
+  hold.
+
+The leader sends the full block on `~consensus/propose` instead only when the
+compact form would not be smaller: a block whose messages would all be inlined
+anyway, such as a block of only the leader's L1 observations, where the ids,
+sizes and digest would only add bytes.
+
+A member that receives a compact proposal:
+
+1. runs the checks that need no bodies (height, leader, `prevHash`,
+   `messagesRoot` recomputed from the ids, the size and count limits);
+2. rebuilds the block from its own durable copies and its pool, looking again
+   every 50 ms while bodies are missing;
+3. once the block is complete, judges the rebuilt bytes on the unchanged path
+   of §4.2, so a compact proposal is accepted exactly when the same full
+   block would be.
+
+A member still missing bodies after the gossip wait floods one
+`~consensus/need-full` request `[height, view, blockHash]`. The wait is
+`block.compact.gossip-wait-percent` of the current round timeout (default
+25, range 0–100), counted from the proposal's arrival. The member asks at once
+when a body it holds has different signature bytes from the ones in the
+proposal's digest. The proposer answers each `(height, view, blockHash)` at
+most once, with the full proposal. The setting is node-local; members may
+use different values.
+
+Re-proposals after a view change (§4.4) always carry the full block. A
+member's vote lock on a compact proposal stores the compact envelope and the
+full block bytes together, so the value survives a restart.
+
+Compact proposals change the wire format. Upgrading a chain from a build
+without them is a stop-all cutover (§8.4): stop every node,
+upgrade them all, start them again. Before a downgrade below this build, stop
+every node and run `appchain cutover downgrade-check --store <dir>` on each
+store; it exits 2 while a compact vote lock is outstanding above the tip.
+Counters are in each chain's status under `sequencer.compactProposals`
+(`sent`, `received`, `rebuilt`, `bodiesMissing`, `needFullSent`,
+`needFullAnswered`, `formatFallbacks`, `rejected` and others), and in the
+`yano_appchain_compact_*` metrics.
+
 ### 4.2 Follower validation — every check, in order
 
 A member votes for a proposal only after ALL of:
 
-1. decodes as a block; height not already finalized;
+1. decodes as a block (a compact proposal is first rebuilt into one, §4.1.1);
+   height not already finalized;
 2. height is exactly `tip+1` (a block from the future is *deferred* and
    retried, not dropped — the transport never re-delivers);
 3. `block.proposer == envelope sender` (proposer authenticity);

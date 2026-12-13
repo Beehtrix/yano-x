@@ -118,6 +118,10 @@ deliberate act:
 A UI served over HTTPS cannot call a service over plain HTTP. Either serve both over HTTPS, or host
 the UI behind the same reverse proxy as the service so they share an origin.
 
+**Sizing.** For measured throughput, storage per payment, node sizes and a
+worked example, see [sizing and performance](deployment/sizing.md). Set the JVM
+heap explicitly; `appchain start` sets none.
+
 **CPU.** `yano.app-chain.execution.parallel.threads` (default `0`, serial) lets a node apply a block's
 state writes, and read ahead the state it is about to read, on a bounded pool. It is node-local and
 changes no result, so members may differ. Give a node at most about half of its CPU share, for example

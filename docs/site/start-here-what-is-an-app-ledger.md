@@ -66,9 +66,11 @@ offline, and when one member computes a different result.
 3. **Gossip.** Members share the envelope and hold it in memory until a block
    includes it.
 4. **Propose.** The leader for this height selects pending messages, applies the
-   block itself, and sends it with its PREPARE vote.
-5. **Re-execute.** Every other member applies the block itself and votes PREPARE
-   only if its own state root matches.
+   block itself, and sends a compact proposal (the block header and the message
+   ids) with its PREPARE vote.
+5. **Re-execute.** Every other member rebuilds the block from the messages it
+   already holds, applies it itself, and votes PREPARE only if its own state
+   root matches.
 6. **Prepare.** A threshold of PREPARE votes forms a PreparedQC, and members sign
    COMMIT.
 7. **Commit.** A threshold of COMMIT votes forms the finality certificate. The

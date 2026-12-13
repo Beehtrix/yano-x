@@ -103,17 +103,25 @@ anything that belongs to your node alone, such as connector endpoints for an
 effect executor, in `config/local.yaml` in the node directory. `join` creates
 it, never rewrites it, and its values win over `config/node.yaml`. `start`
 refuses the file if it sets any sealed consensus setting, because every member
-must run the sealed values. A chain's own keys go under its index from
-`yano-node/apps/chain-indexes.json`, for example an effect executor on chain 0:
+must run the sealed values. A chain's own keys go under its item of
+`yano.app-chain.chains`, in the order of `yano-node/apps/chain-indexes.json`,
+for example an effect executor on the first chain:
 
 ```yaml
 yano:
   app-chain:
-    "chains[0]":
-      effects:
-        executor:
-          enabled: true
+    chains:
+      - effects:
+          executor:
+            enabled: true
 ```
+
+For a later chain, keep its position with an empty item for each chain before
+it (`- {}`). Nest every part of a key; a dotted YAML key such as
+`effects.executor.enabled:` is not read. Tuning settings, with their defaults,
+are in the
+[node-local tuning table](../../APP_CHAIN_USER_GUIDE.md#71-node-local-tuning);
+[sizing and performance](sizing.md) has the measured figures and node sizes.
 
 Keep credentials in the environment or a secret provider rather than in the
 file. See [optional connectors](../OPTIONAL_CONNECTORS.md) and

@@ -11,8 +11,10 @@ machine, then set it up for real with the other operators.
 | See Yano X working | [Local showcase](/start-here/quickstart/) | Three nodes, useful data, proofs, and a console |
 | Rehearse a shared application | [`./yano.sh appchain try`](/deployment/configure/#1-practise-on-one-machine) | Every real setup step, on one machine, with three simulated operators |
 | Run an application with other operators | [Set up an application](/deployment/configure/) | Each operator runs their own node; everyone checks they have the same chain |
+| Run a payments ledger with other operators | [Run a payments chain](/deployment/payments-chain/) | An `asset-payments` chain set up with the same ceremony, where its settings go, and what users do with it |
 | Add or remove a member, or add another application | [Grow and change it](/deployment/add-chain/) | One command per operator, without resetting anything |
 | Run your node on a server | [Run your node on a server](/deployment/operators/) | A systemd service, open ports, and the cloud route for the showcase |
+| Size nodes and plan for a load | [Sizing and performance](/deployment/sizing/) | Measured throughput with its conditions, storage per payment, node sizes, and what to tune |
 
 Yano X is JVM-only and requires Java 25. Yano's tooling calls an app ledger an
 *app chain*, so commands and files say `appchain`.

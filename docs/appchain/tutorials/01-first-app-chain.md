@@ -51,9 +51,11 @@ happens when a member is down.
    with its member key and answers 202 with a message id.
 4. **Gossip.** Bob's node shares the envelope with alice's and carol's nodes.
 5. **Propose.** Alice's node, the proposer of `orders`, builds a block, applies
-   it, and sends it with its PREPARE vote.
-6. **Vote.** Bob's and carol's nodes re-execute the block and vote PREPARE,
-   then COMMIT, only if their own state root matches.
+   it, and sends a compact proposal (the block header and the message ids) with
+   its PREPARE vote.
+6. **Vote.** Bob's and carol's nodes rebuild the block from the messages they
+   already hold, re-execute it, and vote PREPARE, then COMMIT, only if their own
+   state root matches.
 7. **Certify.** Two COMMIT votes form the finality certificate, and every node
    commits the block.
 8. **Agree again.** `status` prints `members agree` with a higher height.

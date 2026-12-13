@@ -1,5 +1,9 @@
 # The DevKit throughput pilot (ADR-059 M4a)
 
+> **Superseded.** The figures below are from the first laptop run (2026-12-02), before compact proposals, propose-on-commit
+> and the later throughput work. For current measured throughput, storage and node sizes, see
+> [sizing and performance](../../../docs/appchain/deployment/sizing.md). This page is kept for its method.
+
 `devkit-throughput-pilot.sh` measures the asset-payments chain on Yaci DevKit's L1: payment throughput and finality,
 deposit and withdrawal latency, the cost of publication (M4a data availability), and node resources. It is for QA
 only; every key is a fixed public devnet key. This file is the record of the first run (2026-12-02). Numbers marked

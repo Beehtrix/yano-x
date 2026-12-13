@@ -106,17 +106,25 @@ anything that belongs to your node alone, such as connector endpoints for an
 effect executor, in `config/local.yaml` in the node directory. `join` creates
 it, never rewrites it, and its values win over `config/node.yaml`. `start`
 refuses the file if it sets any sealed consensus setting, because every member
-must run the sealed values. A chain's own keys go under its index from
-`yano-node/apps/chain-indexes.json`, for example an effect executor on chain 0:
+must run the sealed values. A chain's own keys go under its item of
+`yano.app-chain.chains`, in the order of `yano-node/apps/chain-indexes.json`,
+for example an effect executor on the first chain:
 
 ```yaml
 yano:
   app-chain:
-    "chains[0]":
-      effects:
-        executor:
-          enabled: true
+    chains:
+      - effects:
+          executor:
+            enabled: true
 ```
+
+For a later chain, keep its position with an empty item for each chain before
+it (`- {}`). Nest every part of a key; a dotted YAML key such as
+`effects.executor.enabled:` is not read. Tuning settings, with their defaults,
+are in the
+[node-local tuning table](https://github.com/bloxbean/yano-x/blob/main/docs/APP_CHAIN_USER_GUIDE.md#71-node-local-tuning);
+[sizing and performance](/deployment/sizing/) has the measured figures and node sizes.
 
 Keep credentials in the environment or a secret provider rather than in the
 file. See [optional connectors](/deployment/connectors/) and
@@ -146,6 +154,27 @@ file. See [optional connectors](/deployment/connectors/) and
   is the safety the threshold buys. With fixed sequencing, if the lead is
   offline the others still finalize through a certified view change, but each
   block first waits for a round timeout, so watch the lead.
+- **Round timeout** (`consensus.round-timeout-ms`, default the larger of five
+  block intervals and 10 s). A member that is not the leader runs this timer
+  only while it knows of work the leader has not finalized: pooled messages
+  the leader could propose (it votes once one has waited a full timeout),
+  stable L1 observations or certified observation results awaiting a block, a
+  vote lock at the current height, or another member's timeout. A member
+  re-sends its vote every timeout until the new view installs. An idle chain
+  therefore keeps its view, and the first block after a quiet period comes from
+  the configured lead. A lead that is down while there is work is still replaced
+  after about one timeout. The timeout doubles with each view, up to
+  `round-timeout × 2^consensus.timeout-max-exponent`; keep that below the time
+  to live of submitted messages (`default-ttl-seconds`; defaults: 320 s against
+  600 s). Otherwise, at
+  high views a message expires before it has waited a full timeout, and pooled
+  messages alone no longer move the chain to the next view.
+- **Upgrading to the work-gated round timer**: it takes effect only once every
+  member runs it. An older member still sends a timeout after every idle round
+  timeout, and upgraded members join a peer's timeout, so a mixed membership
+  keeps changing views on an idle chain. Upgrade all members before judging
+  idle behaviour. The change touches no wire format, state or genesis
+  setting.
 
 ## Showcase on cloud VMs
 

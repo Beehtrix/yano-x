@@ -1068,6 +1068,9 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `effects.retention.keep-blocks` | `100000` | Prune resolved effect records older than this behind the tip |
 | `machines.approvals.on-approved-effect.enabled` (+ `type` / `gate` / `expiry-blocks`) | `false` | Emit one generic CHAIN-result effect after final approval (§17.3); also requires `machines.approvals.activations.on-approved-effect=<height>` |
 
+The node-local tuning settings, where they go and when to change them are
+collected in §7.1.
+
 **Enabling.** Three states, checked in this order:
 
 - An **explicit** `yano.app-chain.enabled: false` always wins: it suppresses
@@ -1269,6 +1272,69 @@ The app chain is append-only after finality; there is no rollback path.
 
 Events (for `@DomainEventListener` plugins): `AppMessageReceivedEvent`,
 `AppBlockFinalizedEvent`, `AppChainAnchoredEvent`, `AppChainStalledEvent`.
+
+### 7.1 Node-local tuning
+
+These settings change only this node's speed and memory. None of them is in
+the genesis id or any digest, none changes a block, a state root or a proof,
+and members of one chain may use different values. Each needs a restart.
+`./yano.sh appchain config explain <key>` shows the scope, default and range
+of any key.
+
+**Where they go.** On a node made with `yano.sh appchain join`, put them in
+the node directory's `config/local.yaml`, which wins over the generated
+`config/node.yaml`. A setting given in the draft with `--setting` is routed by
+`seal` into every node's `config/node.yaml` as that node's starting value;
+`config/local.yaml` overrides it on one node. Per-chain keys sit under that
+chain's item of `yano.app-chain.chains`, in the order of
+`apps/chain-indexes.json`. Whole-node keys sit directly under
+`yano.app-chain`. Nest every part of a key; a dotted YAML key such as
+`pool.max-messages:` is not read.
+
+```yaml
+# config/local.yaml
+yano:
+  app-chain:
+    execution:            # whole node: every chain on this node
+      parallel:
+        threads: 4
+    chains:
+      - block:            # the first chain in apps/chain-indexes.json
+          min-interval-ms: 0
+          proposer-max-messages: 3000
+        state:
+          mpf-node-cache:
+            max-bytes: 536870912
+```
+
+| Key | Applies to | Default | When to change it |
+|---|---|---|---|
+| `block.propose-on-commit` | chain | `true` | Leave it on. `false` proposes on the `block.interval-ms` tick only, so at most one block per tick |
+| `block.min-interval-ms` | chain | `block.interval-ms` | `0` lets the leader propose the next block as soon as one commits while messages wait. Lowers latency under sustained load; the default keeps about one block per interval when load is light |
+| `block.proposer-max-messages` | chain | unset: no cap below `block.max-messages` | On a LAN under overload, a cap such as 2,000–3,000 keeps block cycles short and latency smooth. Leave it unset on a WAN, where larger blocks spread each round trip over more messages |
+| `block.compact.gossip-wait-percent` | chain | `25` | How long a member rebuilding a compact proposal waits for missing bodies before it sends `~consensus/need-full`, in percent of the round timeout (0–100). Watch `sequencer.compactProposals`: `needFullSent` against `bodiesArrivedDuringWait` |
+| `state.mpf-node-cache.max-bytes` | chain | 256 MiB, or an eighth of the heap if less | Raise it on a large state when the recent hit rate is low, `bytes` is near `maxBytes` and evictions rise. It is heap: raise `-Xmx` with it. `0` disables it |
+| `pool.max-messages` | chain | `10000` | The pending pool. Raise it with the heap if bursts get 429 while blocks still have room |
+| `pool.local-submit-limit-percent` | chain | `75` | The share of the pool at which local submissions get 429; relayed copies may fill the rest |
+| `message.resequence.max-attempts` / `max-per-commit` | chain | `3` / `256` | `max-attempts: 0` keeps message ids stable (no re-signing of orphans, §4) |
+| `execution.parallel.threads` / `mode` / `min-run` | whole node | `0` / `off` / `64` | Optional and off by default (above). Give the pool at most about half of the node's CPU share; run `mode: shadow` before `on` |
+
+**Watching the node cache.** Each chain's `status` has
+`stateCommitment.mpfNodeCache` with `maxBytes` (the bound in effect),
+`bytes`, `hits`, `misses`, `hitRate` and `evictions`. The same values are the
+`yano_appchain_mpf_node_cache_hits_total`, `_misses_total`, `_evictions_total`,
+`_bytes` and `_max_bytes` metrics at `/q/metrics` (§14.4).
+
+**Heap.** `yano.sh appchain start` sets no `-Xmx`, so the JVM's default
+applies (on HotSpot, a quarter of the machine's memory). Set it explicitly:
+`JAVA_OPTS=-Xmx2g ./yano.sh appchain start`. A node run by its systemd unit
+takes it from the unit's environment, for example
+`Environment=JAVA_OPTS=-Xmx2g` added with `systemctl edit`. The reference
+measurements in the [sizing guide](appchain/deployment/sizing.md) use a 2 GB
+heap.
+
+`block.interval-ms`, `block.max-messages` and `block.max-bytes` are sealed
+consensus settings, not tuning: every member runs the sealed values.
 
 ---
 

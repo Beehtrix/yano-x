@@ -23,11 +23,11 @@ const code = (turkish) => ({
 
 const propose = (rootA) => ({
   title: 'Propose',
-  text: 'Member A leads view 0. It applies the block, computes the state root, and sends the block with its '
-    + 'PREPARE.',
+  text: 'Member A leads view 0. It applies the block, computes the state root, and sends a compact proposal '
+    + '(the block header and the message ids) with its PREPARE. B and C rebuild the block from their pools.',
   wires: [
-    { from: 'a', to: 'b', label: 'block h + PREPARE' },
-    { from: 'a', to: 'c', label: 'block h + PREPARE' },
+    { from: 'a', to: 'b', label: 'compact block h + PREPARE' },
+    { from: 'a', to: 'c', label: 'compact block h + PREPARE' },
   ],
   cards: { a: { title: 'Block h · view 0', detail: `root \`${rootA}\``, tone: 'leader' } },
 });

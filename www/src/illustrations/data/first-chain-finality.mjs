@@ -74,19 +74,19 @@ const gossip = {
 const propose = {
   title: 'Propose',
   text: 'The application uses fixed sequencing by default: the lead, alice, proposes every block. On her node\'s '
-    + 'next block tick it builds block h, applies it to compute the state root, and sends the block with its '
-    + 'PREPARE vote.',
+    + 'next block tick it builds block h, applies it to compute the state root, and sends a compact proposal, '
+    + 'the block header and the message ids, with its PREPARE vote.',
   viewText: { terminal: 'Still pending.' },
   wires: [
-    { from: 'n0', to: 'n1', label: 'block h + PREPARE' },
-    { from: 'n0', to: 'n2', label: 'block h + PREPARE' },
+    { from: 'n0', to: 'n1', label: 'compact block h + PREPARE' },
+    { from: 'n0', to: 'n2', label: 'compact block h + PREPARE' },
   ],
   cards: { n0: { title: 'Block h · view 0', detail: 'own root `7f3a…`', tone: 'leader' } },
 };
 
 const vote = {
   title: 'Vote',
-  text: 'Bob and carol check the block and apply it themselves. Each votes PREPARE only if its own state root matches '
+  text: 'Bob and carol rebuild the block from their pools, check it, and apply it themselves. Each votes PREPARE only if its own state root matches '
     + 'byte for byte. Two PREPARE votes reach the threshold and form a **PreparedQC**, and the members then sign COMMIT.',
   viewText: { terminal: 'Still pending. Every member is re-running the block.' },
   wires: [

@@ -121,6 +121,24 @@ deliberate act:
 A UI served over HTTPS cannot call a service over plain HTTP. Either serve both over HTTPS, or host
 the UI behind the same reverse proxy as the service so they share an origin.
 
+**Sizing.** For measured throughput, storage per payment, node sizes and a
+worked example, see [sizing and performance](/deployment/sizing/). Set the JVM
+heap explicitly; `appchain start` sets none.
+
+**CPU.** `yano.app-chain.execution.parallel.threads` (default `0`, serial) lets a node apply a block's
+state writes, and read ahead the state it is about to read, on a bounded pool. It is node-local and
+changes no result, so members may differ. Give a node at most about half of its CPU share, for example
+`5` for each of three nodes on a 32-vCPU host. Enable it on a minority of members first. See the user
+guide §7. `yano.app-chain.execution.parallel.mode` (default `off`; inert below `threads: 2`) switches the
+parallel block executor for state machines that opt in; run it as `shadow` (votes the serial result, counts mismatches, never
+trips) before `on`, and keep serial voters in every quorum while it is qualified (ADR-067 §9). With `on`, a
+divergence trips the whole node to serial execution until restart. Keep
+`yano.app-chain.execution.parallel.min-run` at its default (64): a very low value with many short runs
+costs near-quadratic time in a block's writes. See the user guide §7 ("as shipped in M2"). The standalone
+payments ledger opts in (M3); measured through the MPF store it saved applying-thread CPU at 8 threads but
+little wall time, and lost at 1 thread, so leave `mode` at `off` unless your own measurement shows a gain
+(user guide §7, "The payments ledger").
+
 ## 5. Anchoring to Cardano
 
 The demo anchors to a devnet the cluster runs itself. In production, anchoring is what turns

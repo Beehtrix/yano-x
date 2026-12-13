@@ -40,9 +40,12 @@ Step through one round on four members with a threshold of 3, then try the
 In short:
 
 1. **Propose.** The leader selects pending messages, applies the block itself,
-   persists a prepare lock, and sends the block with its PREPARE vote.
-2. **Check.** Each follower checks the block and re-executes it. It votes only
-   if its own state root matches byte for byte.
+   persists a prepare lock, and sends a compact proposal with its PREPARE vote:
+   the block header and the ids of the messages, which every member already
+   holds from gossip.
+2. **Check.** Each follower rebuilds the exact block from its own pool, checks
+   it, and re-executes it. It votes only if its own state root matches byte for
+   byte.
 3. **Prepare.** A threshold of PREPARE votes forms a PreparedQC. Any member
    that collects them can form it.
 4. **Commit.** Holding a PreparedQC, members sign COMMIT.

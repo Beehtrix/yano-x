@@ -496,7 +496,11 @@ values, so `start` refuses a local file that sets a key from
 Keep secrets out of it: reference them through the environment.
 
 Tuning goes there too: any setting the configuration reference marks
-node-local. Members may use different values, and a change takes effect at the
+node-local. The
+[node-local tuning table](../../APP_CHAIN_USER_GUIDE.md#71-node-local-tuning)
+lists them with their defaults and when to change them, and
+[sizing and performance](sizing.md) gives measured throughput and node sizes.
+Members may use different values, and a change takes effect at the
 next `start`. Settings of the whole node sit directly under `yano.app-chain`.
 A chain's own sit under that chain's item of `yano.app-chain.chains`, in the
 order of `apps/chain-indexes.json`. Nest every part of the key; a dotted key

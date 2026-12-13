@@ -247,6 +247,8 @@ export const IMPORTED_DOCS = {
   'docs/appchain/deployment/configure.md': '/deployment/configure/',
   'docs/appchain/deployment/add-chain.md': '/deployment/add-chain/',
   'docs/appchain/deployment/operators.md': '/deployment/operators/',
+  'docs/appchain/deployment/sizing.md': '/deployment/sizing/',
+  'docs/appchain/deployment/payments-chain.md': '/deployment/payments-chain/',
   'docs/site/deployment-troubleshooting.md': '/deployment/troubleshooting/',
   'docs/appchain/PRODUCTION_DEPLOYMENT.md': '/deployment/production/',
   'docs/appchain/OPTIONAL_CONNECTORS.md': '/deployment/connectors/',
