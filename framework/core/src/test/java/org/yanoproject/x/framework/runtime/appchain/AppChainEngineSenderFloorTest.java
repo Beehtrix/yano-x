@@ -115,7 +115,8 @@ class AppChainEngineSenderFloorTest {
                 .proposerKeyHex(signer.publicKeyHex())
                 .threshold(1)
                 .enforceSenderSeq(true)
-                .pluginSettings(Map.of("consensus.operating-profile", "standalone-v1"))
+                .pluginSettings(Map.of("consensus.operating-profile", "standalone-v1",
+                        "block.propose-on-commit", "false"))
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
     }
