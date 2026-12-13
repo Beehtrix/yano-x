@@ -5,9 +5,10 @@
   proposal format and removes the rollout setting (§17); see the revision history.
 - **Builds on:** ADR-060 (app-message gossip throughput and the protocol-100 priority lane), ADR-068 (a recovered
   value keeps its block identity; `~consensus/repropose`; the D11 size bounds), ADR-036 (certified view change).
-- **Base (r4):** the first release is on `feat/adr-070-compact-proposals-v2`, based on PR #182
+- **Base (r4, r6):** the first release is PR #184 (`feat/adr-070-compact-proposals-v2`), based on PR #182
   (`perf/engine-slow-task-and-selection-limit`: slow-task WARN, proposer selection cap, early echo drop), which sits
-  on PR #173 (the ADR-068 stack plus #155). It contains no ADR-069 code.
+  on PR #173 (the ADR-068 stack plus #155). It contains no ADR-069 code. #182, #173 and #184 are merged into
+  `integ/payments-final` (r6).
 - **Performance prerequisite (not a correctness one):** the separate **vote lane** (votes, timeouts and NewView ahead
   of proposals; proposals ahead of ordinary gossip), which would need a Yaci change. M3's gate is the vote lane
   merged, or the #135 re-measure shows votes do not wait behind proposal bytes. A vote-lane ADR or design note is
@@ -815,3 +816,5 @@ PR #182 → PR #173, with no ADR-069 code. It follows D2–D6, D8–D11, D13 and
   recorded as a known limitation (§17). Amended: a leader answers need-full from its locked full bytes even with no
   stored envelope (a crash before the envelope write), so that case is no longer a limitation (D10); a mandatory
   observation prefix that is still being produced is retried, not rejected (D4 step 4).
+- **r6** (2026-12-13): the Base line records that #182, #173 and #184 are merged into `integ/payments-final`. The
+  README row names the only setting, the node-local `block.compact.gossip-wait-percent`. No decision changes.
