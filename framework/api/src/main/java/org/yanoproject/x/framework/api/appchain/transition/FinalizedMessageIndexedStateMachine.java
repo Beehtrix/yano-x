@@ -15,7 +15,6 @@ import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitte
 import org.yanoproject.x.framework.api.appchain.observation.ObservationResult;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSeriesDescriptorV1;
-import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSourceCommitmentV1;
 
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -87,9 +86,6 @@ public final class FinalizedMessageIndexedStateMachine implements AppStateMachin
     @Override public Map<String, Object> operationalStatus() { return delegate.operationalStatus(); }
     @Override public java.util.List<AuthenticatedSnapshotSeriesDescriptorV1> authenticatedSnapshotSeries() {
         return delegate.authenticatedSnapshotSeries();
-    }
-    @Override public java.util.List<AuthenticatedSnapshotSourceCommitmentV1> authenticatedSnapshotSourceCommitments() {
-        return delegate.authenticatedSnapshotSourceCommitments();
     }
 
     @Override

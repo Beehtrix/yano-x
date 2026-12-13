@@ -9,9 +9,6 @@ import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
-import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSourceCommitmentV1;
-import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotDescriptorDraftV1;
-import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotEntry;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -82,32 +79,6 @@ class FinalizedMessageIndexedStateMachineTest {
                 new AppChainInfo("chain", "00".repeat(32), 1)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("incompatible");
-    }
-
-    @Test
-    void forwardsTheDelegatesSnapshotSourceCommitments() {
-        AuthenticatedSnapshotSourceCommitmentV1 source = new AuthenticatedSnapshotSourceCommitmentV1() {
-            @Override public String seriesId() { return "daily"; }
-            @Override public String algorithm() { return "blake2b256"; }
-            @Override public String wireVersion() { return "daily-source-v1"; }
-            @Override public byte[] initial(SnapshotDescriptorDraftV1 draft) { return new byte[32]; }
-            @Override public byte[] append(byte[] accumulator, long chunkIndex, List<SnapshotEntry> entries) {
-                return accumulator;
-            }
-            @Override public byte[] finish(byte[] accumulator, long chunks, long entries) { return accumulator; }
-        };
-        AppStateMachine application = new AppStateMachine() {
-            @Override public String id() { return "history"; }
-            @Override public List<AuthenticatedSnapshotSourceCommitmentV1> authenticatedSnapshotSourceCommitments() {
-                return List.of(source);
-            }
-            @Override public void apply(AppBlockExecutionContext context, AppStateWriter writer,
-                                        AppEffectEmitter effects) { }
-        };
-        var indexed = new FinalizedMessageIndexedStateMachine(application,
-                FinalizedMessageIndex.Config.applicationOnly(4));
-
-        assertThat(indexed.authenticatedSnapshotSourceCommitments()).containsExactly(source);
     }
 
     private static AppStateMachine noop() {
