@@ -5,8 +5,8 @@
   "manifest" : {
     "schemaVersion" : 1,
     "applicationId" : "declarative-composite",
-    "applicationVersion" : "1.2.0",
-    "manifestDigest" : "40aeabcd1aa4be1cd862bb51484142b2a90cd636efa421edca6cd394c0fb5aae",
+    "applicationVersion" : "1.3.0",
+    "manifestDigest" : "1166ba7b14f12d75a0b2471512497f44d3243c7754d61e4f6f42d52c6fe71b9c",
     "components" : [ {
       "id" : "audit",
       "version" : "1.0.0",
@@ -26,7 +26,7 @@
     } ],
     "workflows" : [ {
       "id" : "event-bindings",
-      "version" : "1.2.0",
+      "version" : "1.3.0",
       "participantComponentIds" : [ "audit", "records" ],
       "topic" : "audit.command.v1",
       "effectTypes" : [ ],
@@ -36,7 +36,7 @@
       "capabilityId" : "composite-workflow-routes",
       "version" : "1.0.0",
       "enabled" : true,
-      "configurationDigest" : "b53efbd10de8bc4b53085adaef6316a2429028387190ab17c7d75e70c0a2b360",
+      "configurationDigest" : "8f88b2dc6c5e3c2d6d6ac9c8ab66e6c137ed40e1551dcc9d85cbc1670103ea8d",
       "attributes" : {
         "event-bindings.topic.0" : "audit.command.v1",
         "event-bindings.topic.1" : "records.command.v1"
@@ -46,7 +46,7 @@
       "capabilityId" : "declarative-event-bindings",
       "version" : "1.0.0",
       "enabled" : true,
-      "configurationDigest" : "b53efbd10de8bc4b53085adaef6316a2429028387190ab17c7d75e70c0a2b360",
+      "configurationDigest" : "8f88b2dc6c5e3c2d6d6ac9c8ab66e6c137ed40e1551dcc9d85cbc1670103ea8d",
       "attributes" : {
         "binding.audit-record.command" : "append",
         "binding.audit-record.event" : "kv-registry.entry-put.v1",
@@ -88,7 +88,7 @@
     } ]
   },
   "operationalStatus" : {
-    "activeProfileDigest" : "b53efbd10de8bc4b53085adaef6316a2429028387190ab17c7d75e70c0a2b360",
+    "activeProfileDigest" : "8f88b2dc6c5e3c2d6d6ac9c8ab66e6c137ed40e1551dcc9d85cbc1670103ea8d",
     "mode" : "fixed"
   },
   "valid" : true

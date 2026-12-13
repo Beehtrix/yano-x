@@ -37,6 +37,10 @@ dependencies {
     implementation libs.smallrye.config.yaml
     testImplementation project(':capabilities:authenticated-map-validators')
     testImplementation project(':fixtures:governed-recipes')
+    // ADR-066 D8 (Codex N7, N8): a payments component compiles as the node constructs it.
+    testImplementation project(':ledgers:asset-payments:ledger')
+    testImplementation libs.cardano.client.address
+    testImplementation libs.cardano.client.core
     // Live receipt-parity tests boot the real host subsystem, unlike the lightweight offline CLI.
     integrationTestImplementation project(':framework:cardano')
     integrationTestRuntimeOnly(rootProject.ext.yanoModule('yano-runtime'))

@@ -311,7 +311,7 @@ class L1ObservationJournalTest {
             AppBlock block = blockWith(observation);
             journal.markInFlight(block);
             assertThat(journal.status().toString()).contains("IN_FLIGHT=1");
-            journal.markPrepared(block);
+            journal.markPrepared(block, false);
             assertThat(journal.status().toString()).contains("QC_PREPARED=1");
 
             assertThatThrownBy(() -> journal.rollback(9))
@@ -328,6 +328,98 @@ class L1ObservationJournalTest {
             assertThat(restarted.healthy()).isFalse();
             assertThat(service.healthy()).isFalse();
         }
+    }
+
+    /**
+     * ADR-068 T11. A recovered value may carry an observation this member accepted as UNKNOWN on the prepared QC,
+     * with no journal row: it is recorded as prepared. A row with other bytes still conflicts, and a fresh prepared
+     * value still needs its row.
+     */
+    @Test
+    void recoveredValueRecordsAnObservationWithoutARowAsPrepared() {
+        L1Observation observation = observation(10, 0, 7);
+        try (AppLedgerStore ledger = store()) {
+            L1ObservationJournal journal = new L1ObservationJournal(ledger, 1_000_000);
+            AppBlock block = blockWith(observation);
+            assertThatThrownBy(() -> journal.markPrepared(block, false))
+                    .hasMessageContaining("absent from the durable journal");
+
+            journal.markPrepared(block, true);
+            assertThat(journal.contains(observation)).isTrue();
+            assertThat(journal.status().toString()).contains("QC_PREPARED=1");
+        }
+        try (AppLedgerStore ledger = store()) {
+            L1ObservationJournal journal = new L1ObservationJournal(ledger, 1_000_000);
+            L1Observation other = L1Observation.transaction("observer", filled(4), 0, 11, filled(2),
+                    new byte[]{8});
+            journal.observe(List.of(other));
+            // Same source, other bytes: a recovered value cannot overwrite it.
+            L1Observation conflicting = L1Observation.transaction("observer", filled(4), 0, 11, filled(2),
+                    new byte[]{9});
+            assertThatThrownBy(() -> journal.markPrepared(blockWith(conflicting), true))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    /**
+     * ADR-068 fix round (Codex P1): a recovered block can finalize an observation this member accepted outside its
+     * window, with no journal row, before any prepared hook ran. The block's commit batch still records the finalized
+     * row and the observer cursor, so a later L1 rollback below it is caught.
+     */
+    @Test
+    void finalizingAnObservationWithoutARowStillRecordsItsCursor() {
+        L1Observation observation = observation(10, 0, 7);
+        try (AppLedgerStore ledger = store()) {
+            L1ObservationJournal journal = new L1ObservationJournal(ledger, 1_000_000);
+            AppBlock block = blockWith(observation);
+            ledger.writeAtomically(batch -> journal.stageFinalized(block, batch));
+            journal.reloaded();
+            assertThat(journal.status().toString()).contains("FINALIZED=1").contains("cursors=1");
+            assertThatThrownBy(() -> journal.rollback(9))
+                    .hasMessageContaining("DEEP_L1_ROLLBACK_BELOW_FINALIZED_OBSERVATION");
+        }
+    }
+
+    /** ADR-068 T11. Validating a proposal reads the journal: no SEEN_UNSTABLE -> STABLE_PENDING write. */
+    @Test
+    void validationReadLeavesTheJournalUnchanged() {
+        L1Observation observation = observation(10, 0, 7);
+        try (AppLedgerStore ledger = store()) {
+            L1ObservationJournal journal = new L1ObservationJournal(ledger, 1_000_000);
+            journal.observe(List.of(observation));
+            assertThat(journal.status().toString()).contains("SEEN_UNSTABLE=1");
+
+            assertThat(journal.pendingView(10, 10, 1_000_000)).containsExactly(observation);
+            assertThat(journal.status().toString()).contains("SEEN_UNSTABLE=1").contains("STABLE_PENDING=0");
+
+            assertThat(journal.pending(10, 10, 1_000_000)).containsExactly(observation);
+            assertThat(journal.status().toString()).contains("STABLE_PENDING=1");
+        }
+    }
+
+    /**
+     * ADR-068 T11. Without a journal, validating a proposal leaves the injection queue unchanged; a fact leaves it
+     * when a block finalizes it (or when this member, as proposer, drains it).
+     */
+    @Test
+    void validationReadLeavesTheInjectionQueueUntilTheFactFinalizes() {
+        L1Observation observation = observation(10, 0, 7);
+        L1Observer observer = new L1Observer() {
+            @Override public String observerId() { return "observer"; }
+            @Override
+            public List<L1Observation> observe(long slot, byte[] blockHash, Block block) {
+                return slot == 10 ? List.of(observation) : List.of();
+            }
+        };
+        L1ObservationService service = new L1ObservationService(List.of(observer), 64,
+                LoggerFactory.getLogger(L1ObservationJournalTest.class));
+        service.onL1Block(10, filled(2), null);
+        assertThat(service.peekInjectable(10, 10, 1_000_000)).containsExactly(observation);
+        assertThat(service.peekInjectable(10, 10, 1_000_000)).as("still queued").containsExactly(observation);
+        try (WriteBatch batch = new WriteBatch()) {
+            service.stageFinalized(blockWith(observation), batch);
+        }
+        assertThat(service.peekInjectable(10, 10, 1_000_000)).as("finalized").isEmpty();
     }
 
     /** App-layer ADR-038, D8b rule 3: a dead unfinalized record is invalidated with its source mapping. */
@@ -363,7 +455,7 @@ class L1ObservationJournalTest {
             journal.observe(List.of(observation));
             AppBlock block = blockWith(observation);
             journal.markInFlight(block);
-            journal.markPrepared(block);
+            journal.markPrepared(block, false);
 
             L1ObservationJournal.ReconcileDecision decision = journal.reconcile((slot, hash) -> false);
 

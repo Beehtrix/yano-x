@@ -115,7 +115,10 @@ class EvidenceCompositeConformanceTest {
             assertThat(baseline.get(2L).effectHashes()).hasSize(2);
             assertThat(baseline.get(5L).effectHashes()).hasSize(2);
             assertThat(baseline.get(6L).effectHashes()).isEmpty();
-            assertThat(baseline.get(6L).root()).isEqualTo(baseline.get(5L).root());
+            // Height 6 changes no evidence state. Its root still differs from height 5's: every block writes its own
+            // permanent entry (ADR-071 D1).
+            assertThat(baseline.get(6L).stateValues()).isEqualTo(baseline.get(5L).stateValues());
+            assertThat(baseline.get(6L).root()).isNotEqualTo(baseline.get(5L).root());
 
             EvidenceRecordV1 historical = evidenceRecord(baseline.get(6L), "evidence-v1");
             assertThat(EvidenceStatus.derive(historical)).isEqualTo(EvidenceStatus.STORAGE_FAILED);

@@ -24,29 +24,31 @@ node-reported anchor is labelled `NODE_CONFIRMED_L1_REFERENCE`, not independentl
 
 ## Operator guide
 
-New chains enable `state-index:finalized-block-messages-v1` by default. Its immutable settings are:
+Every chain writes one permanent entry per block (`state-index:finalized-block-messages-v1`). There is
+no setting: the core kernel writes it on every block, after the block's outcome step, and nothing
+changes or deletes it. The key and value are:
 
-```properties
-machines.finalized-block-message-root.enabled=true
-machines.finalized-block-message-root.max-messages-per-block=<consensus block limit>
-machines.finalized-block-message-root.retention-profile=primary
+```text
+entryKey(H) = "~yano/finalized-block-messages/v1/block/" || uint64-be(H)
+entry(H)    = [1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs, parentStateRoot]
 ```
 
-Disable it only in a new genesis profile. The enabled flag and configuration digest change the
-application identity. An existing database with a different configuration fails startup instead of
-silently drifting. The initial release retains block records in primary authenticated state; use an
-explicitly disabled profile for very high-rate indefinite chains until segmented snapshot retention
-is qualified.
+`messagesRoot` and `messageCount` are header H's message tree; `outcomesRoot` and `outcomeCount`
+commit the block's outcome records (32 zero bytes and 0 when it has none); `timestampMs` is header
+H's timestamp; `parentStateRoot` is header H−1's state root (the genesis state root for H = 1). The
+key binds the height, so the value carries none, and every verifier derives the key from the height
+it checks. The entry format is part of the chain's state identity: a database written with another
+format fails startup.
 
-The raw payload is one 32-byte key plus a canonical CBOR value of approximately 38–47 bytes,
-depending on height and count integer widths. That is 70–79 logical bytes per block before MPF/JMT
-nodes and RocksDB amplification. The raw-key/value projection is approximately:
+The key is 48 bytes and the canonical value 115–121 bytes, depending on integer widths: about
+165–170 logical bytes per block before MPF/JMT nodes and RocksDB amplification. The raw-key/value
+projection is approximately:
 
-| Block interval | Records/day | Raw logical growth/day |
+| Block interval | Entries/day | Raw logical growth/day |
 |---|---:|---:|
-| 1 second | 86,400 | 5.8–6.5 MiB |
-| 5 seconds | 17,280 | 1.15–1.30 MiB |
-| 20 seconds | 4,320 | 0.29–0.33 MiB |
+| 1 second | 86,400 | 14 MiB |
+| 5 seconds | 17,280 | 2.8 MiB |
+| 20 seconds | 4,320 | 0.7 MiB |
 
 Capacity planning must measure backend node amplification, compaction, snapshots, and retained proof
 history on the intended workload. Monitor `oldestProvableHeight`; a pruned proof is unavailable, not
@@ -106,8 +108,18 @@ The browser recomputes compact message paths and normalized MPF exports. Java cl
 
 `BlockMessageRootAnchorValidator` is the reference nested MPF validator. It selects the unique
 expected anchor thread-token output, checks script/application/genesis/profile/fingerprint binding,
-verifies the MPF inclusion of the exact block-record key/value, strictly decodes canonical
-`[1,height,messagesRoot,messageCount]`, then verifies the bounded Blake2b-256 binary message path.
+derives the entry key on-chain from the claimed height
+(`"~yano/finalized-block-messages/v1/block/" || uint64-be height`), verifies the MPF inclusion of the
+entry value at that key, strictly decodes the canonical seven-field entry, takes `messagesRoot` and
+`messageCount` from it, then verifies the bounded Blake2b-256 binary message path. The claim carries
+no key: `[entryProof [value, leafSuffix, folds], height, messageId, messageIndex, siblings]`.
+
+The entry sits under the reserved `~yano/` prefix. The framework writes it after the application
+transition and the outcome step; application state writes under that prefix are refused.
+
+With certificate evidence instead of a block-record proof, `MessageProofVerifier` accepts the evidence
+only when its first block, the one carrying the message, has the inclusion proof's height, messages
+root and message count.
 
 Released bounds are 256 key bytes, 8 KiB value bytes, 32 MPF folds, 10,000 messages, and 14 binary
 path levels. Odd message levels duplicate the final leaf and the sibling must equal the current node.
@@ -123,6 +135,6 @@ network's current size/CPU/memory limits.
    authentic proof with a false semantic claim.
 3. Prove balance minimum/maximum and an approval status or quorum result.
 4. Prove an authenticated-map entry's status/revision/value digest.
-5. Compare the default one-record-per-block profile, an explicitly disabled zero-write profile, and
-   the optional per-message index. Explain that MPF supports qualified on-chain export while JMT is
-   off-chain only.
+5. Prove a block's entry and read its message root, outcome root, timestamp and parent state root;
+   compare it with the optional per-message index. Explain that MPF supports qualified on-chain
+   export while JMT is off-chain only.

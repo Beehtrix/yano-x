@@ -41,6 +41,14 @@ public final class AppChainPropertyKeys {
     public static final String TRANSPORT_MODE = "yano.app-chain.transport.mode";
     public static final String BLOCK_INTERVAL_MS = "yano.app-chain.block.interval-ms";
     public static final String BLOCK_MAX_MESSAGES = "yano.app-chain.block.max-messages";
+    /** Start the next block as soon as one commits while messages wait; node-local, default true. */
+    public static final String BLOCK_PROPOSE_ON_COMMIT = "yano.app-chain.block.propose-on-commit";
+    /** Earliest a block proposed on commit follows its parent's timestamp; node-local, unset = block.interval-ms. */
+    public static final String BLOCK_MIN_INTERVAL_MS = "yano.app-chain.block.min-interval-ms";
+    /** Node-local cap on the messages this node selects as proposer for one block; at most block.max-messages. */
+    public static final String BLOCK_PROPOSER_MAX_MESSAGES = "yano.app-chain.block.proposer-max-messages";
+    /** ADR-070 D8: how long a member waits for gossip before it asks for a full proposal, in % of the round timeout. */
+    public static final String BLOCK_COMPACT_GOSSIP_WAIT_PERCENT = "yano.app-chain.block.compact.gossip-wait-percent";
     /** Primary block-size cap in bytes (serialized block/proposal). */
     public static final String BLOCK_MAX_BYTES = "yano.app-chain.block.max-bytes";
     /** Built-in state machine id; default "ordered-log". */
@@ -57,6 +65,18 @@ public final class AppChainPropertyKeys {
     /** Delay between background proof-pruning passes. */
     public static final String STATE_PROOF_PRUNING_INTERVAL_SECONDS =
             "yano.app-chain.state.proof-pruning.interval-seconds";
+    /**
+     * Keep proofs from the latest L1-stable anchor height onward
+     * (ADR-059 framework addition 2): {@code retainFrom = min(tip retention, stable anchor)}.
+     */
+    public static final String STATE_PROOF_PRUNING_L1_STABLE_ANCHOR_FLOOR =
+            "yano.app-chain.state.proof-pruning.l1-stable-anchor-floor";
+    /**
+     * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
+     * disables the cache. It changes only speed, never a root, a proof or a read.
+     */
+    public static final String STATE_MPF_NODE_CACHE_MAX_BYTES =
+            "yano.app-chain.state.mpf-node-cache.max-bytes";
     public static final String ANCHOR_ENABLED = "yano.app-chain.anchor.enabled";
     /** Anchor wallet Ed25519 payment key (hex, 32-byte seed). */
     public static final String ANCHOR_SIGNING_KEY = "yano.app-chain.anchor.signing-key";
@@ -75,6 +95,7 @@ public final class AppChainPropertyKeys {
     public static final String ANCHOR_SCRIPT_THREAD_POLICY = "yano.app-chain.anchor.script.thread-policy";
     /** Depth (L1 blocks) of the stable L1 reference in app blocks; 0 = disabled. */
     public static final String L1_STABILITY_DEPTH = "yano.app-chain.l1.stability-depth";
+    public static final String L1_EPOCH_STABILITY_DEPTH = "yano.app-chain.l1.epoch-stability-depth";
     /** Comma-separated webhook URLs receiving finalized blocks (at-least-once, cursored). */
     public static final String WEBHOOKS = "yano.app-chain.webhooks";
     /** Prune message bodies below the L1_FINAL anchor (proofs stay valid). */
@@ -85,6 +106,29 @@ public final class AppChainPropertyKeys {
     public static final String POOL_MAX_MESSAGES = "yano.app-chain.pool.max-messages";
     /** Consensus-visible sender-seq enforcement (008.1 I1.2); default false. */
     public static final String MESSAGE_ENFORCE_SENDER_SEQ = "yano.app-chain.message.enforce-sender-seq";
+    /** Share of the pool at which local submissions get 429 (ADR 008.1.1 I1.2b); node-local, default 75. */
+    public static final String POOL_LOCAL_SUBMIT_LIMIT_PERCENT = "yano.app-chain.pool.local-submit-limit-percent";
+    /** Re-sequencings of one accepted message before it is dropped as stale (I1.2b); node-local, 0..16. */
+    public static final String MESSAGE_RESEQUENCE_MAX_ATTEMPTS = "yano.app-chain.message.resequence.max-attempts";
+    /** Own orphans re-sequenced per finalized block at most (I1.2b); node-local. */
+    public static final String MESSAGE_RESEQUENCE_MAX_PER_COMMIT =
+            "yano.app-chain.message.resequence.max-per-commit";
+    /**
+     * Threads per parallel block-execution step, the calling thread included (ADR-067 D11); node-wide, node-local.
+     * {@code 0} (default) runs today's serial code; above that, at most the available processors.
+     */
+    public static final String EXECUTION_PARALLEL_THREADS = "yano.app-chain.execution.parallel.threads";
+    /**
+     * The parallel block executor (ADR-067 D11): {@code off} (default), {@code shadow} or {@code on}; node-wide,
+     * node-local, in no digest. Only state machines that opt in are affected.
+     */
+    public static final String EXECUTION_PARALLEL_MODE = "yano.app-chain.execution.parallel.mode";
+    /**
+     * Shortest run of eligible messages the executor speculates (ADR-067 D11); shorter runs execute in order. Each run
+     * copies the block's pending writes when it freezes, so a very low value with many short runs (runs split by
+     * barriers) costs near-quadratic time in the block's writes.
+     */
+    public static final String EXECUTION_PARALLEL_MIN_RUN = "yano.app-chain.execution.parallel.min-run";
     /** Opt-in API-key authentication for READ/SUBMIT; PRIVILEGED always requires a full key. */
     public static final String API_AUTH_ENABLED = "yano.app-chain.api.auth.enabled";
     /**

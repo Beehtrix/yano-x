@@ -13,8 +13,8 @@ reasons.
 | Machine id | `ordered-log`, built into the framework |
 | Maturity | stable |
 | Commands | none: any non-empty body, on any topic that does not start with `~` |
-| State | per message, `sha256("~yano/finalized-message/v1/" ‖ message id)` → `[1, height, index, topic, sender]`; plus one tip record |
-| Proof subject | `finalized-message-v1`: coordinate `message-id`, claim `recorded` |
+| State | none of its own; every chain's per-block entry commits each block's messages |
+| Proof | the message's path to its block's `messagesRoot`, plus the typed subject `finalized-block-messages-v1` (coordinate `height`) for the block's entry |
 | Result codes | none |
 | Events | `ordered-log.message-finalized.v1`, declared by its transition kernel for composition |
 
@@ -28,12 +28,14 @@ log; one chain can carry many topics.
    signs the envelope and answers `202` with a message id.
 2. **Order and certify.** The leader puts the message in a block, members
    re-execute it, and a threshold certifies the block.
-3. **Record the position.** `ordered-log` writes the message's height, index,
-   topic and sender under a key derived from its id.
+3. **Commit the block.** `ordered-log` writes nothing. The framework writes the
+   block's entry, which commits the block's messages root and message count,
+   under a key derived from the height.
 4. **Find the message.** A lookup by id answers `404` until the message is
    final.
-5. **Prove it.** The typed proof subject `finalized-message-v1` proves the
-   record under a state root.
+5. **Prove it.** The message's path folds to its block's `messagesRoot`, and the
+   typed proof subject `finalized-block-messages-v1` proves the block's entry,
+   with that root, under a state root.
 <!-- /illustration -->
 
 ## Try it
@@ -74,21 +76,35 @@ until curl -sf \
   | jq '{height, index, topic, sender}'; do sleep 1; done
 ```
 
-Then request the typed proof:
+Then prove it in two parts. First, the message's path to its block's
+`messagesRoot`:
+
+```bash
+INCLUSION=$(curl -sS \
+  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/messages/$MESSAGE_ID/proof")
+echo "$INCLUSION" | jq '{blockHeight, messageIndex, leafCount, messagesRoot}'
+```
+
+Second, the block's entry under the state root, with the claim that its
+messages root is the one the path folds to:
 
 ```bash
 curl -sS -X POST \
-  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/proof-subjects/finalized-message-v1/proof" \
+  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg id "$MESSAGE_ID" \
-    '{coordinates:{"message-id":$id}, view:"latest",
-      claim:{claimId:"recorded",operands:{}}, includeEvidence:false}')" \
-  | jq '{stateRoot:.proof.stateRoot, presence:.proof.presence, claim:.claimResult.satisfied}'
+  -d "$(jq -nc --arg height "$(echo "$INCLUSION" | jq -r .blockHeight)" \
+    --arg root "$(echo "$INCLUSION" | jq -r .messagesRoot)" \
+    '{coordinates:{"height":$height}, view:"latest",
+      claim:{claimId:"messages-root-equals",operands:{expected:$root}}, includeEvidence:false}')" \
+  | jq '{stateRoot:.proof.stateRoot, presence:.proof.presence, claim:.claimResult.satisfied,
+         messageCount:.fact.fields["message-count"]}'
 ```
 
-The proof binds the record to the returned state root. For an audit, check that
-root against evidence you trust, such as a Cardano anchor, rather than the node
-that served it.
+`GET .../messages/$MESSAGE_ID/proof-package` returns both parts in one
+package, which `MessageProofVerifier` (`yano-x-client`) checks. The proof binds
+the message to the returned state root. For an audit, check that root against
+evidence you trust, such as a Cardano anchor, rather than the node that served
+it.
 
 From Java, use `AppChainClient` from `yano-x-client`, with the HTTP port of
 the node you submit through (here bob's):
@@ -177,12 +193,11 @@ GET /chains/{chainId}/status
 
 The Java client follows finalized messages with `subscribe(...)` and
 `subscribeTyped(...)`. The message body stays in finalized block history and
-the message index; it is not duplicated in state. Besides the per-message
-records, the machine keeps a tip record at
-`sha256("~yano/finalized-message/v1/" ‖ "tip")` → `cbor(block-height)`. The
-lower-level `state/proof/{keyHex}` route takes the resolved physical key, not
-the message id; `messages/{messageId}/proof` proves membership in the block's
-compact `messagesRoot`.
+the message index; it is not duplicated in state, and the machine keeps no
+record per message (ADR-071 D4). `messages/{messageId}/proof` proves membership
+in the block's compact `messagesRoot`; the block's entry, at
+`"~yano/finalized-block-messages/v1/block/" ‖ u64be(height)`, commits that root
+in state.
 
 ## Bounds
 
@@ -203,11 +218,10 @@ the keys outside consensus.
 
 ## Advanced
 
-- **Only `ordered-log` has these records by default.** Another machine gets
-  them only when its chain sets
-  `machines.finalized-message-index.enabled: true`. By default every chain,
-  whatever its machine, also records each block's messages root, so the state
-  root changes with every block.
+- **Every chain proves its messages the same way.** Every chain, whatever its
+  machine, writes one entry per block, so a message on any chain is proven by
+  its path and its block's entry, and the state root changes with every block.
+  The ordered log adds no state of its own.
 - **Composition.** The transition kernel emits
   `ordered-log.message-finalized.v1` with `topic`, `sender`, `messageId`,
   `height`, `index` and `bodyHash`.

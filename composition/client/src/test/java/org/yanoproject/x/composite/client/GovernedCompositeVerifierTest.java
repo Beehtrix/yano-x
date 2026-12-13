@@ -154,7 +154,7 @@ class GovernedCompositeVerifierTest {
                 AppBlockCodec.messagesRoot(List.of(message)), root,
                 List.of(message), PUBLIC_KEY, FinalityCert.empty());
         byte[] signature = CryptoConfiguration.INSTANCE.getSigningProvider()
-                .sign(ConsensusDigests.commit(unsigned), PRIVATE_KEY);
+                .sign(ConsensusDigests.commit(unsigned, unsigned.view()), PRIVATE_KEY);
         AppBlock finalized = unsigned.withCert(new FinalityCert(
                 FinalityCert.SCHEME_ED25519,
                 List.of(new FinalityCert.Signature(PUBLIC_KEY, signature))));

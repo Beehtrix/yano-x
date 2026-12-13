@@ -211,8 +211,9 @@ class AppChainAdminTest {
                 });
     }
 
+    /** ADR-071 D4: the finalized-message index is gone; its former settings add no index and no identity. */
     @Test
-    void finalizedMessageIndexWrapsLibrarySuppliedStateMachine() {
+    void theRemovedFinalizedMessageIndexSettingsAddNoIndex() {
         String pubA = HexUtil.encodeHexString(KeyGenUtil.getPublicKeyFromPrivateKey(KEY_A));
         AppChainConfig config = AppChainConfig.builder("library-indexed-chain")
                 .signingKeyHex(HexUtil.encodeHexString(KEY_A))
@@ -237,9 +238,8 @@ class AppChainAdminTest {
                 .isInstanceOfSatisfying(AppCapabilityManifest.class, manifest ->
                         assertThat(manifest.crossCutting())
                                 .extracting(capability -> capability.capabilityId())
-                                .contains("state-index:finalized-message-v1"));
-        assertThat(node.stateCommitmentIdentity().orElseThrow().genesisId())
-                .isNotEqualTo(TestStateCommitments.MPF.genesisId());
+                                .containsExactly("state-commitment:mpf-blake2b256-v1",
+                                        "state-index:finalized-block-messages-v1"));
     }
 
     private static void awaitTrue(String what, BooleanSupplier condition) throws InterruptedException {

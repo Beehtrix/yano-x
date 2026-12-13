@@ -20,7 +20,7 @@ import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
 
 import java.nio.charset.StandardCharsets;
@@ -308,9 +308,11 @@ class StandaloneAppLedgerRuntimeTest {
                                     byte[] id, AppBlock block) {
         Thread caller = Thread.currentThread();
         AppQueryResult result = runtime.query("message", id);
-        FinalizedMessageIndex.MessageRecord record = FinalizedMessageIndex.decode(result.payload());
-        assertThat(record.height()).isEqualTo(block.height());
-        assertThat(record.topic()).isEqualTo("orders");
+        // ADR-071 D4: the ordered log keeps no per-message record; the block's entry commits its messages.
+        FinalizedBlockMessageRootIndex.BlockRecord entry = FinalizedBlockMessageRootIndex.decode(result.payload());
+        assertThat(entry.messagesRoot()).isEqualTo(block.messagesRoot());
+        assertThat(entry.messageCount()).isEqualTo(block.messages().size());
+        assertThat(block.messages()).anySatisfy(message -> assertThat(message.getMessageId()).isEqualTo(id));
         assertThat(result.committedHeight()).isEqualTo(block.height());
         assertThat(result.stateRoot()).isEqualTo(block.stateRoot());
         assertThat(machine.queryThread.get()).isNotSameAs(caller);
@@ -354,7 +356,7 @@ class StandaloneAppLedgerRuntimeTest {
                 }
                 if (interrupted) Thread.currentThread().interrupt();
             }
-            return state.get(FinalizedMessageIndex.messageKey(request)).orElseThrow();
+            return state.get(FinalizedBlockMessageRootIndex.blockKey(state.committedHeight())).orElseThrow();
         }
     }
 }

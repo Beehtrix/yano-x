@@ -137,7 +137,8 @@ class TopicAuthorshipVerifierTest {
 
         ObjectNode trust = TopicPlan.JSON.createObjectNode().put("chainId", CHAIN).put("profile", PROFILE)
                 .put("genesisId", Hex.encode(genesis)).put("height", 3).put("blockHash", "55".repeat(32))
-                .put("messagesRoot", Hex.encode(id)).put("parentStateRoot", Hex.encode(trie.getRootHash()))
+                .put("messagesRoot", Hex.encode(id)).put("messageCount", 1)
+                .put("parentStateRoot", Hex.encode(trie.getRootHash()))
                 .put("timestamp", 1_000);
         ObjectNode bundle = TopicPlan.JSON.createObjectNode().put("schemaVersion", 1).put("kind", "TopicAuthorshipBundle");
         bundle.putObject("message").put("version", AppMessage.ENVELOPE_VERSION).put("messageId", Hex.encode(id))

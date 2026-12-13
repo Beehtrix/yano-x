@@ -1,0 +1,360 @@
+{
+  "version" : 1,
+  "keyVectors" : [ {
+    "layout" : "standalone",
+    "kind" : "exitLeaf",
+    "vaultId" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+    "accountId" : "ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a",
+    "keyHex" : "61702f782f92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimLeaf",
+    "claimId" : "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+    "keyHex" : "61702f636c61696d2f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimStatus",
+    "claimId" : "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+    "keyHex" : "61702f636c61696d2d7374617475732f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimSeq",
+    "keyHex" : "61702f636c61696d2d736571"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimIndex",
+    "sequence" : 0,
+    "keyHex" : "61702f636c61696d2d696e6465782f0000000000000000"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimIndex",
+    "sequence" : 1,
+    "keyHex" : "61702f636c61696d2d696e6465782f0000000000000001"
+  }, {
+    "layout" : "standalone",
+    "kind" : "claimIndex",
+    "sequence" : 300,
+    "keyHex" : "61702f636c61696d2d696e6465782f000000000000012c"
+  }, {
+    "layout" : "standalone",
+    "kind" : "domainStatus",
+    "keyHex" : "61702f646f6d61696e2d737461747573"
+  }, {
+    "layout" : "standalone",
+    "kind" : "forced",
+    "requestId" : "2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f",
+    "keyHex" : "61702f666f726365642f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+  }, {
+    "layout" : "standalone",
+    "kind" : "dedicatedDeposit",
+    "scope" : "dc4cdb961f535dd4285ae5e7f8c6650386f9019e209183433f15654fd4983a81",
+    "txId" : "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "index" : 3,
+    "keyHex" : "61702f6465706f7369742f7cae535e5d6c6dcbfec118b0f50dc72262135fa2c07d09d06dc2b07ce2d6ef38"
+  }, {
+    "layout" : "standalone",
+    "kind" : "openDeposit",
+    "scope" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+    "txId" : "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "index" : 4,
+    "units" : [ "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d" ],
+    "keyHex" : "61702f6465706f7369742f4da8bd6d08739c01842f16f81173178085439968824546e38cb13bed2c80b7c9"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "exitLeaf",
+    "vaultId" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+    "accountId" : "ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473004161702f782f92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimLeaf",
+    "claimId" : "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473002961702f636c61696d2f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimStatus",
+    "claimId" : "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473003061702f636c61696d2d7374617475732f6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimSeq",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473000c61702f636c61696d2d736571"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimIndex",
+    "sequence" : 0,
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473001761702f636c61696d2d696e6465782f0000000000000000"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimIndex",
+    "sequence" : 1,
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473001761702f636c61696d2d696e6465782f0000000000000001"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "claimIndex",
+    "sequence" : 300,
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473001761702f636c61696d2d696e6465782f000000000000012c"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "domainStatus",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473001061702f646f6d61696e2d737461747573"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "forced",
+    "requestId" : "2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f",
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473002a61702f666f726365642f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "dedicatedDeposit",
+    "scope" : "dc4cdb961f535dd4285ae5e7f8c6650386f9019e209183433f15654fd4983a81",
+    "txId" : "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "index" : 3,
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473002b61702f6465706f7369742f7cae535e5d6c6dcbfec118b0f50dc72262135fa2c07d09d06dc2b07ce2d6ef38"
+  }, {
+    "layout" : "composite:payments",
+    "kind" : "openDeposit",
+    "scope" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+    "txId" : "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+    "index" : 4,
+    "units" : [ "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d" ],
+    "keyHex" : "79616e6f2d636f6d706f736974652d73746174652d763100087061796d656e7473002b61702f6465706f7369742f4da8bd6d08739c01842f16f81173178085439968824546e38cb13bed2c80b7c9"
+  } ],
+  "scenario" : {
+    "chainId" : "payments-1",
+    "componentId" : null,
+    "domainId" : "b84d97cb74dc1c56b35622239b34a5eeca65229f783690cbaf0a7aecd18b8b1a",
+    "openVaultId" : "d7e638085e4c9d4e5513a8adfd1ae54309a9a922772cdcf11dbf91e024d7be9c",
+    "anchor" : {
+      "height" : 1001,
+      "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f"
+    },
+    "holder" : {
+      "keyHash" : "84848484848484848484848484848484848484848484848484848484",
+      "accountId" : "ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a"
+    },
+    "vaults" : [ {
+      "vaultId" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+      "kind" : "LANE",
+      "address" : "addr_test1wqsmfvt2e5lnfrfhyhr5dgqz37pqcmgqhr023q2nzwl9x8gzx4lr9",
+      "asset" : {
+        "unit" : "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d"
+      }
+    }, {
+      "vaultId" : "b9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506",
+      "kind" : "LANE",
+      "address" : "addr_test1wqsmfvt2e5lnfrfhyhr5dgqz37pqcmgqhr023q2nzwl9x8gzx4lr9",
+      "asset" : {
+        "unit" : "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b4555524d"
+      }
+    } ],
+    "openVault" : {
+      "openVaultId" : "d7e638085e4c9d4e5513a8adfd1ae54309a9a922772cdcf11dbf91e024d7be9c",
+      "address" : "addr_test1wqsmfvt2e5lnfrfhyhr5dgqz37pqcmgqhr023q2nzwl9x8gzx4lr9"
+    },
+    "forcedInbox" : {
+      "address" : "addr_test1wp68gar5w368gar5w368gar5w368gar5w368gar5w368gaqx4v7rv",
+      "policyId" : "74747474747474747474747474747474747474747474747474747474"
+    },
+    "balances" : [ {
+      "vaultId" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+      "available" : "90",
+      "minAdaCredit" : "1500000",
+      "reserved" : "1001",
+      "reservedMinAda" : "1500000"
+    }, {
+      "vaultId" : "b9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506",
+      "available" : "0",
+      "minAdaCredit" : "0",
+      "reserved" : "0",
+      "reservedMinAda" : "0"
+    } ],
+    "reservedClaims" : {
+      "a420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46" : {
+        "unit" : "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d",
+        "recipientHex" : "6084848484848484848484848484848484848484848484848484848484",
+        "vaultId" : "92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db"
+      }
+    },
+    "outputs" : {
+      "addr_test1wqsmfvt2e5lnfrfhyhr5dgqz37pqcmgqhr023q2nzwl9x8gzx4lr9" : [ {
+        "txId" : "6161616161616161616161616161616161616161616161616161616161616161",
+        "index" : 0,
+        "datumHex" : "d87d82582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db80",
+        "units" : [ "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d" ],
+        "lovelace" : "60000000"
+      }, {
+        "txId" : "6161616161616161616161616161616161616161616161616161616161616161",
+        "index" : 1,
+        "datumHex" : "d87e81582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db",
+        "units" : [ ],
+        "lovelace" : "2000000"
+      }, {
+        "txId" : "6161616161616161616161616161616161616161616161616161616161616161",
+        "index" : 2,
+        "datumHex" : "d87d825820b9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a1450680",
+        "units" : [ "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b4555524d" ],
+        "lovelace" : "60000000"
+      }, {
+        "txId" : "6161616161616161616161616161616161616161616161616161616161616161",
+        "index" : 3,
+        "datumHex" : "d87e815820b9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506",
+        "units" : [ ],
+        "lovelace" : "2000000"
+      }, {
+        "txId" : "9292929292929292929292929292929292929292929292929292929292929292",
+        "index" : 16,
+        "datumHex" : "d87983581ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1581d60c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1581cc1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "units" : [ "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d" ],
+        "lovelace" : "3000000"
+      }, {
+        "txId" : "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "index" : 0,
+        "datumHex" : "d87983581c33333333333333333333333333333333333333333333333333333333581d6084848484848484848484848484848484848484848484848484848484581c84848484848484848484848484848484848484848484848484848484",
+        "units" : [ "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a5553444d" ],
+        "lovelace" : "2500000"
+      }, {
+        "txId" : "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "index" : 1,
+        "datumHex" : "d87983581c33333333333333333333333333333333333333333333333333333333581d6084848484848484848484848484848484848484848484848484848484581c84848484848484848484848484848484848484848484848484848484",
+        "units" : [ "7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b4555524d" ],
+        "lovelace" : "2500000"
+      } ],
+      "addr_test1wp68gar5w368gar5w368gar5w368gar5w368gar5w368gaqx4v7rv" : [ {
+        "txId" : "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+        "index" : 0,
+        "datumHex" : "d8799f581ced00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbd87a80581d6084848484848484848484848484848484848484848484848484848484581c848484848484848484848484848484848484848484848484848484841b0000019ab660f980ff",
+        "units" : [ "747474747474747474747474747474747474747474747474747474742f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f" ],
+        "lovelace" : "3000000"
+      } ]
+    },
+    "proofs" : {
+      "61702f636c61696d2d696e6465782f0000000000000000" : {
+        "key" : "61702f636c61696d2d696e6465782f0000000000000000",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "a420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04ac14d9032923c99ce54ffb5dcde1418efbbeee0c34c821b922e134f349e16f65300eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "61702f636c61696d2d696e6465782f0000000000000001" : {
+        "key" : "61702f636c61696d2d696e6465782f0000000000000001",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb84ea84f60ed30d7c236f13622ebe1e2a2fe4e0ab9248d3b2f16ce09cfffda1be0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "61702f636c61696d2d736571" : {
+        "key" : "61702f636c61696d2d736571",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "8101",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f9761f6beab3c69109ae58e0d14e018dfb56535806415a0a394066f45f9dae25dbad6"
+      },
+      "61702f636c61696d2d7374617475732fa420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46" : {
+        "key" : "61702f636c61696d2d7374617475732fa420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "86015820a420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46001903844000",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127dedc01c5e626386ba3cc5f52b00ed5f88a93afbfe5d4bafc56c4e0d7b4d06949823f1a3af537c0717e82dad1c327a89bc1cfe3bddc852d80ae83a8339135c465c888e64968ec5f650e6870d4500032cab8263cd2fd08ef1cee265f8d765414088"
+      },
+      "61702f636c61696d2fa420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46" : {
+        "key" : "61702f636c61696d2fa420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "89015820a420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db008183581c7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a445553444d1903ec1a0016e360581d608484848484848484848484848484848484848484848484848484848418681b0000019aac4b3000",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127dedc01c5e626386ba3cc5f52b00ed5f88a93afbfe5d4bafc56c4e0d7b4d06949823f1a3af537c0717e82dad1c327a89bc1cfe3bddc852d80ae83a8339135c465c78fc6f6c1cd03714d110190916587f14ceb11a2ec72dd32e1af3cf3525e783e6"
+      },
+      "61702f6465706f7369742f29e264988eaac4e09937bb07a9dce2e40913786b756c07f5300f794ce3e2aa00" : {
+        "key" : "61702f6465706f7369742f29e264988eaac4e09937bb07a9dce2e40913786b756c07f5300f794ce3e2aa00",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04ac14d9032923c99ce54ffb5dcde1418efbbeee0c34c821b922e134f349e16f6530a503fe45340034ef111f03d86489112fcbc7d8cde3520ba954900b2d11ae6c970000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "61702f6465706f7369742f920d2d0f2753ca44f291752e8ae8836f0c03877de8b910ac5eb4193a133709f6" : {
+        "key" : "61702f6465706f7369742f920d2d0f2753ca44f291752e8ae8836f0c03877de8b910ac5eb4193a133709f6",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "82d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f9761a45548a05ef4f3d5711e192e27d44177b366e8f5e6af4927b3db7e4caf000cd8d87b830058201e427fc82d7b08112497805ff3bb99c819c62e254395350473249435e6f21cbc58209294d28309d041da1d31a243ee6b56eb0f392d7879b79ddef571c305c84a6af4"
+      },
+      "61702f6465706f7369742f93e1565977279aac13e898397c6ff4e0947408ca6fddd3f21da6cacebb67e87f" : {
+        "key" : "61702f6465706f7369742f93e1565977279aac13e898397c6ff4e0947408ca6fddd3f21da6cacebb67e87f",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "9101582093e1565977279aac13e898397c6ff4e0947408ca6fddd3f21da6cacebb67e87f582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db58205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e001a692459f0190384000109581ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1071a002625a00058205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e0000",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127de863ac6654902855f4759646e90e14f68a7c9cea35800de47e2d1331a05955fb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f97610000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "61702f6465706f7369742fa82ab278dc11abf1e68bee25dac838f7c765ccb50c6ffaf87f398847f7301041" : {
+        "key" : "61702f6465706f7369742fa82ab278dc11abf1e68bee25dac838f7c765ccb50c6ffaf87f398847f7301041",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "91015820a82ab278dc11abf1e68bee25dac838f7c765ccb50c6ffaf87f398847f7301041582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db58209292929292929292929292929292929292929292929292929292929292929292101a692459f0190384000000581ca1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a118281a002dc6c00058205e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e18281a002dc6c0",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127dedc01c5e626386ba3cc5f52b00ed5f88a93afbfe5d4bafc56c4e0d7b4d069498d73072b09e8f11dbf7c91d5f35151c1940ca23b953ef9b807498683e48d311c03f514ebdf28493d11ba38fa18304b64d455639b3456fdc738d5d0da48c3b7adb"
+      },
+      "61702f6465706f7369742fee808f8164397238d04867361685b1f3c69c5fc52a9f6209c89d38d6013643a9" : {
+        "key" : "61702f6465706f7369742fee808f8164397238d04867361685b1f3c69c5fc52a9f6209c89d38d6013643a9",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb84ea84f60ed30d7c236f13622ebe1e2a2fe4e0ab9248d3b2f16ce09cfffda1be0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "61702f646f6d61696e2d737461747573" : {
+        "key" : "61702f646f6d61696e2d737461747573",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "8501001832001a05265c00",
+        "proofWireHex" : "81d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f9761a45548a05ef4f3d5711e192e27d44177b366e8f5e6af4927b3db7e4caf000cd8"
+      },
+      "61702f666f726365642f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f" : {
+        "key" : "61702f666f726365642f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "82d879820058808f7358d875dbf52ce9067e7abcbf396e7bdc0e986c597a76fea6db577bda04acf1b0968a98d016f4fb62ab8ef5b4591b848168adb3be3915ffe72cbb8d7303eb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f9761f6beab3c69109ae58e0d14e018dfb56535806415a0a394066f45f9dae25dbad6d87b8300582003dacded0aed5cec8b90a245c936523f05dabee8056157b2e6e28b5da385df69582089e4385912dcb336743d5b09130b7233bf990a8db07d17d50a2cbb7c9352d7b8"
+      },
+      "61702f782f92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a" : {
+        "key" : "61702f782f92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "PRESENT",
+        "valueHex" : "8501581c84848484848484848484848484848484848484848484848484848484582092160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288db185a1a0016e360",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127dedc01c5e626386ba3cc5f52b00ed5f88a93afbfe5d4bafc56c4e0d7b4d069498d73072b09e8f11dbf7c91d5f35151c1940ca23b953ef9b807498683e48d311c05159b6f6ab2c55ae50805e7bd6d816661932af88c5e673d6dd81c2dfca705e16"
+      },
+      "61702f782fb9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a" : {
+        "key" : "61702f782fb9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a",
+        "chainId" : "payments-1",
+        "stateRoot" : "afd859ef6123767ad9fcdd42a4bffba6ec0e9b53ffd4cd1531f09ab5240b446f",
+        "committedHeight" : 1001,
+        "presence" : "ABSENT",
+        "proofWireHex" : "81d879820058800dc6e6e8102af79532d3f5545f548b554b23390341f7effdace0e1278a67127de863ac6654902855f4759646e90e14f68a7c9cea35800de47e2d1331a05955fb0eb923b0cbd24df54401d998531feead35a47a99f4deed205de4af81120f9761a9a749bd625b9eed03767d0feb556dc2932355131b953731d00301779f30ede3"
+      }
+    },
+    "expectedKeys" : [ "61702f782f92160d04b671cf1df432c264f702c1af42a5be3bb4e2197f065e0f44891288dbed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a", "61702f782fb9c669525df185a4dec569df9087375989d365baa070f00af7c4333ad3a14506ed00aacba53f5228ca8ecfbf3ea9f820423e26cc6bf4e99a36370c9a", "61702f636c61696d2fa420bf38b3e60be4b58a0bb8e82e7f0df7c298b0795e65417ab991a4ce9e2e46", "61702f6465706f7369742f93e1565977279aac13e898397c6ff4e0947408ca6fddd3f21da6cacebb67e87f", "61702f6465706f7369742f29e264988eaac4e09937bb07a9dce2e40913786b756c07f5300f794ce3e2aa00", "61702f6465706f7369742fa82ab278dc11abf1e68bee25dac838f7c765ccb50c6ffaf87f398847f7301041", "61702f646f6d61696e2d737461747573", "61702f666f726365642f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f" ],
+    "outpoints" : {
+      "otherCredited" : "9292929292929292929292929292929292929292929292929292929292929292#16",
+      "holderUncredited" : "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0",
+      "holderUnrecorded" : "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1",
+      "forcedRequest" : "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f#0"
+    }
+  }
+}

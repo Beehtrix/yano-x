@@ -120,12 +120,10 @@ shown separately because it is not a substitute for business authorization or
 approval. `payment-chain-settlement` starts with light; public-network script
 deployment and fund-moving operations remain explicit.
 
-For the cross-chain capability table, optional finalized-message-index setup,
-and proof-lab narration, use
-[`docs/CAPABILITY_CATALOG.md`](docs/CAPABILITY_CATALOG.md). The index is off by
-default for non-intrinsic applications; `showcase.sh` accepts either the
-all-chain flag or a canonical comma-separated chain selection for a fresh
-instance.
+For the cross-chain capability table, message proofs and proof-lab narration,
+use [`docs/CAPABILITY_CATALOG.md`](docs/CAPABILITY_CATALOG.md). Every chain
+proves its messages from its per-block entries; there is no per-message index
+to enable.
 
 ## 3. Everyday operations
 
@@ -168,7 +166,7 @@ curl -X POST $BASE/app-chain/chains/orders-chain/messages \
 
 The console shows effects, proofs, role proposals, authenticated-map
 governance, EUTxO lifecycle data, a manifest-driven capability matrix,
-composition/workflow views, and a finalized-message proof lab. Custom
+composition/workflow views, and a message proof lab. Custom
 machines are not classified by hard-coded state-machine names.
 
 ## 5. Chain-by-chain demos
@@ -183,11 +181,13 @@ Plain text messages, total ordering, per-message inclusion proof.
 
 ```bash
 ./showcase.sh run orders --instance demo
-# manual: submit text (above), then use the typed proof subject
-curl -s -X POST $BASE/app-chain/chains/orders-chain/proof-subjects/finalized-message-v1/proof \
+# manual: submit text (above), read the message's path, then prove its block's entry
+curl -s $BASE/app-chain/chains/orders-chain/messages/<messageIdHex>/proof \
+  | jq '{blockHeight,messageIndex,leafCount,messagesRoot}'
+curl -s -X POST $BASE/app-chain/chains/orders-chain/proof-subjects/finalized-block-messages-v1/proof \
   -H 'Content-Type: application/json' \
-  -d '{"coordinates":{"message-id":"<messageIdHex>"},"view":"latest","claim":{"claimId":"recorded","operands":{}},"includeEvidence":false}' \
-  | jq '{stateRoot:.proof.stateRoot,presence:.proof.presence,position:.fact.fields,claim:.claimResult.satisfied}'
+  -d '{"coordinates":{"height":"<blockHeight>"},"view":"latest","claim":{"claimId":"messages-root-equals","operands":{"expected":"<messagesRoot>"}},"includeEvidence":false}' \
+  | jq '{stateRoot:.proof.stateRoot,presence:.proof.presence,entry:.fact.fields,claim:.claimResult.satisfied}'
 ```
 
 ### registry-chain — key/value

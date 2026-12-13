@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "org.yanoproject.x.publication.file",
+  "version": "${pluginVersion}",
+  "yanoApi": { "min": 3, "max": 3, "minLevel": 4 },
+  "dependencies": [],
+  "contributions": [
+    { "kind": "state-publication-store", "name": "file", "provider": "org.yanoproject.x.publication.file.FilePublicationStoreFactory" }
+  ]
+}

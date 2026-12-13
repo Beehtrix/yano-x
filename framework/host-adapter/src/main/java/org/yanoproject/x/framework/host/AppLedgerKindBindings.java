@@ -5,6 +5,7 @@ import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import org.yanoproject.api.plugin.spi.ContributionKindBinding;
 import org.yanoproject.api.plugin.spi.FacadeSupport;
 import org.yanoproject.api.plugin.spi.PluginCallbackScope;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
@@ -32,7 +33,11 @@ import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observer;
 import org.yanoproject.x.framework.api.appchain.l1view.L1ObserverConsensusIdentity;
 import org.yanoproject.x.framework.api.appchain.l1view.L1ObserverProvider;
+import org.yanoproject.x.framework.api.appchain.membership.MembershipHandoff;
+import org.yanoproject.x.framework.api.appchain.membership.MembershipHandoffGate;
+import org.yanoproject.x.framework.api.appchain.membership.MembershipHandoffGateProvider;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
+import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationCandidate;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProvider;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProviderFactory;
@@ -40,9 +45,13 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationRequest;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationResult;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
+import org.yanoproject.x.framework.api.appchain.publication.DisclosureRule;
+import org.yanoproject.x.framework.api.appchain.publication.StatePublicationStore;
+import org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory;
+import org.yanoproject.x.framework.api.appchain.publication.StoreTarget;
 import org.yanoproject.x.framework.api.appchain.sequencer.SequencerContext;
-import org.yanoproject.x.framework.api.appchain.sequencer.SequencerMode;
 import org.yanoproject.x.framework.api.appchain.sequencer.SequencerMode.ProposalEligibility;
+import org.yanoproject.x.framework.api.appchain.sequencer.SequencerMode;
 import org.yanoproject.x.framework.api.appchain.sequencer.SequencerModeProvider;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProviderFactory;
@@ -72,6 +81,9 @@ import org.yanoproject.x.framework.api.plugin.domain.DomainApiRoute;
 import org.yanoproject.x.framework.api.plugin.domain.LocalReadModelContext;
 import org.yanoproject.x.framework.api.plugin.domain.LocalReadModelProvider;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -81,6 +93,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -167,6 +180,13 @@ public final class AppLedgerKindBindings {
         }
     }
 
+    public static final class HandoffGate extends Binding<MembershipHandoffGateProvider> {
+        public HandoffGate() {
+            super("membership-handoff-gate", MembershipHandoffGateProvider.class,
+                    MembershipHandoffGateProvider::id, HandoffGateProviderFacade::new);
+        }
+    }
+
     public static final class Observer extends Binding<L1ObserverProvider> {
         public Observer() {
             super("l1-observer", L1ObserverProvider.class, L1ObserverProvider::type, ObserverProviderFacade::new);
@@ -198,6 +218,85 @@ public final class AppLedgerKindBindings {
         public Sink() {
             super("finalized-sink", FinalizedStreamSinkFactory.class, FinalizedStreamSinkFactory::scheme,
                     SinkFactoryFacade::new);
+        }
+    }
+
+    /** ADR-059 §7 framework addition 14: publication store types ({@code file}, {@code s3}, {@code ipfs}). */
+    public static final class PublicationStore extends Binding<StatePublicationStoreFactory> {
+        public PublicationStore() {
+            super("state-publication-store", StatePublicationStoreFactory.class, StatePublicationStoreFactory::type,
+                    PublicationStoreFactoryFacade::new);
+        }
+    }
+
+    private record PublicationStoreFactoryFacade(
+            StatePublicationStoreFactory delegate,
+            PluginCallbackScope scope
+    ) implements StatePublicationStoreFactory {
+        private PublicationStoreFactoryFacade {
+            Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override
+        public String type() {
+            return scope.call(delegate::type);
+        }
+
+        @Override
+        public StatePublicationStore create(StoreTarget target) {
+            return scope.activation("create state-publication-store product", () -> scope.call(() -> scope.product(
+                    Objects.requireNonNull(delegate.create(target), "StatePublicationStoreFactory.create()"),
+                    store -> new PublicationStoreFacade(store, scope))));
+        }
+    }
+
+    private record PublicationStoreFacade(
+            StatePublicationStore delegate,
+            PluginCallbackScope scope
+    ) implements StatePublicationStore {
+        private PublicationStoreFacade {
+            Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override
+        public boolean canWrite() {
+            return scope.call(delegate::canWrite);
+        }
+
+        @Override
+        public boolean canRead() {
+            return scope.call(delegate::canRead);
+        }
+
+        @Override
+        public String readEndpointSetting() {
+            return scope.call(delegate::readEndpointSetting);
+        }
+
+        @Override
+        public PutResult put(String key, Path file, byte[] contentHash, long size, byte[] cid)
+                throws IOException {
+            StatePublicationStore.requireKey(key);
+            return Objects.requireNonNull(scope.call(() -> delegate.put(key, file, contentHash.clone(), size,
+                    cid.clone())), "StatePublicationStore.put()");
+        }
+
+        @Override
+        public Optional<String> pin(byte[] cid) throws IOException {
+            return Objects.requireNonNull(scope.call(() -> delegate.pin(cid.clone())), "StatePublicationStore.pin()");
+        }
+
+        @Override
+        public Optional<InputStream> open(String key, Optional<byte[]> cid, long maxBytes)
+                throws IOException {
+            StatePublicationStore.requireKey(key);
+            return Objects.requireNonNull(scope.call(() -> delegate.open(key, cid.map(byte[]::clone), maxBytes)),
+                    "StatePublicationStore.open()");
+        }
+
+        @Override
+        public void close() {
+            scope.runCleanup(delegate::close);
         }
     }
 
@@ -408,6 +507,10 @@ public final class AppLedgerKindBindings {
         @Override public AppStateMachine.AdmissionResult admit(C command, TransitionContext context) {
             return scope.call(() -> delegate.admit(command, context));
         }
+        @Override public AppStateMachine.AdmissionResult admit(C command,
+                AdmissionContext context) {
+            return scope.call(() -> delegate.admit(command, context));
+        }
         @Override public F facts(C command, TransitionContext context, AppStateReader state) {
             return scope.call(() -> delegate.facts(command, context, state));
         }
@@ -442,6 +545,11 @@ public final class AppLedgerKindBindings {
         @Override public List<EventDescriptor> events() {
             return FacadeSupport.snapshotList(scope.call(delegate::events), scope,
                     256, "too many kernel event descriptors");
+        }
+        /** ADR-066 D8: the after-commit event descriptors, as scoped and bounded as {@link #events()}. */
+        @Override public List<EventDescriptor> afterCommitEvents() {
+            return FacadeSupport.snapshotList(scope.call(delegate::afterCommitEvents), scope,
+                    256, "too many kernel after-commit event descriptors");
         }
         @Override public ConfigurationDescriptor configuration() {
             return scope.call(delegate::configuration);
@@ -690,8 +798,61 @@ public final class AppLedgerKindBindings {
         }
 
         @Override
+        public OptionalLong proofRetentionFloor(AppStateReader committedState) {
+            return Objects.requireNonNull(scope.call(() -> delegate.proofRetentionFloor(committedState)),
+                    "AppStateMachine.proofRetentionFloor() must not return null");
+        }
+
+        @Override
+        public AdmissionResult validateForBlock(AppMessage message,
+                AdmissionContext context) {
+            return scope.call(() -> delegate.validateForBlock(message, context));
+        }
+
+        @Override
+        public List<DisclosureRule> publicStatePrefixes() {
+            var values = Objects.requireNonNull(scope.call(delegate::publicStatePrefixes),
+                    "AppStateMachine.publicStatePrefixes() must not return null");
+            return List.copyOf(FacadeSupport.snapshotList(values, scope, 1024,
+                    "AppStateMachine must declare at most 1024 disclosure rules"));
+        }
+
+        @Override
+        public OptionalLong publicationCheckpointIntervalBlocks() {
+            return Objects.requireNonNull(scope.call(delegate::publicationCheckpointIntervalBlocks),
+                    "AppStateMachine.publicationCheckpointIntervalBlocks() must not return null");
+        }
+
+        @Override
+        public OptionalLong anchorTargetHint(AppStateReader committedState, AppStateReader anchoredState,
+                                             long anchoredHeight) {
+            return Objects.requireNonNull(scope.call(() -> delegate.anchorTargetHint(committedState, anchoredState,
+                            anchoredHeight)),
+                    "AppStateMachine.anchorTargetHint() must not return null");
+        }
+
+        /** ADR-066 D8 item 6: a composite never retires a component that retains custody. */
+        @Override
+        public boolean retainsCustody() {
+            return scope.call(delegate::retainsCustody);
+        }
+
+        /** ADR-066 D8 item 5: the effects per block the plugin needs, checked against its component quota. */
+        @Override
+        public int requiredEffectsPerBlock() {
+            return scope.call(delegate::requiredEffectsPerBlock);
+        }
+
+        @Override
         public AppCapabilityManifest capabilityManifest() {
             return scope.call(delegate::capabilityManifest);
+        }
+
+        /** ADR-067 M3: the plugin's opt-in to the parallel executor, and its commit-only prefixes, reach the engine. */
+        @Override
+        public ParallelExecutionSupport parallelExecution() {
+            return Objects.requireNonNull(scope.call(delegate::parallelExecution),
+                    "AppStateMachine.parallelExecution() must not return null");
         }
 
         @Override
@@ -769,7 +930,8 @@ public final class AppLedgerKindBindings {
                 AppStateWriter writer,
                 AppEffectEmitter effects
         ) {
-            scope.run(() -> delegate.apply(context, writer, effects));
+            AppBlockExecutionContext scoped = ParallelExecutorFacade.scoped(context, scope);
+            scope.run(() -> delegate.apply(scoped, writer, effects));
         }
 
         @Override
@@ -779,7 +941,8 @@ public final class AppLedgerKindBindings {
                 AppStateWriter writer,
                 AppEffectEmitter effects
         ) {
-            scope.run(() -> delegate.onEffectResult(context, result, writer, effects));
+            AppBlockExecutionContext scoped = ParallelExecutorFacade.scoped(context, scope);
+            scope.run(() -> delegate.onEffectResult(scoped, result, writer, effects));
         }
 
         @Override
@@ -792,21 +955,24 @@ public final class AppLedgerKindBindings {
         @Override
         public void apply(AppBlockExecutionContext context, AppStateWriter writer,
                           AppEffectEmitter effects, AppObservationEmitter observations) {
-            scope.run(() -> delegate.apply(context, writer, effects, observations));
+            AppBlockExecutionContext scoped = ParallelExecutorFacade.scoped(context, scope);
+            scope.run(() -> delegate.apply(scoped, writer, effects, observations));
         }
 
         @Override
         public void onEffectResult(AppBlockExecutionContext context, EffectResult result,
                                    AppStateWriter writer, AppEffectEmitter effects,
                                    AppObservationEmitter observations) {
-            scope.run(() -> delegate.onEffectResult(context, result, writer, effects, observations));
+            AppBlockExecutionContext scoped = ParallelExecutorFacade.scoped(context, scope);
+            scope.run(() -> delegate.onEffectResult(scoped, result, writer, effects, observations));
         }
 
         @Override
         public void onObservationResult(AppBlockExecutionContext context, ObservationResult result,
                                         AppStateWriter writer, AppEffectEmitter effects,
                                         AppObservationEmitter observations) {
-            scope.run(() -> delegate.onObservationResult(context, result, writer, effects, observations));
+            AppBlockExecutionContext scoped = ParallelExecutorFacade.scoped(context, scope);
+            scope.run(() -> delegate.onObservationResult(scoped, result, writer, effects, observations));
         }
     }
 
@@ -1193,7 +1359,9 @@ public final class AppLedgerKindBindings {
                                 + MAX_OBSERVATION_CLAIM_BYTES + " bytes");
             }
             return new ObservationSnapshot(
-                    new L1Observation(observerId, observation.anchor(),
+                    // The event ordinal is part of the observation's identity (a payout's shard output, a
+                    // deposit's output index); it crosses the plugin boundary unchanged.
+                    new L1Observation(observerId, observation.anchor(), observation.eventOrdinal(),
                             observation.slot(), observation.blockHash(), claim),
                     claim.length);
         }
@@ -1271,6 +1439,41 @@ public final class AppLedgerKindBindings {
         }
     }
 
+
+    private record HandoffGateProviderFacade(
+            MembershipHandoffGateProvider delegate,
+            PluginCallbackScope scope
+    ) implements MembershipHandoffGateProvider {
+        private HandoffGateProviderFacade {
+            Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override
+        public String id() {
+            return scope.call(delegate::id);
+        }
+
+        @Override
+        public MembershipHandoffGate create(String chainId, Map<String, String> chainSettings) {
+            return scope.activation("create membership handoff gate", () -> scope.call(() -> scope.product(
+                    delegate.create(chainId, chainSettings), gate -> new HandoffGateFacade(gate, scope))));
+        }
+    }
+
+    /** Called on the consensus path once per finalized block while a handoff is pending. */
+    private record HandoffGateFacade(
+            MembershipHandoffGate delegate,
+            PluginCallbackScope scope
+    ) implements MembershipHandoffGate {
+        private HandoffGateFacade {
+            Objects.requireNonNull(delegate, "delegate");
+        }
+
+        @Override
+        public boolean finalizesHandoff(AppBlock block, MembershipHandoff handoff) {
+            return scope.call(() -> delegate.finalizesHandoff(block, handoff));
+        }
+    }
 
     private record SinkFactoryFacade(
             FinalizedStreamSinkFactory delegate,

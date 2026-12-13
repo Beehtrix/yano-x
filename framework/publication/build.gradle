@@ -1,0 +1,16 @@
+description = 'Published app-chain state: formats, disclosure rules, CIDs, the pre-hashed trie and the rebuild client'
+
+// A pure library (ADR-059 §7 framework addition 14): no Quarkus, no node runtime, no store or L1 client. The rebuild
+// client reaches L1 and the stores through interfaces its caller supplies, so wallets, auditors, the exit app and
+// the QA tool use it without a node. It depends only on framework/api and the MPF library; BouncyCastle (already on
+// the MPF library's runtime path) supplies the streaming blake2b-256 digest.
+dependencies {
+    api project(':framework:api')
+    // The MPF library's optional PlutusData formatter is for Cardano adapters only, as in framework/core.
+    api(libs.cardano.client.mpf) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
+    implementation libs.cardano.client.crypto
+    implementation libs.bouncycastle.bcprov
+
+    // Parity of the composite key layout with its owner, test-only.
+    testImplementation project(':composition:contracts')
+}

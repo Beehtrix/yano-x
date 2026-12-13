@@ -51,6 +51,12 @@ public final class AppChainPropertyRegistry {
             dynamic("consensus.", OWNER_CORE, "Consensus fault bounds and view changes"),
             dynamicFull("block-time.", OWNER_CORE, "Certified block-time bounds (consensus profile)"),
             dynamicFull("topics.", OWNER_CORE, "Topic registry genesis seed (ADR app-layer/039)"),
+            dynamicFull(AppChainConfigParser.ANCHOR_PROFILE_PREFIX, OWNER_CORE,
+                    "Chain-wide script-anchor profile: v2 and pinned identity (ADR-059)"),
+            dynamicFull(AppChainConfigParser.ANCHOR_PUBLICATION_PREFIX, OWNER_CORE,
+                    "This node's state publication for the anchor: node-local, never consensus (ADR-059)"),
+            dynamic(AppChainConfigParser.STATE_PUBLICATION_STORES_PREFIX, "extension/state-publication-stores",
+                    "State-publication store targets (ADR-059)"),
             dynamic("observers.", "extension/observers", "L1/external observers"),
             dynamic("transport.", "yano-core/transport", "App-message transport"),
             dynamicFull("effects.result.", "yano-core/effects",
@@ -258,6 +264,22 @@ public final class AppChainPropertyRegistry {
                 Long.toString(AppChainConfig.DEFAULT_BLOCK_INTERVAL_MS),
                 PropertyScope.CONSENSUS_SHARED, ChangePolicy.NEW_CHAIN_REQUIRED, true,
                 "Sequencer proposal interval in milliseconds"));
+        definitions.add(plain(AppChainPropertyKeys.BLOCK_PROPOSE_ON_COMMIT, PropertyType.BOOLEAN,
+                "true", PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Propose the next block as soon as one commits while messages wait"));
+        definitions.add(bounded(AppChainPropertyKeys.BLOCK_MIN_INTERVAL_MS, PropertyType.LONG,
+                null, 0L, 600_000L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Earliest a block proposed on commit follows its parent's timestamp (unset: block.interval-ms; "
+                        + "0: at once); the fixed tick ignores it"));
+        definitions.add(bounded(AppChainPropertyKeys.BLOCK_PROPOSER_MAX_MESSAGES, PropertyType.INTEGER,
+                null, 1L, (long) AppChainConfig.MAX_BLOCK_MESSAGES, PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
+                "Messages this node selects as proposer for one block (unset: block.max-messages, no cap); "
+                        + "refused above block.max-messages, which stays the validity bound"));
+        definitions.add(bounded(AppChainPropertyKeys.BLOCK_COMPACT_GOSSIP_WAIT_PERCENT, PropertyType.INTEGER,
+                "25", 0L, 100L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "How long a member rebuilding a compact proposal waits for gossip before it asks the proposer for "
+                        + "the full proposal, in percent of the round timeout (ADR-070 D8)"));
         definitions.add(bounded(AppChainPropertyKeys.BLOCK_MAX_MESSAGES,
                 PropertyType.INTEGER, Integer.toString(AppChainConfig.DEFAULT_MAX_BLOCK_MESSAGES),
                 null, (long) AppChainConfig.MAX_BLOCK_MESSAGES,
@@ -302,6 +324,15 @@ public final class AppChainPropertyRegistry {
                 PropertyType.LONG, "3600", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
                 "Interval between experimental MPF pruning passes"));
+        definitions.add(plain(AppChainPropertyKeys.STATE_PROOF_PRUNING_L1_STABLE_ANCHOR_FLOOR,
+                PropertyType.BOOLEAN, "false", PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED, true,
+                "Keep proofs from the latest L1-stable anchor height (ADR-059 framework addition 2)"));
+        definitions.add(bounded(AppChainPropertyKeys.STATE_MPF_NODE_CACHE_MAX_BYTES,
+                PropertyType.LONG, "268435456", 0L, null, PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
+                "Bytes of committed MPF trie nodes kept in memory across blocks, per chain; unset, the default or "
+                        + "an eighth of the JVM heap if that is less; 0 disables the cache"));
         definitions.add(plain(AppChainPropertyKeys.ANCHOR_ENABLED, PropertyType.BOOLEAN,
                 "false", PropertyScope.CONSENSUS_SHARED, ChangePolicy.GOVERNED_ACTIVATION, true,
                 "Enable Cardano L1 anchoring"));
@@ -344,6 +375,10 @@ public final class AppChainPropertyRegistry {
                 PropertyType.INTEGER, "0", PropertyScope.CONSENSUS_SHARED,
                 ChangePolicy.NEW_CHAIN_REQUIRED, true,
                 "Minimum stable L1 depth referenced by app blocks"));
+        definitions.add(plain(AppChainPropertyKeys.L1_EPOCH_STABILITY_DEPTH,
+                PropertyType.INTEGER, null, PropertyScope.CONSENSUS_SHARED,
+                ChangePolicy.NEW_CHAIN_REQUIRED, true,
+                "Stable L1 depth for epoch observations (unset: l1.stability-depth)"));
         definitions.add(plain(AppChainPropertyKeys.WEBHOOKS, PropertyType.STRING_LIST, null,
                 PropertyScope.INFRASTRUCTURE, ChangePolicy.RESTART_REQUIRED, true,
                 "Finalized-block webhook sink URLs"));
@@ -362,6 +397,30 @@ public final class AppChainPropertyRegistry {
                 PropertyType.BOOLEAN, "false", PropertyScope.CONSENSUS_SHARED,
                 ChangePolicy.NEW_CHAIN_REQUIRED, true,
                 "Consensus-visible per-sender sequence enforcement"));
+        definitions.add(bounded(AppChainPropertyKeys.POOL_LOCAL_SUBMIT_LIMIT_PERCENT, PropertyType.INTEGER,
+                "75", 1L, 100L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Share of the pending pool at which local submissions get 429"));
+        definitions.add(bounded(AppChainPropertyKeys.MESSAGE_RESEQUENCE_MAX_ATTEMPTS, PropertyType.INTEGER,
+                "3", 0L, 16L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Times one accepted message is sequenced again before it is dropped as stale; 0 disables"));
+        definitions.add(bounded(AppChainPropertyKeys.MESSAGE_RESEQUENCE_MAX_PER_COMMIT, PropertyType.INTEGER,
+                "256", 1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Own orphans sequenced again per finalized block at most"));
+        definitions.add(definition(AppChainPropertyKeys.EXECUTION_PARALLEL_THREADS, PropertyType.INTEGER, "0",
+                0L, 256L, null, null, null, Set.of(), PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                false, false, ConstraintProvenance.PUBLIC_RUNTIME_DEFINITION,
+                "Threads per parallel block-execution step on this node, the caller included; 0 is serial"));
+        definitions.add(definition(AppChainPropertyKeys.EXECUTION_PARALLEL_MODE, PropertyType.STRING, "off",
+                null, null, null, null, null, Set.of("off", "shadow", "on"), PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED, false, false, ConstraintProvenance.PUBLIC_RUNTIME_DEFINITION,
+                "Parallel block executor for state machines that opt in: off, shadow (vote serial, count "
+                        + "mismatches) or on"));
+        definitions.add(definition(AppChainPropertyKeys.EXECUTION_PARALLEL_MIN_RUN, PropertyType.INTEGER, "64",
+                1L, 1_000_000L, null, null, null, Set.of(), PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                false, false, ConstraintProvenance.PUBLIC_RUNTIME_DEFINITION,
+                "Shortest run of eligible messages the parallel executor speculates; shorter runs execute in order. "
+                        + "Each run copies the block's pending writes, so a very low value with many short runs "
+                        + "costs near-quadratic time in the block's writes"));
         definitions.add(plain(AppChainPropertyKeys.API_AUTH_ENABLED, PropertyType.BOOLEAN,
                 "false", PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, false,
                 "Enable broad READ/SUBMIT API-key authentication"));
@@ -408,6 +467,29 @@ public final class AppChainPropertyRegistry {
         definitions.add(runtimeParsed("effects.strict-reserved-prefix", PropertyType.BOOLEAN,
                 "true", null, null, Set.of(), PropertyScope.CONSENSUS_SHARED,
                 "Reserve the internal effect state prefix even when effects are disabled"));
+        // The execution plane (docs section 17.3): what this node runs, not what the chain decides.
+        definitions.add(executorLocal("effects.executor.enabled", PropertyType.BOOLEAN, "false",
+                "Run effects on this node (the execution plane)"));
+        definitions.add(executorLocal("effects.executor.types", PropertyType.STRING, null,
+                "Effect types this node's executor runs, comma-separated; unset runs every registered type"));
+        definitions.add(executorLocal("effects.executor.tick-ms", PropertyType.LONG, "2000",
+                "Interval between this node's executor passes"));
+        definitions.add(executorLocal("effects.executor.max-parallel", PropertyType.INTEGER, "4",
+                "Effects this node executes at once"));
+        definitions.add(executorLocal("effects.executor.max-attempts", PropertyType.INTEGER, "8",
+                "Attempts per effect on this node before it gives up"));
+        definitions.add(executorLocal("effects.executor.backoff-initial-ms", PropertyType.LONG, "2000",
+                "First retry delay of a failed effect on this node"));
+        definitions.add(executorLocal("effects.executor.backoff-max-ms", PropertyType.LONG, "300000",
+                "Longest retry delay of a failed effect on this node"));
+        definitions.add(executorLocal("effects.executor.max-batch", PropertyType.INTEGER, "256",
+                "Effects this node's executor dispatches per pass at most"));
+        definitions.add(executorLocal("effects.executor.identity", PropertyType.STRING, null,
+                "Stable identity of this node's execution progress; unset, a generated node-local sidecar"));
+        definitions.add(executorLocal("effects.external.enabled", PropertyType.BOOLEAN, "false",
+                "Expose the external-executor claim and report routes on this node"));
+        definitions.add(executorLocal("effects.retention.keep-blocks", PropertyType.LONG, "100000",
+                "Blocks behind the tip this node keeps resolved effect records (never inside the result window)"));
         definitions.add(new AppChainPropertyDefinition(
                 APP_CHAIN_PREFIX + "effects.result.signers", "yano-core/effects",
                 PropertyType.STRING_LIST, null, null, null, null, null,
@@ -419,6 +501,43 @@ public final class AppChainPropertyRegistry {
                 PropertyType.LONG, "5000", 1L,
                 AppChainConsensusProfile.MAX_BLOCK_MAX_FORWARD_SKEW_MS, Set.of(),
                 "Maximum ms a fresh proposal's timestamp may lead the voter's clock (ADR app-layer/039 D12)"));
+        definitions.add(coreParsed(AppChainConsensusProfile.BLOCK_MAX_BACKWARD_SKEW_SETTING,
+                PropertyType.LONG, "0", 0L,
+                AppChainConsensusProfile.MAX_BLOCK_MAX_BACKWARD_SKEW_MS, Set.of(),
+                "Opt-in: maximum ms a fresh proposal's timestamp may trail the voter's clock; 0 disables, "
+                        + "otherwise at least 1000 (ADR-059 framework addition 8)"));
+        definitions.add(coreParsed(AppChainConsensusProfile.MEMBERSHIP_ANCHOR_HANDOFF_SETTING,
+                PropertyType.BOOLEAN, "false", null, null, Set.of(),
+                "Opt-in: governed membership changes activate only after an L1-stable script anchor "
+                        + "carries the new set; consensus-committed (ADR-059 D8b)"));
+        definitions.add(coreParsed(AppChainConsensusProfile.MEMBERSHIP_HANDOFF_GATE_SETTING,
+                PropertyType.STRING, null, null, null, Set.of(),
+                "Id of the registered membership-handoff-gate contribution; required with "
+                        + "membership.anchor-handoff=true; consensus-committed (ADR-059 D8b)"));
+        definitions.add(coreParsed("anchor-profile.version", PropertyType.INTEGER, "1", 1L, 2L,
+                Set.of(), "Script-anchor ABI: 1, or 2 for heartbeats and a bounded updatedAtMs (ADR-059)"));
+        definitions.add(coreParsed("anchor-profile.max-window-ms", PropertyType.LONG, "600000", 1L,
+                null, Set.of(), "Anchor v2 validator parameter: maximum validity window in ms"));
+        definitions.add(coreParsed("anchor-profile.slot-zero", PropertyType.LONG, null, 0L, null,
+                Set.of(), "Anchor v2 slot-to-time origin slot (required off mainnet/preprod/preview)"));
+        definitions.add(coreParsed("anchor-profile.slot-zero-time-ms", PropertyType.LONG, null, 0L,
+                null, Set.of(), "Anchor v2 POSIX ms of the origin slot"));
+        definitions.add(coreParsed("anchor-profile.slot-length-ms", PropertyType.LONG, null, 1L,
+                60_000L, Set.of(), "Anchor v2 slot length in ms"));
+        definitions.add(coreParsed("anchor-profile.pinned.thread-policy-id", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned anchor thread policy id (hex, 28 bytes)"));
+        definitions.add(coreParsed("anchor-profile.pinned.thread-asset-name", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned anchor thread asset name (hex, 0..32 bytes)"));
+        definitions.add(coreParsed("anchor-profile.pinned.script-hash", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned anchor validator script hash (hex, 28 bytes)"));
+        definitions.add(coreParsed("anchor-profile.pinned.genesis-id", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned chain genesis id (hex, 32 bytes)"));
+        definitions.add(coreParsed("anchor-profile.pinned.application-id", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned application (state-machine) id"));
+        definitions.add(coreParsed("anchor-profile.pinned.commitment-profile", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned commitment profile, e.g. mpf-blake2b256-v1"));
+        definitions.add(coreParsed("anchor-profile.pinned.format-fingerprint", PropertyType.STRING,
+                null, null, null, Set.of(), "Pinned commitment format fingerprint (hex, 32 bytes)"));
         definitions.add(coreParsed(TopicChainSettings.MODE, PropertyType.STRING, "disabled", null, null,
                 Set.of("disabled", "enabled"),
                 "Enable the topic registry at genesis; requires membership.mode=governed (ADR app-layer/039 D1)"));
@@ -448,6 +567,18 @@ public final class AppChainPropertyRegistry {
                 "Blocks between a registry change's finalization and its activation"));
         definitions.add(coreParsed(TopicChainSettings.GOVERNANCE_WINDOW_BLOCKS, PropertyType.LONG, "600", 1L,
                 null, Set.of(), "Blocks within which members' identical topic-governance commands are counted"));
+        definitions.add(nodePublication("anchor.publication.enabled", PropertyType.BOOLEAN, "false", null, null,
+                "State publication: the publish check on a co-signing member, publication on the leader (ADR-059)"));
+        definitions.add(nodePublication("anchor.publication.stores", PropertyType.STRING_LIST, null, null, null,
+                "Aliases of the state-publication-stores targets this node reads and writes"));
+        definitions.add(nodePublication("anchor.publication.min-retrievable", PropertyType.INTEGER, "2", 1L,
+                null, "Distinct store targets a change set must be read back from before co-signing"));
+        definitions.add(nodePublication("anchor.publication.mirror", PropertyType.BOOLEAN, "true", null, null,
+                "Upload and pin this node's own exports"));
+        definitions.add(nodePublication("anchor.publication.publish-timeout-ms", PropertyType.LONG, "600000", 1L,
+                null, "One publication attempt on the leader, in ms"));
+        definitions.add(nodePublication("anchor.publication.verify-timeout-ms", PropertyType.LONG, "600000", 1L,
+                null, "One member verification attempt, in ms"));
         definitions.sort(Comparator.comparing(AppChainPropertyDefinition::key));
         return List.copyOf(definitions);
     }
@@ -466,6 +597,31 @@ public final class AppChainPropertyRegistry {
                 minimum, maximum, null, null, null, allowedValues, PropertyScope.CONSENSUS_SHARED,
                 ChangePolicy.NEW_CHAIN_REQUIRED, false, true,
                 ConstraintProvenance.RUNTIME_PARSER_TEST, ValidationCoverage.FULL, description);
+    }
+
+    /** A node-local state-publication setting (ADR-059 addition 12): never consensus, restart to change. */
+    private static AppChainPropertyDefinition nodePublication(
+            String suffix,
+            PropertyType type,
+            String defaultValue,
+            Long minimum,
+            Long maximum,
+            String description) {
+        return new AppChainPropertyDefinition(
+                APP_CHAIN_PREFIX + suffix, OWNER_CORE, type, defaultValue,
+                minimum, maximum, null, null, null, Set.of(), PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED, false, true,
+                ConstraintProvenance.RUNTIME_PARSER_TEST, ValidationCoverage.FULL, description);
+    }
+
+    /** A node-local effect execution setting of one chain: not in the genesis id, members may differ, read at start. */
+    private static AppChainPropertyDefinition executorLocal(
+            String suffix, PropertyType type, String defaultValue, String description) {
+        return new AppChainPropertyDefinition(
+                APP_CHAIN_PREFIX + suffix, "yano-core/effects", type, defaultValue,
+                null, null, null, null, null, Set.of(), PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED, false, true,
+                ConstraintProvenance.PUBLIC_RUNTIME_DEFINITION, ValidationCoverage.PARTIAL, description);
     }
 
     private static AppChainPropertyDefinition runtimeParsed(

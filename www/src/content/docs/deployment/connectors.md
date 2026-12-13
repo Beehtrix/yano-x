@@ -1,13 +1,25 @@
 ---
 title: "Optional first-party connectors"
-description: "Kafka, S3-compatible storage, IPFS/Kubo, and Cardano payments are maintained Yano integrations, but they are not present in the stock distribution. They…"
+description: "Kafka, S3-compatible storage, IPFS/Kubo, Cardano payments and the local file publication store are maintained Yano X integrations. Their bundles ship as…"
 editUrl: "https://github.com/bloxbean/yano-x/edit/main/docs/appchain/OPTIONAL_CONNECTORS.md"
 ---
-Kafka, S3-compatible storage, IPFS/Kubo, and Cardano payments are maintained
-Yano integrations, but they are not present in the stock distribution. They
-are `FIRST_PARTY_OPTIONAL`: selecting their capability creates an artifact and
-configuration requirement; it does not install a plugin or provision an
-external service.
+Kafka, S3-compatible storage, IPFS/Kubo, Cardano payments and the local
+`file` publication store are maintained Yano X integrations. Their bundles
+ship as default bundles in the `plugins/` directory of the Yano X JVM
+distribution (`config/jvm-distribution-v1.json`):
+
+| Integration | Plugin bundle id |
+|---|---|
+| Kafka | `org.yanoproject.x.kafka` |
+| S3-compatible object storage | `org.yanoproject.x.objectstore.s3` |
+| IPFS/Kubo | `org.yanoproject.x.ipfs` |
+| Cardano payments | `org.yanoproject.x.effects.cardano` |
+| Local `file` publication store | `org.yanoproject.x.publication.file` |
+
+Their capabilities are still `FIRST_PARTY_OPTIONAL`: a bundle in `plugins/`
+does nothing until a chain selects its capability and configures it, and
+selecting one does not provision an external service. Yano's own
+distribution, and its native image, include none of them.
 
 ## Packaging matrix
 
@@ -18,15 +30,17 @@ external service.
 | IPFS/Kubo | `executor:ipfs` | `:connectors:ipfs:shadowJar` | Kubo API identity, authentication, pin durability and replication |
 | Cardano payments | `executor:cardano-payment` | `:connectors:effects-cardano:shadowJar` | Funded payer, signing-key custody, backend trust, caps and reconciliation |
 
-Build one JVM plugin from the repository root, for example:
+An extracted Yano X JVM distribution needs no extra step. To replace a
+bundle with one built from source, build it from the repository root, for
+example:
 
 ```bash
 ./gradlew :connectors:kafka:shadowJar
 ```
 
 Copy only the resulting `*-bundle.jar` into the `plugins/` directory of the
-extracted Yano X distribution. Keep the plugin version aligned with the Yano
-release:
+extracted Yano X distribution, in place of the shipped one. Keep the plugin
+version aligned with the Yano release:
 
 ```bash
 cp connectors/kafka/build/libs/*-bundle.jar ~/yano-x/yano-x-jvm-*/plugins/
@@ -91,6 +105,25 @@ The `ipfs.pin` executor pins an already known CID. It does not add document
 bytes, derive a CID, expose a gateway, or promise permanent replication. See
 the [IPFS guide](https://github.com/bloxbean/yano-x/blob/main/connectors/ipfs/README.md).
 
+## State-publication stores
+
+A payments ledger in `published` data-availability mode (ADR-059 D8g §7) publishes each anchor advance's state
+change before the members co-sign it. The stores are plugins of contribution kind `state-publication-store`, one type
+per bundle:
+
+| Type | Bundle | Use |
+|---|---|---|
+| `s3` | `org.yanoproject.x.objectstore.s3` (`:connectors:objectstore-s3:shadowJar`) | S3-compatible buckets: AWS S3, MinIO, RustFS |
+| `ipfs` | `org.yanoproject.x.ipfs` (`:connectors:ipfs:shadowJar`) | Kubo add and pin, gateway reads. Optional. |
+| `file` | `org.yanoproject.x.publication.file` (`:connectors:publication-file:shadowJar`) | A local directory, for demos and tests only. It never counts as independent, and on a mainnet domain never counts toward `min-retrievable`. |
+
+The three bundles ship in the `plugins/` directory of the Yano X JVM distribution
+(`config/jvm-distribution-v1.json`). A store type is selected by the node-local settings
+`yano.app-chain.state-publication-stores.<type>.targets.<alias>.*` and named in `anchor.publication.stores`; a type
+whose plugin is missing refuses startup. This is separate from the `object.put` and `ipfs.pin` effect executors of
+the same bundles: a store needs no effect configuration. Store credentials are read from files named in the settings.
+See [State publication and data availability](https://github.com/bloxbean/yano-x/blob/main/docs/appchain/STATE_PUBLICATION.md#stores) for every setting.
+
 ## Cardano payments
 
 The `cardano.payment` executor controls material funds and therefore has a
@@ -102,8 +135,8 @@ testnet rehearsal before production. See the
 ## Release and demo distinction
 
 The evidence demo stages Kafka, S3 and IPFS plugins and local services to prove
-the complete scenario. That does not make those plugins bundled in the normal
-Yano distribution. Always use the release capability catalog
+the complete scenario. The Compose environment is not how they are packaged.
+Always use the release capability catalog
 (`./yano.sh appchain capabilities`) and the bundles in the distribution's
 `plugins/` directory, not the contents of a demo Compose environment, as
 packaging truth.

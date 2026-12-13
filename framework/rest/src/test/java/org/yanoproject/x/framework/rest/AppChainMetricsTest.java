@@ -5,7 +5,10 @@ import org.yanoproject.x.framework.api.appchain.AppChainGateways;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import io.micrometer.core.instrument.FunctionTimer;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheus.PrometheusConfig;
+import io.micrometer.prometheus.PrometheusMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
@@ -117,6 +120,166 @@ class AppChainMetricsTest {
         assertEquals(8, registry.find("yano.appchain.state.root.word")
                 .tag("chain", "chain-state").gauges().size());
         metrics.onStop(null);
+    }
+
+    @Test
+    @SuppressWarnings("deprecation") // the simpleclient Prometheus registry is the one Quarkus serves
+    void exposesMpfNodeCacheCountersThatGrowWithStateReads() throws Exception {
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.MPF, new byte[32]);
+        AtomicReference<Map<String, Object>> status = new AtomicReference<>(nodeCacheStatus(4, 6, 0, 2_048));
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "chainId" -> "chain-cache";
+                    case "stateCommitmentIdentity" -> Optional.of(identity);
+                    case "status" -> {
+                        Map<String, Object> current = status.get();
+                        if (current == null) throw new IllegalStateException("status unavailable");
+                        yield current;
+                    }
+                    case "effectStats" -> Map.of();
+                    case "subscribeFinalized" -> (AutoCloseable) () -> { };
+                    case "toString" -> "node-cache-metrics-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        AppChainMetrics metrics = metrics(registry, gateway);
+        try {
+            metrics.onStart(null);
+            assertEquals(4d, cacheCounter(registry, "hits"));
+            assertEquals(6d, cacheCounter(registry, "misses"));
+            assertEquals(0d, cacheCounter(registry, "evictions"));
+            assertEquals(2_048d, registry.get("yano.appchain.mpf.node.cache.bytes")
+                    .tag("chain", "chain-cache").gauge().value());
+            assertEquals(268_435_456d, registry.get("yano.appchain.mpf.node.cache.max.bytes")
+                    .tag("chain", "chain-cache").gauge().value());
+
+            // State reads through the cache raise the counters on the next status snapshot.
+            status.set(nodeCacheStatus(40, 9, 3, 8_192));
+            Thread.sleep(1_050);
+            assertEquals(40d, cacheCounter(registry, "hits"));
+            assertEquals(9d, cacheCounter(registry, "misses"));
+            assertEquals(3d, cacheCounter(registry, "evictions"));
+
+            String scrape = registry.scrape();
+            for (String series : List.of(
+                    "yano_appchain_mpf_node_cache_hits_total{chain=\"chain-cache\",} 40.0",
+                    "yano_appchain_mpf_node_cache_misses_total{chain=\"chain-cache\",} 9.0",
+                    "yano_appchain_mpf_node_cache_evictions_total{chain=\"chain-cache\",} 3.0",
+                    "yano_appchain_mpf_node_cache_bytes{chain=\"chain-cache\",} 8192.0",
+                    "yano_appchain_mpf_node_cache_max_bytes{chain=\"chain-cache\",} 2.68435456E8")) {
+                assertTrue(scrape.contains(series), () -> "missing " + series + " in\n" + scrape);
+            }
+
+            // A failed status read keeps the last values: a counter never dips to zero and back.
+            status.set(null);
+            Thread.sleep(1_050);
+            assertEquals(40d, cacheCounter(registry, "hits"));
+        } finally {
+            metrics.onStop(null);
+            registry.close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void mpfNodeCacheMetersStayLiveAfterGarbageCollection() throws Exception {
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.MPF, new byte[32]);
+        AtomicReference<Map<String, Object>> status = new AtomicReference<>(nodeCacheStatus(4, 6, 0, 2_048));
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "chainId" -> "chain-cache";
+                    case "stateCommitmentIdentity" -> Optional.of(identity);
+                    case "status" -> status.get();
+                    case "effectStats" -> Map.of();
+                    case "subscribeFinalized" -> (AutoCloseable) () -> { };
+                    case "toString" -> "node-cache-gc-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+        PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        AppChainMetrics metrics = metrics(registry, gateway);
+        try {
+            metrics.onStart(null);
+            assertEquals(4d, cacheCounter(registry, "hits"));
+
+            // Micrometer holds meter state weakly: only the metrics bean's own reference keeps it alive.
+            for (int round = 0; round < 5; round++) {
+                List<byte[]> garbage = new java.util.ArrayList<>();
+                for (int chunk = 0; chunk < 64; chunk++) {
+                    garbage.add(new byte[1 << 20]);
+                }
+                garbage.clear();
+                System.gc();
+                Thread.sleep(50);
+            }
+
+            status.set(nodeCacheStatus(40, 9, 3, 8_192));
+            Thread.sleep(1_050);
+            assertEquals(40d, cacheCounter(registry, "hits"));
+            assertEquals(9d, cacheCounter(registry, "misses"));
+            assertEquals(8_192d, registry.get("yano.appchain.mpf.node.cache.bytes")
+                    .tag("chain", "chain-cache").gauge().value());
+            String scrape = registry.scrape();
+            assertTrue(scrape.contains("yano_appchain_mpf_node_cache_hits_total{chain=\"chain-cache\",} 40.0"),
+                    scrape);
+            assertTrue(scrape.contains("yano_appchain_mpf_node_cache_bytes{chain=\"chain-cache\",} 8192.0"),
+                    scrape);
+        } finally {
+            metrics.onStop(null);
+            registry.close();
+        }
+    }
+
+    @Test
+    void noMpfNodeCacheMetersForAJmtChain() {
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.CLASSIC_JMT, new byte[32]);
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "chainId" -> "chain-jmt";
+                    case "stateCommitmentIdentity" -> Optional.of(identity);
+                    case "status" -> Map.of("poolSize", 0);
+                    case "effectStats" -> Map.of();
+                    case "subscribeFinalized" -> (AutoCloseable) () -> { };
+                    case "toString" -> "jmt-metrics-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        AppChainMetrics metrics = metrics(registry, gateway);
+        metrics.onStart(null);
+        assertTrue(registry.getMeters().stream()
+                .noneMatch(meter -> meter.getId().getName().startsWith("yano.appchain.mpf.node.cache")));
+        metrics.onStop(null);
+    }
+
+    private static Map<String, Object> nodeCacheStatus(long hits, long misses, long evictions, long bytes) {
+        Map<String, Object> cache = new LinkedHashMap<>();
+        cache.put("enabled", true);
+        cache.put("maxBytes", 268_435_456L);
+        cache.put("bytes", bytes);
+        cache.put("hits", hits);
+        cache.put("misses", misses);
+        cache.put("evictions", evictions);
+        return Map.of("poolSize", 0, "peers", Map.of(), "drops", Map.of(), "stalled", false,
+                "stateCommitment", Map.of("profile", "mpf-blake2b256-v1", "mpfNodeCache", cache));
+    }
+
+    private static double cacheCounter(MeterRegistry registry, String name) {
+        return registry.get("yano.appchain.mpf.node.cache." + name)
+                .tag("chain", "chain-cache").functionCounter().count();
     }
 
     @Test
@@ -283,6 +446,97 @@ class AppChainMetricsTest {
         metrics.onStop(null);
     }
 
+    /** Run-7 diagnosis: engine tasks over one second are counted, with the slowest one's duration. */
+    @Test
+    void slowEngineTasksComeFromTheSequencerStatus() {
+        AppChainGateway gateway = gateway("chain-slow", Map::of, () -> Map.of(
+                "sequencer", Map.of("slowTasks", 3L, "slowestTaskMs", 7_400L)));
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            AppChainMetrics metrics = metrics(registry, gateway);
+            metrics.onStart(null);
+            try {
+                assertEquals(3d, registry.get("yano.appchain.engine.slow.tasks")
+                        .tag("chain", "chain-slow").functionCounter().count());
+                assertEquals(7_400d, registry.get("yano.appchain.engine.slowest.task.ms")
+                        .tag("chain", "chain-slow").gauge().value(), 0.0001d);
+            } finally {
+                metrics.onStop(null);
+            }
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    void parallelExecutionCountersComeFromTheStatusSnapshot() {
+        AppChainGateway gateway = gateway("chain-parallel", Map::of, () -> Map.of(
+                "parallelExecution", Map.of("threads", 8, "batchFlushes", 120L, "flushFallbacks", 2L,
+                        "workerTasks", 700L, "rejectedTasks", 5L, "admissionPrePasses", 40L,
+                        "admissionPrePassFailures", 1L, "admissionReused", 2_500L)));
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            AppChainMetrics metrics = metrics(registry, gateway);
+            metrics.onStart(null);
+            try {
+                assertEquals(8d, registry.get("yano.appchain.parallel.threads")
+                        .tag("chain", "chain-parallel").gauge().value(), 0.0001d);
+                assertEquals(120d, registry.get("yano.appchain.parallel.flush")
+                        .tags("chain", "chain-parallel", "outcome", "batch").functionCounter().count());
+                assertEquals(2d, registry.get("yano.appchain.parallel.flush")
+                        .tags("chain", "chain-parallel", "outcome", "fallback").functionCounter().count());
+                assertEquals(700d, registry.get("yano.appchain.parallel.pool.tasks")
+                        .tags("chain", "chain-parallel", "outcome", "worker").functionCounter().count());
+                assertEquals(5d, registry.get("yano.appchain.parallel.pool.tasks")
+                        .tags("chain", "chain-parallel", "outcome", "rejected").functionCounter().count());
+                assertEquals(40d, registry.get("yano.appchain.parallel.admission")
+                        .tags("chain", "chain-parallel", "outcome", "prepass").functionCounter().count());
+                assertEquals(1d, registry.get("yano.appchain.parallel.admission")
+                        .tags("chain", "chain-parallel", "outcome", "failure").functionCounter().count());
+                assertEquals(2_500d, registry.get("yano.appchain.parallel.admission")
+                        .tags("chain", "chain-parallel", "outcome", "reused").functionCounter().count());
+            } finally {
+                metrics.onStop(null);
+            }
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    void peerQueueGaugesComeFromTheStatusAndPeersAppearingLaterAreRegistered() throws Exception {
+        AtomicReference<Map<String, Object>> status = new AtomicReference<>(Map.of("peerQueues", Map.of(
+                "10.0.0.2:13337", Map.of("agentQueue", 812, "priorityLane", 3, "heldBack", 40, "replayQueue", 9_000,
+                        "rejectedQueueFull", 7L))));
+        AppChainGateway gateway = gateway("chain-peers", Map::of, status::get);
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            AppChainMetrics metrics = metrics(registry, gateway);
+            metrics.onStart(null);
+            try {
+                assertEquals(812d, registry.get("yano.appchain.peer.agent.queue")
+                        .tags("chain", "chain-peers", "peer", "10.0.0.2:13337").gauge().value(), 0.0001d);
+                assertEquals(3d, registry.get("yano.appchain.peer.priority.queue")
+                        .tags("chain", "chain-peers", "peer", "10.0.0.2:13337").gauge().value(), 0.0001d);
+                assertEquals(40d, registry.get("yano.appchain.peer.held.back")
+                        .tags("chain", "chain-peers", "peer", "10.0.0.2:13337").gauge().value(), 0.0001d);
+
+                status.set(Map.of("peerQueues", Map.of(
+                        "10.0.0.2:13337", Map.of("agentQueue", 0, "priorityLane", 0, "heldBack", 0),
+                        "10.0.0.3:13337", Map.of("agentQueue", 5, "priorityLane", 1, "heldBack", 0))));
+                Thread.sleep(1_050); // past the status cache
+                metrics.refreshExecutorMeters();
+                assertEquals(1d, registry.get("yano.appchain.peer.priority.queue")
+                        .tags("chain", "chain-peers", "peer", "10.0.0.3:13337").gauge().value(), 0.0001d);
+                assertEquals(0d, registry.get("yano.appchain.peer.agent.queue")
+                        .tags("chain", "chain-peers", "peer", "10.0.0.2:13337").gauge().value(), 0.0001d);
+            } finally {
+                metrics.onStop(null);
+            }
+        } finally {
+            registry.close();
+        }
+    }
     @Test
     void registersBoundedCompositeGovernanceGaugesFromStatusSnapshot() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -393,7 +647,7 @@ class AppChainMetricsTest {
         return registry.get(name).tag("chain", "chain-a").gauge().value();
     }
 
-    private static AppChainMetrics metrics(SimpleMeterRegistry registry, AppChainGateway gateway) {
+    private static AppChainMetrics metrics(MeterRegistry registry, AppChainGateway gateway) {
         AppChainMetrics metrics = new AppChainMetrics();
         metrics.registry = registry;
         metrics.appChainGateways = new AppChainGateways() {

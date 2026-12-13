@@ -53,6 +53,38 @@ class AppChainGlobalsTest {
     }
 
 
+    /**
+     * Codex 3: the accepted-message settings reach the runtime parser from flat and indexed node config, through
+     * the production projection ({@code globals()}) and {@link AppChainConfigParser#parseChains}.
+     */
+    @Test
+    void acceptedMessageSettingsReachTheRuntimeParserForBothConfigShapes() throws Exception {
+        Map<String, String> settings = Map.of(
+                "pool.local-submit-limit-percent", "60",
+                "message.resequence.max-attempts", "5",
+                "message.resequence.max-per-commit", "32",
+                "block.propose-on-commit", "false",
+                "block.min-interval-ms", "250",
+                "block.proposer-max-messages", "1500");
+        Map<String, String> flatProperties = new LinkedHashMap<>();
+        Map<String, String> indexedProperties = new LinkedHashMap<>();
+        settings.forEach((key, value) -> {
+            flatProperties.put("yano.app-chain." + key, value);
+            indexedProperties.put("yano.app-chain.chains[0]." + key, value);
+        });
+        indexedProperties.put("yano.app-chain.chains[0].chain-id", "orders");
+
+        var flatProjection = projection(flatProperties, Optional.empty());
+        flatProjection.appChainId = Optional.of("orders");
+        var flatConfig = AppChainConfigParser.parseChains(flatProjection.globals(), false).getFirst();
+        var indexedConfig = AppChainConfigParser.parseChains(projection(indexedProperties,
+                Optional.of("org.yanoproject.x.app-ledger")).globals(), false).getFirst();
+        settings.forEach((key, value) -> {
+            assertEquals(value, flatConfig.pluginSettings().get(key), "flat: " + key);
+            assertEquals(value, indexedConfig.pluginSettings().get(key), "indexed: " + key);
+        });
+    }
+
     @Test
     void dynamicSettingsAreForwardedForFlatAndIndexedAppChains() {
         var producer = new AppChainGlobals();
@@ -120,6 +152,37 @@ class AppChainGlobalsTest {
         disabled.appChainEnabledOpt = Optional.of(false);
         assertEquals(false, disabled.globals().get("yano.app-chain.enabled"));
         assertFalse(disabled.globals().containsKey("yano.app-chain.chains"));
+    }
+
+    /** ADR-067 D11: the node-wide thread count is forwarded only when set; the runtime default is 0. */
+    @Test
+    void parallelExecutionThreadsAreForwardedOnlyWhenSet() throws Exception {
+        Map<String, String> indexed = Map.of("yano.app-chain.chains[0].chain-id", "orders");
+        Optional<String> required = Optional.of("org.yanoproject.x.app-ledger");
+        assertFalse(projection(indexed, required).globals()
+                .containsKey("yano.app-chain.execution.parallel.threads"));
+
+        Map<String, String> configured = new LinkedHashMap<>(indexed);
+        configured.put("yano.app-chain.execution.parallel.threads", "5");
+        assertEquals("5", projection(configured, required).globals()
+                .get("yano.app-chain.execution.parallel.threads"));
+    }
+
+    /** ADR-067 M2: the executor mode and min-run are forwarded only when set; the runtime defaults are off and 64. */
+    @Test
+    void parallelExecutorSettingsAreForwardedOnlyWhenSet() throws Exception {
+        Map<String, String> indexed = Map.of("yano.app-chain.chains[0].chain-id", "orders");
+        Optional<String> required = Optional.of("org.yanoproject.x.app-ledger");
+        Map<String, Object> defaults = projection(indexed, required).globals();
+        assertFalse(defaults.containsKey("yano.app-chain.execution.parallel.mode"));
+        assertFalse(defaults.containsKey("yano.app-chain.execution.parallel.min-run"));
+
+        Map<String, String> configured = new LinkedHashMap<>(indexed);
+        configured.put("yano.app-chain.execution.parallel.mode", "shadow");
+        configured.put("yano.app-chain.execution.parallel.min-run", "32");
+        Map<String, Object> globals = projection(configured, required).globals();
+        assertEquals("shadow", globals.get("yano.app-chain.execution.parallel.mode"));
+        assertEquals("32", globals.get("yano.app-chain.execution.parallel.min-run"));
     }
 
     /** The projection as CDI would inject it: annotated defaults, empty optionals. */

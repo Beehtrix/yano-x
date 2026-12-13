@@ -1,0 +1,105 @@
+; Published app-chain state, version 1 (ADR-059 D8g §7 and §7 framework addition 14).
+;
+; Every object is uncompressed canonical CBOR (RFC 8949 §4.2.1): definite lengths, shortest heads, map keys in
+; bytewise order of their encodings, no tags, no floats. Stores may apply a transport Content-Encoding; the bytes
+; hashed and compared are always the canonical ones. Readers refuse anything else, including trailing bytes.
+;
+; Hashes, roots and paths are blake2b-256 (32 bytes). A path is blake2b-256(key): the entry's MPF trie path.
+
+; ----------------------------------------------------------------------------------------------------------------
+; Shared parts
+
+identity = [
+  chain-id: tstr .size (1..128),            ; each equals the anchor datum's field
+  chain-genesis-id: bstr .size 32,
+  application-id: tstr .size (1..128),
+  commitment-profile: tstr .size (1..128),
+  format-fingerprint: bstr .size 32
+]
+; Store namespace: blake2b-256(identity). Keys: v1/<namespace>/cs/<baseRootHex>-<stateRootHex>.ysnap,
+; v1/<namespace>/cp/<stateRootHex>/manifest.ysnap and v1/<namespace>/cp/<stateRootHex>/part-<index>.ysnap.
+
+; Disclosure rules: an entry is full if and only if its key matches a rule. Sorted ascending by the bytewise order
+; of each rule's whole canonical encoding (null is 0xf6); equal encodings are duplicates and are refused. A reader
+; refuses a kind it does not know.
+disclosure = [* disclosure-rule]
+disclosure-rule = prefix-rule                    ; v1 defines kind 0 only
+prefix-rule = [
+  kind: 0,
+  component: tstr .size (1..63) / null,         ; a composite component id, or null for the chain's own keys
+  local-prefix: bstr .size (1..64)              ; matched against the component-local (or physical) key
+]
+
+full-entry = [0, key: bstr .size (1..1024), value: bstr .size (0..16777216)]
+; Disclosed entries are bounded: a key of at most 1 KiB and a value of at most 16 MiB. A machine must keep every
+; entry its disclosure rules match within these bounds; the exporter refuses, naming the key, any that is not.
+redacted-entry = [1, path: bstr .size 32, value-hash: bstr .size 32]   ; value-hash = blake2b-256(value)
+delete-entry = [2, path: bstr .size 32]
+
+; ----------------------------------------------------------------------------------------------------------------
+; Change set: the entries that differ between base-root (the root of the anchor the advance spends; the zero root
+; is the empty trie) and state-root. At most 4 GiB.
+
+state-change-set-v1 = [
+  tag: "yano-x/state-change-set",
+  version: 1,
+  header: [identity, base-root: bstr .size 32, state-root: bstr .size 32, disclosure, entry-count: uint],
+  entries: [* change]                            ; exactly entry-count, strictly ascending by path
+]
+change = full-entry / redacted-entry / delete-entry
+; No no-ops: no put of an unchanged value hash, no delete of an absent path. A value present before and after
+; with a new hash is a put. An unchanged root at a new height has zero entries.
+
+; ----------------------------------------------------------------------------------------------------------------
+; Checkpoint: the whole state at one root, as a manifest plus contiguous path-range parts.
+
+state-checkpoint-v1 = [
+  tag: "yano-x/state-checkpoint",
+  version: 1,
+  header: [identity, state-root: bstr .size 32, disclosure, entry-count: uint],
+  parts: [+ part-ref]                            ; in path order, contiguous, never overlapping
+]
+part-ref = [
+  first-path: bstr .size 32,
+  last-path: bstr .size 32,
+  entry-count: uint,
+  content-hash: bstr .size 32,                   ; blake2b-256 of the part's bytes
+  size: uint,                                    ; at most 4 GiB
+  cid: bstr .size (1..64)                        ; in-house UnixFS CIDv1 (below)
+]
+state-checkpoint-part-v1 = [
+  tag: "yano-x/state-checkpoint-part",
+  version: 1,
+  header: [state-root: bstr .size 32, index: uint],
+  entries: [+ checkpoint-entry]                  ; strictly ascending by path
+]
+checkpoint-entry = full-entry / redacted-entry
+; Part cut: a part closes right after the entry that brings the whole encoded part (its tag, version, header and
+; entries array head included) to at least 1 GiB (2^30 bytes); the last part holds the rest.
+
+; ----------------------------------------------------------------------------------------------------------------
+; Pointer: transaction metadata label 7015 of every non-heartbeat advance. A Cardano metadatum, so no null.
+
+publication-pointer-v1 = {
+  0: 1,                                          ; version
+  1: bstr .size 32,                              ; the change set's content hash
+  2: uint,                                       ; the change set's size
+  3: [* bstr .size (1..64)],                     ; the change set's CIDs (empty when published to no IPFS store)
+  4: [* [+ tstr .size (1..64)]],                 ; advisory base URLs, each split into <= 64-byte UTF-8 pieces
+  5: bstr .size 32,                              ; base-root
+  ? 6: bstr .size 32,                            ; the previous change set's hash: a locator only, never checked
+  ? 7: checkpoint-attestation
+}
+checkpoint-attestation = [
+  root: bstr .size 32,
+  manifest-hash: bstr .size 32,
+  manifest-size: uint .le 16777216,
+  manifest-cid: bstr .size (1..64)
+]
+; An advance's auxiliary data is exactly the metadata map {7015: publication-pointer-v1}; a pure heartbeat carries
+; none.
+
+; ----------------------------------------------------------------------------------------------------------------
+; CIDs: what Kubo reports for `ipfs add --cid-version=1 --raw-leaves --chunker=size-1048576 --hash=sha2-256`: a
+; balanced DAG of raw 1 MiB leaves, at most 174 links per dag-pb node, sha2-256. Golden vectors live with the
+; library's tests.

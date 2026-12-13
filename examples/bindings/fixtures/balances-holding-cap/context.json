@@ -22,7 +22,9 @@
     "effectsDefaultGate" : "APP_FINAL",
     "effectsOutcomeCommitment" : "PER_EFFECT",
     "effectsStrictReservedPrefix" : true,
-    "effectResultSigners" : [ ]
+    "effectResultSigners" : [ ],
+    "blockMaxBackwardSkewMs" : 0,
+    "membershipHandoffGate" : ""
   },
   "membership" : {
     "fromHeight" : 0,

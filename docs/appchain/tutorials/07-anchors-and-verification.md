@@ -130,21 +130,25 @@ Expected output, with your values:
 The provenance says what this is: the node's report of what it saw on
 Cardano. It is the starting point for verification, not the end of it.
 
-## 5. Prove the record against the anchored root
+## 5. Prove the message against the anchored root
 
-Ask for a typed proof of your message at the latest confirmed anchor, and check
-that its root is the anchored root:
+A message is proven in two parts: its path to its block's `messagesRoot`, and
+the block's entry, which every chain writes once per block and never changes.
+Read the path, then ask for a typed proof of that block's entry at the latest
+confirmed anchor, and check that its root is the anchored root:
 
 ```bash
 ANCHOR_ROOT=$(curl -s "$API/anchor/commitment" | jq -r .stateRoot)
+INCLUSION=$(curl -s "$API/messages/$MESSAGE_ID/proof")
 
-curl -s -X POST "$API/proof-subjects/finalized-message-v1/proof" \
+curl -s -X POST "$API/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg id "$MESSAGE_ID" '
-    {coordinates:{"message-id":$id}, view:"latest-confirmed-anchor",
-     claim:{claimId:"recorded",operands:{}}, includeEvidence:false}')" \
+  -d "$(jq -nc --arg height "$(echo "$INCLUSION" | jq -r .blockHeight)" \
+    --arg root "$(echo "$INCLUSION" | jq -r .messagesRoot)" '
+    {coordinates:{"height":$height}, view:"latest-confirmed-anchor",
+     claim:{claimId:"messages-root-equals",operands:{expected:$root}}, includeEvidence:false}')" \
   | jq --arg root "$ANCHOR_ROOT" '{trust, height: .proof.version,
-      presence: .proof.presence, recorded: .claimResult.satisfied,
+      presence: .proof.presence, messagesRootMatches: .claimResult.satisfied,
       sameRootAsAnchor: (.proof.stateRoot == $root)}'
 ```
 
@@ -155,13 +159,14 @@ Expected output:
   "trust": "NODE_CONFIRMED_L1_REFERENCE",
   "height": <a>,
   "presence": "PRESENT",
-  "recorded": true,
+  "messagesRootMatches": true,
   "sameRootAsAnchor": true
 }
 ```
 
-If `presence` is `ABSENT`, the anchor you read predates your message: wait for
-the next anchor and ask again. The proof response also carries the block's
+If `presence` is `ABSENT`, the anchor you read predates your message's block:
+wait for the next anchor and ask again. Once present, the entry stays under
+every later anchored root. The proof response also carries the block's
 finality certificate, which you verify in step 7.
 
 ## 6. Export portable proof material
@@ -176,7 +181,7 @@ jq 'keys' message-proof-package.json
 ```
 
 The proof package (`appchain-message-proof-v1`) holds the message's inclusion
-path, the block-message-root and state-record proofs, the evidence bundle, and
+path, the proof of its block's entry, the evidence bundle, and
 the anchor reference the node used. Its embedded verification results are
 explanatory only. The evidence bundle holds the message's block, every block up
 to the anchored one, and their finality signatures; verify it with
@@ -189,15 +194,17 @@ Everything so far came from one node. Seven checks remove that trust. Step
 through them, then see how a forged root or an old anchor shows up:
 
 <!-- illustration: verify-ladder -->
-1. **Recompute the record.** Recompute the record or message commitment from
-   your message id.
-2. **Check the path.** Verify its MPF or messages-root path against the correct
-   app-block root.
+1. **Recompute the record.** Derive the entry key from the message's height,
+   decode the entry, and fold the message's path from its id to the entry's
+   messages root.
+2. **Check the path.** Verify the entry's MPF path against the returned state
+   root.
 3. **Check finality.** Verify the app block's threshold signatures using an
    independently trusted chain profile: genesis, members, threshold, and the
    consensus-context digest.
-4. **Follow the hash chain.** When the record predates the anchor, verify the
-   certified block-hash chain to the anchored descendant.
+4. **Follow the hash chain.** When you check the message's block itself rather
+   than its entry under the anchored root, verify the certified block-hash chain
+   to the anchored descendant.
 5. **Fetch from Cardano.** Fetch the Cardano transaction and UTxO from an
    independent source.
 6. **Check the anchor identity.** Require the expected validator address and

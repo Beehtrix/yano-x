@@ -51,8 +51,8 @@ export default {
       }, start, {
         title: 'Submit an order',
         text: 'The demo script submits an order to `orders-chain` through node 0, waits until the message is final, '
-          + 'and requests a typed proof that it is recorded.',
-        viewText: { terminal: 'Prints the proof summary with `"claimSatisfied": true`, then '
+          + 'requests the proof of its block\'s entry, and checks that the message\'s path folds to that entry.',
+        viewText: { terminal: 'Prints the proof summary with `"messagePathFoldsToEntry": true`, then '
           + '`ORDERED: message finalized at height N`.' },
         command: './demos/submit-orders.sh first-demo \'{"order":"A-100","event":"created"}\'',
         wires: [
@@ -133,7 +133,7 @@ export default {
         '[ "$ANCHOR_MODE" != script ] || anchor_chains workflow-chain', 'local args=(anchor "$app" --chain "$cid"',
         'run_composite quickstart', 'run_authenticated_map quickstart',
         'note "Status UI: http://127.0.0.1:$HTTP_BASE/ui/app-chain/"', "printf '%s/data/showcase/%s'",
-        'note "ORDERED: message finalized at height', 'claimSatisfied:.claimResult.satisfied',
+        'note "ORDERED: message finalized at height', 'messagePathFoldsToEntry:true',
         'nodes=%d tip=%d cert=%s/%s', 'die "$cid tip certificate has $cert signatures below active threshold',
         'die "workflow-chain has no confirmed L1 anchor"', 'HTTP_BASE=7070', 'SERVER_BASE=13337',
         '--node-port "$((SERVER_BASE + index))" --http-port "$((HTTP_BASE + index))"',

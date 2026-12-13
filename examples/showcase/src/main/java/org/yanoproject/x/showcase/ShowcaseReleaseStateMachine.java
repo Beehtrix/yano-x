@@ -1,5 +1,6 @@
 package org.yanoproject.x.showcase;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.DataItem;
@@ -127,6 +128,7 @@ public final class ShowcaseReleaseStateMachine implements AppStateMachine {
 
         static ReleaseRecord decode(byte[] encoded) {
             try {
+                CborBounds.requireLengthsWithin(encoded, CborBounds.DEFAULT_MAX_DEPTH, CborBounds.DEFAULT_MAX_ITEMS);
                 List<DataItem> items = ((Array) CborSerializationUtil.deserializeOne(encoded))
                         .getDataItems();
                 if (items.size() != 9

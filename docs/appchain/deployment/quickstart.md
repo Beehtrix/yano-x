@@ -80,7 +80,7 @@ separate prerequisites. The quickstart anchor is a **devnet** anchor for
 ```
 
 > **✓ You should see** `submitted orders.command.v1 via node 0: <message-id>`,
-> a proof summary with `"claimSatisfied": true`, then
+> a proof summary with `"messagePathFoldsToEntry": true`, then
 > `ORDERED: message finalized at height N`. Keep the message ID; you retrieve
 > the same order after a restart below.
 

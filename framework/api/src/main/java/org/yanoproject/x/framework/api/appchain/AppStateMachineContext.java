@@ -2,6 +2,7 @@ package org.yanoproject.x.framework.api.appchain;
 
 import org.yanoproject.x.framework.api.appchain.authmap.AuthenticatedMapValidatorResolver;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProfileV1;
+import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 
 import java.util.Map;
@@ -51,6 +52,43 @@ public interface AppStateMachineContext {
      */
     default Optional<AppChainMembershipView> membershipView() {
         return Optional.empty();
+    }
+
+    /**
+     * This node's anchoring cadence ({@link AppChainConfig#anchorMaxIntervalMs()}), empty when it does not anchor or
+     * the context is built outside the runtime. It is node configuration, so a machine may only validate against it.
+     */
+    default java.util.OptionalLong anchorMaxIntervalMs() {
+        return java.util.OptionalLong.empty();
+    }
+
+    /**
+     * ADR-059 §7 framework addition 12: this node's state-publication and proof-pruning settings for the chain,
+     * empty when the context is built outside the runtime. Node configuration, like
+     * {@link #anchorMaxIntervalMs()}: a machine may only validate against it, and a refusal must print the exact
+     * setting to change ({@link AnchorPublicationSettings#property}). Read it from the machine's {@code init} on, not
+     * in the provider's {@code create}: whether this node co-signs is known only once the runtime has wired its L1
+     * access, so each call reports the current value.
+     */
+    default Optional<AnchorPublicationSettings>
+    anchorPublication() {
+        return Optional.empty();
+    }
+
+    /**
+     * ADR-066 D8: the component id when this machine is constructed as a component of a composite, which namespaces
+     * its state; empty when it is the chain's own state machine.
+     */
+    default Optional<String> componentId() {
+        return Optional.empty();
+    }
+
+    /**
+     * ADR-066 D8: the topics a composite routes to this component's own {@code apply} (its committed owned topics),
+     * sorted; empty when it is the chain's own state machine or owns none.
+     */
+    default java.util.List<String> componentOwnedTopics() {
+        return java.util.List.of();
     }
 
     /** Immutable authenticated-state profile and chain-generation identity. */

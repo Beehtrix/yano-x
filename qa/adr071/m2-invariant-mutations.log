@@ -1,0 +1,9 @@
+I4   KILLED        the ordered log writes a key per message  [:framework:core:test --tests *OrderedLogBoundedStateTest]
+I4   KILLED        the ordered log writes a key per message (cluster, MPF counters)  [:framework:cardano:integrationTest --tests *OrderedLogEntryClusterIntegrationTest]
+T10  KILLED        the ordered log writes the removed index's record per message  [:framework:cardano:integrationTest --tests *OrderedLogEntryClusterIntegrationTest]
+T10  KILLED        the ordered log writes a tip key per block  [:framework:core:test --tests *OrderedLogBoundedStateTest]
+I4   KILLED        the ordered-log kernel writes a key per message  [:framework:api:test --tests *TransitionKernelTest]
+D4   KILLED        seal accepts the removed index settings  [:tooling:appchain-cli:test --tests *NodeLocalSettingsTest]
+
+6 of 6 mutations killed by their tests
+exit 0

@@ -15,6 +15,8 @@ dependencies {
     // Publish this requirement so independent X upgrades resolve it as well.
     implementation(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     implementation project(':framework:config')
+    // ADR-059 addition 14: the change-set and checkpoint exporter writes through the publication codecs.
+    api project(':framework:publication')
     // Preserve the existing MPF/proof-wire implementation. Its optional PlutusData
     // formatter is only needed by Cardano adapters, never by native proof-wire paths.
     implementation(libs.cardano.client.mpf) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
@@ -25,6 +27,10 @@ dependencies {
     implementation libs.jackson.databind
     compileOnly libs.netty
     testImplementation libs.netty
+    // Outcome-proof checks; keep the SDK-free test classpath the lean-runtime tests assert.
+    testImplementation(project(':framework:proof-verifier')) {
+        exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus'
+    }
 }
 
 // Resolve the actual production closure, not just declared dependencies. This catches

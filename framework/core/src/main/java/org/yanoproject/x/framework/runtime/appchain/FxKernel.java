@@ -19,6 +19,7 @@ import org.yanoproject.x.framework.api.appchain.effects.FxKeys;
 import org.yanoproject.x.framework.api.appchain.effects.FxResultBody;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
 import org.yanoproject.x.framework.api.appchain.observation.AppObservationEmitter;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -363,6 +364,11 @@ final class FxKernel {
                 if (AppChainConsensusProfileCommitment.isReserved(key)) {
                     throw new IllegalArgumentException(
                             "Application state keys must not use the reserved '~yano/' prefix (ADR-016)");
+                }
+                if (OutcomeKeys.isReserved(key)) {
+                    // ADR-059 addition 15 (R9): reserved on every chain, whatever effects.strict-reserved-prefix says
+                    throw new IllegalArgumentException(
+                            "Application state keys must not use the reserved '~ox/' prefix (ADR-059 addition 15)");
                 }
                 if (strict && FxKeys.isReserved(key)) {
                     // Deterministic on every node — a rejected proposal, never a divergence

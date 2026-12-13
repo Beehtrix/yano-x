@@ -301,7 +301,7 @@ class EventBindingWorkflowTest {
         contextual.apply(1, List.of(message));
         assertThat(contextual.sourceKernel.contextualCalls).isEqualTo(1);
         assertThat(BindingReceiptV1.decode(contextual.workflow.get(message.getMessageId()).orElseThrow()).code())
-                .isEqualTo("ADMISSION");
+                .isEqualTo("CONTEXTUAL_BOUND");
         assertThat(contextual.sourceKernel.lastContext).isNull();
     }
 
@@ -325,7 +325,7 @@ class EventBindingWorkflowTest {
         AppMessage message = bodyMessage(1, BODY);
         fixture.apply(1, List.of(message));
         var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
-        assertThat(receipt.code()).isEqualTo("ADMISSION");
+        assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(1);
         assertThat(fixture.targetKernel.statelessCalls).isEqualTo(1);
         assertThat(fixture.targetKernel.contextualCalls).isZero();

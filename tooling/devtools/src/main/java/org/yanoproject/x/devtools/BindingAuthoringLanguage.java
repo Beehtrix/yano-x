@@ -272,7 +272,7 @@ final class BindingAuthoringLanguage {
                 defaults.maxFunctionCallsPerMapping(), defaults.maxFunctionInputBytes(), defaults.maxExpressionNodes(),
                 defaults.maxExpressionDepth(), defaults.maxExpressionValueBytes(),
                 defaults.maxExpressionWorkPerCascade(), defaults.maxExpressionWorkPerBlock(),
-                defaults.maxRulesPerComponent()};
+                defaults.maxRulesPerComponent(), defaults.afterEventsPerBlock()};
         List<Map<String, Object>> limits = new ArrayList<>();
         for (int index = 0; index < LIMIT_MAXIMA.length; index++) {
             Map<String, Object> value = new LinkedHashMap<>();
@@ -287,7 +287,7 @@ final class BindingAuthoringLanguage {
 
     /** Implementation maxima, in wire order; pinned against {@link BindingIrV1.Limits} by conformance tests. */
     static final long[] LIMIT_MAXIMA = {32, 256, 65_536, 65_536, 4, 16, 65_536, 512, 32, 65_536, 4_194_304,
-            67_108_864, 16};
+            67_108_864, 16, BindingIrV1.Limits.MAX_AFTER_EVENTS_PER_BLOCK};
 
     /** Structural bounds enforced by the compiler and contract constructors. */
     static Map<String, Object> structuralLimits() {
@@ -344,6 +344,7 @@ final class BindingAuthoringLanguage {
      */
     static List<Map<String, Object>> receiptCodes() {
         List<Map<String, Object>> codes = new ArrayList<>();
+        // ADR-066 D8: a kernel's own bounded admission reason (for example AMOUNT_UNREPRESENTABLE) replaces ADMISSION.
         code(codes, "ADMISSION", "target-rejection", "step", "never");
         code(codes, "MALFORMED_SOURCE_COMMAND", "target-rejection", "source", "never");
         code(codes, "MALFORMED_DERIVED_COMMAND", "target-rejection", "step", "never");
@@ -379,6 +380,7 @@ final class BindingAuthoringLanguage {
         code(codes, "CONSUMPTION_CONFLICT", "replay-or-conflict", "step", "never");
         code(codes, "REPLAY_OR_CONFLICT", "replay-or-conflict", "source", "never");
         code(codes, "RESERVED_ACCOUNTING_KEY", "contract-violation", "step", "never");
+        code(codes, "RESERVED_AFTER_QUEUE_KEY", "contract-violation", "step", "never");
         code(codes, "RESERVED_EVENT_ID", "contract-violation", "step", "never");
         code(codes, "STATE_KEY_LIMIT", "contract-violation", "step", "never");
         code(codes, "UNDECLARED_WORK_REFERENCE", "contract-violation", "step", "never");

@@ -7,7 +7,7 @@
   import { discoverChainCapabilities } from '$lib/appchain/capabilities';
   import { effectStatsView } from '$lib/appchain/effect-stats';
   import { assessProofBinding, parseProofEnvelope } from '$lib/appchain/proof-verification';
-  import { asciiHex, boundedPretty, finalizedMessageStateKey, hexSha256, PRODUCT_ID, SHA256, STATE_KEY } from '$lib/appchain/verification';
+  import { asciiHex, boundedPretty, hexSha256, PRODUCT_ID, SHA256, STATE_KEY } from '$lib/appchain/verification';
   import { verifyMessageInclusionProof, type BrowserMessageInclusionProof } from '$lib/appchain/message-proof';
   import { verifyNormalizedMpf, type NormalizedMpfProof } from '$lib/appchain/normalized-mpf';
   import { numberValue, objectList, objectValue, shortHash, stringValue } from '$lib/appchain/value';
@@ -364,15 +364,6 @@
     proofVerification = undefined;
   }
 
-  async function useFinalizedMessageStateKey(): Promise<void> {
-    if (!SHA256.test(messageId)) {
-      verificationError = 'Message id must be 64 lowercase hex characters.';
-      return;
-    }
-    stateKey = await finalizedMessageStateKey(messageId);
-    verificationError = '';
-  }
-
   const match = (digest: string, expected: string) => !expected ? 'computed locally'
     : !SHA256.test(expected) ? 'invalid expected hash'
       : digest === expected ? 'MATCH' : 'MISMATCH';
@@ -385,7 +376,6 @@
       <span class="badge badge-ok">EVIDENCE BUNDLES</span><span class="badge badge-ok">STATE PROOFS</span>
       {#if capabilities.effects}<span class="badge badge-ok">EFFECTS</span>{/if}
       {#if capabilities.roleApprovals}<span class="badge badge-ok">ROLE APPROVALS</span>{/if}
-      {#if capabilities.finalizedMessageIndex}<span class="badge badge-ok">MESSAGE STATE INDEX</span>{/if}
       {#if capabilities.authenticatedSnapshots}<span class="badge badge-ok">AUTHENTICATED SNAPSHOTS</span>{/if}
       <span class="badge">{capabilities.commitmentTarget.toUpperCase()}</span>
     </div>
@@ -806,10 +796,6 @@
     <input class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs"
            bind:value={stateKey} placeholder="state key hex" />
     <div class="mt-2 flex flex-wrap gap-2">
-      {#if capabilities.finalizedMessageIndex}
-        <button type="button" class="rounded-lg border border-violet-500/50 px-3 py-2 text-sm text-violet-200"
-                onclick={useFinalizedMessageStateKey}>Use message state key</button>
-      {/if}
       <button type="button" class="rounded-lg bg-cyan-500 px-3 py-2 text-sm font-semibold text-slate-950"
               onclick={loadProof}>Load current proof</button>
       <button type="button" class="rounded-lg border border-cyan-500/50 px-3 py-2 text-sm text-cyan-200"

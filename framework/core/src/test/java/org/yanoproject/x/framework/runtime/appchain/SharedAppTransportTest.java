@@ -60,12 +60,12 @@ class SharedAppTransportTest {
 
         client.down();
         assertThat(transport.isUp(PEER_KEY)).isFalse();
-        assertThat(transport.enqueue(PEER_KEY, message)).isFalse();
+        assertThat(transport.enqueue(PEER_KEY, message)).isEqualTo(AgentOffer.Result.RETRY);
         assertThat(client.manager.msgAgent.enqueued).isEmpty();
 
         client.up();
         assertThat(transport.isUp(PEER_KEY)).isTrue();
-        assertThat(transport.enqueue(PEER_KEY, message)).isTrue();
+        assertThat(transport.enqueue(PEER_KEY, message)).isEqualTo(AgentOffer.Result.ACCEPTED);
         assertThat(client.manager.msgAgent.enqueued).containsExactly(message);
     }
 
@@ -128,7 +128,7 @@ class SharedAppTransportTest {
 
         // Traffic flows to the NEW agent
         AppMessage message = SharedTransportTestFakes.message("m2");
-        assertThat(transport.enqueue(PEER_KEY, message)).isTrue();
+        assertThat(transport.enqueue(PEER_KEY, message)).isEqualTo(AgentOffer.Result.ACCEPTED);
         assertThat(client2.manager.msgAgent.enqueued).containsExactly(message);
         assertThat(client.manager.msgAgent.enqueued).isEmpty();
     }

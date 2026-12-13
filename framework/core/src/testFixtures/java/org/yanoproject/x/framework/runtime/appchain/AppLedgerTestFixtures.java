@@ -63,9 +63,20 @@ public final class AppLedgerTestFixtures {
         return AppLedgerRuntime.effectRuntimeOwner(identity, types);
     }
 
-    public static void verifySnapshotPostOpen(JsonNode manifest, long height, byte[] hash,
-            byte[] root, byte[] memberEpochs, StateCommitmentIdentity identity) {
-        SnapshotManifest.verifyPostOpen(manifest, height, hash, root, memberEpochs, identity);
+    /** Runs {@code hook} after a snapshot's RocksDB checkpoint is taken and before its manifest is built. */
+    public static void injectAfterSnapshotCheckpoint(AppLedgerRuntime runtime, Runnable hook) {
+        runtime.ledger.injectAfterSnapshotCheckpoint(hook);
+    }
+
+    public static StateCommitmentIdentity ledgerStateIdentity(AppLedgerRuntime runtime) {
+        return runtime.ledger.stateCommitmentIdentity();
+    }
+
+    public static void verifySnapshotPostOpen(JsonNode manifest, long height, byte[] hash, String chainId,
+            byte[] root, byte[] memberEpochs, String lastAnchorTx, long lastAnchorToHeight,
+            StateCommitmentIdentity identity) {
+        SnapshotManifest.verifyPostOpen(manifest, height, hash, chainId, root, memberEpochs,
+                lastAnchorTx, lastAnchorToHeight, identity);
     }
 
     public static AppMessage decodeConsensusEnvelope(byte[] bytes) { return ConsensusCodec.decodeEnvelope(bytes); }

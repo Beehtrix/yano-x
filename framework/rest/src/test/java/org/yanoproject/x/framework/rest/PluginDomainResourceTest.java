@@ -101,6 +101,7 @@ class PluginDomainResourceTest {
         expected.put(DomainApiException.Code.UNAVAILABLE, 503);
         expected.put(DomainApiException.Code.TIMEOUT, 504);
         expected.put(DomainApiException.Code.FAILED, 500);
+        expected.put(DomainApiException.Code.INTEGRITY, 500);
 
         for (Map.Entry<DomainApiException.Code, Integer> entry : expected.entrySet()) {
             String detail = "detail-" + entry.getKey();

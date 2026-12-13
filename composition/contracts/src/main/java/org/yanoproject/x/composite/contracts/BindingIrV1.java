@@ -32,6 +32,11 @@ import java.util.Set;
  * name the deciding write. A rule written before that amendment fails decode with an explicit "predates ADR-031.4"
  * error. Documents without rules are unaffected.
  *
+ * <p>ADR-066 D8 amended the component and limits layouts in place once more: each component carries a bounded, sorted
+ * list of directly owned topics (framework item 1), routed to the component's own {@code apply} instead of the
+ * cascade engine, and the limits gain a fourteenth entry, {@code afterEventsPerBlock} (framework item 7). Bytes written
+ * before that amendment fail decode with an explicit "predates ADR-066" error.
+ *
  * <p>Constructors enforce structural bounds and the scope-by-use-site table: binding conditions, lookups, and
  * mappings read only {@code event} and {@code context}; rule expression clauses read {@code command},
  * {@code params}, {@code config}, {@code context}, {@code facts} and declared {@code reads}, and quantify over the
@@ -62,7 +67,9 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
             throw new IllegalArgumentException("binding document exceeds component/rule/binding limits");
         }
         unique(components.stream().map(Component::id).toList());
-        unique(components.stream().map(Component::ingressTopic).toList());
+        List<String> routes = new ArrayList<>(components.stream().map(Component::ingressTopic).toList());
+        components.forEach(component -> routes.addAll(component.ownedTopics()));
+        unique(routes);
         List<String> ids = new ArrayList<>(bindings.stream().map(Binding::id).toList());
         ids.addAll(rules.stream().map(AdmissionRule::id).toList());
         unique(ids);
@@ -109,7 +116,11 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
      */
     public record Component(String id, String machineId, String ingressTopic,
                             Map<String, BindingSourceV1.Literal> configuration, int maxEffectsPerBlock,
-                            long fromHeight, List<RuleAttachment> admission, Map<String, byte[]> payloadSchemas) {
+                            long fromHeight, List<RuleAttachment> admission, Map<String, byte[]> payloadSchemas,
+                            List<String> ownedTopics) {
+        /** Directly owned topics one component may declare (ADR-066 D8, framework item 1). */
+        public static final int MAX_OWNED_TOPICS = 64;
+
         public Component {
             requireId(id);
             requireId(machineId);
@@ -138,6 +149,26 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
             if (admission.size() > Limits.MAX_RULES_PER_COMPONENT) {
                 throw new IllegalArgumentException("component rule attachments exceed limit");
             }
+            ownedTopics = List.copyOf(ownedTopics);
+            if (ownedTopics.size() > MAX_OWNED_TOPICS) throw new IllegalArgumentException("too many owned topics");
+            for (int index = 0; index < ownedTopics.size(); index++) {
+                requireOwnedTopic(ownedTopics.get(index));
+                if (index > 0 && ownedTopics.get(index - 1).compareTo(ownedTopics.get(index)) >= 0) {
+                    throw new IllegalArgumentException("owned topics must be sorted and unique");
+                }
+            }
+        }
+        /** Constructs a component generation without directly owned topics. */
+        public Component(String id, String machineId, String ingressTopic,
+                         Map<String, BindingSourceV1.Literal> configuration, int maxEffectsPerBlock,
+                         long fromHeight, List<RuleAttachment> admission, Map<String, byte[]> payloadSchemas) {
+            this(id, machineId, ingressTopic, configuration, maxEffectsPerBlock, fromHeight, admission,
+                    payloadSchemas, List.of());
+        }
+        /** The same component with these directly owned topics, sorted. */
+        public Component withOwnedTopics(List<String> topics) {
+            return new Component(id, machineId, ingressTopic, configuration, maxEffectsPerBlock, fromHeight,
+                    admission, payloadSchemas, topics.stream().sorted().toList());
         }
         @Override public Map<String, byte[]> payloadSchemas() {
             Map<String, byte[]> copy = new LinkedHashMap<>();
@@ -163,7 +194,7 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
             Map<String, Object> config = new LinkedHashMap<>();
             configuration.forEach((name, value) -> config.put(name, value.value()));
             List<Object> fields = new ArrayList<>(List.of(id, machineId, ingressTopic, config, maxEffectsPerBlock,
-                    fromHeight, admission.stream().map(RuleAttachment::wire).toList()));
+                    fromHeight, admission.stream().map(RuleAttachment::wire).toList(), ownedTopics));
             if (!payloadSchemas.isEmpty()) fields.add(payloadSchemas);
             return List.copyOf(fields);
         }
@@ -575,31 +606,53 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
                          int maxEventPayloadBytes, int maxLookupsPerCondition, int maxFunctionCallsPerMapping,
                          int maxFunctionInputBytes, int maxExpressionNodes, int maxExpressionDepth,
                          int maxExpressionValueBytes, int maxExpressionWorkPerCascade, int maxExpressionWorkPerBlock,
-                         int maxRulesPerComponent) {
+                         int maxRulesPerComponent, int afterEventsPerBlock) {
         /** Implementation-wide maximum of {@link #maxRulesPerComponent}. */
         public static final int MAX_RULES_PER_COMPONENT = 16;
+        /** ADR-066 D8: the default of {@link #afterEventsPerBlock}, after-commit events drained per block. */
+        public static final int DEFAULT_AFTER_EVENTS_PER_BLOCK = 32;
+        /** Implementation-wide maximum of {@link #afterEventsPerBlock}: one full after-commit queue. */
+        public static final int MAX_AFTER_EVENTS_PER_BLOCK = 4096;
         /**
          * Authoring defaults with room for a near-64-KiB baseline tee and bounded downstream work.
          * These are not an arbitrary-fan-out guarantee; decoding preserves every explicit committed limit.
          */
         public static final Limits DEFAULT = new Limits(8, 32, 4096, 65536, 2, 8, 65536,
-                128, 16, 65536, 1048576, 33554432, 4);
+                128, 16, 65536, 1048576, 33554432, 4, DEFAULT_AFTER_EVENTS_PER_BLOCK);
         public Limits {
             int[] actual = {maxCascadeDepth, maxDerivedPerSourceMessage, maxDerivedPerBlock, maxEventPayloadBytes,
                     maxLookupsPerCondition, maxFunctionCallsPerMapping, maxFunctionInputBytes, maxExpressionNodes,
                     maxExpressionDepth, maxExpressionValueBytes, maxExpressionWorkPerCascade,
-                            maxExpressionWorkPerBlock, maxRulesPerComponent};
+                            maxExpressionWorkPerBlock, maxRulesPerComponent, afterEventsPerBlock};
             int[] maxima = {32, 256, 65536, 65536, 4, 16, 65536, 512, 32, 65536, 4194304, 67108864,
-                    MAX_RULES_PER_COMPONENT};
+                    MAX_RULES_PER_COMPONENT, MAX_AFTER_EVENTS_PER_BLOCK};
             for (int i = 0; i < actual.length; i++) {
                 if (actual[i] < 1 || actual[i] > maxima[i]) throw new IllegalArgumentException("invalid binding limit");
             }
+        }
+        /** Limits with the default {@link #afterEventsPerBlock}. */
+        public Limits(int maxCascadeDepth, int maxDerivedPerSourceMessage, int maxDerivedPerBlock,
+                      int maxEventPayloadBytes, int maxLookupsPerCondition, int maxFunctionCallsPerMapping,
+                      int maxFunctionInputBytes, int maxExpressionNodes, int maxExpressionDepth,
+                      int maxExpressionValueBytes, int maxExpressionWorkPerCascade, int maxExpressionWorkPerBlock,
+                      int maxRulesPerComponent) {
+            this(maxCascadeDepth, maxDerivedPerSourceMessage, maxDerivedPerBlock, maxEventPayloadBytes,
+                    maxLookupsPerCondition, maxFunctionCallsPerMapping, maxFunctionInputBytes, maxExpressionNodes,
+                    maxExpressionDepth, maxExpressionValueBytes, maxExpressionWorkPerCascade,
+                    maxExpressionWorkPerBlock, maxRulesPerComponent, DEFAULT_AFTER_EVENTS_PER_BLOCK);
+        }
+        /** The same limits with another {@link #afterEventsPerBlock}. */
+        public Limits withAfterEventsPerBlock(int value) {
+            return new Limits(maxCascadeDepth, maxDerivedPerSourceMessage, maxDerivedPerBlock, maxEventPayloadBytes,
+                    maxLookupsPerCondition, maxFunctionCallsPerMapping, maxFunctionInputBytes, maxExpressionNodes,
+                    maxExpressionDepth, maxExpressionValueBytes, maxExpressionWorkPerCascade,
+                    maxExpressionWorkPerBlock, maxRulesPerComponent, value);
         }
         Object wire() {
             return List.of(maxCascadeDepth, maxDerivedPerSourceMessage, maxDerivedPerBlock, maxEventPayloadBytes,
                     maxLookupsPerCondition, maxFunctionCallsPerMapping, maxFunctionInputBytes, maxExpressionNodes,
                     maxExpressionDepth, maxExpressionValueBytes, maxExpressionWorkPerCascade,
-                            maxExpressionWorkPerBlock, maxRulesPerComponent);
+                            maxExpressionWorkPerBlock, maxRulesPerComponent, afterEventsPerBlock);
         }
     }
 
@@ -621,7 +674,8 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
     /**
      * Decodes a bounded canonical envelope and checks that reconstruction preserves its exact bytes.
      * Unknown versions/catalogs, unsupported scalar encodings, trailing data, and noncanonical forms fail closed.
-     * Documents written before ADR-031.3 fail with an explicit "predates ADR-031.3" error.
+     * Documents written before ADR-031.3 fail with an explicit "predates ADR-031.3" error, and documents written
+     * before ADR-066 (components without owned topics, thirteen limits) with "predates ADR-066".
      *
      * @throws IllegalArgumentException if the input does not represent a supported canonical document
      */
@@ -637,10 +691,13 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
         List<AdmissionRule> rules = list(root.get(5)).stream().map(BindingIrV1::rule).toList();
         List<Binding> bindings = list(root.get(6)).stream().map(BindingIrV1::binding).toList();
         if (root.get(7) instanceof List<?> legacy && legacy.size() == 12) throw predatesPolicyPlane("binding limits");
-        List<?> limits = BindingCbor.array(root.get(7), 13);
+        if (root.get(7) instanceof List<?> legacy && legacy.size() == 13) {
+            throw predatesComposablePayments("binding limits");
+        }
+        List<?> limits = BindingCbor.array(root.get(7), 14);
         int[] v = limits.stream().mapToInt(value -> Math.toIntExact(BindingCbor.integer(value))).toArray();
         BindingIrV1 result = new BindingIrV1(components, rules, bindings, new Limits(v[0], v[1], v[2], v[3], v[4],
-                v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]), workflowHeight);
+                v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]), workflowHeight);
         if (!Arrays.equals(encoded, result.encode())) throw new IllegalArgumentException("noncanonical binding IR");
         return result;
     }
@@ -651,6 +708,12 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
                 + " has the pre-policy-plane layout; re-create the declarative chain");
     }
 
+    /** The explicit decode failure for component and limits layouts written before ADR-066 amended them in place. */
+    static IllegalArgumentException predatesComposablePayments(String structure) {
+        return new IllegalArgumentException("binding IR predates ADR-066: " + structure
+                + " has the pre-owned-topics layout; re-create the declarative chain");
+    }
+
     /** The explicit decode failure for rule structures written before ADR-031.4 amended them in place. */
     static IllegalArgumentException predatesTypedViews(String structure) {
         return new IllegalArgumentException("binding IR predates ADR-031.4: " + structure
@@ -659,8 +722,12 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
 
     private static Component component(Object value) {
         if (value instanceof List<?> legacy && legacy.size() == 6) throw predatesPolicyPlane("component");
+        if (value instanceof List<?> legacy && (legacy.size() == 7
+                || legacy.size() == 8 && legacy.get(7) instanceof Map<?, ?>)) {
+            throw predatesComposablePayments("component");
+        }
         List<?> fields = list(value);
-        if (fields.size() != 7 && fields.size() != 8) throw new IllegalArgumentException("component fields");
+        if (fields.size() != 8 && fields.size() != 9) throw new IllegalArgumentException("component fields");
         if (!(fields.get(3) instanceof Map<?, ?> raw)) throw new IllegalArgumentException("configuration map");
         Map<String, BindingSourceV1.Literal> config = new LinkedHashMap<>();
         raw.forEach((key, scalar) -> config.put(BindingCbor.text(key), new BindingSourceV1.Literal(scalar)));
@@ -671,10 +738,11 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
             parameters.forEach((key, scalar) -> values.put(BindingCbor.text(key), new BindingSourceV1.Literal(scalar)));
             return new RuleAttachment(BindingCbor.text(pair.get(0)), values);
         }).toList();
+        List<String> owned = list(fields.get(7)).stream().map(BindingCbor::text).toList();
         return new Component(BindingCbor.text(fields.get(0)), BindingCbor.text(fields.get(1)),
                 BindingCbor.text(fields.get(2)), config, Math.toIntExact(BindingCbor.integer(fields.get(4))),
                 BindingCbor.integer(fields.get(5)), attachments,
-                fields.size() == 8 ? schemaDefinitions(fields.get(7)) : Map.of());
+                fields.size() == 9 ? schemaDefinitions(fields.get(8)) : Map.of(), owned);
     }
     private static Map<String, byte[]> schemaDefinitions(Object value) {
         if (!(value instanceof Map<?, ?> raw)) throw new IllegalArgumentException("payload schemas map");
@@ -791,6 +859,25 @@ public record BindingIrV1(List<Component> components, List<AdmissionRule> rules,
         long ordinal = BindingCbor.integer(value);
         if (ordinal < 0 || ordinal >= values.length) throw new IllegalArgumentException("invalid binding enum");
         return values[(int) ordinal];
+    }
+    /**
+     * A directly owned topic, validated like a programmatic composite route: 1-128 bytes of printable ASCII without
+     * spaces; a reserved {@code ~} topic only as an explicit {@code ~l1/<observer-id>} or {@code ~governance/<id>}.
+     */
+    static void requireOwnedTopic(String topic) {
+        if (topic == null || topic.isEmpty() || topic.length() > 128
+                || !topic.chars().allMatch(c -> c >= 0x21 && c <= 0x7e)) {
+            throw new IllegalArgumentException("invalid owned topic");
+        }
+        if (topic.startsWith("~")) {
+            boolean l1 = topic.startsWith("~l1/") && topic.substring(4).matches("[a-z][a-z0-9-]{0,62}");
+            boolean governance = topic.startsWith("~governance/")
+                    && topic.substring("~governance/".length()).matches("[a-z][a-z0-9-]{0,62}");
+            if (!l1 && !governance) {
+                throw new IllegalArgumentException(
+                        "an owned topic may reserve only an explicit ~l1/<observer-id> or ~governance/<id> route");
+            }
+        }
     }
     private static void requireId(String id) {
         if (id == null || !id.matches("[a-z][a-z0-9-]{0,62}")) throw new IllegalArgumentException("invalid binding id");

@@ -1,5 +1,6 @@
 package org.yanoproject.x.stdlib.contracts.internal;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.CborEncoder;
 import co.nstant.in.cbor.model.Array;
@@ -42,6 +43,7 @@ public final class StdlibContractCbor {
             throw malformed();
         }
         try {
+            CborBounds.requireWithin(input);
             CborDecoder decoder = new CborDecoder(new ByteArrayInputStream(input));
             decoder.setMaxPreallocationSize(MAX_WIRE_BYTES);
             List<DataItem> roots = decoder.decode();

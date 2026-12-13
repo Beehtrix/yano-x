@@ -33,6 +33,9 @@ final class SealCommand {
     private static final Set<String> RESERVED = Set.of("chain-id", "members", "threshold", "signing-key", "peers",
             "state-machine", "state.genesis-id", "state.format-fingerprint", "state.commitment-profile");
 
+    /** The L1 stability depth a devnet chain with observers gets unless its draft sets one. */
+    static final int DEVNET_OBSERVER_STABILITY_DEPTH = 2;
+
     private final Terminal terminal;
     private final Distribution distribution;
 
@@ -87,6 +90,12 @@ final class SealCommand {
             @Override
             public Map<String, String> overrides(String chainId) {
                 return overrides.getOrDefault(chainId, Map.of());
+            }
+
+            @Override
+            public Map<String, String> nodeSettings(String chainId) {
+                return draft.chains().stream().filter(chain -> chain.id().equals(chainId)).findFirst()
+                        .map(SealCommand::nodeLocalSettings).orElse(Map.of());
             }
 
             @Override
@@ -211,7 +220,12 @@ final class SealCommand {
     private static Map<String, String> overrides(Draft draft, Draft.Chain chain, Map<String, MemberCard> cards,
                                                  String devnetTtl) {
         Map<String, String> values = new TreeMap<>();
-        if (!"devnet".equals(draft.network())) values.put("l1.stability-depth", "36");
+        if (!"devnet".equals(draft.network())) {
+            values.put("l1.stability-depth", "36");
+        } else if (chain.settings().keySet().stream().anyMatch(key -> key.startsWith("observers."))) {
+            // An observer needs a stable L1 reference, which depth 0 turns off; two blocks are enough on a devnet.
+            values.put("l1.stability-depth", Integer.toString(DEVNET_OBSERVER_STABILITY_DEPTH));
+        }
         if (devnetTtl != null) values.put("anchor.validity-slots", devnetTtl);
         if (chain.anchor() != null) {
             values.put("anchor.mode", chain.anchor().mode());
@@ -228,16 +242,50 @@ final class SealCommand {
                 throw CliException.failure("Chain " + chain.id() + ": set topic policies in the chain's topics: "
                         + "block, not under settings:");
             }
+            switch (AppChainSealResolver.settingPlace(key)) {
+                case SECRET -> throw CliException.failure("Chain " + chain.id() + ": setting " + key + " is a secret;"
+                        + " never put it in the draft, which every operator receives");
+                case NODE_WIDE -> throw CliException.failure("Chain " + chain.id() + ": setting " + key + " belongs"
+                        + " to the whole node, not one chain; each operator sets yano.app-chain." + key
+                        + " in their node's config/local.yaml");
+                case OPERATOR -> throw CliException.failure("Chain " + chain.id() + ": setting " + key + " configures"
+                        + " one operator's connector; each operator sets it in config/local.yaml");
+                case UNKNOWN -> throw CliException.failure("Chain " + chain.id() + ": setting " + key + " is not a"
+                        + " setting of this distribution, so no node would read it"
+                        + AppChainSealResolver.nearestSetting(key).map(near -> "; did you mean " + near + "?")
+                                .orElse("; see the configuration reference"));
+                case NODE_LOCAL -> {
+                    // Handed to every node's configuration by nodeLocalSettings, not sealed.
+                }
+                case CONSENSUS -> values.put(key, chain.settings().get(key));
+            }
         }
-        values.putAll(chain.settings());
         if (chain.topics() != null) {
             // The resolver checks the complete seed, host defaults included, with the host's own parser.
             values.putAll(topicSettings(chain.topics(), cards));
         }
-        if ("true".equals(values.get("anchor.enabled"))) {
+        if ("true".equals(chain.settings().get("anchor.enabled"))) {
             throw CliException.failure("Chain " + chain.id() + ": anchoring is turned on later with "
                     + "`yano.sh appchain anchor`, not in the draft");
         }
+        return values;
+    }
+
+    /**
+     * A chain's draft settings that the configuration reference marks node-local, such as the pending pool or the
+     * effect executor's tuning. Every node starts with them in config/node.yaml and may change them in
+     * config/local.yaml. They are not sealed as consensus: they are not in the genesis id and members may differ.
+     * The sealed file's fingerprint does cover them, so tune a running application in config/local.yaml rather than
+     * by sealing again.
+     */
+    static Map<String, String> nodeLocalSettings(Draft.Chain chain) {
+        Map<String, String> values = new TreeMap<>();
+        chain.settings().forEach((key, value) -> {
+            if (!RESERVED.contains(key)
+                    && AppChainSealResolver.settingPlace(key) == AppChainSealResolver.SettingPlace.NODE_LOCAL) {
+                values.put(key, value);
+            }
+        });
         return values;
     }
 

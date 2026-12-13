@@ -59,7 +59,7 @@ class AdmissionCharacterizationTest {
         byte[] stored = fixture.workflow.get(message.getMessageId()).orElseThrow();
         var receipt = BindingReceiptV1.decode(stored);
         assertThat(receipt.accepted()).isFalse();
-        assertThat(receipt.code()).isEqualTo("ADMISSION");
+        assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
         assertThat(receipt.failedStepOrdinal()).isZero();
         assertThat(receipt.steps()).singleElement().satisfies(step -> {
             assertThat(step.ordinal()).isZero();
@@ -87,7 +87,7 @@ class AdmissionCharacterizationTest {
 
         byte[] stored = fixture.workflow.get(message.getMessageId()).orElseThrow();
         var receipt = BindingReceiptV1.decode(stored);
-        assertThat(receipt.code()).isEqualTo("ADMISSION");
+        assertThat(receipt.code()).isEqualTo("CONFIGURED_BOUND");
         assertThat(receipt.failedStepOrdinal()).isEqualTo(1);
         assertThat(receipt.steps()).hasSize(2);
         assertThat(receipt.steps().getFirst().status()).isEqualTo("PLANNED");
@@ -148,7 +148,7 @@ class AdmissionCharacterizationTest {
         assertThat(fixture.source.contextualCalls).isZero();
         fixture.apply(List.of(message));
         var receipt = BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow());
-        assertThat(receipt.code()).isEqualTo("ADMISSION");
+        assertThat(receipt.code()).isEqualTo("CONTEXT_BOUND");
         assertThat(receipt.failedStepOrdinal()).isZero();
         assertThat(fixture.source.contextualCalls).isEqualTo(1);
         assertThat(fixture.sourceState.get(WORK_KEY)).isEmpty();
@@ -176,7 +176,7 @@ class AdmissionCharacterizationTest {
         AppMessage message = message(1);
         fixture.apply(List.of(message));
         assertThat(BindingReceiptV1.decode(fixture.workflow.get(message.getMessageId()).orElseThrow()).code())
-                .isEqualTo("ADMISSION");
+                .isEqualTo("CONFIGURED_BOUND");
         assertThat(fixture.target.workRequests).isZero();
         assertThat(fixture.targetState.get(TARGET_WORK_KEY)).isEmpty();
         // The source's own reservation happened before the derived step and stays charged.
@@ -200,17 +200,20 @@ class AdmissionCharacterizationTest {
     // Pinned in Phase 0 against the pre-ADR-031.3 implementation. Differences since then, explained in the ledger:
     //  - Phase 2: every receipt step gains the eleventh element, the empty rule trace [0, null] (3 bytes: 82 00 f6),
     //    so step arrays grow from 10 (8a) to 11 (8b) elements; the compacted failure step grows by 3 bytes.
+    //  - ADR-066 D8: a kernel's bounded admission reason is the step and receipt code, here CONFIGURED_BOUND in
+    //    place of the generic ADMISSION.
     private static final String SOURCE_ADMISSION_RECEIPT =
             "870158200000000000000000000000000000000000000000000000000000000000000001016852454a454354"
-            + "4544006941444d495353494f4e818b0000f666736f7572636558200000000000000000000000000000000000"
-            + "00000000000000000000000000000180808200f66852454a45435445446941444d495353494f4ef4";
+            + "45440070434f4e464947555245445f424f554e44818b0000f666736f75726365582000000000000000000000"
+            + "0000000000000000000000000000000000000000000180808200f66852454a454354454470434f4e46494755"
+            + "5245445f424f554e44f4";
     private static final String DERIVED_ADMISSION_RECEIPT =
             "870158200000000000000000000000000000000000000000000000000000000000000001016852454a454354"
-            + "4544016941444d495353494f4e828b0000f666736f7572636558200000000000000000000000000000000000"
-            + "00000000000000000000000000000181781d636f6d706f736974652e636f6d6d616e642d6163636570746564"
-            + "2e7631818267666f7277617264208200f667504c414e4e454460f48b010167666f7277617264667461726765"
-            + "7458206ca55de6a1625ef6f09f62b55a8207f170a1251b472e710ea1d66987ad1c3e8e80808200f66852454a"
-            + "45435445446941444d495353494f4ef5";
+            + "45440170434f4e464947555245445f424f554e44828b0000f666736f75726365582000000000000000000000"
+            + "0000000000000000000000000000000000000000000181781d636f6d706f736974652e636f6d6d616e642d61"
+            + "636365707465642e7631818267666f7277617264208200f667504c414e4e454460f48b010167666f72776172"
+            + "646674617267657458206ca55de6a1625ef6f09f62b55a8207f170a1251b472e710ea1d66987ad1c3e8e8080"
+            + "8200f66852454a454354454470434f4e464947555245445f424f554e44f5";
     // Source preparation charges only the cascade counter, so a source-step rejection leaves block work at zero.
     private static final long SOURCE_ADMISSION_WORK = 0;
     private static final long DERIVED_ADMISSION_WORK = 170;

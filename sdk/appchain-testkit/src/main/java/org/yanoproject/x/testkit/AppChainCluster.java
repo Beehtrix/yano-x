@@ -21,7 +21,7 @@ import java.lang.annotation.Target;
  *     void ordersReplicate(AppChainClusterHandle cluster) throws Exception {
  *         String id = cluster.node(1).submit("orders", "o-1".getBytes());
  *         cluster.awaitFinalized(id);
- *         assertThat(cluster.node(2).stateProof(HexUtil.decodeHexString(id))).isPresent();
+ *         assertThat(cluster.node(2).messageProofPackage(HexUtil.decodeHexString(id))).isPresent();
  *     }
  * }
  * </pre>

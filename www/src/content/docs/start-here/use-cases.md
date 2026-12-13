@@ -63,9 +63,10 @@ everyone must vouch for every entry, or a smaller threshold for availability.
 Anchor every N blocks. A suggested body:
 `{"event":"access-granted","actor":"...","object":"...","ts":"..."}`.
 
-**Verification.** An auditor takes any entry, asks any node for the
-`finalized-message-v1` proof subject using the public message id, reads the
-anchor from Cardano, and checks the proof against the anchored `state-root`.
+**Verification.** An auditor takes any entry, asks any node for its message
+proof package using the public message id (the message's path and its block's
+entry), reads the anchor from Cardano, and checks the proof against the
+anchored `state-root`.
 Neither organization, nor Yano, needs to be trusted.
 
 ### A2. Neutral consortium message queue

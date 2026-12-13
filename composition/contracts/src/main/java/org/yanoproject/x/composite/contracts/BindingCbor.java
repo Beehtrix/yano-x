@@ -138,6 +138,17 @@ public final class BindingCbor {
 
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("invalid binding CBOR"); }
 
+    /**
+     * Checks declared CBOR lengths against the remaining input before decoding (the same scan {@link #decode} runs):
+     * strings and containers declare at most what remains, nesting and item count are bounded, no tags.
+     *
+     * @throws IllegalArgumentException when the input does not pass
+     */
+    static void requireDeclaredLengthsWithin(byte[] encoded) {
+        if (encoded == null || encoded.length == 0) throw invalid();
+        new Scanner(encoded).validate();
+    }
+
     /** Preflight before entering the library's recursive decoder. */
     private static final class Scanner {
         private final byte[] bytes;

@@ -242,7 +242,7 @@ export default {
         '`messagesRoot` recomputes from the message list', 'no conflicting prepare lock in this view',
         'requires byte-identical `stateRoot`', 'observation message re-derives from the node\'s own L1', 'it persists and broadcasts a `PreparedQC`; members then sign COMMIT',
         'At a COMMIT quorum, the holder assembles `FinalityCert`', 'there is no rollback path below finality',
-        'A timeout never deletes a lock', 'The next leader must carry the highest valid PreparedQC',
+        'A timeout never deletes a lock', 'When it carries a PreparedQC, the next leader sends',
         'Timeouts back off exponentially', 'every 5s it asks one connected peer for `tip+1 .. tip+50`'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',
       anchors: ['Proposal exceeds the v3 proposal byte budget', 'Proposal envelope sender does not match the block proposer',
@@ -254,7 +254,7 @@ export default {
         'return members.get((initial + viewOffset) % members.size());', 'currentView = 0;',
         'CertifiedConsensusCodec.NewViewCertificate certificate', 'long multiplier = 1L << exponent;'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',
-      anchors: ['Math.max(config.blockIntervalMs() * 5, 10_000)', 'requestCatchUp(config.chainId(), tip + 1, tip + 50)',
+      anchors: ['Math.max(config.blockIntervalMs() * 5, 10_000)', 'requestCatchUp(chainId, tip + 1, tip + 50)',
         'status.put("stalled"', 'STALL_WINDOW_MS = 60_000'] },
   ],
 };

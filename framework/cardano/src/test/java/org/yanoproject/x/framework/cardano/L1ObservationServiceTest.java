@@ -419,8 +419,9 @@ class L1ObservationServiceTest {
         List<L1Observation> ready = service.drainInjectable(105);
         assertThat(ready).hasSize(1);
         assertThat(ready.get(0).slot()).isEqualTo(105);
-        // Drain is remove-once (single injection attempt)
-        assertThat(service.drainInjectable(105)).isEmpty();
+        // ADR-068: the fact stays queued until a block finalizes it, also at the proposer, so after a failed round
+        // the ex-proposer still expects it in the next leader's prefix.
+        assertThat(service.drainInjectable(105)).containsExactlyElementsOf(ready);
     }
 
     @Test

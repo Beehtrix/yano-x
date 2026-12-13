@@ -57,7 +57,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 |---|---|---|
 | `GET /status` | Read | Role, tip height, state root, pool size, peer connectivity, counters, anchor and sink progress. |
 | `GET /tip` | Read | `{chainId, height, stateRoot}` of the last finalized block. |
-| `GET /blocks/{height}` | Read | Hashes, roots, proposer, certificate signature count, and the full message list. |
+| `GET /blocks/{height}` | Read | Hashes, roots, the origin proposer, certificate signature count, `certifiedView` (the view of the certificate this node serves, which can differ between members), and the full message list. |
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
 | `GET /state/oldest-provable` | Read | The oldest height that still has proofs. |
@@ -69,7 +69,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 |---|---|---|
 | `POST /messages` | Submit | Body `{"topic":"...","body":"<text>"}` or `{"topic":"...","bodyHex":"<hex>"}`. Returns `202` with the content-derived `messageId`. |
 | `GET /messages?limit=100&topic=...` | Read | Recently accepted messages, local and gossiped, with sender, sequence, body hex, and source. |
-| `GET /messages/{messageIdHex}` | Read | One finalized message: position (`height`, `index`) plus full content. `404` until it is final. |
+| `GET /messages/{messageIdHex}` | Read | One finalized message: position (`height`, `index`) plus full content. `404` until it is final. For an id this node re-sequenced, the finalized message under its new id with `resequencedFrom`; `410` `DROPPED_STALE` for an accepted id that can never be final. |
 | `GET /messages/by-topic/{topic}?fromHeight=&limit=` | Read | Finalized message references on a topic, ascending. |
 | `GET /messages/by-sender/{senderHex}?fromHeight=&limit=` | Read | Finalized message references from a member key, ascending. |
 | `GET /stream?fromHeight=&topic=` | Read | Server-sent events of finalized messages: replay from `fromHeight`, then live. |
@@ -78,7 +78,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 
 | Method and path | Access | Purpose |
 |---|---|---|
-| `GET /state/proof/{keyHex}` | Read | Profile-tagged inclusion or exclusion proof for a canonical state key at the tip or a retained `?height=`. OrderedLog derives its key from a namespace and message id; use the `finalized-message-v1` typed proof subject to avoid constructing it yourself. |
+| `GET /state/proof/{keyHex}` | Read | Profile-tagged inclusion or exclusion proof for a canonical state key at the tip or a retained `?height=`. To prove a message, use `messages/{messageId}/proof-package` or the `finalized-block-messages-v1` typed proof subject at its block's height. A `finalityCertificate` signed in a later view than the block header has `scheme` 1 and its `view`. |
 | `GET /state/entry/{keyHex}` | Read | The same lookup without proof bytes. |
 | `GET /proof-subjects` | Read | The typed proof subjects this chain offers. |
 | `POST /proof-subjects/{subjectId}/proof`, `.../package` | Read | Typed proof in application language. See [State and proofs](/concepts/state-and-proofs/). |
@@ -167,9 +167,9 @@ build.
 
 | Response | Meaning |
 |---|---|
-| `202` with `messageId` | Accepted into this node's pending pool. Not final yet. |
+| `202` with `messageId` | Accepted into this node's pending pool. Not final yet. The node keeps it in play until it is final or expires, unless it restarts. |
 | `400` with `code` | The application rejected the command at admission, or the topic policy refused it (a `TOPIC_*` code). |
-| `429` | The pending pool is full. Back off and retry. |
+| `429` | The pending pool reached its local submission limit (75% by default) or is full. Back off and retry. |
 | `503` | The node cannot accept submissions right now. |
 
 | Limit | Default |
@@ -182,8 +182,28 @@ Topics starting with `~` are reserved for consensus and system traffic.
 
 ### Backpressure
 
-When the pending pool is full, `POST /messages` returns **429** and the message
-is neither stored nor relayed. Back off and retry.
+When the pending pool holds `pool.local-submit-limit-percent` of its capacity
+(75% by default), `POST /messages` returns **429** and the message is neither
+stored nor relayed. Back off and retry. The rest of the pool is kept for
+relayed copies of other members' messages.
+
+### What 202 means
+
+`202` means this node keeps the message in play until it is finalized or its
+TTL runs out, unless this node restarts first: pending messages live in memory
+only. If gossip drops it and a later message from this node is finalized first,
+the node re-sequences it: it signs the same topic, body and expiry again under
+a new seq. Its message id then changes, and `GET /messages/{id}` on this node
+points to the new id; the proof routes answer `404` with `status` and
+`currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
+per node, in memory, and gone at the message's expiry or a restart, so a plain
+`404` for an id that was answered `202` does not prove it was not included. Ids
+inside the body, such as a payment's intent id, never change; a non-idempotent
+application must carry its own idempotency key in the body, or set
+`message.resequence.max-attempts: 0` for stable ids. A message admission now
+refuses, or one re-sequenced `message.resequence.max-attempts` times (default
+3, at most 16), answers `410` with `status: DROPPED_STALE`; resubmit it. When
+the network is saturated, the node answers `429` instead of `202`.
 
 Inbound gossip dropped by a full pool is counted in `GET /status` under
 `drops.pool_full`. That is not an error — the sender's own node already holds
@@ -193,7 +213,9 @@ the message.
 
 Every envelope carries a per-sender sequence number. A message whose seq is at
 or below the sender's last **finalized** seq is a replay and is rejected at
-admission on every ledger node, counted as `drops.stale_seq`.
+admission on every ledger node, counted as `drops.stale_seq`. After each commit
+every node also drops pooled messages at or below the raised floors, counted as
+`drops.stale_purged`.
 
 Gaps are allowed and meaningless — seqs are wall-clock seeded, so a restart
 never reuses one. **The seq does not define ordering**; the sequencer does.

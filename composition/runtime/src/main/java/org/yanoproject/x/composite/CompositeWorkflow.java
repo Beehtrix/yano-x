@@ -1,6 +1,7 @@
 package org.yanoproject.x.composite;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 
@@ -31,6 +32,18 @@ public interface CompositeWorkflow {
             long candidateHeight
     ) {
         return validate(routedMessage);
+    }
+
+    /**
+     * Admission with the committed tip's timestamp and committed state (ADR-059 §7 framework addition 16). The
+     * context's reader is the whole composite's committed view; a workflow hands each component kernel only that
+     * component's namespace. Advisory, like every admission. The default ignores the context.
+     */
+    default AppStateMachine.AdmissionResult validateForBlock(
+            AppMessage routedMessage,
+            AdmissionContext context
+    ) {
+        return validateForBlock(routedMessage, context.candidateHeight());
     }
 
     void apply(AppBlockExecutionContext execution, CompositeWorkflowContext context);

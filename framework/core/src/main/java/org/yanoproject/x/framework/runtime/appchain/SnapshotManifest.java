@@ -9,11 +9,13 @@ import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -25,14 +27,29 @@ import java.util.stream.Stream;
  * checkpoint to a specific certified tip — chain id, genesis/profile identity,
  * height, tip block hash, state root, membership epochs, last confirmed anchor,
  * and a sha256 of every file — signed by the snapshotting member's key. Restore verification runs
- * BEFORE the DB is opened (RocksDB mutates files on open); a marker file
- * records success so normal restarts skip re-verification.
+ * BEFORE the DB is opened (RocksDB mutates files on open); the opened ledger is
+ * then bound to the manifest, and only after that binding succeeds does a marker
+ * file record success so normal restarts skip re-verification.
  */
 final class SnapshotManifest {
 
     static final String MANIFEST_FILE = "snapshot-manifest.json";
     static final String SIG_FILE = "snapshot-manifest.sig";
-    static final String VERIFIED_MARKER = ".manifest-verified";
+    /** Written only after the opened ledger is bound to the manifest. */
+    static final String VERIFIED_MARKER = ".manifest-verified-v2";
+    /**
+     * Marker of earlier builds, written before binding: it may sit on a healthy
+     * restored ledger or on a restore those builds refused. It never skips
+     * verification; see {@link PreOpen#legacyMarker()}. Excluded from the file hashes.
+     */
+    static final String LEGACY_VERIFIED_MARKER = ".manifest-verified";
+    /**
+     * Written once a fresh restore's manifest verifies, before the store is opened; removed with the verified
+     * marker. A start that finds it without the verified marker meets a restore that was interrupted after
+     * opening: the files no longer match the manifest, and the operator re-copies the snapshot and its sidecar.
+     * Excluded from the file hashes.
+     */
+    static final String RESTORE_IN_PROGRESS = ".restore-in-progress";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -42,19 +59,19 @@ final class SnapshotManifest {
     /** Write the manifest + detached signature into a freshly created snapshot dir. */
     static void write(Path snapshotDir, String chainId, long height, byte[] tipBlockHash,
                       byte[] stateRoot, byte[] memberEpochsBytes, String lastAnchorTx,
-                      long lastAnchorToHeight, StateCommitmentIdentity stateIdentity,
-                      SignerProvider signer) {
+                      long lastAnchorToHeight, List<String> columnFamilies,
+                      StateCommitmentIdentity stateIdentity, SignerProvider signer) {
         try {
             Map<String, Object> manifest = new LinkedHashMap<>();
             manifest.put("version", 2);
-            // Ledger format (ADR-010 FX-M2): the CF set this checkpoint carries.
-            // A build that lists fewer CFs cannot open this snapshot (RocksDB
-            // refuses unlisted families) — this field turns that into an
-            // operator-readable diagnostic instead of a bare RocksDB error.
-            manifest.put("ledgerFormat", 3);
-            manifest.put("columnFamilies", java.util.List.of("default", "app_blocks", "app_meta",
-                    "app_msgs", "mpf_nodes", "app_query_index", "app_fx_records", "app_fx_runtime",
-                    "jmt_nodes", "jmt_values", "jmt_roots", "jmt_stale", "jmt_metadata"));
+            // Ledger format (ADR-010 FX-M2): the CF set this checkpoint carries,
+            // as listed from the checkpoint itself. A build that lists fewer CFs
+            // cannot open this snapshot (RocksDB refuses unlisted families) —
+            // this field turns that into an operator-readable diagnostic
+            // instead of a bare RocksDB error.
+            // 4 (ADR-059 addition 15): adds app_outcomes, the outcome records and their lookup index.
+            manifest.put("ledgerFormat", 4);
+            manifest.put("columnFamilies", List.copyOf(columnFamilies));
             manifest.put("chainId", chainId);
             manifest.put("height", height);
             manifest.put("blockHash", tipBlockHash != null ? HexUtil.encodeHexString(tipBlockHash) : "");
@@ -85,18 +102,48 @@ final class SnapshotManifest {
     }
 
     /**
-     * Pre-open restore verification: manifest signature (by a trusted member
-     * key) and every file hash. No manifest, or an existing verified marker,
-     * means nothing to do.
+     * Result of pre-open verification.
      *
-     * @return the parsed manifest when verification JUST ran (the caller then
-     *         binds the opened ledger to it), or null when skipped
+     * @param manifest     the signature-verified manifest the opened ledger is then checked against
+     * @param legacyMarker true when the ledger carries only an earlier build's marker: the
+     *                     file hashes were not checked (an opened ledger's files have changed),
+     *                     and the caller decides from the opened tip whether to bind
+     */
+    record PreOpen(JsonNode manifest, boolean legacyMarker) {
+    }
+
+    /**
+     * Pre-open restore verification: manifest signature (by a trusted member
+     * key), the signed chain id against the configured one, and every file
+     * hash. No manifest, or an existing verified marker, means nothing to do.
+     * When only an earlier build's marker is present the file hashes are
+     * skipped. This does not write the marker: the caller writes it with
+     * {@link #markVerified} once the opened ledger passes its checks.
+     *
+     * @return the verified manifest when verification JUST ran, or null when skipped
      * @throws IllegalStateException on any verification failure
      */
-    static JsonNode verifyPreOpen(Path ledgerDir, Set<String> trustedKeysHex, Logger log) {
+    static PreOpen verifyPreOpen(Path ledgerDir, Set<String> trustedKeysHex, String expectedChainId,
+                                 Logger log) {
+        return verifyPreOpen(ledgerDir, trustedKeysHex, expectedChainId, log, true);
+    }
+
+    /**
+     * As {@link #verifyPreOpen(Path, Set, String, Logger)}; with {@code recordStart} false (the offline check of a
+     * copied snapshot) nothing is written into the directory.
+     */
+    static PreOpen verifyPreOpen(Path ledgerDir, Set<String> trustedKeysHex, String expectedChainId,
+                                 Logger log, boolean recordStart) {
         Path manifestPath = ledgerDir.resolve(MANIFEST_FILE);
         if (!Files.exists(manifestPath) || Files.exists(ledgerDir.resolve(VERIFIED_MARKER))) {
             return null;
+        }
+        boolean legacyMarker = Files.exists(ledgerDir.resolve(LEGACY_VERIFIED_MARKER));
+        if (Files.exists(ledgerDir.resolve(RESTORE_IN_PROGRESS))) {
+            throw new IllegalStateException("A restore of the snapshot in " + ledgerDir + " was interrupted after "
+                    + "the store was opened (ADR-068 §8 first start); its files no longer match the manifest. Move "
+                    + "this half-restored directory to an archive path, copy the snapshot into place again (keep "
+                    + "the resync sidecar beside it) and start again");
         }
         try {
             byte[] manifestBytes = Files.readAllBytes(manifestPath);
@@ -117,7 +164,18 @@ final class SnapshotManifest {
                     HexUtil.decodeHexString(signerKey))) {
                 throw new IllegalStateException("Snapshot manifest signature verification FAILED");
             }
+            String chainId = manifest.path("chainId").asText("");
+            if (!chainId.equals(expectedChainId)) {
+                throw new IllegalStateException("Snapshot manifest chain id '" + chainId
+                        + "' does not match the configured chain '" + expectedChainId + "'");
+            }
 
+            if (legacyMarker) {
+                log.info("Snapshot manifest signature VERIFIED (signer {}, height {}); file hashes skipped "
+                                + "because the ledger carries an earlier build's verification marker",
+                        signerKey, manifest.path("height").asLong());
+                return new PreOpen(manifest, true);
+            }
             Map<String, String> expected = new TreeMap<>();
             manifest.path("files").fields().forEachRemaining(
                     field -> expected.put(field.getKey(), field.getValue().asText()));
@@ -128,11 +186,13 @@ final class SnapshotManifest {
                         + ") — corrupt or tampered snapshot");
             }
 
-            Files.writeString(ledgerDir.resolve(VERIFIED_MARKER),
-                    "verified " + System.currentTimeMillis());
             log.info("Snapshot manifest VERIFIED: {} files, signer {}, height {}",
                     actual.size(), signerKey, manifest.path("height").asLong());
-            return manifest;
+            if (recordStart) {
+                Files.writeString(ledgerDir.resolve(RESTORE_IN_PROGRESS),
+                        "restore started " + System.currentTimeMillis());
+            }
+            return new PreOpen(manifest, false);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
@@ -143,19 +203,27 @@ final class SnapshotManifest {
     /**
      * Post-open binding (only right after a verified restore): the opened
      * ledger's tip must be exactly the snapshot the manifest attests.
+     *
+     * @param tipBlockChainId chain id recorded in the stored tip block, or null for an empty ledger
+     * @param lastAnchorTx    the ledger's last confirmed anchor tx, or null when none
      */
     static void verifyPostOpen(JsonNode manifest, long tipHeight, byte[] tipBlockHash,
-                               byte[] stateRoot, byte[] memberEpochsBytes,
+                               String tipBlockChainId, byte[] stateRoot, byte[] memberEpochsBytes,
+                               String lastAnchorTx, long lastAnchorToHeight,
                                StateCommitmentIdentity stateIdentity) {
-        long height = manifest.path("height").asLong();
+        long height = requireLong(manifest, "height");
         if (tipHeight != height) {
             throw new IllegalStateException("Restored ledger tip " + tipHeight
                     + " != manifest height " + height);
         }
         verifyStateIdentity(manifest, stateIdentity);
-        if (height == 0) {
-            return; // empty-ledger snapshot: nothing more to bind
+        String epochsHash = HexUtil.encodeHexString(
+                Blake2bUtil.blake2bHash256(memberEpochsBytes != null ? memberEpochsBytes : new byte[0]));
+        if (!epochsHash.equals(manifest.path("memberEpochsHash").asText(""))) {
+            throw new IllegalStateException("Restored membership epochs do not match the manifest");
         }
+        verifyLastAnchor(manifest, lastAnchorTx, lastAnchorToHeight);
+        // Empty values encode an absent hash or root, as the writer does for an empty ledger
         String blockHashHex = tipBlockHash != null ? HexUtil.encodeHexString(tipBlockHash) : "";
         if (!blockHashHex.equals(manifest.path("blockHash").asText(""))) {
             throw new IllegalStateException("Restored tip block hash does not match the manifest");
@@ -164,10 +232,78 @@ final class SnapshotManifest {
         if (!stateRootHex.equals(manifest.path("stateRoot").asText(""))) {
             throw new IllegalStateException("Restored state root does not match the manifest");
         }
-        String epochsHash = HexUtil.encodeHexString(
-                Blake2bUtil.blake2bHash256(memberEpochsBytes != null ? memberEpochsBytes : new byte[0]));
-        if (!epochsHash.equals(manifest.path("memberEpochsHash").asText(""))) {
-            throw new IllegalStateException("Restored membership epochs do not match the manifest");
+        if (height == 0) {
+            return; // empty-ledger snapshot: no tip block to bind
+        }
+        if (!manifest.path("chainId").asText("").equals(tipBlockChainId)) {
+            throw new IllegalStateException("Restored tip block chain id '" + tipBlockChainId
+                    + "' does not match the manifest");
+        }
+    }
+
+    /** The signed snapshot height. */
+    static long height(JsonNode manifest) {
+        return requireLong(manifest, "height");
+    }
+
+    /** A signed numeric field, refused unless it is an integer that fits a long exactly. */
+    private static long requireLong(JsonNode manifest, String field) {
+        JsonNode value = manifest.path(field);
+        if (!value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw new IllegalStateException("Snapshot manifest field '" + field + "' is not a valid height");
+        }
+        return value.longValue();
+    }
+
+    /** The anchor pair is present exactly when {@link #write} would have written it. */
+    private static void verifyLastAnchor(JsonNode manifest, String lastAnchorTx, long lastAnchorToHeight) {
+        boolean expected = lastAnchorTx != null && !lastAnchorTx.isBlank();
+        boolean matches = expected
+                ? manifest.path("lastAnchorTx").isTextual()
+                        && lastAnchorTx.equals(manifest.path("lastAnchorTx").textValue())
+                        && requireLong(manifest, "lastAnchorToHeight") == lastAnchorToHeight
+                : !manifest.has("lastAnchorTx") && !manifest.has("lastAnchorToHeight");
+        if (!matches) {
+            throw new IllegalStateException("Restored last anchor does not match the manifest");
+        }
+    }
+
+    /**
+     * Record a completed restore verification so later starts skip it. Until then a restore is not complete: a start
+     * that stopped before this marker finds {@link #RESTORE_IN_PROGRESS} and refuses until the snapshot is copied in
+     * again. The marker and its directory are forced to disk before the in-progress file is removed.
+     */
+    static void markVerified(Path ledgerDir) {
+        try {
+            Path marker = ledgerDir.resolve(VERIFIED_MARKER);
+            try (java.nio.channels.FileChannel out = java.nio.channels.FileChannel.open(marker,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE,
+                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
+                java.nio.ByteBuffer bytes = java.nio.ByteBuffer.wrap(
+                        ("verified " + System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8));
+                while (bytes.hasRemaining()) {
+                    out.write(bytes);
+                }
+                out.force(true);
+            }
+            forceDirectory(ledgerDir);
+            Files.deleteIfExists(ledgerDir.resolve(RESTORE_IN_PROGRESS));
+            forceDirectory(ledgerDir);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to record snapshot verification in " + ledgerDir, e);
+        }
+    }
+
+    /** Force a directory's entries to disk; a platform that cannot open a directory as a channel skips it. */
+    private static void forceDirectory(Path directory) throws IOException {
+        java.nio.channels.FileChannel channel;
+        try {
+            channel = java.nio.channels.FileChannel.open(directory, java.nio.file.StandardOpenOption.READ);
+        } catch (IOException | UnsupportedOperationException cannotOpen) {
+            return;
+        }
+        try (channel) {
+            channel.force(true);
         }
     }
 
@@ -195,7 +331,8 @@ final class SnapshotManifest {
             paths.filter(Files::isRegularFile).forEach(file -> {
                 String relative = dir.relativize(file).toString();
                 if (MANIFEST_FILE.equals(relative) || SIG_FILE.equals(relative)
-                        || VERIFIED_MARKER.equals(relative)) {
+                        || VERIFIED_MARKER.equals(relative) || LEGACY_VERIFIED_MARKER.equals(relative)
+                        || RESTORE_IN_PROGRESS.equals(relative)) {
                     return;
                 }
                 hashes.put(relative, sha256Hex(file));

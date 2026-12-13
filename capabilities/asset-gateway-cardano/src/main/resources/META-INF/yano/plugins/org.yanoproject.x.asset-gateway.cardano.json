@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "id": "org.yanoproject.x.asset-gateway.cardano",
+  "version": "${pluginVersion}",
+  "yanoApi": { "min": 3, "max": 3, "minLevel": 4 },
+  "dependencies": [],
+  "contributions": [
+    {
+      "kind": "l1-observer",
+      "name": "asset-vault-deposit-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetVaultDepositObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-vault-payout-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetVaultPayoutObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-anchor-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetAnchorObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-shard-bootstrap-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetShardBootstrapObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-exit-mode-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetExitModeObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-forced-withdrawal-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetForcedWithdrawalObserverProvider"
+    },
+    {
+      "kind": "l1-observer",
+      "name": "asset-cip113-wiring-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.Cip113WiringObserverProvider"
+    },
+    {
+      "kind": "effect-executor",
+      "name": "asset-settlement",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AssetSettlementExecutorFactory"
+    },
+    {
+      "kind": "membership-handoff-gate",
+      "name": "asset-anchor-handoff-v1",
+      "provider": "org.yanoproject.x.assets.cardano.gateway.AnchorHandoffGateProvider"
+    }
+  ]
+}

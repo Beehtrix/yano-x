@@ -172,7 +172,7 @@ export default {
   sources: [
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/AppBlock.java',
       anchors: ['BLOCK_VERSION = 3', 'proposer wall clock, unix millis', 'merkle root over the ordered message ids',
-        'state commitment root AFTER applying this block', 'canonical new-view evidence (empty in view zero)',
+        'state commitment root AFTER applying this block', 'canonical new-view evidence of the origin view (empty in view zero)',
         'GENESIS_PREV_HASH = new byte[32]'] },
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/codec/AppBlockCodec.java',
       anchors: ['header.add(new ByteString(Blake2bUtil.blake2bHash256(block.justification())));',
@@ -181,7 +181,7 @@ export default {
       anchors: ['out.write(genesisId);', 'out.writeInt(quorum.threshold());', 'out.writeInt(quorum.maxByzantineMembers());',
         'out.write(observationProfileDigest);'] },
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/consensus/ConsensusDigests.java',
-      anchors: ['return vote(COMMIT_DOMAIN, block);'] },
+      anchors: ['return vote(COMMIT_DOMAIN, block.height(), certifyingView(block.view(), view),'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',
       anchors: ['has unsupported app-block version', 'chain identity does not match local app chain',
         'Proposal consensus context mismatch', 'is not from the deterministic leader', 'Proposal prev-hash mismatch',

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "profileId": "light-v1",
   "chains": [
-    {"chainId":"orders-chain","scenarioId":"orders","classification":"foundation","stateMachine":"ordered-log","proofBackend":"mpf","anchorEligible":true,"smokeHandler":"orders","expectedCapabilities":["state-index:finalized-message-v1","state-commitment:mpf-blake2b256-v1"]},
+    {"chainId":"orders-chain","scenarioId":"orders","classification":"foundation","stateMachine":"ordered-log","proofBackend":"mpf","anchorEligible":true,"smokeHandler":"orders","expectedCapabilities":["state-index:finalized-block-messages-v1","state-commitment:mpf-blake2b256-v1"]},
     {"chainId":"registry-chain","scenarioId":"registry","classification":"foundation","stateMachine":"kv-registry","proofBackend":"mpf","anchorEligible":true,"smokeHandler":"registry","expectedCapabilities":["state-commitment:mpf-blake2b256-v1"]},
     {"chainId":"approvals-chain","scenarioId":"approvals","classification":"foundation","stateMachine":"approvals","proofBackend":"mpf","anchorEligible":true,"smokeHandler":"approvals","expectedCapabilities":["approval:basic-quorum-v1","state-commitment:mpf-blake2b256-v1"]},
     {"chainId":"balances-chain","scenarioId":"balances","classification":"foundation","stateMachine":"balances","proofBackend":"mpf","anchorEligible":true,"smokeHandler":"balances","expectedCapabilities":["state-commitment:mpf-blake2b256-v1"]},

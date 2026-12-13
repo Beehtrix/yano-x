@@ -399,7 +399,7 @@ class EvidenceVerifierTrustContextTest {
                 0, new byte[0], 1_000 + height, AppBlockCodec.messagesRoot(messages),
                 filled(7), messages, proposer, FinalityCert.empty());
         byte[] signature = CryptoConfiguration.INSTANCE.getSigningProvider()
-                .sign(ConsensusDigests.commit(unsigned), seed);
+                .sign(ConsensusDigests.commit(unsigned, unsigned.view()), seed);
         return unsigned.withCert(new FinalityCert(scheme, List.of(
                 new FinalityCert.Signature(
                         KeyGenUtil.getPublicKeyFromPrivateKey(seed), signature))));

@@ -188,7 +188,7 @@ class AppChainEvidenceTest {
                 .proposerKeyHex(pubA)
                 .threshold(1)
                 .maxMessageBytes(3_000)
-                .blockMaxBytes(8_192)
+                .blockMaxBytes(20_480) // ADR-068 D11 floor for 3,000-byte messages
                 .blockIntervalMs(100)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();

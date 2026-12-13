@@ -325,11 +325,17 @@ the complete deterministic verification during application. Invalid finalized
 input is a deterministic no-op with a stable reason for diagnostics; it cannot
 escape `apply()` and stall the block.
 
-V1 verification is total for every 32-byte public-key candidate. It captures
-the strict JDK `SunEC` provider instance at contract initialization and also
-requires a concrete CCL Ed25519 verifier; it does not resolve through CCL's
-mutable global `CryptoConfiguration`. Invalid curve points, non-canonical
-signatures, or verifier failures return `false`. Preferred definite CBOR is
+V1 verification is total for every 32-byte public-key candidate. It uses one
+concrete, pinned CCL verifier (`BouncyCastleEd25519Verifier`); it does not
+resolve through CCL's mutable global `CryptoConfiguration`. Invalid curve
+points, non-canonical signatures, or verifier failures return `false`.
+
+*(Revision note, 2026-12-03.)* V1 was first built as a two-verifier profile.
+It now runs one pinned verifier with the same acceptance
+under CCL's default configuration; a differential test
+against the earlier profile (`src/ed25519Differential` in
+`capabilities/cardano-wallet-auth`, also run by `role-workflow-contracts`)
+shows identical verdicts; see ADR-059 D13 §1. Preferred definite CBOR is
 required, and every set-like array must already use its frozen sorted order;
 decoders reject rather than normalize alternative bytes.
 
@@ -955,8 +961,8 @@ SPIs, existing query/proof endpoints, and existing member-governance identity.
 - Policy semantics: bounded conjunctive clauses, count, actor/organization
   distinctness, explicit proposer roles, `DISABLED`/`ANY_ELIGIBLE` rejection,
   and block-height lifetime.
-- Actor crypto: Ed25519 v1, total dual verification using a captured strict JDK
-  provider and concrete CCL verifier, immutable full revisions, bounded
+- Actor crypto: Ed25519 v1, total verification with one pinned concrete CCL
+  verifier (the earlier dual profile's acceptance rule, unchanged), immutable full revisions, bounded
   retained key epochs, proof-of-possession for every new key, and SHA-256
   statement digest.
 - Governance: profile-committed administrator member set/threshold/lifetime,

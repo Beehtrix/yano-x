@@ -8,6 +8,8 @@ import java.util.Set;
 
 /** Startup-safe framework rules shared by the runtime and resolved-mode tooling. */
 public final class AppChainConfigSemantics {
+    private static final String PROPOSER_MAX_MESSAGES = "block.proposer-max-messages";
+
     private AppChainConfigSemantics() {
     }
 
@@ -33,7 +35,26 @@ public final class AppChainConfigSemantics {
             throw new IllegalArgumentException(
                     "anchor.signing-key is required when anchoring is enabled");
         }
+        validateProposerMaxMessages(config);
         return members;
+    }
+
+    /** {@code block.proposer-max-messages}, when set: a whole number in 1..{@code block.max-messages}. */
+    private static void validateProposerMaxMessages(AppChainConfig config) {
+        String configured = config.pluginSettings().get(PROPOSER_MAX_MESSAGES);
+        if (configured == null || configured.isBlank()) {
+            return;
+        }
+        long value;
+        try {
+            value = Long.parseLong(configured.trim());
+        } catch (NumberFormatException malformed) {
+            throw new IllegalArgumentException(PROPOSER_MAX_MESSAGES + " must be a whole number: " + configured);
+        }
+        if (value < 1 || value > config.maxBlockMessages()) {
+            throw new IllegalArgumentException(PROPOSER_MAX_MESSAGES + " must be 1.." + config.maxBlockMessages()
+                    + " (block.max-messages): " + configured);
+        }
     }
 
     public static Set<String> normalizeMemberKeys(Set<String> keys) {

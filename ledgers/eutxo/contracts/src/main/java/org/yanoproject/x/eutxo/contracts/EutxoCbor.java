@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.contracts;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.CborException;
 import co.nstant.in.cbor.CborEncoder;
@@ -79,7 +80,8 @@ final class EutxoCbor {
     }
 
     static List<EutxoRecord> decodeRecords(byte[] bytes) {
-        List<DataItem> envelope = array(item(bytes), 2, "record list");
+        List<DataItem> envelope = array(item(bytes, Math.max(CborBounds.DEFAULT_MAX_ITEMS, bytes.length)), 2,
+                "record list");
         version(envelope.get(0));
         List<EutxoRecord> records = new ArrayList<>();
         for (DataItem value : array(envelope.get(1), -1, "records")) {
@@ -492,8 +494,17 @@ final class EutxoCbor {
     }
 
     private static DataItem item(byte[] bytes) {
+        return item(bytes, CborBounds.DEFAULT_MAX_ITEMS);
+    }
+
+    /**
+     * One fixed-shape value, nested at most the default depth, with at most {@code maxItems} items (a record list's
+     * item count grows with its records, so it passes the input's length). Well-formedness is the decoder's.
+     */
+    private static DataItem item(byte[] bytes, int maxItems) {
         Objects.requireNonNull(bytes, "bytes");
         try {
+            CborBounds.requireLengthsWithin(bytes, CborBounds.DEFAULT_MAX_DEPTH, maxItems);
             List<DataItem> items = new CborDecoder(new ByteArrayInputStream(bytes)).decode();
             if (items.size() != 1) {
                 throw new IllegalArgumentException("expected one canonical CBOR item");

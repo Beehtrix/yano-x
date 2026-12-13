@@ -3,6 +3,7 @@ package org.yanoproject.x.framework.cardano;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.DataItem;
+import co.nstant.in.cbor.model.SimpleValue;
 import co.nstant.in.cbor.model.UnsignedInteger;
 import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.address.AddressProvider;
@@ -19,6 +20,7 @@ import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import com.bloxbean.cardano.client.crypto.SecretKey;
 import com.bloxbean.cardano.client.crypto.VerificationKey;
 import com.bloxbean.cardano.client.function.helper.SignerProviders;
+import com.bloxbean.cardano.client.metadata.MetadataBuilder;
 import com.bloxbean.cardano.client.plutus.spec.BigIntPlutusData;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
 import com.bloxbean.cardano.client.quicktx.QuickTxBuilder;
@@ -37,6 +39,7 @@ import org.julclang.clientlib.eval.JulcTransactionEvaluator;
 import org.rocksdb.WriteBatch;
 import org.slf4j.Logger;
 import org.yanoproject.api.rollback.RollbackCapableStore;
+import org.yanoproject.api.utxo.UtxoReadView;
 import org.yanoproject.api.utxo.UtxoState;
 import org.yanoproject.api.utxo.model.Utxo;
 import org.yanoproject.runtime.util.LifecycleFailures;
@@ -45,9 +48,11 @@ import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
+import org.yanoproject.x.framework.publication.PublicationPointerV1;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
+import org.yanoproject.x.framework.api.appchain.membership.MembershipHandoff;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -65,6 +70,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -75,6 +82,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -98,10 +106,30 @@ import java.util.function.Supplier;
  * if some don't respond before the round deadline, the leader rebuilds the
  * body with the responsive subset — provided it still meets the on-chain
  * threshold — and re-collects (signatures are body-specific).
+ *
+ * <p>ADR-059 framework additions, all opt-in through {@link AnchorProfileSettings} and
+ * {@code membership.anchor-handoff}:
+ * <ul>
+ *   <li>anchor v2 (addition 5): the datum carries {@code updatedAtMs}, bound to the
+ *       body's validity upper bound within {@code max-window-ms}; the leader sends a pure
+ *       heartbeat when no advance happened for {@code anchor.max-interval-minutes}, and
+ *       members check the same rules before co-signing;</li>
+ *   <li>body hardening (addition 6, always on): a member resolves every input, including
+ *       collateral, in its own UTxO view, refuses any script input other than the anchor,
+ *       any input locked by its own member key, and any mint, certificate, withdrawal,
+ *       vote or proposal; the leader runs the same structural checks on its own body;</li>
+ *   <li>pinned identity (addition 3): the identity comes from configuration, never from a
+ *       sign request, and startup fails closed on a mismatch;</li>
+ *   <li>membership handoff (addition 4, anchor side): a committed pending membership is
+ *       the anchor's next member set, and co-signers are the current anchor datum's
+ *       members.</li>
+ * </ul>
  */
 final class ScriptAnchorService {
 
     static final String TOPIC_SIGN = "~anchor/sign";
+    /** Sign request v2 (ADR-059 D8g §7); v1 is replaced. */
+    static final int SIGN_REQUEST_VERSION = 2;
     static final String TOPIC_SIG = "~anchor/sig";
     private static final CborStructurePreflight.Limits ANCHOR_MESSAGE_CBOR_LIMITS =
             new CborStructurePreflight.Limits(
@@ -113,6 +141,7 @@ final class ScriptAnchorService {
                     AppChainConfig.MAX_MESSAGE_BYTES);
 
     private static final long MIN_INPUT_LOVELACE = 1_000_000;
+    private static final String COSIGN_REFUSED = "Co-sign refused: ";
     private static final long RESUBMIT_AFTER_MS = 120_000;
     /** Co-sign round deadline before falling back to the responsive subset. */
     private static final long COSIGN_ROUND_TIMEOUT_MS = 30_000;
@@ -159,6 +188,8 @@ final class ScriptAnchorService {
     /** Durable L1 facts awaiting local completion (ADR-038 D4a); empty means none. */
     private static final String META_SCRIPT_OBSERVED_SUBMIT = "anchor_script_observed_submit_v1";
     private static final String META_SCRIPT_OBSERVED_BOOTSTRAP = "anchor_script_observed_bootstrap_v1";
+    /** ADR-059 D8g §1 (r28): the L1 time ({@code updatedAtMs}) of the last confirmed height advance, for root age. */
+    private static final String META_LAST_ROOT_ADVANCE_MS = "anchor_last_root_advance_l1_ms";
     private static final int MAX_ADOPTION_TXS = 8;
 
     private final String chainId;
@@ -210,6 +241,28 @@ final class ScriptAnchorService {
     private volatile long anchoredCount;
     private volatile long lastAnchoredL1Slot;
     private volatile String lastAnchorTxHash;
+    /** Chain-wide anchor profile (ADR-059); v1 without a pin unless wired. */
+    private volatile AnchorProfileSettings profile = AnchorProfileSettings.defaults();
+    /** {@code membership.anchor-handoff}: next members and co-signers follow the handoff (D8h §2). */
+    private volatile boolean handoffMode;
+    private volatile Supplier<Optional<MembershipHandoff>> pendingHandoff = Optional::empty;
+    /** Clock of co-sign round and submission timeouts (replaceable in tests). */
+    private volatile LongSupplier roundClock = System::currentTimeMillis;
+    /** Wall clock for heartbeat scheduling (replaceable in tests). */
+    private volatile LongSupplier wallClock = System::currentTimeMillis;
+    /** This node's configured UTxO storage filter (review P2-1); NONE when unfiltered. */
+    private volatile L1UtxoViewFilter utxoViewFilter = L1UtxoViewFilter.NONE;
+    /** Startup finding on {@link #utxoViewFilter} for status, or null. */
+    private volatile String utxoViewWarning;
+    /** Last co-sign request this member refused on the body rules, for status (review P2-1). */
+    private volatile BodyRefusal lastCosignRefusal;
+    private volatile long lastCosignRefusalAt;
+    /** ADR-059 addition 14: the publish-before-anchoring gate; null when publication is off on this node. */
+    private volatile AnchorPublicationGate publication;
+    private volatile LongSupplier stableAnchoredHeight = () -> 0L;
+    private volatile LongFunction<OptionalLong> anchorTargetHint = anchored -> OptionalLong.empty();
+    /** The current round's plan with publication on: a pure heartbeat, or a published target. */
+    private volatile RoundPlan roundPlan;
 
     ScriptAnchorService(String chainId,
                         String applicationId,
@@ -283,6 +336,209 @@ final class ScriptAnchorService {
         this.confirmationListener = Objects.requireNonNull(listener, "listener");
     }
 
+    /** Select the chain's anchor profile; the artifacts must implement the same ABI version. */
+    void wireAnchorProfile(AnchorProfileSettings settings) {
+        Objects.requireNonNull(settings, "settings");
+        if (settings.version() != artifacts.version()) {
+            throw new IllegalArgumentException("Anchor profile version " + settings.version()
+                    + " does not match the anchor artifacts (v" + artifacts.version() + ")");
+        }
+        this.profile = settings;
+    }
+
+    /** Opt in to the D8b membership handoff with the committed pending change source. */
+    void wireMembershipHandoff(boolean enabled, Supplier<Optional<MembershipHandoff>> pending) {
+        this.pendingHandoff = Objects.requireNonNull(pending, "pending");
+        this.handoffMode = enabled;
+    }
+
+    void setWallClock(LongSupplier clock) {
+        this.wallClock = Objects.requireNonNull(clock, "clock");
+    }
+
+    void setRoundClock(LongSupplier clock) {
+        this.roundClock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * Turns on the publish-before-anchoring rules (ADR-059 D8g §7, addition 14): sign request v2 then requires a
+     * pointer on every non-heartbeat advance, the member check runs before every such signature, and the leader
+     * anchors only published targets.
+     *
+     * @param gate                 the gate and its worker
+     * @param stableAnchoredHeight the highest app height an L1-stable anchor covers (checkpoint exports wait for it)
+     * @param anchorTargetHint     the machine's preferred next target above an anchored height (trigger c)
+     */
+    void wirePublication(AnchorPublicationGate gate, LongSupplier stableAnchoredHeight,
+                         LongFunction<OptionalLong> anchorTargetHint) {
+        this.publication = Objects.requireNonNull(gate, "gate");
+        this.stableAnchoredHeight = Objects.requireNonNull(stableAnchoredHeight, "stableAnchoredHeight");
+        this.anchorTargetHint = Objects.requireNonNull(anchorTargetHint, "anchorTargetHint");
+    }
+
+    AnchorPublicationGate publication() {
+        return publication;
+    }
+
+    /**
+     * The machine's preferred next target above an anchored height (trigger c). Every member reads it for the
+     * mandatory page "anchored PAUSED while committed ACTIVE" ({@code anchoredPausedWhileCommittedActive}).
+     */
+    void wireAnchorTargetHint(LongFunction<OptionalLong> anchorTargetHint) {
+        this.anchorTargetHint = Objects.requireNonNull(anchorTargetHint, "anchorTargetHint");
+    }
+
+    /** Stops the publication worker; the anchor service holds nothing else to release. */
+    void close() {
+        AnchorPublicationGate gate = publication;
+        publication = null;
+        if (gate != null) {
+            gate.close();
+        }
+    }
+
+    /**
+     * Check this node's configured UTxO storage filter against what script anchoring needs
+     * (review P2-1). Every member resolves every input of a co-sign body, including the
+     * leader's fee and collateral inputs, in its own UTxO view and refuses what it cannot
+     * resolve, so a filter that drops the leader's wallet makes the member refuse every
+     * advance. Fails (startup) where the misconfiguration is certain: this node's own anchor
+     * wallet (leader) or the known anchor script address is filtered out. Otherwise, with a
+     * filter on, records a prominent status warning: a follower cannot know the leader's
+     * wallet address, so the operator must make sure the filter admits it.
+     */
+    void checkUtxoViewFilter(L1UtxoViewFilter filter) {
+        this.utxoViewFilter = Objects.requireNonNull(filter, "filter");
+        if (!filter.filtering()) {
+            utxoViewWarning = null;
+            return;
+        }
+        List<String> missing = new ArrayList<>();
+        if (walletAddress != null && !filter.admits(walletAddress.getAddress(),
+                walletAddress.getPaymentCredentialHash().orElse(null))) {
+            missing.add("this node's anchor wallet " + walletAddress.getAddress());
+        }
+        byte[] scriptHash = ledger.metaBytes(META_SCRIPT_HASH);
+        if (scriptHash != null && scriptHash.length == 28) {
+            Address scriptAddress = AddressProvider.getEntAddress(Credential.fromScript(scriptHash), network);
+            if (!filter.admits(scriptAddress.getAddress(), scriptHash)) {
+                missing.add("the anchor script address " + scriptAddress.getAddress());
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalStateException("App-chain '" + chainId + "': script anchoring needs "
+                    + "every member's UTxO view to hold the anchor thread and the leader's fee and "
+                    + "collateral inputs, but " + L1UtxoViewFilter.ENABLED + "=true drops "
+                    + String.join(" and ", missing) + ". Add them to " + L1UtxoViewFilter.ADDRESSES
+                    + " or " + L1UtxoViewFilter.PAYMENT_CREDENTIALS + ", or disable the UTxO filter");
+        }
+        utxoViewWarning = L1UtxoViewFilter.ENABLED + "=true: this member co-signs an anchor "
+                + "advance only if its filtered UTxO view resolves every input, so the filter must "
+                + "admit the anchor leader's wallet address (fee and collateral inputs); otherwise "
+                + "every advance is refused as an unresolvable input";
+        if (scriptAnchoringInUse()) {
+            logWarnSafely("Script-anchor: {}", utxoViewWarning);
+        }
+    }
+
+    /**
+     * Does this chain use script anchoring? True when this node leads in script mode or a
+     * script-anchor identity is known (bootstrapped, adopted or pinned). Followers of chains
+     * that anchor in metadata mode, or not at all, never see a co-sign request.
+     */
+    private boolean scriptAnchoringInUse() {
+        if (leader && anchorConfig.scriptMode() || profile.pinned() != null) {
+            return true;
+        }
+        byte[] scriptHash = ledger.metaBytes(META_SCRIPT_HASH);
+        return scriptHash != null && scriptHash.length == 28;
+    }
+
+    /**
+     * ADR-059 review P3: the persisted anchor identity must have been made by the configured
+     * validator. An {@code anchor-profile.version} (or validator) switch on an existing thread
+     * would otherwise leave the node refusing every advance; fail startup with the cause.
+     */
+    void verifyPersistedScriptHash() {
+        byte[] policyId = ledger.metaBytes(META_SCRIPT_POLICY_ID);
+        byte[] persisted = ledger.metaBytes(META_SCRIPT_HASH);
+        if (policyId == null || policyId.length != 28 || persisted == null || persisted.length != 28) {
+            return;
+        }
+        byte[] configured = AnchorScriptArtifacts.scriptHash(artifacts.validator(policyId));
+        if (!Arrays.equals(configured, persisted)) {
+            throw new IllegalStateException("App-chain '" + chainId + "': the persisted script-anchor "
+                    + "identity (scriptHash " + HexUtil.encodeHexString(persisted) + ") was made by a "
+                    + "different validator than the configured anchor artifacts (scriptHash "
+                    + HexUtil.encodeHexString(configured) + ", anchor-profile.version="
+                    + artifacts.version() + "). An existing anchor thread keeps its ABI version and "
+                    + "validator: restore the previous anchor-profile.version / anchor.script.validator, "
+                    + "or start a new chain with a new anchor thread");
+        }
+    }
+
+    AnchorProfileSettings profile() {
+        return profile;
+    }
+
+    /**
+     * ADR-059 D8b: with a pinned identity, check it against the configured artifacts and
+     * this chain's commitment identity, and install it as the authoritative identity.
+     * Throws (failing startup) on any mismatch, including an already persisted identity
+     * that differs. Without a pin it does nothing.
+     */
+    void installPinnedIdentity() {
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
+        if (pinned == null) {
+            return;
+        }
+        synchronized (anchorLock) {
+            byte[] expectedScriptHash = AnchorScriptArtifacts.scriptHash(
+                    artifacts.validator(pinned.threadPolicyId()));
+            List<String> mismatches = new ArrayList<>();
+            if (!Arrays.equals(expectedScriptHash, pinned.scriptHash())) {
+                mismatches.add("script-hash (configured artifact gives "
+                        + HexUtil.encodeHexString(expectedScriptHash) + ")");
+            }
+            if (!Arrays.equals(chainGenesisId(), pinned.genesisId())) {
+                mismatches.add("genesis-id");
+            }
+            if (!applicationId.equals(pinned.applicationId())) {
+                mismatches.add("application-id");
+            }
+            if (!commitmentProfileId().equals(pinned.commitmentProfile())) {
+                mismatches.add("commitment-profile");
+            }
+            if (!Arrays.equals(formatFingerprint(), pinned.formatFingerprint())) {
+                mismatches.add("format-fingerprint");
+            }
+            byte[] knownPolicy = ledger.metaBytes(META_SCRIPT_POLICY_ID);
+            byte[] knownScript = ledger.metaBytes(META_SCRIPT_HASH);
+            boolean persisted = knownPolicy != null && knownPolicy.length == 28;
+            if (persisted && (!Arrays.equals(knownPolicy, pinned.threadPolicyId())
+                    || !Arrays.equals(knownScript, pinned.scriptHash()))) {
+                mismatches.add("persisted anchor identity");
+            }
+            if (!mismatches.isEmpty()) {
+                throw new IllegalStateException("App-chain '" + chainId
+                        + "': pinned anchor identity does not match " + String.join(", ", mismatches));
+            }
+            Map<String, Long> longs = new LinkedHashMap<>();
+            Map<String, byte[]> bytes = new LinkedHashMap<>();
+            candidateResetValues(longs, bytes);
+            // A pinned identity is configuration, not an L1 checkpoint: no rollback or dead
+            // bootstrap confirmation may reset it.
+            longs.put(META_SCRIPT_BOOTSTRAP_SLOT, 0L);
+            longs.put(META_SCRIPT_IDENTITY_ADOPTED, 0L);
+            bytes.put(META_SCRIPT_POLICY_ID, pinned.threadPolicyId());
+            bytes.put(META_SCRIPT_HASH, pinned.scriptHash());
+            bytes.put(META_SCRIPT_BOOTSTRAP_TX, new byte[0]);
+            ledger.metaPutAll(longs, bytes);
+            logInfoSafely("Script-anchor identity PINNED by configuration: policyId={}, scriptHash={}",
+                    pinned.threadPolicyHex(), HexUtil.encodeHexString(pinned.scriptHash()));
+        }
+    }
+
     String anchorAddress() {
         byte[] scriptHash = ledger.metaBytes(META_SCRIPT_HASH);
         if (scriptHash != null && scriptHash.length == 28) {
@@ -311,28 +567,43 @@ final class ScriptAnchorService {
      * (ADR 008.4 §2.5). Identity — thread policy id + validator hash — derives
      * from the seed UTxO consumed here; it is persisted on L1 confirmation.
      * Needs no member signatures: identity starts at the minted token.
+     *
+     * <p>With a pinned identity (ADR-059 D8b) the identity is installed from configuration before
+     * its thread exists on L1. The leader then still mints that thread, once: only when a
+     * consistent read of the pinned validator address shows no output carrying any token of the
+     * pinned policy, and only from the wallet UTxO whose one-shot policy is the pinned one, with
+     * the pinned validator and thread name. When that read cannot be made, it fails with
+     * {@value #PINNED_THREAD_UNKNOWN} (recorded as the last error) and submits nothing.
      */
     Map<String, Object> bootstrap() {
         if (!leader)
             throw new IllegalStateException("Script-anchor bootstrap must run on the anchor node "
                     + "(anchor.enabled: true)");
         synchronized (anchorLock) {
-            if (bootstrapped()) {
-                Map<String, Object> existing = identityStatus();
-                existing.put("alreadyBootstrapped", true);
-                return existing;
-            }
             if (pendingBootstrap != null) {
                 Map<String, Object> pending = new LinkedHashMap<>();
                 pending.put("pendingTx", pendingBootstrap.txHash());
                 return pending;
             }
             try {
+                if (bootstrapped()) {
+                    PinnedThread thread = profile.pinned() == null ? PinnedThread.MINTED : pinnedThreadState();
+                    if (thread == PinnedThread.MINTED) {
+                        Map<String, Object> existing = identityStatus();
+                        existing.put("alreadyBootstrapped", true);
+                        return existing;
+                    }
+                    if (thread == PinnedThread.UNKNOWN) {
+                        throw new PinnedBootstrapRefusal("pinned-thread-state-unknown", PINNED_THREAD_UNKNOWN);
+                    }
+                }
                 BuiltBootstrap built = buildBootstrapTx();
+                requirePinned(built);
                 String txHash = txSubmitter.apply(built.txCbor());
                 pendingBootstrap = new PendingBootstrap(txHash, built.policyId(), built.scriptHash(),
                         built.datumHeight(), System.currentTimeMillis());
                 lastError = null;
+                lastCosignRefusal = null;
                 log.info("Script-anchor bootstrap tx submitted: {} (policyId={}, scriptAddress={})",
                         txHash, HexUtil.encodeHexString(built.policyId()), built.scriptAddress());
                 Map<String, Object> result = new LinkedHashMap<>();
@@ -341,10 +612,100 @@ final class ScriptAnchorService {
                 result.put("scriptHash", HexUtil.encodeHexString(built.scriptHash()));
                 result.put("scriptAddress", built.scriptAddress());
                 return result;
+            } catch (PinnedBootstrapRefusal refusal) {
+                // A known refusal: the fixed reason code tells a spent seed from a retryable read.
+                String reason = "Script-anchor bootstrap refused (reason=" + refusal.reason() + ")";
+                lastError = reason;
+                log.warn("Script-anchor bootstrap refused (reason={})", refusal.reason());
+                throw new IllegalStateException(reason, refusal);
             } catch (Throwable failure) {
-                recordFailure("bootstrap", failure);
-                throw new IllegalStateException(lastError, failure);
+                throw new IllegalStateException(recordFailure("bootstrap", failure), failure);
             }
+        }
+    }
+
+    /**
+     * A known pinned-bootstrap refusal, with an application-owned reason code:
+     * {@code pinned-thread-state-unknown} and {@code pinned-seed-unreadable} (retryable reads),
+     * {@code pinned-seed-missing} (absent from the configured wallet's current view: a wrong wallet
+     * or seed, or a spent seed), and
+     * {@code pinned-thread-policy-mismatch}, {@code pinned-validator-hash-mismatch} or
+     * {@code pinned-thread-name-mismatch} (configuration).
+     */
+    static final class PinnedBootstrapRefusal extends IllegalStateException {
+        private final String reason;
+
+        PinnedBootstrapRefusal(String reason, String message) {
+            super(message);
+            this.reason = reason;
+        }
+
+        PinnedBootstrapRefusal(String reason, String message, Throwable cause) {
+            super(message, cause);
+            this.reason = reason;
+        }
+
+        String reason() {
+            return reason;
+        }
+    }
+
+    static final String PINNED_THREAD_UNKNOWN = "pinned thread state unknown: L1 view unreadable";
+
+    /** What a consistent L1 read says about a pinned identity's thread. */
+    enum PinnedThread { MINTED, UNMINTED, UNKNOWN }
+
+    /**
+     * The pinned thread's state from one consistent read of the pinned validator address: MINTED
+     * when anything was ever anchored or observed, or when any output there carries a positive
+     * quantity under the pinned policy (whatever its token name or datum); UNMINTED only when the
+     * whole address was read and the view was still current; UNKNOWN otherwise.
+     */
+    PinnedThread pinnedThreadState() {
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
+        if (pinned == null || lastAnchoredHeight() != 0L
+                || ledger.metaLong(META_SCRIPT_BOOTSTRAP_SLOT, 0L) != 0L
+                || loadObservedBootstrap() != null) {
+            return PinnedThread.MINTED;
+        }
+        UtxoState utxoState = utxoStateSupplier.get();
+        if (utxoState == null) {
+            return PinnedThread.UNKNOWN;
+        }
+        String scriptAddress = AddressProvider.getEntAddress(
+                Credential.fromScript(pinned.scriptHash()), network).getAddress();
+        String policyHex = pinned.threadPolicyHex();
+        try (UtxoReadView view = utxoState.openUtxoReadView(scriptAddress, false, false)) {
+            for (Optional<Utxo> next = view.next(); next.isPresent(); next = view.next()) {
+                Utxo output = next.get();
+                if (output.assets() != null && output.assets().stream().anyMatch(asset ->
+                        policyHex.equalsIgnoreCase(asset.policyId()) && asset.quantity() != null
+                                && asset.quantity().signum() > 0)) {
+                    // A positive read counts only from a view that is still current.
+                    view.checkCurrent();
+                    return PinnedThread.MINTED;
+                }
+            }
+            view.checkCurrent();
+            return PinnedThread.UNMINTED;
+        } catch (RuntimeException unreadable) {
+            logFailure("pinned thread read", unreadable);
+            return PinnedThread.UNKNOWN;
+        }
+    }
+
+    /** A pinned bootstrap must mint exactly the pinned identity; names the first field that differs. */
+    private void requirePinned(BuiltBootstrap built) {
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
+        if (pinned == null) {
+            return;
+        }
+        String field = !Arrays.equals(built.policyId(), pinned.threadPolicyId()) ? "thread policy"
+                : !Arrays.equals(built.scriptHash(), pinned.scriptHash()) ? "validator hash"
+                : !Arrays.equals(threadTokenName(), pinned.threadAssetName()) ? "thread name" : null;
+        if (field != null) {
+            throw new PinnedBootstrapRefusal("pinned-" + field.replace(' ', '-') + "-mismatch",
+                    "the bootstrap's " + field + " is not the pinned " + field);
         }
     }
 
@@ -363,12 +724,14 @@ final class ScriptAnchorService {
     }
 
     private BuiltBootstrap buildBootstrapTx() throws Exception {
-        List<Utxo> candidates = usableWalletUtxos();
-        if (candidates.isEmpty())
-            throw new IllegalStateException("No usable UTxO (pure ADA, >= " + MIN_INPUT_LOVELACE
-                    + " lovelace) at anchor wallet " + walletAddress.getAddress() + " — fund the wallet");
-
-        Utxo seed = candidates.get(0);
+        Utxo seed = profile.pinned() != null ? pinnedSeed() : null;
+        if (seed == null) {
+            List<Utxo> candidates = usableWalletUtxos();
+            if (candidates.isEmpty())
+                throw new IllegalStateException("No usable UTxO (pure ADA, >= " + MIN_INPUT_LOVELACE
+                        + " lovelace) at anchor wallet " + walletAddress.getAddress() + " — fund the wallet");
+            seed = candidates.get(0);
+        }
         byte[] seedTxId = HexUtil.decodeHexString(seed.outpoint().txHash());
         PlutusV3Script policy = artifacts.threadPolicy(seedTxId, seed.outpoint().index());
         byte[] policyId = AnchorScriptArtifacts.scriptHash(policy);
@@ -416,6 +779,15 @@ final class ScriptAnchorService {
     private AnchorService.ConfirmedAnchor tickLocked() {
         try {
             if (!leader) {
+                // Checkpoint exports after L1 stability, lease expiry and backfill run on members too.
+                AnchorPublicationGate memberGate = publication;
+                if (memberGate != null) {
+                    try {
+                        memberGate.tick(stableAnchoredHeight.getAsLong());
+                    } catch (RuntimeException failure) {
+                        logFailure("publication tick", failure);
+                    }
+                }
                 // Every member derives the durable anchor frontier from
                 // its OWN authenticated L1 UTxO view. Followers never
                 // enter any construction/submission path below.
@@ -449,11 +821,21 @@ final class ScriptAnchorService {
 
             PendingSubmit submit = pendingSubmit;
             if (submit != null) {
-                if (System.currentTimeMillis() - submit.submittedAt() > RESUBMIT_AFTER_MS) {
+                if (roundClock.getAsLong() - submit.submittedAt() > RESUBMIT_AFTER_MS) {
                     log.warn("Script-anchor tx {} not observed on L1 within {}ms — restarting co-sign",
                             submit.txHash(), RESUBMIT_AFTER_MS);
                     pendingSubmit = null;
-                    startCosignRound(null);
+                    AnchorPublicationGate submitGate = publication;
+                    if (submitGate != null) {
+                        // G11: re-plan, so the heartbeat and pin-expiry rules apply to the retry.
+                        RoundPlan failedPlan = roundPlan;
+                        if (failedPlan != null && !failedPlan.heartbeat()) {
+                            submitGate.roundFailed();
+                        }
+                        startPublishedRound(submitGate, true, tipHeightSupplier.get(), lastAnchoredHeight());
+                    } else {
+                        startCosignRound(null);
+                    }
                 }
                 return null;
             }
@@ -462,7 +844,7 @@ final class ScriptAnchorService {
             if (cosign != null) {
                 if (cosignComplete(cosign)) {
                     assembleAndSubmit(cosign);
-                } else if (System.currentTimeMillis() - cosign.startedAt() > COSIGN_ROUND_TIMEOUT_MS) {
+                } else if (roundClock.getAsLong() - cosign.startedAt() > COSIGN_ROUND_TIMEOUT_MS) {
                     retryWithResponsiveSubset(cosign);
                 } else {
                     // Nudge: re-diffuse the same request for members that missed it
@@ -473,14 +855,39 @@ final class ScriptAnchorService {
 
             long tip = tipHeightSupplier.get();
             long lastAnchored = lastAnchoredHeight();
-            if (tip <= lastAnchored)
+            AnchorPublicationGate gate = publication;
+            if (gate != null) {
+                try {
+                    gate.tick(stableAnchoredHeight.getAsLong());
+                } catch (RuntimeException failure) {
+                    // P4-5: publication housekeeping never suppresses a heartbeat.
+                    logFailure("publication tick", failure);
+                }
+            }
+            if (tip <= lastAnchored) {
+                // Anchor v2: keep an idle chain's anchor fresh with a pure heartbeat.
+                if (profile.v2() && heartbeatDue()) {
+                    roundPlan = RoundPlan.HEARTBEAT;
+                    startCosignRound(null);
+                }
                 return null;
+            }
             boolean dueByCount = tip - lastAnchored >= anchorConfig.everyBlocks();
-            boolean dueByTime = lastAnchorAttemptAt > 0
-                    ? System.currentTimeMillis() - lastAnchorAttemptAt
-                            >= anchorConfig.maxIntervalMinutes() * 60_000
-                    : true;
-            if (dueByCount || dueByTime) {
+            // v1: the interval runs from the last round START. v2 (review P2-4): from the anchor
+            // datum's updatedAtMs, which only an L1-confirmed advance or heartbeat moves, so a
+            // failed round never resets the time trigger and pending blocks never delay it.
+            boolean dueByTime;
+            if (profile.v2()) {
+                dueByTime = !dueByCount && (lastAnchorAttemptAt == 0 || anchorAgeDue());
+            } else {
+                dueByTime = lastAnchorAttemptAt > 0
+                        ? System.currentTimeMillis() - lastAnchorAttemptAt
+                                >= anchorConfig.maxIntervalMinutes() * 60_000
+                        : true;
+            }
+            if (gate != null) {
+                startPublishedRound(gate, dueByCount || dueByTime, tip, lastAnchored);
+            } else if (dueByCount || dueByTime) {
                 startCosignRound(null);
             }
             return null;
@@ -491,6 +898,56 @@ final class ScriptAnchorService {
             // after which the process is unsafe may terminate the task.
             recordFailure("tick", failure);
             return null;
+        }
+    }
+
+    /**
+     * ADR-059 D8g §7 (publication on): the leader anchors only its published target, and sends a pure heartbeat
+     * whenever the anchor is due and no newer target is published, even while its tip is ahead, and after a failed
+     * round. A store outage therefore never stops heartbeats.
+     */
+    private void startPublishedRound(AnchorPublicationGate gate, boolean due, long tip, long lastAnchored) {
+        AnchorDatumCodec.AnchorDatum current = currentDatum();
+        if (current == null) {
+            return;
+        }
+        Optional<AnchorPublicationGate.Ready> ready;
+        try {
+            StatePublicationWorker.Point spent = new StatePublicationWorker.Point(current.height(),
+                    current.stateRoot());
+            ready = gate.leaderTarget(spent, lastAnchored, tip, due, anchorTargetHint.apply(current.height()));
+        } catch (RuntimeException failure) {
+            // P4-5: a publication failure falls through to the heartbeat.
+            logFailure("publication target", failure);
+            ready = Optional.empty();
+        }
+        boolean heartbeat = profile.v2() && heartbeatDue();
+        if (ready.isPresent() && !(heartbeat && gate.lastRoundFailed())) {
+            roundPlan = RoundPlan.target(ready.get());
+            startCosignRound(null);
+            if (pendingCosign == null && pendingSubmit == null) {
+                // The target round never started (a refused body, the floor, an exception): fail it, so the next
+                // due anchor may be a heartbeat.
+                gate.roundFailed();
+            }
+        } else if (heartbeat) {
+            roundPlan = RoundPlan.HEARTBEAT;
+            gate.heartbeatSent();
+            startCosignRound(null);
+        }
+    }
+
+    private AnchorDatumCodec.AnchorDatum currentDatum() {
+        Utxo anchorUtxo = findAnchorUtxo(ledger.metaBytes(META_SCRIPT_POLICY_ID), ledger.metaBytes(META_SCRIPT_HASH));
+        return anchorUtxo == null ? null : AnchorDatumCodec.decode(anchorUtxo.inlineDatum());
+    }
+
+    /** A co-sign round with publication on: a pure heartbeat, or a published target with its pointer. */
+    private record RoundPlan(boolean heartbeat, AnchorPublicationGate.Ready ready) {
+        static final RoundPlan HEARTBEAT = new RoundPlan(true, null);
+
+        static RoundPlan target(AnchorPublicationGate.Ready ready) {
+            return new RoundPlan(false, ready);
         }
     }
 
@@ -507,7 +964,12 @@ final class ScriptAnchorService {
                     confirmed = completeObservedSubmit();
                 } else if (bootstrapped() && pendingSubmit == null && pendingCosign == null
                         && tipHeightSupplier.get() > lastAnchoredHeight()) {
-                    startCosignRound(null);
+                    AnchorPublicationGate gate = publication;
+                    if (gate != null) {
+                        startPublishedRound(gate, true, tipHeightSupplier.get(), lastAnchoredHeight());
+                    } else {
+                        startCosignRound(null);
+                    }
                     started = pendingCosign != null || pendingSubmit != null;
                 }
             } catch (Throwable failure) {
@@ -525,23 +987,64 @@ final class ScriptAnchorService {
      */
     private void startCosignRound(Set<String> signerSubsetHex) {
         try {
+            SignerProfile signerProfile = signerProfile();
             Set<String> signers = signerSubsetHex != null
                     ? signerSubsetHex
-                    : new TreeSet<>(membersSupplier.get());
-            int threshold = thresholdSupplier.getAsInt();
+                    : initialSigners(signerProfile);
+            int threshold = signerProfile.threshold();
             if (signers.size() < threshold) {
                 lastError = "Co-sign signer set (" + signers.size()
                         + ") below on-chain threshold (" + threshold + ") — anchoring paused";
                 log.warn("Script-anchor: {}", lastError);
                 return;
             }
+            AnchorPublicationGate floorGate = publication;
+            RoundPlan floorPlan = roundPlan;
+            if (floorGate != null && floorPlan != null && !floorPlan.heartbeat()
+                    && !floorGate.floorHolds(floorPlan.ready())) {
+                // G1: the leader never self-signs a target whose read-back no longer meets the floor (an override
+                // that expired or was cleared); the gate re-reads the stores first.
+                lastError = "Script-anchor target " + floorPlan.ready().target().height() + " was read back from "
+                        + floorPlan.ready().counted() + " stores, below min-retrievable "
+                        + floorGate.effectiveMinRetrievable() + " — not signing";
+                log.warn("Script-anchor: {}", lastError);
+                return;
+            }
             BuiltAdvance built = buildAdvanceTx(signers);
             if (built == null)
                 return; // nothing to anchor / anchor UTxO not visible yet
+            // Owner self-check (ADR-059 D8h §1, I28): the leader applies the members' body
+            // rules to its own body before signing it.
+            BodyRefusal refusal = bodyHazard(built.tx().getBody(), built.anchorUtxo(),
+                    built.scriptHash(), null);
+            if (refusal == null && profile.v2()) {
+                // The same v2 rules followers apply, including the bound on the validity
+                // window against the local L1 tip, so the leader never asks for a body its
+                // members refuse (review M4-F2).
+                refusal = v2AdvanceProblem(built.tx().getBody(), built.prev(), built.next());
+            }
+            if (refusal == null) {
+                // Sign request v2 (G15): the same auxiliary-data case its members require.
+                refusal = auxiliaryDataProblem(built.tx().getBody(), built.auxData(),
+                        built.next().height() == built.prev().height());
+            }
+            if (refusal != null) {
+                lastError = "Script-anchor own advance body refused (" + refusal.kind().label() + "): "
+                        + refusal.detail();
+                log.warn("Script-anchor: {}", lastError);
+                return;
+            }
 
+            AnchorPublicationGate bindGate = publication;
+            if (bindGate != null && built.next().height() != built.prev().height()) {
+                // P4-1: an attestation counts only if the transaction carrying field 7 is the one that confirms.
+                bindGate.roundBound(built.next().height(), HexUtil.encodeHexString(built.bodyHash()),
+                        PublicationPointerV1.decodeAuxiliaryData(built.auxData()),
+                        new StatePublicationWorker.Point(built.prev().height(), built.prev().stateRoot()));
+            }
             PendingCosign cosign = new PendingCosign(built.tx(), built.bodyBytes(), built.bodyHash(),
                     built.requestBody(), signers, new ConcurrentHashMap<>(),
-                    built.fromHeight(), built.toHeight(), System.currentTimeMillis());
+                    built.fromHeight(), built.toHeight(), roundClock.getAsLong());
             // Leader is a member too — its witness comes first
             String selfHex = memberSigner.publicKeyHex().toLowerCase(Locale.ROOT);
             if (signers.contains(selfHex)) {
@@ -572,7 +1075,7 @@ final class ScriptAnchorService {
         }
         Set<String> responsive = new TreeSet<>(cosign.signatures().keySet());
         pendingCosign = null;
-        int threshold = thresholdSupplier.getAsInt();
+        int threshold = signerProfile().threshold();
         if (responsive.size() >= threshold) {
             log.warn("Script-anchor co-sign round timed out with {}/{} signatures — retrying with "
                     + "the responsive subset", responsive.size(), cosign.signerSetHex().size());
@@ -581,6 +1084,11 @@ final class ScriptAnchorService {
             lastError = "Co-sign round timed out below threshold (" + responsive.size()
                     + "/" + threshold + ") — will retry next tick";
             log.warn("Script-anchor: {}", lastError);
+            AnchorPublicationGate gate = publication;
+            RoundPlan plan = roundPlan;
+            if (gate != null && plan != null && !plan.heartbeat()) {
+                gate.roundFailed();
+            }
         }
     }
 
@@ -616,8 +1124,9 @@ final class ScriptAnchorService {
             String txHash = txSubmitter.apply(tx.serialize());
             pendingCosign = null;
             pendingSubmit = new PendingSubmit(cosign.fromHeight(), cosign.toHeight(), txHash,
-                    System.currentTimeMillis());
+                    roundClock.getAsLong());
             lastError = null;
+            lastCosignRefusal = null;
             log.info("Script-anchor tx submitted: {} (app blocks {}..{}, {} member witnesses)",
                     txHash, cosign.fromHeight(), cosign.toHeight(), cosign.signatures().size());
         } catch (Throwable failure) {
@@ -627,7 +1136,151 @@ final class ScriptAnchorService {
     }
 
     private record BuiltAdvance(Transaction tx, byte[] bodyBytes, byte[] bodyHash, byte[] requestBody,
-                                long fromHeight, long toHeight) {
+                                long fromHeight, long toHeight, Utxo anchorUtxo, byte[] scriptHash,
+                                AnchorDatumCodec.AnchorDatum prev, AnchorDatumCodec.AnchorDatum next,
+                                byte[] auxData) {
+    }
+
+    /** Who co-signs an advance, and how many of them the anchor's input datum requires. */
+    private record SignerProfile(Set<String> members, int threshold) {
+    }
+
+    /**
+     * The co-signer set. Normally the current membership epoch. With the D8b membership
+     * handoff it is the current anchor datum's member set and threshold, which the
+     * validator checks (rule 3), so an anchor already carrying a committed pending set is
+     * advanced by that set (ADR-059 D8h §2).
+     */
+    private SignerProfile signerProfile() {
+        if (handoffMode) {
+            try {
+                Utxo anchorUtxo = findAnchorUtxo(ledger.metaBytes(META_SCRIPT_POLICY_ID),
+                        ledger.metaBytes(META_SCRIPT_HASH));
+                if (anchorUtxo != null) {
+                    AnchorDatumCodec.AnchorDatum current = AnchorDatumCodec.decode(anchorUtxo.inlineDatum());
+                    return new SignerProfile(hexKeys(current.memberKeys()), (int) current.threshold());
+                }
+            } catch (RuntimeException unreadable) {
+                logFailure("anchor datum signer profile", unreadable);
+            }
+        }
+        return new SignerProfile(new TreeSet<>(membersSupplier.get()), thresholdSupplier.getAsInt());
+    }
+
+    /**
+     * The first round's signer set. Normally every authorizing member. With the D8b handoff
+     * the anchor datum's members can include keys that are not yet (or no longer) consensus
+     * members and so may not receive or answer sign requests; when the datum members that are
+     * also current consensus members (old ∩ new) still meet the datum threshold, the round
+     * starts with them instead of waiting out a timeout before the responsive-subset retry.
+     * The validator only counts datum members, so any subset meeting the threshold is valid.
+     */
+    private Set<String> initialSigners(SignerProfile signerProfile) {
+        Set<String> all = new TreeSet<>(signerProfile.members());
+        if (!handoffMode) {
+            return all;
+        }
+        Set<String> live = new TreeSet<>(all);
+        live.retainAll(membersSupplier.get());
+        return live.size() >= signerProfile.threshold() && live.size() < all.size() ? live : all;
+    }
+
+    /** The anchor's next member set: a committed pending handoff, else the current epoch. */
+    private SignerProfile nextMembership() {
+        if (handoffMode) {
+            Optional<MembershipHandoff> handoff = pendingHandoff.get();
+            if (handoff.isPresent()) {
+                return new SignerProfile(handoff.get().members(), handoff.get().threshold());
+            }
+        }
+        return new SignerProfile(new TreeSet<>(membersSupplier.get()), thresholdSupplier.getAsInt());
+    }
+
+    /** A datum member set this node accepts: the current epoch, or the committed pending handoff. */
+    private boolean acceptableMembership(Set<String> datumMembers, long datumThreshold) {
+        if (datumMembers.equals(new TreeSet<>(membersSupplier.get()))
+                && datumThreshold == thresholdSupplier.getAsInt()) {
+            return true;
+        }
+        if (!handoffMode) {
+            return false;
+        }
+        Optional<MembershipHandoff> handoff = pendingHandoff.get();
+        return handoff.isPresent() && handoff.get().sameSet(datumMembers, (int) datumThreshold);
+    }
+
+    private static Set<String> hexKeys(List<byte[]> keys) {
+        Set<String> hex = new TreeSet<>();
+        for (byte[] key : keys) {
+            hex.add(HexUtil.encodeHexString(key).toLowerCase(Locale.ROOT));
+        }
+        return hex;
+    }
+
+    /** Anchor v2: the leader's heartbeat is due when the anchor's updatedAtMs is old enough. */
+    private boolean heartbeatDue() {
+        AnchorDatumCodec.AnchorDatum current = currentV2Datum();
+        return current != null && current.height() >= 1 && aged(current);
+    }
+
+    /** Anchor v2: the on-L1 anchor is at least anchor.max-interval-minutes old (any height). */
+    private boolean anchorAgeDue() {
+        AnchorDatumCodec.AnchorDatum current = currentV2Datum();
+        return current != null && aged(current);
+    }
+
+    /**
+     * ADR-059 D8g §1 (r28): the anchor's age in L1 time, as trigger (a) measures it, through the anchor profile's slot
+     * clock. Where the node's wall clock is ahead of its L1 tip it is used instead, so a lagging L1 view never delays a
+     * heartbeat; a time-advanced L1 (the devnet harness) is always honored.
+     */
+    private boolean aged(AnchorDatumCodec.AnchorDatum current) {
+        return l1Now() - current.updatedAtMs() >= anchorConfig.maxIntervalMinutes() * 60_000L;
+    }
+
+    /** This node's L1 time: its applied L1 tip through the slot clock, or the wall clock where that is ahead. */
+    private long l1Now() {
+        long now = wallClock.getAsLong();
+        AnchorProfileSettings.SlotTime slotTime = profile.slotTime();
+        AppChainEngine.L1Ref tipPoint = slotTime == null ? null : observedL1TipPoint();
+        if (tipPoint != null && tipPoint.slot() > 0) {
+            try {
+                now = Math.max(now, slotTime.toPosixMs(tipPoint.slot()));
+            } catch (RuntimeException beforeOrigin) {
+                // the wall clock stands
+            }
+        }
+        return now;
+    }
+
+    private AnchorDatumCodec.AnchorDatum currentV2Datum() {
+        Utxo anchorUtxo = findAnchorUtxo(ledger.metaBytes(META_SCRIPT_POLICY_ID),
+                ledger.metaBytes(META_SCRIPT_HASH));
+        if (anchorUtxo == null) {
+            return null;
+        }
+        AnchorDatumCodec.AnchorDatum current = AnchorDatumCodec.decode(anchorUtxo.inlineDatum());
+        return current.version() == AnchorDatumCodec.ABI_VERSION_V2 ? current : null;
+    }
+
+    /** Anchor v2 validity window in slots: [lower, upper), upper − lower ≤ max-window-ms. */
+    private record ValidityWindow(long lowerSlot, long upperSlot, long upperPosixMs) {
+    }
+
+    private ValidityWindow validityWindow() {
+        AnchorProfileSettings.SlotTime slotTime = profile.slotTime();
+        AppChainEngine.L1Ref tipPoint = observedL1TipPoint();
+        if (slotTime == null || tipPoint == null || tipPoint.slot() <= 0) {
+            return null;
+        }
+        long span = Math.min(anchorConfig.validitySlots(),
+                profile.maxWindowMs() / slotTime.slotLengthMs());
+        if (span < 1) {
+            throw new IllegalStateException("anchor-profile.max-window-ms is shorter than one slot");
+        }
+        long lower = tipPoint.slot();
+        long upper = lower + span;
+        return new ValidityWindow(lower, upper, slotTime.toPosixMs(upper));
     }
 
     private BuiltAdvance buildAdvanceTx(Set<String> signersHex) throws Exception {
@@ -640,11 +1293,40 @@ final class ScriptAnchorService {
         }
         AnchorDatumCodec.AnchorDatum prev = AnchorDatumCodec.decode(anchorUtxo.inlineDatum());
         long tip = tipHeightSupplier.get();
-        if (tip <= prev.height())
-            return null;
-        AnchorDatumCodec.AnchorDatum next = datumAtTip();
+        boolean heartbeat = false;
+        AnchorPublicationGate gate = publication;
+        RoundPlan plan = roundPlan;
+        byte[] auxData = null;
+        if (gate != null && plan != null && !plan.heartbeat()) {
+            // ADR-059 D8g §7: only the published target, and only against the base it was published for.
+            AnchorPublicationGate.Ready ready = plan.ready();
+            if (ready.base().height() != prev.height()
+                    || !Arrays.equals(ready.base().root(), prev.stateRoot())) {
+                log.debug("Script-anchor: the spent anchor moved since the target was published");
+                return null;
+            }
+            auxData = gate.pointerForRound(ready).encodeAuxiliaryData();
+        } else if (gate != null || tip <= prev.height()) {
+            // Anchor v2 pure heartbeat: same height, block, root, members and threshold.
+            if (!profile.v2() || prev.version() != AnchorDatumCodec.ABI_VERSION_V2 || !heartbeatDue())
+                return null;
+            heartbeat = true;
+        }
+        AnchorDatumCodec.AnchorDatum next = heartbeat ? prev
+                : auxData != null ? datumAt(plan.ready().target().height()) : datumAtTip();
         if (next == null)
             return null;
+        ValidityWindow window = null;
+        if (profile.v2()) {
+            window = validityWindow();
+            if (window == null) {
+                log.debug("Script-anchor: no L1 tip slot for the v2 validity window yet");
+                return null;
+            }
+            next = next.withUpdatedAtMs(window.upperPosixMs());
+            if (heartbeat && next.updatedAtMs() <= prev.updatedAtMs())
+                return null;
+        }
 
         PlutusV3Script validator = artifacts.validator(policyId);
         Address scriptAddress = AddressProvider.getEntAddress(
@@ -674,15 +1356,30 @@ final class ScriptAnchorService {
                 .collectFrom(NodeUtxoSupplier.toCcl(anchorUtxo), BigIntPlutusData.of(0))
                 .attachSpendingValidator(validator)
                 .payToContract(scriptAddress.getAddress(), continuing, AnchorDatumCodec.encode(next));
-        Transaction tx = txContext(scriptTx, signersHex.size())
-                .withRequiredSigners(requiredSigners)
-                .buildAndSign();
+        if (auxData != null) {
+            // The label-7015 pointer is the whole auxiliary data; its exact bytes are checked after the build.
+            scriptTx.attachMetadata(MetadataBuilder.deserialize(auxData));
+        }
+        QuickTxBuilder.TxContext context = txContext(scriptTx, signersHex.size())
+                .withRequiredSigners(requiredSigners);
+        if (window != null) {
+            context = context.validFrom(window.lowerSlot()).validTo(window.upperSlot());
+        }
+        Transaction tx = context.buildAndSign();
 
+        if (auxData != null && (!Arrays.equals(
+                CborSerializationUtil.serialize(tx.getAuxiliaryData().serialize()), auxData)
+                || !Arrays.equals(tx.getBody().getAuxiliaryDataHash(),
+                        Blake2bUtil.blake2bHash256(auxData)))) {
+            throw new IllegalStateException("the built transaction re-encodes the publication pointer");
+        }
         byte[] bodyBytes = CborSerializationUtil.serialize(tx.getBody().serialize(Era.Conway));
         byte[] bodyHash = Blake2bUtil.blake2bHash256(bodyBytes);
-        byte[] requestBody = encodeSignRequest(bodyBytes, policyId, scriptHash);
+        byte[] requestBody = encodeSignRequest(bodyBytes, policyId, scriptHash, auxData);
+        // A heartbeat anchors no new block: its confirmation covers exactly its height.
         return new BuiltAdvance(tx, bodyBytes, bodyHash, requestBody,
-                prev.height() + 1, next.height());
+                heartbeat ? prev.height() : prev.height() + 1, next.height(), anchorUtxo, scriptHash,
+                prev, next, auxData);
     }
 
     /**
@@ -699,12 +1396,16 @@ final class ScriptAnchorService {
                 .feePayer(walletAddress.getAddress())
                 .collateralPayer(walletAddress.getAddress())
                 .additionalSignersCount(pendingCosigners)
-                .withTxEvaluator(new JulcTransactionEvaluator(
-                        cclUtxoSupplier, this::effectiveProtocolParams, scriptHash -> java.util.Optional.empty()))
+                .withTxEvaluator(profile.v2()
+                        ? new JulcTransactionEvaluator(cclUtxoSupplier, this::effectiveProtocolParams,
+                                scriptHash -> java.util.Optional.empty(), profile.slotTime().julcSlotConfig())
+                        : new JulcTransactionEvaluator(cclUtxoSupplier, this::effectiveProtocolParams,
+                                scriptHash -> java.util.Optional.empty()))
                 .withSigner(SignerProviders.signerFrom(walletKey));
-        // No validity upper bound: the anchor scripts do not read the validity range, and a bound would have to stay
-        // within the ledger's forecast horizon to be convertible to time (TimeTranslationPastHorizon), which on a
-        // network with short epochs is closer than any fixed window. Spending the thread UTxO orders anchor txs.
+        // v1: no validity upper bound. The v1 scripts do not read the validity range, and a bound would have to
+        // stay within the ledger's forecast horizon to be convertible to time (TimeTranslationPastHorizon), which
+        // on a network with short epochs is closer than any fixed window. Spending the thread UTxO orders anchor
+        // txs. v2 advances set a bounded window (validityWindow); bootstrap never sets one.
         return context;
     }
 
@@ -765,8 +1466,24 @@ final class ScriptAnchorService {
         // fully verified candidate when a responsive subset advances the anchor.
         boolean listed = body.getRequiredSigners() != null && body.getRequiredSigners().stream()
                 .anyMatch(pkh -> java.util.Arrays.equals(pkh, selfPkh));
-        if (!verifyAdvance(body, request.policyId(), request.scriptHash()))
+        VerifiedAdvance verified = verifyAdvance(body, request.policyId(), request.scriptHash());
+        if (verified == null)
             return;
+        // Sign request v2 (ADR-059 D8g §7, G15): which auxiliary data this member requires depends on the advance
+        // and on its own node, and a request outside its case is refused.
+        boolean heartbeat = verified.datum().height() == verified.prev().height();
+        BodyRefusal auxRefusal = auxiliaryDataProblem(body, request.auxData(), heartbeat);
+        if (auxRefusal != null) {
+            recordCosignRefusal(auxRefusal);
+            return;
+        }
+        AnchorPublicationGate gate = publication;
+        StatePublicationWorker.Point target = new StatePublicationWorker.Point(verified.datum().height(),
+                verified.datum().stateRoot());
+        if (gate != null && !heartbeat) {
+            gate.advanceVerified(verified.prev().height(), target);
+        }
+        clearCosignRefusal();
 
         byte[] bodyHash = Blake2bUtil.blake2bHash256(request.bodyBytes());
         Utxo anchorUtxo = findAnchorUtxo(request.policyId(), request.scriptHash());
@@ -780,6 +1497,29 @@ final class ScriptAnchorService {
             // the exact verified transaction in our own committed L1 UTxO view.
             return;
         }
+        if (gate != null && !heartbeat) {
+            // ADR-059 D8g §7: the member's own change set, read back from min-retrievable stores (option B).
+            PublicationPointerV1 pointer = PublicationPointerV1.decodeAuxiliaryData(request.auxData());
+            StatePublicationWorker.Point spent = new StatePublicationWorker.Point(verified.prev().height(),
+                    verified.prev().stateRoot());
+            AnchorPublicationGate.Check check = gate.check(spent, target, pointer);
+            switch (check.verdict()) {
+                case SIGN -> gate.roundBound(target.height(), HexUtil.encodeHexString(bodyHash), pointer, spent);
+                case PENDING -> {
+                    log.debug("Script-anchor: publication check pending for {} — not signing yet ({})",
+                            target.height(), check.reason());
+                    return;
+                }
+                case REFUSED -> {
+                    recordCosignRefusal(BodyRefusal.publication(check.reason()));
+                    return;
+                }
+                case NO_EXPORT -> {
+                    // A local reason: no signature and no reply (G14, R22).
+                    return;
+                }
+            }
+        }
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
@@ -791,41 +1531,54 @@ final class ScriptAnchorService {
      * checked against THIS node's own ledger and L1 view — a compromised
      * leader cannot obtain witnesses for a bogus advance.
      */
-    private boolean verifyAdvance(TransactionBody body, byte[] policyId, byte[] scriptHash) {
+    /** The spent anchor's datum and the advance's next datum, once {@link #verifyAdvance} passed. */
+    private record VerifiedAdvance(AnchorDatumCodec.AnchorDatum prev, AnchorDatumCodec.AnchorDatum datum) {
+    }
+
+    private VerifiedAdvance verifyAdvance(TransactionBody body, byte[] policyId, byte[] scriptHash) {
         byte[] expectedScriptHash;
         try {
             expectedScriptHash = AnchorScriptArtifacts.scriptHash(artifacts.validator(policyId));
         } catch (Throwable failure) {
             logFailure("anchor identity verification", failure);
-            return false;
+            return null;
         }
         if (!java.util.Arrays.equals(expectedScriptHash, scriptHash)) {
             log.warn("Script-anchor: sign request validator does not match configured artifact — refused");
-            return false;
+            return null;
         }
-        // 0. Adopt (or match) the anchor identity
+        // 0. Adopt (or match) the anchor identity. A pinned identity is already
+        // installed, so a request can only match it (ADR-059 D8b).
         boolean adopting = ledger.metaBytes(META_SCRIPT_POLICY_ID) == null
                 || ledger.metaBytes(META_SCRIPT_POLICY_ID).length != 28;
         if (!adoptOrMatchIdentity(policyId, scriptHash))
-            return false;
+            return null;
         Address scriptAddress = AddressProvider.getEntAddress(Credential.fromScript(scriptHash), network);
 
         // 1. The tx spends MY view of the anchor UTxO
         Utxo anchorUtxo = findAnchorUtxo(policyId, scriptHash);
         if (anchorUtxo == null) {
             log.debug("Script-anchor: cannot verify sign request — anchor UTxO not in local L1 view");
-            return false;
+            return null;
         }
         boolean spendsAnchor = body.getInputs() != null && body.getInputs().stream()
                 .anyMatch(in -> in.getTransactionId().equalsIgnoreCase(anchorUtxo.outpoint().txHash())
                         && in.getIndex() == anchorUtxo.outpoint().index());
         if (!spendsAnchor) {
             log.warn("Script-anchor: sign request does not spend my anchor UTxO — refused");
-            return false;
+            return null;
+        }
+        // 1a. ADR-059 D8h §1 / framework addition 6: every input resolved, no other script
+        // input, nothing locked by my member key, no mint/certificate/withdrawal/vote/proposal.
+        BodyRefusal refusal = bodyHazard(body, anchorUtxo, scriptHash,
+                Blake2bUtil.blake2bHash224(memberSigner.publicKey()));
+        if (refusal != null) {
+            recordCosignRefusal(refusal);
+            return null;
         }
         if (adopting && !validAdoptionBaseline(anchorUtxo)) {
             log.warn("Script-anchor: candidate identity baseline does not match local chain/membership — refused");
-            return false;
+            return null;
         }
 
         // 2. Exactly one continuing output: script address, thread NFT, inline datum
@@ -835,36 +1588,38 @@ final class ScriptAnchorService {
                         .toList();
         if (continuing.size() != 1) {
             log.warn("Script-anchor: sign request has {} continuing outputs — refused", continuing.size());
-            return false;
+            return null;
         }
         TransactionOutput next = continuing.get(0);
         if (!carriesThreadToken(next.getValue(), policyId)
                 || next.getValue().getCoin().longValue() < anchorUtxo.lovelace().longValue()) {
             log.warn("Script-anchor: continuing output drops the thread token or value — refused");
-            return false;
+            return null;
         }
         if (next.getInlineDatum() == null) {
             log.warn("Script-anchor: continuing output has no inline datum — refused");
-            return false;
+            return null;
         }
 
         // 3. The next datum matches MY chain history and membership
         AnchorDatumCodec.AnchorDatum datum;
+        AnchorDatumCodec.AnchorDatum prev;
         try {
             datum = AnchorDatumCodec.decode(next.getInlineDatum());
+            prev = AnchorDatumCodec.decode(anchorUtxo.inlineDatum());
         } catch (Throwable failure) {
             logFailure("continuing datum decode", failure);
-            return false;
+            return null;
         }
         if (!hasExpectedIdentity(datum)) {
             log.warn("Script-anchor: datum identity mismatch — refused");
-            return false;
+            return null;
         }
         long myTip = tipHeightSupplier.get();
         if (datum.height() <= 0 || datum.height() > myTip) {
             log.debug("Script-anchor: datum height {} beyond my tip {} — not signing yet",
                     datum.height(), myTip);
-            return false;
+            return null;
         }
         AppBlock myBlock = blockByHeight.apply(datum.height());
         if (myBlock == null
@@ -872,16 +1627,21 @@ final class ScriptAnchorService {
                 || !java.util.Arrays.equals(myBlock.stateRoot(), datum.stateRoot())) {
             log.warn("Script-anchor: datum block-hash/state-root differ from MY block {} — refused",
                     datum.height());
-            return false;
+            return null;
         }
-        Set<String> myMembers = new TreeSet<>(membersSupplier.get());
-        Set<String> datumMembers = new TreeSet<>();
-        for (byte[] key : datum.memberKeys()) {
-            datumMembers.add(HexUtil.encodeHexString(key).toLowerCase(Locale.ROOT));
+        // 3a. Anchor v2 (ADR-059 D8g §1): the validator's heartbeat and time rules.
+        if (profile.v2()) {
+            BodyRefusal v2Problem = v2AdvanceProblem(body, prev, datum);
+            if (v2Problem != null) {
+                recordCosignRefusal(v2Problem);
+                return null;
+            }
         }
-        if (!myMembers.equals(datumMembers) || datum.threshold() != thresholdSupplier.getAsInt()) {
-            log.warn("Script-anchor: datum membership/threshold differ from my current epoch — refused");
-            return false;
+        Set<String> datumMembers = hexKeys(datum.memberKeys());
+        if (!acceptableMembership(datumMembers, datum.threshold())) {
+            log.warn("Script-anchor: datum membership/threshold differ from my current epoch "
+                    + "(and any committed pending handoff) — refused");
+            return null;
         }
         Set<String> requiredSignerHashes = new TreeSet<>();
         if (body.getRequiredSigners() != null) {
@@ -889,17 +1649,286 @@ final class ScriptAnchorService {
                 requiredSignerHashes.add(HexUtil.encodeHexString(signerHash));
             }
         }
-        long requiredMembers = myMembers.stream()
+        // With the D8b handoff the validator authorizes against the anchor's current
+        // datum, which may already carry the committed pending set.
+        Set<String> authorizing = handoffMode ? hexKeys(prev.memberKeys())
+                : new TreeSet<>(membersSupplier.get());
+        long authorizingThreshold = handoffMode ? prev.threshold() : thresholdSupplier.getAsInt();
+        long requiredMembers = authorizing.stream()
                 .map(HexUtil::decodeHexString)
                 .map(Blake2bUtil::blake2bHash224)
                 .map(HexUtil::encodeHexString)
                 .filter(requiredSignerHashes::contains)
                 .count();
-        if (requiredMembers < thresholdSupplier.getAsInt()) {
+        if (requiredMembers < authorizingThreshold) {
             log.warn("Script-anchor: sign request lists fewer than the local member threshold — refused");
-            return false;
+            return null;
         }
-        return true;
+        return new VerifiedAdvance(prev, datum);
+    }
+
+    /**
+     * How far a v2 body's validity START may lie ahead of this member's own L1 tip (review
+     * M4-F2): {@code min(max-window-ms, 5 minutes)}. An honest leader starts the window at its
+     * own L1 tip, and a member's tip trails it by block propagation and delivery lag only
+     * (seconds), so five minutes leaves ample room while ensuring a co-signed body becomes
+     * valid no later than shortly after the member signed it. Together with the existing
+     * {@code upper - lower <= max-window-ms}, a stockpiled heartbeat can therefore set
+     * {@code updatedAtMs} at most {@code skew + max-window-ms} beyond the moment it was
+     * co-signed, so a leader cannot pre-collect far-future heartbeats that later keep the
+     * anchor looking fresh without the members' consent.
+     */
+    static final long MAX_FUTURE_START_SKEW_MS = 300_000;
+
+    /**
+     * Anchor v2 member-side rules (anchor-v2.cddl rules 6 and 7, plus the review M4-F2 bound
+     * on the window against this node's L1 tip), or null when they hold. The time bounds are
+     * recomputed from the body's slots with this node's configured slot-to-time conversion,
+     * the same one the ledger applies. A window that is not bounded by this node's own L1 tip
+     * (no local tip, a tip before the slot-time origin, or a start too far after the tip) is a
+     * {@link BodyRefusal.Kind#L1_TIP_BOUND}: with nothing current to bound the window by, the
+     * member cannot tell a current body from a stockpiled one, so it fails closed. Every other
+     * failure, including a window that already ended at the tip, is a
+     * {@link BodyRefusal.Kind#HAZARD}.
+     */
+    private BodyRefusal v2AdvanceProblem(TransactionBody body, AnchorDatumCodec.AnchorDatum prev,
+                                         AnchorDatumCodec.AnchorDatum datum) {
+        if (prev.version() != AnchorDatumCodec.ABI_VERSION_V2
+                || datum.version() != AnchorDatumCodec.ABI_VERSION_V2) {
+            return BodyRefusal.hazard("not a v2 datum");
+        }
+        if (datum.height() == prev.height()) {
+            if (!java.util.Arrays.equals(datum.blockHash(), prev.blockHash())
+                    || !java.util.Arrays.equals(datum.stateRoot(), prev.stateRoot())
+                    || !hexKeys(datum.memberKeys()).equals(hexKeys(prev.memberKeys()))
+                    || datum.threshold() != prev.threshold()) {
+                return BodyRefusal.hazard("an equal-height advance must be a pure heartbeat");
+            }
+            if (datum.updatedAtMs() <= prev.updatedAtMs()) {
+                return BodyRefusal.hazard("a heartbeat must strictly increase updatedAtMs");
+            }
+        } else if (datum.height() < prev.height()) {
+            return BodyRefusal.hazard("height regresses");
+        }
+        long startSlot = body.getValidityStartInterval();
+        long ttlSlot = body.getTtl();
+        if (startSlot <= 0 || ttlSlot <= 0 || ttlSlot <= startSlot) {
+            return BodyRefusal.hazard("the body needs finite, non-empty validity bounds");
+        }
+        long lowerMs;
+        long upperMs;
+        try {
+            lowerMs = profile.slotTime().toPosixMs(startSlot);
+            upperMs = profile.slotTime().toPosixMs(ttlSlot);
+        } catch (RuntimeException outOfRange) {
+            return BodyRefusal.hazard("validity bounds outside the slot-time origin");
+        }
+        if (datum.updatedAtMs() != upperMs) {
+            return BodyRefusal.hazard("updatedAtMs is not the validity upper bound");
+        }
+        if (upperMs - lowerMs > profile.maxWindowMs()) {
+            return BodyRefusal.hazard("validity window wider than max-window-ms");
+        }
+        AppChainEngine.L1Ref tipPoint = observedL1TipPoint();
+        long tipMs;
+        try {
+            if (tipPoint == null || tipPoint.slot() <= 0) {
+                return BodyRefusal.tipBound("no local L1 tip to bound the validity window by");
+            }
+            tipMs = profile.slotTime().toPosixMs(tipPoint.slot());
+        } catch (RuntimeException outOfRange) {
+            return BodyRefusal.tipBound("the local L1 tip precedes the slot-time origin");
+        }
+        long maxStartSkewMs = Math.min(profile.maxWindowMs(), MAX_FUTURE_START_SKEW_MS);
+        if (lowerMs > tipMs + maxStartSkewMs) {
+            return BodyRefusal.tipBound("validity window starts " + (lowerMs - tipMs)
+                    + " ms after my L1 tip (at most " + maxStartSkewMs + ")");
+        }
+        if (upperMs <= tipMs) {
+            return BodyRefusal.hazard("validity window already ended at my L1 tip");
+        }
+        return null;
+    }
+
+    /**
+     * ADR-059 D8h §1 / framework addition 6 body rules for an anchor co-sign, or null when the
+     * body is acceptable: every input and collateral input resolves in this node's own UTxO
+     * view (fail closed on unknown); the anchor UTxO is the only script-locked input; no input
+     * is locked by {@code refuseKeyHash} (this member's own key, so its witness authorizes
+     * nothing else; null for the leader's self-check, whose fee inputs it chose itself); and
+     * mint, certificates, withdrawals, votes and proposals are empty.
+     */
+    private BodyRefusal bodyHazard(TransactionBody body, Utxo anchorUtxo, byte[] scriptHash,
+                                   byte[] refuseKeyHash) {
+        if (body.getMint() != null && !body.getMint().isEmpty()) {
+            return BodyRefusal.hazard("it mints or burns");
+        }
+        if (body.getCerts() != null && !body.getCerts().isEmpty()) {
+            return BodyRefusal.hazard("it carries certificates");
+        }
+        if (body.getWithdrawals() != null && !body.getWithdrawals().isEmpty()) {
+            return BodyRefusal.hazard("it withdraws rewards");
+        }
+        if (body.getVotingProcedures() != null && body.getVotingProcedures().getVoting() != null
+                && !body.getVotingProcedures().getVoting().isEmpty()) {
+            return BodyRefusal.hazard("it votes");
+        }
+        if (body.getProposalProcedures() != null && !body.getProposalProcedures().isEmpty()) {
+            return BodyRefusal.hazard("it proposes");
+        }
+        UtxoState utxoState = utxoStateSupplier.get();
+        if (utxoState == null) {
+            return BodyRefusal.unresolved("no local UTxO view");
+        }
+        List<com.bloxbean.cardano.client.transaction.spec.TransactionInput> inputs = new ArrayList<>();
+        if (body.getInputs() != null) {
+            inputs.addAll(body.getInputs());
+        }
+        if (body.getCollateral() != null) {
+            inputs.addAll(body.getCollateral());
+        }
+        for (var input : inputs) {
+            boolean isAnchor = input.getTransactionId().equalsIgnoreCase(anchorUtxo.outpoint().txHash())
+                    && input.getIndex() == anchorUtxo.outpoint().index();
+            Utxo resolved;
+            try {
+                resolved = utxoState.getUtxo(input.getTransactionId().toLowerCase(Locale.ROOT),
+                        input.getIndex()).orElse(null);
+            } catch (RuntimeException failure) {
+                resolved = null;
+            }
+            if (resolved == null) {
+                return BodyRefusal.unresolved("input " + input.getTransactionId() + "#" + input.getIndex()
+                        + " is not in my UTxO view" + (utxoViewFilter.filtering()
+                                ? " (" + L1UtxoViewFilter.ENABLED + "=true: does the filter admit the "
+                                        + "leader's wallet?)" : ""));
+            }
+            Credential payment;
+            try {
+                payment = AddressProvider.getPaymentCredential(new Address(resolved.address())).orElse(null);
+            } catch (RuntimeException unparseable) {
+                payment = null;
+            }
+            if (payment == null) {
+                return BodyRefusal.hazard("input " + input.getTransactionId() + "#" + input.getIndex()
+                        + " has no readable payment credential");
+            }
+            if (payment.getType() == com.bloxbean.cardano.client.address.CredentialType.Script) {
+                if (!isAnchor || !java.util.Arrays.equals(payment.getBytes(), scriptHash)) {
+                    return BodyRefusal.hazard("it spends a script input other than the anchor");
+                }
+            } else if (refuseKeyHash != null && java.util.Arrays.equals(payment.getBytes(), refuseKeyHash)) {
+                return BodyRefusal.hazard("it spends an input locked by my own member key");
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Sign request v2's auxiliary-data rule (ADR-059 D8g §7, G15), or null when it holds:
+     * <ul>
+     *   <li>a pure heartbeat, in every mode: no auxiliary data and no {@code auxiliary_data_hash};</li>
+     *   <li>publication enabled on this node and not a heartbeat: the pointer is required, its blake2b-256 equals the
+     *       body's {@code auxiliary_data_hash}, and it holds exactly label 7015 (no other label, no script) with a
+     *       well-formed pointer;</li>
+     *   <li>otherwise: no auxiliary data and no {@code auxiliary_data_hash}.</li>
+     * </ul>
+     */
+    private BodyRefusal auxiliaryDataProblem(TransactionBody body, byte[] auxData, boolean heartbeat) {
+        byte[] bodyHash = body.getAuxiliaryDataHash();
+        boolean hashPresent = bodyHash != null && bodyHash.length > 0;
+        if (heartbeat || publication == null) {
+            if (auxData != null || hashPresent) {
+                return BodyRefusal.hazard(heartbeat ? "a heartbeat must carry no auxiliary data"
+                        : "auxiliary data on an advance while publication is off on this node");
+            }
+            return null;
+        }
+        if (auxData == null || !hashPresent) {
+            return BodyRefusal.publication("the advance carries no publication pointer");
+        }
+        if (!Arrays.equals(Blake2bUtil.blake2bHash256(auxData), bodyHash)) {
+            return BodyRefusal.hazard("the auxiliary data does not hash to the body's auxiliary_data_hash");
+        }
+        try {
+            PublicationPointerV1.decodeAuxiliaryData(auxData);
+        } catch (RuntimeException malformed) {
+            return BodyRefusal.hazard("the auxiliary data is not exactly one well-formed label-7015 pointer");
+        }
+        return null;
+    }
+
+    /**
+     * Why a co-sign body was refused (review P2-1). {@link Kind#UNRESOLVED_INPUT} means this
+     * node's UTxO view lacks an input (a lagging or filtered view: an availability problem);
+     * {@link Kind#HAZARD} means the body itself is unsafe to sign; {@link Kind#L1_TIP_BOUND}
+     * (review M4-F2) means the body's v2 validity window is not bounded by this node's own L1 tip
+     * (no tip, or the window opens too far after it). This node cannot tell a lagging L1 view of
+     * its own from a future-dated body, so the label names both. All fail closed.
+     */
+    record BodyRefusal(Kind kind, String detail) {
+        enum Kind {
+            UNRESOLVED_INPUT("unresolvable-input"),
+            HAZARD("hazard"),
+            L1_TIP_BOUND("l1-tip-bound"),
+            /** ADR-059 D8g §7: the publication pointer is missing or names other bytes (PUBLICATION_MISMATCH). */
+            PUBLICATION("publication");
+
+            private final String label;
+
+            Kind(String label) {
+                this.label = label;
+            }
+
+            String label() {
+                return label;
+            }
+        }
+
+        static BodyRefusal unresolved(String detail) {
+            return new BodyRefusal(Kind.UNRESOLVED_INPUT, detail);
+        }
+
+        static BodyRefusal hazard(String detail) {
+            return new BodyRefusal(Kind.HAZARD, detail);
+        }
+
+        static BodyRefusal tipBound(String detail) {
+            return new BodyRefusal(Kind.L1_TIP_BOUND, detail);
+        }
+
+        static BodyRefusal publication(String detail) {
+            return new BodyRefusal(Kind.PUBLICATION, detail);
+        }
+    }
+
+    /** A later verified request (or an observed anchor) supersedes an earlier refusal. */
+    private void clearCosignRefusal() {
+        if (lastCosignRefusal != null) {
+            lastCosignRefusal = null;
+            String error = lastError;
+            if (error != null && error.startsWith(COSIGN_REFUSED)) {
+                lastError = null;
+            }
+        }
+    }
+
+    private void recordCosignRefusal(BodyRefusal refusal) {
+        lastCosignRefusal = refusal;
+        lastCosignRefusalAt = System.currentTimeMillis();
+        if (refusal.kind() == BodyRefusal.Kind.UNRESOLVED_INPUT) {
+            lastError = COSIGN_REFUSED + "unresolvable input — " + refusal.detail()
+                    + " (this member's UTxO view must hold every input of the leader's body)";
+        } else if (refusal.kind() == BodyRefusal.Kind.PUBLICATION) {
+            lastError = COSIGN_REFUSED + "publication — " + refusal.detail();
+        } else if (refusal.kind() == BodyRefusal.Kind.L1_TIP_BOUND) {
+            lastError = COSIGN_REFUSED + "validity window not bounded by my L1 tip — " + refusal.detail()
+                    + " (either this member's L1 view is behind, or the body is future-dated)";
+        } else {
+            lastError = COSIGN_REFUSED + "body hazard — " + refusal.detail();
+        }
+        log.warn("Script-anchor: sign request body refused ({}) — {}", refusal.kind().label(),
+                refusal.detail());
     }
 
     private boolean validAdoptionBaseline(Utxo anchorUtxo) {
@@ -923,12 +1952,7 @@ final class ScriptAnchorService {
                     || !java.util.Arrays.equals(expectedStateRoot, datum.stateRoot())) {
                 return false;
             }
-            Set<String> datumMembers = new TreeSet<>();
-            for (byte[] key : datum.memberKeys()) {
-                datumMembers.add(HexUtil.encodeHexString(key).toLowerCase(Locale.ROOT));
-            }
-            return datumMembers.equals(new TreeSet<>(membersSupplier.get()))
-                    && datum.threshold() == thresholdSupplier.getAsInt();
+            return acceptableMembership(hexKeys(datum.memberKeys()), datum.threshold());
         } catch (Throwable failure) {
             logFailure("candidate identity datum verification", failure);
             return false;
@@ -1145,6 +2169,7 @@ final class ScriptAnchorService {
             lastAnchoredL1Slot = observed.l1Slot();
             lastAnchorTxHash = observed.txHash();
             lastError = null;
+            lastCosignRefusal = null;
             logInfoSafely("Script-anchor bootstrap CONFIRMED on L1: tx={}, policyId={}, l1Slot={}",
                     observed.txHash(), HexUtil.encodeHexString(observed.policyId()), observed.l1Slot());
         } catch (Throwable failure) {
@@ -1173,6 +2198,10 @@ final class ScriptAnchorService {
             AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
                     observed.fromHeight(), observed.toHeight(), observed.txHash(), observed.l1Slot(),
                     anchoredBlockHash, observed.l1BlockHash());
+            // An anchor v2 heartbeat re-anchors the already anchored height: it is journaled
+            // (rollback tracking) but publishes no anchored-range event.
+            boolean heartbeat = profile.v2() && observed.toHeight() <= lastAnchoredHeight()
+                    && !observed.txHash().equals(ledger.metaString(META_ANCHOR_TX));
             persistConfirmation(confirmation, historyWith(confirmation), Map.of(),
                     Map.of(META_SCRIPT_OBSERVED_SUBMIT, new byte[0]));
 
@@ -1184,6 +2213,12 @@ final class ScriptAnchorService {
             lastAnchoredL1Slot = observed.l1Slot();
             lastAnchorTxHash = observed.txHash();
             lastError = null;
+            lastCosignRefusal = null;
+            if (heartbeat) {
+                logInfoSafely("Script-anchor heartbeat CONFIRMED on L1: tx={}, app height {}, l1Slot={}",
+                        observed.txHash(), observed.toHeight(), observed.l1Slot());
+                return null;
+            }
             logInfoSafely("Script-anchor CONFIRMED on L1: tx={}, app blocks {}..{}, l1Slot={}",
                     observed.txHash(), observed.fromHeight(), observed.toHeight(), observed.l1Slot());
             return new AnchorService.ConfirmedAnchor(observed.fromHeight(), observed.toHeight(),
@@ -1199,10 +2234,40 @@ final class ScriptAnchorService {
         if (confirmed == null) {
             return;
         }
+        recordRootAdvance(confirmed);
+        AnchorPublicationGate gate = publication;
+        if (gate != null) {
+            try {
+                AppBlock anchored = blockByHeight.apply(confirmed.toHeight());
+                if (anchored != null) {
+                    gate.anchored(confirmed.fromHeight(), confirmed.toHeight(), anchored.stateRoot(),
+                            confirmed.txHash() == null ? null : confirmed.txHash().toLowerCase(Locale.ROOT),
+                            confirmed.l1Slot());
+                }
+            } catch (Throwable failure) {
+                recordFailure("publication confirmation", failure);
+            }
+        }
         try {
             confirmationListener.accept(confirmed);
         } catch (Throwable failure) {
             recordFailure("confirmation notification", failure);
+        }
+    }
+
+    /**
+     * Root age (D8g §1, r28): a confirmed height advance moves the root; heartbeats only refresh {@code updatedAtMs},
+     * so they never hide a stale root.
+     */
+    private void recordRootAdvance(AnchorService.ConfirmedAnchor confirmed) {
+        try {
+            AnchorDatumCodec.AnchorDatum current = currentDatum();
+            if (current != null && current.height() == confirmed.toHeight() && current.updatedAtMs() > 0
+                    && current.updatedAtMs() > ledger.metaLong(META_LAST_ROOT_ADVANCE_MS, 0L)) {
+                ledger.metaPutAll(Map.of(META_LAST_ROOT_ADVANCE_MS, current.updatedAtMs()), Map.of());
+            }
+        } catch (RuntimeException unreadable) {
+            logFailure("root advance record", unreadable);
         }
     }
 
@@ -1396,6 +2461,15 @@ final class ScriptAnchorService {
                     return null;
                 }
                 boolean advances = observedHeight > persistedHeight;
+                // Anchor v2 pure heartbeat: the same anchored height in a newer thread output.
+                boolean heartbeat = profile.v2() && authoritativeIdentity && !advances
+                        && observedHeight > 0L && observedHeight == persistedHeight
+                        && inclusionSlot > persistedSlot && !observedTx.equals(persistedTx)
+                        && datum.version() == AnchorDatumCodec.ABI_VERSION_V2;
+                if (heartbeat) {
+                    return recordObservedHeartbeat(anchorUtxo, observedHeight, observedTx,
+                            inclusionSlot, expectedBlockHash, inclusionHash);
+                }
                 long fromHeight = advances && persistedHeight > 0L
                         ? persistedHeight + 1L : (observedHeight > 0L ? 1L : 0L);
                 AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
@@ -1448,6 +2522,7 @@ final class ScriptAnchorService {
                 lastAnchoredL1Slot = inclusionSlot;
                 lastAnchorTxHash = observedTx;
                 lastError = null;
+                lastCosignRefusal = null;
                 if (!advances) {
                     pendingCosign = null;
                     pendingSubmit = null;
@@ -1466,6 +2541,35 @@ final class ScriptAnchorService {
                 return null;
             }
         }
+    }
+
+    /** Journal an observed v2 heartbeat; no anchored-range event (callers hold the lock). */
+    private AnchorService.ConfirmedAnchor recordObservedHeartbeat(Utxo anchorUtxo, long height,
+                                                                  String txHash, long inclusionSlot,
+                                                                  byte[] blockHash, byte[] inclusionHash) {
+        AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+                height, height, txHash, inclusionSlot, blockHash, inclusionHash.clone());
+        PendingSubmit submit = pendingSubmit;
+        boolean completesLocalSubmit = leader && submit != null
+                && txHash.equals(submit.txHash()) && height == submit.toHeight();
+        Map<String, byte[]> bytes = new LinkedHashMap<>();
+        if (completesLocalSubmit) {
+            bytes.put(META_SCRIPT_OBSERVED_SUBMIT, new byte[0]);
+        }
+        persistConfirmation(confirmation, historyWith(confirmation),
+                Map.of(META_SCRIPT_OUT_INDEX, (long) anchorUtxo.outpoint().index()), bytes);
+        observedAnchorCount++;
+        if (completesLocalSubmit) {
+            pendingSubmit = null;
+            anchoredCount++;
+        }
+        lastAnchoredL1Slot = inclusionSlot;
+        lastAnchorTxHash = txHash;
+        lastError = null;
+        lastCosignRefusal = null;
+        logInfoSafely("Script-anchor heartbeat OBSERVED on committed local L1 view: tx={}, "
+                + "app height {}, l1Slot={}, leader={}", txHash, height, inclusionSlot, leader);
+        return null;
     }
 
     private AppChainEngine.L1Ref observedL1TipPoint() {
@@ -1561,6 +2665,14 @@ final class ScriptAnchorService {
      *         {@code RETRYABLE} when the rewind could not be written
      */
     L1PhaseResult onL1Rollback(long rollbackToSlot) {
+        AnchorPublicationGate rollbackGate = publication;
+        if (rollbackGate != null) {
+            try {
+                rollbackGate.onL1Rollback(rollbackToSlot);
+            } catch (RuntimeException failure) {
+                logFailure("publication rollback", failure);
+            }
+        }
         synchronized (anchorLock) {
             try {
                 boolean changed = false;
@@ -1612,6 +2724,7 @@ final class ScriptAnchorService {
         Map<String, Long> longs = new LinkedHashMap<>();
         Map<String, byte[]> bytes = new LinkedHashMap<>();
         identityResetValues(longs, bytes);
+        keepPinnedIdentity(longs, bytes);
         ledger.metaPutAll(longs, bytes);
         clearVolatileAnchorState();
         logWarnSafely("L1 rollback to slot {} invalidated script-anchor {} identity checkpoint "
@@ -1636,6 +2749,7 @@ final class ScriptAnchorService {
                 Map<String, Long> longs = new LinkedHashMap<>();
                 Map<String, byte[]> bytes = new LinkedHashMap<>();
                 identityResetValues(longs, bytes);
+                keepPinnedIdentity(longs, bytes);
                 return batch -> {
                     longs.forEach((key, value) -> ledger.stageMetaLong(batch, key, value));
                     bytes.forEach((key, value) -> ledger.stageMetaBytes(batch, key, value));
@@ -1682,6 +2796,17 @@ final class ScriptAnchorService {
         pendingSubmit = null;
         lastAnchorTxHash = null;
         lastAnchoredL1Slot = 0L;
+    }
+
+    /** A reset clears the anchor frontier but never a pinned identity (ADR-059 D8b). */
+    private void keepPinnedIdentity(Map<String, Long> longs, Map<String, byte[]> bytes) {
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
+        if (pinned != null) {
+            bytes.put(META_SCRIPT_POLICY_ID, pinned.threadPolicyId());
+            bytes.put(META_SCRIPT_HASH, pinned.scriptHash());
+            longs.put(META_SCRIPT_BOOTSTRAP_SLOT, 0L);
+            longs.put(META_SCRIPT_IDENTITY_ADOPTED, 0L);
+        }
     }
 
     private static void identityResetValues(Map<String, Long> longs, Map<String, byte[]> bytes) {
@@ -1779,6 +2904,62 @@ final class ScriptAnchorService {
             status.put("walletAddress", walletAddress.getAddress());
         }
         status.putAll(identityStatus());
+        AnchorProfileSettings currentProfile = profile;
+        if (currentProfile.v2()) {
+            status.put("anchorVersion", 2);
+            try {
+                Utxo anchorUtxo = findAnchorUtxo(ledger.metaBytes(META_SCRIPT_POLICY_ID),
+                        ledger.metaBytes(META_SCRIPT_HASH));
+                if (anchorUtxo != null) {
+                    // Anchor age for operators and the doctor (ADR-059 D8g heartbeat timeout).
+                    status.put("anchorUpdatedAtMs",
+                            AnchorDatumCodec.decode(anchorUtxo.inlineDatum()).updatedAtMs());
+                }
+            } catch (RuntimeException unreadable) {
+                status.put("anchorUpdatedAtMs", "unreadable");
+            }
+        }
+        if (currentProfile.pinned() != null) {
+            status.put("identityPinned", true);
+        }
+        if (handoffMode) {
+            pendingHandoff.get().ifPresent(handoff ->
+                    status.put("pendingHandoffMembers", handoff.members().size()));
+        }
+        if (utxoViewFilter.filtering() && scriptAnchoringInUse()) {
+            status.put("utxoViewFiltered", true);
+            String warning = utxoViewWarning;
+            if (warning != null) {
+                status.put("utxoViewWarning", warning);
+            }
+        }
+        // Mandatory pages on every member (ADR-059 D8g §1 and §7, r28): root age in L1 time, and an anchored
+        // PAUSED status while the committed status is ACTIVE.
+        long rootAdvance = ledger.metaLong(META_LAST_ROOT_ADVANCE_MS, 0L);
+        if (rootAdvance > 0) {
+            status.put("lastRootAdvanceL1Ms", rootAdvance);
+            status.put("rootAgeMs", Math.max(0, l1Now() - rootAdvance));
+        }
+        try {
+            status.put("anchoredPausedWhileCommittedActive",
+                    anchorTargetHint.apply(lastAnchoredHeight()).isPresent());
+        } catch (RuntimeException unreadable) {
+            status.put("anchoredPausedWhileCommittedActive", "unreadable");
+        }
+        AnchorPublicationGate gate = publication;
+        if (gate != null) {
+            try {
+                status.put("publication", gate.statusMap());
+            } catch (RuntimeException unreadable) {
+                status.put("publication", "unreadable");
+            }
+        }
+        BodyRefusal refusal = lastCosignRefusal;
+        if (refusal != null) {
+            status.put("lastCosignRefusalKind", refusal.kind().label());
+            status.put("lastCosignRefusal", refusal.detail());
+            status.put("lastCosignRefusalAt", lastCosignRefusalAt);
+        }
         status.put("lastAnchoredHeight", lastAnchoredHeight());
         status.put("observedAnchorCount", observedAnchorCount);
         status.put("anchoredCount", anchoredCount);
@@ -1857,15 +3038,28 @@ final class ScriptAnchorService {
         List<byte[]> memberKeys = membersSupplier.get().stream()
                 .map(HexUtil::decodeHexString)
                 .toList();
+        // v2: the identity-only bootstrap datum is stamped with the current L1 time; the
+        // first threshold-signed advance replaces it with a bounded updatedAtMs.
+        long updatedAtMs = 0L;
+        if (profile.v2()) {
+            AppChainEngine.L1Ref tipPoint = observedL1TipPoint();
+            if (tipPoint == null || tipPoint.slot() <= 0) {
+                throw new IllegalStateException("Anchor v2 bootstrap needs the current L1 slot");
+            }
+            updatedAtMs = profile.slotTime().toPosixMs(tipPoint.slot());
+        }
         return new AnchorDatumCodec.AnchorDatum(
-                AnchorDatumCodec.ABI_VERSION, chainId, chainGenesisId(), applicationId,
+                profile.version(), chainId, chainGenesisId(), applicationId,
                 commitmentProfileId(), formatFingerprint(), 0L,
                 new byte[32], new byte[32],
-                AnchorDatumCodec.sortedKeys(memberKeys), thresholdSupplier.getAsInt());
+                AnchorDatumCodec.sortedKeys(memberKeys), thresholdSupplier.getAsInt(), updatedAtMs);
     }
 
     private AnchorDatumCodec.AnchorDatum datumAtTip() {
-        long tip = tipHeightSupplier.get();
+        return datumAt(tipHeightSupplier.get());
+    }
+
+    private AnchorDatumCodec.AnchorDatum datumAt(long tip) {
         byte[] blockHash = new byte[32];
         byte[] stateRoot = new byte[32];
         if (tip > 0) {
@@ -1875,13 +3069,14 @@ final class ScriptAnchorService {
             blockHash = AppBlockCodec.blockHash(tipBlock);
             stateRoot = tipBlock.stateRoot();
         }
-        List<byte[]> memberKeys = membersSupplier.get().stream()
+        SignerProfile next = nextMembership();
+        List<byte[]> memberKeys = next.members().stream()
                 .map(HexUtil::decodeHexString)
                 .toList();
-        return new AnchorDatumCodec.AnchorDatum(AnchorDatumCodec.ABI_VERSION, chainId,
+        return new AnchorDatumCodec.AnchorDatum(profile.version(), chainId,
                 chainGenesisId(), applicationId, commitmentProfileId(), formatFingerprint(), tip,
                 blockHash, stateRoot, AnchorDatumCodec.sortedKeys(memberKeys),
-                thresholdSupplier.getAsInt());
+                next.threshold());
     }
 
     private byte[] chainGenesisId() {
@@ -1898,7 +3093,7 @@ final class ScriptAnchorService {
     }
 
     private boolean hasExpectedIdentity(AnchorDatumCodec.AnchorDatum datum) {
-        return datum.version() == AnchorDatumCodec.ABI_VERSION
+        return datum.version() == profile.version()
                 && chainId.equals(datum.chainId())
                 && applicationId.equals(datum.applicationId())
                 && commitmentProfileId().equals(datum.commitmentProfileId())
@@ -1960,16 +3155,56 @@ final class ScriptAnchorService {
         return isThreadUtxo(candidate, scriptAddress, policyHex) ? candidate : null;
     }
 
-    private static boolean isThreadUtxo(Utxo candidate, String scriptAddress,
-                                        String policyHex) {
+    private boolean isThreadUtxo(Utxo candidate, String scriptAddress,
+                                 String policyHex) {
         if (candidate == null || !scriptAddress.equals(candidate.address())
                 || candidate.inlineDatum() == null || candidate.inlineDatum().length == 0) {
             return false;
         }
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
         return candidate.assets() != null
                 && candidate.assets().stream().anyMatch(asset ->
                         policyHex.equalsIgnoreCase(asset.policyId())
-                                && BigInteger.ONE.equals(asset.quantity()));
+                                && BigInteger.ONE.equals(asset.quantity())
+                                && (pinned == null || pinned.threadAssetNameHex().equalsIgnoreCase(
+                                        asset.assetName() != null ? asset.assetName() : "")));
+    }
+
+    static final String PINNED_SEED_UNREADABLE = "the pinned seed could not be read from the anchor wallet's current view";
+    static final String PINNED_SEED_MISSING = "the pinned seed is absent from the configured anchor wallet's current"
+            + " view: verify the wallet address (anchor signing key) and the seed outpoint before concluding it was spent";
+
+    /**
+     * The wallet UTxO whose one-shot thread policy is the pinned one, whatever its size, from one
+     * consistent read of the whole wallet (bounded only by the host's read-view limits). A read that
+     * fails or is no longer current is {@value #PINNED_SEED_UNREADABLE}; only a complete, current
+     * read without a match is {@value #PINNED_SEED_MISSING}.
+     */
+    private Utxo pinnedSeed() {
+        UtxoState utxoState = utxoStateSupplier.get();
+        if (utxoState == null) {
+            throw new PinnedBootstrapRefusal("pinned-seed-unreadable", PINNED_SEED_UNREADABLE);
+        }
+        byte[] pinnedPolicy = profile.pinned().threadPolicyId();
+        Utxo match = null;
+        try (UtxoReadView view = utxoState.openUtxoReadView(walletAddress.getAddress(), false, false)) {
+            for (Optional<Utxo> next = view.next(); next.isPresent(); next = view.next()) {
+                Utxo candidate = next.get();
+                PlutusV3Script policy = artifacts.threadPolicy(
+                        HexUtil.decodeHexString(candidate.outpoint().txHash()), candidate.outpoint().index());
+                if (Arrays.equals(AnchorScriptArtifacts.scriptHash(policy), pinnedPolicy)) {
+                    match = candidate;
+                    break;
+                }
+            }
+            view.checkCurrent();
+        } catch (RuntimeException unreadable) {
+            throw new PinnedBootstrapRefusal("pinned-seed-unreadable", PINNED_SEED_UNREADABLE, unreadable);
+        }
+        if (match == null) {
+            throw new PinnedBootstrapRefusal("pinned-seed-missing", PINNED_SEED_MISSING);
+        }
+        return match;
     }
 
     private List<Utxo> usableWalletUtxos() {
@@ -1983,14 +3218,25 @@ final class ScriptAnchorService {
                 .toList();
     }
 
-    private static boolean carriesThreadToken(Value value, byte[] policyId) {
+    private boolean carriesThreadToken(Value value, byte[] policyId) {
         if (value == null || value.getMultiAssets() == null)
             return false;
         String policyHex = HexUtil.encodeHexString(policyId);
+        AnchorProfileSettings.PinnedIdentity pinned = profile.pinned();
         return value.getMultiAssets().stream()
                 .anyMatch(ma -> policyHex.equalsIgnoreCase(ma.getPolicyId())
                         && ma.getAssets() != null
-                        && ma.getAssets().stream().anyMatch(a -> BigInteger.ONE.equals(a.getValue())));
+                        && ma.getAssets().stream().anyMatch(a -> BigInteger.ONE.equals(a.getValue())
+                                && (pinned == null || pinned.threadAssetNameHex().equalsIgnoreCase(
+                                        assetNameHex(a)))));
+    }
+
+    private static String assetNameHex(com.bloxbean.cardano.client.transaction.spec.Asset asset) {
+        String hex = asset.getNameAsHex();
+        if (hex == null) {
+            return "";
+        }
+        return hex.startsWith("0x") || hex.startsWith("0X") ? hex.substring(2) : hex;
     }
 
     private TransactionBody deserializeBody(byte[] bodyBytes) {
@@ -2010,19 +3256,27 @@ final class ScriptAnchorService {
     // Message codecs: [version, ...] CBOR arrays
     // ------------------------------------------------------------------
 
-    private record SignRequest(byte[] bodyBytes, byte[] policyId, byte[] scriptHash) {
+    /** Sign request v2 (ADR-059 D8g §7): {@code [2, body, policyId, scriptHash, auxData / null]}. */
+    private record SignRequest(byte[] bodyBytes, byte[] policyId, byte[] scriptHash, byte[] auxData) {
     }
 
     private record SignatureReply(byte[] bodyHash, byte[] signature) {
     }
 
+    /** Sign request v2 without auxiliary data (a heartbeat, or a chain without publication). */
     static byte[] encodeSignRequest(byte[] bodyBytes, byte[] policyId, byte[] scriptHash) {
+        return encodeSignRequest(bodyBytes, policyId, scriptHash, null);
+    }
+
+    /** Sign request v2: {@code [2, body, policyId, scriptHash, auxData / null]}; v1 is gone. */
+    static byte[] encodeSignRequest(byte[] bodyBytes, byte[] policyId, byte[] scriptHash, byte[] auxData) {
         try {
             Array array = new Array();
-            array.add(new UnsignedInteger(1));
+            array.add(new UnsignedInteger(SIGN_REQUEST_VERSION));
             array.add(new ByteString(bodyBytes));
             array.add(new ByteString(policyId));
             array.add(new ByteString(scriptHash));
+            array.add(auxData == null ? SimpleValue.NULL : new ByteString(auxData));
             return CborSerializationUtil.serialize(array);
         } catch (Exception e) {
             throw new IllegalStateException("Sign request encoding failed", e);
@@ -2036,19 +3290,31 @@ final class ScriptAnchorService {
             }
             Array array = (Array) CborSerializationUtil.deserialize(body);
             List<DataItem> items = array.getDataItems();
-            if (items.size() != 4) {
+            if (items.size() != 5) {
                 return null;
             }
             long version = ((UnsignedInteger) items.get(0)).getValue().longValueExact();
-            if (version != 1)
+            if (version != SIGN_REQUEST_VERSION)
                 return null;
             byte[] bodyBytes = ((ByteString) items.get(1)).getBytes();
             byte[] policyId = ((ByteString) items.get(2)).getBytes();
             byte[] scriptHash = ((ByteString) items.get(3)).getBytes();
+            DataItem aux = items.get(4);
+            byte[] auxData;
+            if (aux instanceof ByteString bytes) {
+                auxData = bytes.getBytes();
+                if (auxData.length == 0 || auxData.length > PublicationPointerV1.MAX_BYTES + 16) {
+                    return null;
+                }
+            } else if (SimpleValue.NULL.equals(aux)) {
+                auxData = null;
+            } else {
+                return null;
+            }
             if (bodyBytes.length == 0 || policyId.length != 28 || scriptHash.length != 28) {
                 return null;
             }
-            return new SignRequest(bodyBytes, policyId, scriptHash);
+            return new SignRequest(bodyBytes, policyId, scriptHash, auxData);
         } catch (Throwable failure) {
             logFailure("sign request decode", failure);
             return null;
@@ -2098,10 +3364,12 @@ final class ScriptAnchorService {
      * causes remain attached to synchronous exceptions where applicable, but
      * their text is never copied into status or routine logs.
      */
-    private void recordFailure(String phase, Throwable failure) {
+    /** Records a sanitized failure as {@code lastError}; returns that message (never re-read the shared field). */
+    private String recordFailure(String phase, Throwable failure) {
         preserveInterruptAndRethrowProcessFatal(failure);
         String errorType = failure.getClass().getName();
-        lastError = "Script-anchor " + phase + " failed (errorType=" + errorType + ")";
+        String message = "Script-anchor " + phase + " failed (errorType=" + errorType + ")";
+        lastError = message;
         Throwable outcome = failure;
         try {
             log.warn("Script-anchor {} failed (errorType={})", phase, errorType);
@@ -2110,6 +3378,7 @@ final class ScriptAnchorService {
             outcome = LifecycleFailures.merge(outcome, diagnosticFailure);
         }
         LifecycleFailures.rethrowIfProcessFatal(outcome);
+        return message;
     }
 
     private void logFailure(String phase, Throwable failure) {

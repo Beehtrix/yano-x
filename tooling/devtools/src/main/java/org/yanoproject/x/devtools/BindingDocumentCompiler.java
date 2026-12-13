@@ -104,6 +104,15 @@ public final class BindingDocumentCompiler {
         }
 
         /**
+         * ADR-066 D8 (Codex N8): as {@link #configuration(String, Map)}, for the authored component id and owned topics
+         * the node will give the child, so a provider that derives its layout from them normalizes as it constructs.
+         */
+        default ConfigurationDescriptor configuration(String componentId, List<String> ownedTopics, String machineId,
+                                                      Map<String, Object> authoredConfig) {
+            return configuration(machineId, authoredConfig);
+        }
+
+        /**
          * Returns scalar fields for one native or baseline event of this normalized component instance.
          *
          * @param component normalized component generation
@@ -154,7 +163,7 @@ public final class BindingDocumentCompiler {
     static final List<String> LIMIT_NAMES = List.of("maxCascadeDepth", "maxDerivedPerSourceMessage",
             "maxDerivedPerBlock", "maxEventPayloadBytes", "maxLookupsPerCondition", "maxFunctionCallsPerMapping",
             "maxFunctionInputBytes", "maxExpressionNodes", "maxExpressionDepth", "maxExpressionValueBytes",
-            "maxExpressionWorkPerCascade", "maxExpressionWorkPerBlock", "maxRulesPerComponent");
+            "maxExpressionWorkPerCascade", "maxExpressionWorkPerBlock", "maxRulesPerComponent", "afterEventsPerBlock");
     /** Function identifiers accepted by authoring; profile construction still validates signatures. */
     static final Set<String> FUNCTIONS = Set.of("blake2b-256", "sha-256", "concat", "utf8-bytes",
             "hex", "byte-length", "cbor-encode", "cbor-field");
@@ -254,7 +263,8 @@ public final class BindingDocumentCompiler {
             Map<String, Object> supplied = authored.configuration();
             Map<String, BindingSourceV1.Literal> normalized = new LinkedHashMap<>();
             at("COMPONENT_CONFIGURATION_INVALID", path.field("config"), () -> {
-                catalog.configuration(authored.machine(), Map.copyOf(supplied)).normalize(supplied)
+                catalog.configuration(authored.id(), ownedTopics(node, path), authored.machine(),
+                        Map.copyOf(supplied)).normalize(supplied)
                         .forEach((key, value) -> normalized.put(key, new BindingSourceV1.Literal(value)));
                 return normalized;
             });
@@ -262,7 +272,7 @@ public final class BindingDocumentCompiler {
             Component component = at("DOCUMENT_STRUCTURE_INVALID", path, () -> new Component(authored.id(),
                     authored.machine(), optionalText(node, "topic", authored.id() + ".command.v1", path), normalized,
                     integer(node, "maxEffectsPerBlock", 0, path), number(node, "fromHeight", 1, path), attachments,
-                    componentSchemas(node, path, schemas)));
+                    componentSchemas(node, path, schemas), ownedTopics(node, path)));
             if (byId.putIfAbsent(authored.id(), component) != null) {
                 throw fail("DUPLICATE_COMPONENT", path.field("id"), "duplicate component");
             }
@@ -347,6 +357,17 @@ public final class BindingDocumentCompiler {
         return Map.copyOf(schemas);
     }
 
+    /** ADR-066 D8: a component's directly owned topics, committed sorted; the contract validates each route. */
+    static List<String> ownedTopics(JsonNode node, BindingDocumentPath path) {
+        if (!node.has("ownedTopics")) return List.of();
+        var topics = array(node.get("ownedTopics"), path.field("ownedTopics"), Component.MAX_OWNED_TOPICS);
+        List<String> result = new ArrayList<>();
+        for (int index = 0; index < topics.size(); index++) {
+            result.add(text(topics.get(index), path.field("ownedTopics").index(index)));
+        }
+        return result.stream().sorted().toList();
+    }
+
     private static Map<String, byte[]> componentSchemas(JsonNode node, BindingDocumentPath path,
                                                          Map<String, byte[]> definitions) {
         if (!node.has("payloadSchemas")) return Map.of();
@@ -378,7 +399,12 @@ public final class BindingDocumentCompiler {
      * @param node the authored component object
      */
     record AuthoredComponent(int index, BindingDocumentPath path, String id, String machine,
-                             Map<String, Object> configuration, JsonNode node) { }
+                             Map<String, Object> configuration, JsonNode node) {
+        /** ADR-066 D8: the component's sorted owned topics, read with the compiler's own rules. */
+        List<String> ownedTopics() {
+            return BindingDocumentCompiler.ownedTopics(node, path);
+        }
+    }
 
     /**
      * Reads the authored components of a composite body (not the wrapper) with the compiler's own structural rules,
@@ -403,7 +429,8 @@ public final class BindingDocumentCompiler {
 
     private static AuthoredComponent authoredComponent(JsonNode node, int index) {
         BindingDocumentPath path = ROOT.field("components").index(index);
-        object(node, path, "id", "machine", "topic", "config", "maxEffectsPerBlock", "fromHeight", "admission", "payloadSchemas");
+        object(node, path, "id", "machine", "topic", "config", "maxEffectsPerBlock", "fromHeight", "admission",
+                "payloadSchemas", "ownedTopics");
         String id = text(required(node, "id", path), path.field("id"));
         String machine = text(required(node, "machine", path), path.field("machine"));
         Map<String, Object> supplied = new LinkedHashMap<>();
@@ -901,10 +928,10 @@ public final class BindingDocumentCompiler {
                 defaults.maxFunctionCallsPerMapping(),
                 defaults.maxFunctionInputBytes(), defaults.maxExpressionNodes(), defaults.maxExpressionDepth(),
                 defaults.maxExpressionValueBytes(), defaults.maxExpressionWorkPerCascade(),
-                defaults.maxExpressionWorkPerBlock(), defaults.maxRulesPerComponent()};
+                defaults.maxExpressionWorkPerBlock(), defaults.maxRulesPerComponent(), defaults.afterEventsPerBlock()};
         for (int i = 0; i < values.length; i++) values[i] = integer(node, LIMIT_NAMES.get(i), values[i], path);
         return new Limits(values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
-                values[8], values[9], values[10], values[11], values[12]);
+                values[8], values[9], values[10], values[11], values[12], values[13]);
     }
 
     private static Object scalar(JsonNode node, BindingDocumentPath path) {

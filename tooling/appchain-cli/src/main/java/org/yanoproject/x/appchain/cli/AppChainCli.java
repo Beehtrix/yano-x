@@ -61,6 +61,9 @@ public final class AppChainCli {
               topics plan|sign|submit   manage a namespace's owners, writers and payload schema
               topics resolve|delegate   check a topic's policy; issue a session-key credential
 
+            Upgrading an existing chain (every member stopped):
+              cutover report|plan|mark  the stop-all cutover to this release (cutover --help)
+
             Each command prints a Next: line. Add --help to a command for its options.
             Other tools: recipes, capabilities, bindings, state, role, plugin, metadata, config,
             authenticated-map, eutxo (see their --help).

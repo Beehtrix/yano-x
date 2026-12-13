@@ -1,0 +1,111 @@
+{
+  "format" : "yano-x-exit-manifest/v1",
+  "networkId" : 0,
+  "networkMagic" : 42,
+  "chainId" : "ov-devkit-forced-1",
+  "slotConfig" : {
+    "zeroTimeMs" : 1796024213000,
+    "zeroSlot" : 0,
+    "slotLengthMs" : 1000
+  },
+  "chain" : {
+    "genesisId" : "0a04d7419f326ef4da40938bfe817404f4525fbbdd2611c01f78e99b5e4182a8",
+    "applicationId" : "asset-payments",
+    "domainProfile" : "anchored-claim-vault-v1",
+    "domainVersion" : 1,
+    "commitmentProfile" : "mpf-blake2b256-v1",
+    "formatFingerprint" : "91ee14091200f1e24659112d640e877e9177779dcc81dd06117f013e9190082b",
+    "domainId" : "7a1d2dcdd84158180221df2476a9467cfabd36f1c6a791acf5ef2798fd694d46"
+  },
+  "anchor" : {
+    "policyId" : "5a38f0b28366982885c6089dd5fde2edf4949b4867e87be8d9ffbd02",
+    "assetName" : "6f762d6465766b69742d666f726365642d31",
+    "scriptHash" : "446fd999fb1b1d137f0d4c2f885bb73a8d015467a4153b6eb526f333"
+  },
+  "exitMode" : {
+    "policyId" : "7d4f142110b51dc7eaa4ba0fd43d59eeb3381953cf2e0a0e841a82b4",
+    "scriptHash" : "fd5992a4a8b378fe8f21653444099959c109de91b777cdcae51e2724",
+    "address" : "addr_test1wr74ny4y4zeh3l50y9jng3qfn9vuzzw7jxmh0nw2u50zwfq7aapwa",
+    "heartbeatTimeoutMs" : 259200000,
+    "forcedDeadlineMs" : 259200000,
+    "maxPauseMs" : 604800000
+  },
+  "forcedInbox" : {
+    "policyId" : "bf3f272a22a63dcd94c094fc0424a243efe06727643aaf7332ec9f68",
+    "address" : "addr_test1wzln7fe2y2nrmnv5cz20cppy5fp7lcr8yajr4tmnxtkf76quz63wm",
+    "maxMintWindowMs" : 600000
+  },
+  "keys" : {
+    "claimPrefix" : "61702f636c61696d2f",
+    "depositPrefix" : "61702f6465706f7369742f",
+    "exitPrefix" : "61702f782f",
+    "domainStatusKey" : "61702f646f6d61696e2d737461747573",
+    "forcedPrefix" : "61702f666f726365642f"
+  },
+  "profile" : {
+    "maxSettleBatch" : 16,
+    "maxExitBatch" : 8,
+    "exitDelayFloorMs" : 21600000,
+    "exitDelayCeilingMs" : 2592000000,
+    "shardBackend" : "julc"
+  },
+  "dedicatedVaults" : [ {
+    "index" : 0,
+    "unit" : "lovelace",
+    "vaultId" : "b6c3360630c7c0011b6828f467260d34d1554df6482ee124bf2d8f03e8e615f7",
+    "scriptHash" : "f07a600cce179659606eab3dacc69ce265903aeda5177c0b7e211bd9",
+    "address" : "addr_test1wrc85cqvectevktqd64nmtxxnn3xtyp6akj3wlqt0cs3hkg3rv2lk",
+    "continuationFloor" : "2000000",
+    "shard" : {
+      "policyId" : "a09263a0c5b778b9f2aeaf5453a29f77e4aac4888eae42222d37a107",
+      "scriptHash" : "64c253fab5b799a230ae78ee08887d98988fc0bfd3e05c175cb9268c",
+      "address" : "addr_test1wpjvy5l6kkmeng3s4euwuzyg0kvf3r7qhlf7qhqhtjujdrq80j7xr"
+    },
+    "referenceScripts" : {
+      "vault" : "a6c9f9f946e072c8bdb28182b844ee3e4e7299063931ec51e8eecbbd9604d68b#0",
+      "shard" : "a956b90f23d7d8a6d81c82bdeba554964bffaea5c45b36298cec1d9820474eaa#0"
+    }
+  }, {
+    "index" : 1,
+    "unit" : "b971c835382a0312d591d15a8e9454b4e16b83fa1d9de9f12509ad1a4d342d4452494c4c2d544f4b454e2d5553444d2d33322d425954452d4e414d45",
+    "vaultId" : "56efa95664d78c5577e6fe7c2e759ec4ab77d6608d88462d63587340e2a37be9",
+    "scriptHash" : "01b48bda4c2d0684a4de7ffd3e42a883f8d442dc948197cbfeaf052c",
+    "address" : "addr_test1wqqmfz76fsksdp9ymell60jz4zpl34zzmj2gr97tl6hs2tq0mfp4a",
+    "continuationFloor" : "2000000",
+    "shard" : {
+      "policyId" : "71bec1f1d6ae81540dcbb3473a40f708d46455183888af0a38083916",
+      "scriptHash" : "5f399590d0c9c0cd9c616a53b3ddef459d1731b2ed8287e6fc77908d",
+      "address" : "addr_test1wp0nn9vs6ryupnvuv9498v7aaaze69e3ktkc9plxl3meprg4vzpk3"
+    },
+    "referenceScripts" : {
+      "vault" : "0e3ef1c4512f47b6a11e5eb6466bcbed26af75424d7e70b4c6f435a7d40bd188#0",
+      "shard" : "034a03a4d67627c59da1af9679a33075aa5942e835e5c1ab59925bf6a3f650c1#0"
+    }
+  } ],
+  "openVault" : {
+    "vaultId" : "2aa3cd45d756e4bd9c59fb980ca5ad23f1d04f886d0e9d44c297aa53cec8d249",
+    "backend" : "aiken",
+    "scriptHash" : "345cd38ec21b5077580f76b6a7c0e1cb3b6ae9c7519e4cb7aa18dde0",
+    "address" : "addr_test1wq69e5uwcgd4qa6cpamtdf7qu89nk6hfcageun9h4gvdmcqdg82v2",
+    "exitDelegateHash" : "f12411919910afcc5803e18f4c54b3e922f3781064104f7a02ec2b63",
+    "continuationFloor" : "2500000",
+    "shard" : {
+      "policyId" : "919b18db2cbc17e2ea663703d0158357d20d775be762d24e75dcc5d3",
+      "scriptHash" : "f6bf7cb43d88e7e7723d742ea8c7dbcec4aff5975e1efa66974be81c",
+      "address" : "addr_test1wrmt7l958kyw0emj846za2x8m08vftl4ja0pa7nxja97s8qk9y69e"
+    },
+    "referenceScripts" : {
+      "vault" : "2e77e96222f5bb2fe820d5ff62e24a1e1e8d1970df99d37fefee16f2254606a7#0",
+      "shard" : "b75a851a1b968381099e756fd640b2a254334486f1641100116672b30537487b#0",
+      "delegate" : "6c3528fc0416ed549e902fb4b280b44d156d1bc56bdfd305530eaafcce7c697a#0"
+    },
+    "lanes" : [ {
+      "unit" : "6aaf9592c4aec026435243c3e03a885e42bc5b7d8d46ac28b7fa7bab4f56484f4c44",
+      "laneId" : "bfc81e8abd550373fa0311bf3a81954129ab4d795fb7949d48aa35f941457381"
+    }, {
+      "unit" : "6aaf9592c4aec026435243c3e03a885e42bc5b7d8d46ac28b7fa7bab4f564e4557",
+      "laneId" : "fca3cb45fb6661842e54529c86a520d0a991289ac33f2a5d40f3ba7b27e32155"
+    } ]
+  },
+  "cip113Vaults" : [ ]
+}

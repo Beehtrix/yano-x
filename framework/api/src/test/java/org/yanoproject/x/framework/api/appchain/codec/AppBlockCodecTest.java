@@ -37,7 +37,7 @@ class AppBlockCodecTest {
     void roundTrip_fullBlockWithCert() {
         FinalityCert cert = new FinalityCert(FinalityCert.SCHEME_ED25519, List.of(
                 new FinalityCert.Signature(new byte[32], new byte[64]),
-                new FinalityCert.Signature(new byte[]{1}, new byte[]{2})));
+                new FinalityCert.Signature(filled(1, 32), filled(2, 64))));
         AppBlock original = block(List.of(message(1, "a"), message(2, "b")), cert);
 
         AppBlock decoded = AppBlockCodec.deserialize(AppBlockCodec.serialize(original));
@@ -77,11 +77,11 @@ class AppBlockCodecTest {
     @Test
     void certCodec_roundTrip() {
         FinalityCert cert = new FinalityCert(FinalityCert.SCHEME_ED25519, List.of(
-                new FinalityCert.Signature(new byte[]{5}, new byte[]{6, 7})));
+                new FinalityCert.Signature(filled(5, 32), filled(6, 64))));
         FinalityCert decoded = AppBlockCodec.deserializeCert(AppBlockCodec.serializeCert(cert));
         assertThat(decoded.scheme()).isEqualTo(cert.scheme());
         assertThat(decoded.signatures()).hasSize(1);
-        assertThat(decoded.signatures().get(0).signer()).isEqualTo(new byte[]{5});
+        assertThat(decoded.signatures().get(0).signer()).isEqualTo(filled(5, 32));
     }
 
     @Test
@@ -128,6 +128,12 @@ class AppBlockCodecTest {
         Arrays.fill(bytes, 0, depth, (byte) 0x9f);
         bytes[depth] = 0;
         Arrays.fill(bytes, depth + 1, bytes.length, (byte) 0xff);
+        return bytes;
+    }
+
+    private static byte[] filled(int value, int length) {
+        byte[] bytes = new byte[length];
+        Arrays.fill(bytes, (byte) value);
         return bytes;
     }
 }

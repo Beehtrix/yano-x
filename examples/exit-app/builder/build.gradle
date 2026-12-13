@@ -1,0 +1,130 @@
+plugins {
+    id 'application'
+    id 'com.gradleup.shadow'
+    id 'com.github.node-gradle.node' version '7.1.0'
+}
+
+description = 'Exit app builder: a stateless service that builds the unsigned user exits of an asset-payments deployment'
+
+// The support module's test fixtures (compiled validators, worlds, state tries) back the end-to-end build tests.
+evaluationDependsOn(':capabilities:asset-gateway-cardano-support')
+
+dependencies {
+    implementation project(':capabilities:asset-gateway-cardano-support')
+    implementation project(':capabilities:asset-gateway-contracts')
+    implementation project(':capabilities:cardano-wallet-auth')
+    implementation project(':ledgers:asset-payments:contracts')
+    // The support module's Cardano dependencies are compileOnly (host-provided in a node); this service owns them.
+    implementation libs.yaci.core
+    implementation libs.cardano.client.core
+    implementation libs.cardano.client.address
+    implementation libs.cardano.client.common
+    implementation libs.cardano.client.crypto
+    implementation libs.cardano.client.mpf
+    implementation libs.cardano.client.backend.blockfrost
+    implementation libs.cbor
+    implementation project(':sdk:proof-contracts')
+    // ADR-059 D8g §7 (r28): --published rebuilds the root in use from L1 and published data (the rebuild client).
+    implementation project(':framework:publication')
+    // MPF absence proofs are normalized with the client SDK's converter, as the QA tool does.
+    implementation project(':sdk:client')
+    // The applied exit-mode, forced-inbox and dedicated-vault validators (derivation checks and witness scripts).
+    implementation libs.julc.cardano.client.lib
+    implementation "org.julclang:julc-core:${libs.versions.julc.get()}"
+    implementation libs.jackson.databind
+    runtimeOnly libs.slf4j.reload4j
+
+    testImplementation files(project(':capabilities:asset-gateway-cardano-support').sourceSets.test.output)
+    // ADR-059 D8g §7 completeness: the exporter's own disclosure matcher, and the ledger's rules and query views
+    // that published data serves.
+    testImplementation project(':ledgers:asset-payments:ledger')
+    testImplementation project(':capabilities:asset-gateway-onchain')
+    testImplementation libs.julc.vm.java
+}
+
+// The templates the service applies, copied from the on-chain module's committed artifacts (never a hard-coded hash).
+tasks.named('processResources', ProcessResources) {
+    from(rootProject.file('capabilities/asset-gateway-onchain/src/main/resources/META-INF/plutus')) {
+        include 'AssetVaultValidator.plutus.json', 'ForcedInboxValidator.plutus.json',
+                'ExitModeThreadValidator.plutus.json'
+        into 'META-INF/yano/exit-app/templates'
+    }
+}
+
+// The exit app's web UI (examples/exit-app/web), built and bundled in this jar and served at / (WebUi), as
+// framework/rest bundles the app-chain console. The same build can also be hosted on its own (web/README.md).
+def webDir = file('../web')
+node {
+    version = '22.12.0'
+    download = true
+    nodeProjectDir = webDir
+}
+
+def webOutput = layout.buildDirectory.dir('generated/exit-web')
+sourceSets.main.resources.srcDir(webOutput)
+
+def webInputs = [fileTree('../web/src'), fileTree('../web/public'), '../web/index.html', '../web/package.json',
+                 '../web/package-lock.json', '../web/vite.config.ts', '../web/tsconfig.json']
+
+tasks.register('npmCi', NpmTask) {
+    args = ['ci']
+    inputs.files('../web/package.json', '../web/package-lock.json')
+    outputs.dir('../web/node_modules')
+}
+
+def buildWeb = tasks.register('buildWeb', NpmTask) {
+    dependsOn tasks.named('npmCi')
+    args = ['run', 'build']
+    inputs.files(webInputs)
+    outputs.dir('../web/dist')
+}
+
+def bundleWeb = tasks.register('bundleWeb', Sync) {
+    from(buildWeb)
+    into(webOutput.map { it.dir('META-INF/yano/exit-app/web') })
+}
+
+def checkWeb = tasks.register('checkWeb', NpmTask) {
+    dependsOn tasks.named('npmCi')
+    args = ['run', 'check']
+    inputs.files(webInputs, fileTree('../web/e2e'))
+}
+
+def testWeb = tasks.register('testWeb', NpmTask) {
+    dependsOn tasks.named('npmCi')
+    args = ['run', 'test']
+    inputs.files(webInputs)
+}
+
+tasks.named('processResources') { dependsOn bundleWeb }
+tasks.named('check') { dependsOn checkWeb, testWeb }
+
+tasks.named('test', Test) {
+    dependsOn ':capabilities:asset-gateway-cardano-support:testClasses'
+    // The CIP-113 fixture reads its pinned blueprint by a path relative to the support module.
+    workingDir = project(':capabilities:asset-gateway-cardano-support').projectDir
+    maxHeapSize = '2g'
+    systemProperty 'exitapp.test.resources', file('src/test/resources').absolutePath
+}
+
+tasks.named('jar', Jar) {
+    manifest { attributes 'Implementation-Version': project.version }
+}
+
+application {
+    mainClass = 'org.yanoproject.x.exitapp.ExitApp'
+    applicationName = 'exit-app-builder'
+    applicationDefaultJvmArgs = ['-Dlog4j.configuration=log4j.properties']
+}
+
+shadowJar {
+    archiveBaseName = 'yano-x-exit-app-builder'
+    archiveClassifier = 'all'
+    mergeServiceFiles()
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+    // A dependency's own log4j.xml would win over this service's log4j.properties (and write a log file).
+    exclude 'log4j.xml'
+}
+
+// Example application: never published as a library artifact.
+tasks.matching { it.name.startsWith('publish') }.configureEach { enabled = false }

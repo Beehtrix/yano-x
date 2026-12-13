@@ -1,41 +1,6 @@
 package org.yanoproject.x.framework.rest;
 
-import org.yanoproject.x.framework.api.appchain.AppAnchorCommitment;
-import org.yanoproject.x.framework.api.appchain.AppBlock;
-import org.yanoproject.x.framework.api.appchain.AppQueryException;
-import org.yanoproject.x.framework.api.appchain.FinalityCert;
-import org.yanoproject.x.framework.api.appchain.effects.EffectProofLookup;
-import org.yanoproject.x.framework.api.appchain.effects.FxKeys;
-import org.yanoproject.x.framework.api.appchain.evidence.EvidenceBundleCodec;
-import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
-import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotDisputedException;
-import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotProofBundleCodec;
-import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotCanonicalCodec;
-import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotDescriptorV1;
-
-
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
-import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
-import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
-import org.yanoproject.x.framework.api.appchain.AppChainGateway;
-import org.yanoproject.x.framework.api.appchain.AppChainGateways;
-import org.yanoproject.x.framework.api.appchain.AppQueryPath;
-import org.yanoproject.x.framework.api.appchain.AppSubmissionRejectedException;
-import org.yanoproject.x.framework.api.appchain.MembershipChangeRejectedException;
-import org.yanoproject.x.framework.api.appchain.ReceivedAppMessage;
-import org.yanoproject.x.framework.api.appchain.PoolFullException;
-import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
-import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
-import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
-import org.yanoproject.x.framework.api.appchain.state.StateCommitmentImplementations;
-import org.yanoproject.x.framework.api.appchain.state.StateIntegrityReport;
-import org.yanoproject.x.framework.api.appchain.state.StateProof;
-import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
-import org.yanoproject.x.framework.config.AppChainPropertyKeys;
-import org.yanoproject.api.plugin.PluginCatalogView;
-import org.yanoproject.app.spi.ApiKeys;
-import org.yanoproject.x.framework.proof.AppChainProofVerifier;
-import org.yanoproject.x.framework.proof.TopicPolicyProofVerifier;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.JsonParser;
@@ -53,21 +18,61 @@ import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.extensions.Extension;
-
+import org.yanoproject.api.plugin.PluginCatalogView;
+import org.yanoproject.app.spi.ApiKeys;
+import org.yanoproject.x.framework.api.appchain.AppAnchorCommitment;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
+import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
+import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
+import org.yanoproject.x.framework.api.appchain.AppChainGateway;
+import org.yanoproject.x.framework.api.appchain.AppChainGateways;
+import org.yanoproject.x.framework.api.appchain.AppQueryException;
+import org.yanoproject.x.framework.api.appchain.AppQueryPath;
+import org.yanoproject.x.framework.api.appchain.AppSubmissionRejectedException;
+import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.api.appchain.MembershipChangeRejectedException;
+import org.yanoproject.x.framework.api.appchain.PendingMessageStatus;
+import org.yanoproject.x.framework.api.appchain.PoolFullException;
+import org.yanoproject.x.framework.api.appchain.ReceivedAppMessage;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
+import org.yanoproject.x.framework.api.appchain.effects.EffectProofLookup;
+import org.yanoproject.x.framework.api.appchain.effects.FxKeys;
+import org.yanoproject.x.framework.api.appchain.evidence.EvidenceBundleCodec;
+import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
+import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotDisputedException;
+import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotProofBundleCodec;
+import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotCanonicalCodec;
+import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotDescriptorV1;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
+import org.yanoproject.x.framework.api.appchain.state.StateCommitmentImplementations;
+import org.yanoproject.x.framework.api.appchain.state.StateIntegrityReport;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
+import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
+import org.yanoproject.x.framework.api.appchain.topics.TopicNames;
+import org.yanoproject.x.framework.api.appchain.topics.TopicPolicyProof;
 import org.yanoproject.x.framework.api.appchain.topics.TopicState;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWireCodec;
-import org.yanoproject.x.framework.api.appchain.topics.TopicNames;
-import org.yanoproject.x.framework.api.appchain.topics.TopicPolicyProof;
-import java.nio.charset.StandardCharsets;
+import org.yanoproject.x.framework.config.AppChainPropertyKeys;
+import org.yanoproject.x.framework.proof.AppChainProofVerifier;
+import org.yanoproject.x.framework.proof.TopicPolicyProofVerifier;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -309,6 +314,18 @@ public class AppChainResource {
     public Response effectProof(@PathParam("height") long height,
                                 @PathParam("ordinal") int ordinal) {
         return singleChain().effectProof(height, ordinal);
+    }
+
+    @GET
+    @Operation(hidden = true)
+    @Path("outcomes/{source}/{lookupKeyHex}/proof")
+    public Response outcomeProof(@PathParam("source") String source,
+                                 @PathParam("lookupKeyHex") String lookupKeyHex,
+                                 @QueryParam("rootHeight") Long rootHeight,
+                                 @QueryParam("anchored") boolean anchored,
+                                 @QueryParam("recordHeight") Long recordHeight,
+                                 @QueryParam("ordinal") Integer ordinal) {
+        return singleChain().outcomeProof(source, lookupKeyHex, rootHeight, anchored, recordHeight, ordinal);
     }
 
     @GET
@@ -776,9 +793,21 @@ public class AppChainResource {
                 if (capabilityManifest instanceof AppCapabilityManifest manifest) {
                     status.put("capabilityManifest", capabilityManifestView(manifest));
                 }
-                optionalStateIdentity(gateway).ifPresent(identity -> status.put(
-                        "stateCommitment", commitmentView(identity, gateway.tipHeight(),
-                                gateway.stateRoot(), safeOldestProvableHeight(gateway))));
+                Object runtimeCommitment = status.get("stateCommitment");
+                optionalStateIdentity(gateway).ifPresent(identity -> {
+                    Map<String, Object> view = commitmentView(identity, gateway.tipHeight(),
+                            gateway.stateRoot(), safeOldestProvableHeight(gateway));
+                    // The view replaces the runtime section; keep its node-local MPF node-cache and cost counters.
+                    if (runtimeCommitment instanceof Map<?, ?> runtime) {
+                        if (runtime.get("mpfNodeCache") instanceof Map<?, ?> nodeCache) {
+                            view.put("mpfNodeCache", nodeCache);
+                        }
+                        if (runtime.get("mpfCost") instanceof Map<?, ?> cost) {
+                            view.put("mpfCost", cost);
+                        }
+                    }
+                    status.put("stateCommitment", view);
+                });
                 return Response.ok(status).build();
             } catch (IllegalStateException e) {
                 return Response.status(Response.Status.SERVICE_UNAVAILABLE)
@@ -917,6 +946,11 @@ public class AppChainResource {
                         result.put("stateRoot", HexUtil.encodeHexString(b.stateRoot()));
                         result.put("proposer", HexUtil.encodeHexString(b.proposer()));
                         result.put("certSignatures", b.cert().signatures().size());
+                        // ADR-068 D8: proposer is the origin proposer; certifiedView is the view of the
+                        // certificate this node serves, which can differ between members.
+                        if (b.cert().supportedScheme()) {
+                            result.put("certifiedView", b.cert().certifyingView(b.view()));
+                        }
                         List<Map<String, Object>> msgs = new ArrayList<>();
                         for (var m : b.messages()) {
                             Map<String, Object> entry = new LinkedHashMap<>();
@@ -965,7 +999,12 @@ public class AppChainResource {
                     "from", start, "blocks", page)).build();
         }
 
-        /** Lookup one finalized message by id: position + full content. */
+        /**
+         * Lookup one finalized message by id: position + full content. An id this node accepted but re-sequenced
+         * (ADR app-layer/008.1.1, I1.2b) answers with the finalized message under its new id and
+         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while that is pending;
+         * an accepted id dropped as stale answers 410 {@code DROPPED_STALE}.
+         */
         @GET
         @Path("messages/{messageIdHex}")
         public Response messageById(@PathParam("messageIdHex") String messageIdHex) {
@@ -976,12 +1015,76 @@ public class AppChainResource {
                 return badRequest("Invalid messageId hex");
             }
             String normalizedId = HexUtil.encodeHexString(messageId); // canonical lowercase
+            Optional<Response> finalized = finalizedMessage(messageId, null);
+            if (finalized.isPresent()) {
+                return finalized.get();
+            }
+            PendingMessageStatus pending = gateway.pendingMessageStatus(messageId).orElse(null);
+            if (pending == null) {
+                // It may have been finalized, and forgotten as pending, between the two reads.
+                return finalizedMessage(messageId, null).orElseGet(() -> notFinalized(normalizedId, null, false));
+            }
+            if (pending.state() == PendingMessageStatus.State.RESEQUENCED) {
+                Optional<Response> current = finalizedMessage(
+                        HexUtil.decodeHexString(pending.currentMessageId()), normalizedId);
+                if (current.isPresent()) {
+                    return current.get();
+                }
+            }
+            return notFinalized(normalizedId, pending, true);
+        }
+
+        /**
+         * The answer for an id with no finalized message under it. When this node accepted it (ADR 008.1.1 I1.2b)
+         * the body carries {@code status} and {@code currentMessageId}; such state is per node, in memory and best
+         * effort, so a plain 404 does not prove that an accepted message was not included under another id.
+         * {@code goneWhenStale}: answer 410 for {@code DROPPED_STALE} (message reads); proof routes keep 404.
+         */
+        private Response notFinalized(String normalizedId, PendingMessageStatus pending, boolean goneWhenStale) {
+            if (pending == null) {
+                return Response.status(Response.Status.NOT_FOUND)
+                        .entity(Map.of("error", "No finalized message with id " + normalizedId)).build();
+            }
+            boolean stale = pending.state() == PendingMessageStatus.State.DROPPED_STALE;
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("error", stale
+                    ? "Message " + normalizedId + " was dropped as stale and can never be finalized; resubmit it"
+                    : pending.state() == PendingMessageStatus.State.RESEQUENCED
+                    ? "Message " + normalizedId + " was re-sequenced; use currentMessageId"
+                    : "No finalized message with id " + normalizedId + " yet");
+            result.put("messageId", normalizedId);
+            result.put("status", pending.state().name());
+            result.put("currentMessageId", pending.currentMessageId());
+            return Response.status(stale && goneWhenStale ? Response.Status.GONE : Response.Status.NOT_FOUND)
+                    .entity(result).build();
+        }
+
+        /**
+         * A proof route's answer for an id with no finalized message under it: the same body, always 404. When this
+         * node knows nothing about the id, the proof is read once more first: it may have been finalized, and
+         * forgotten as pending, between the two reads.
+         */
+        private Response proofNotFound(String normalizedId, Supplier<Optional<Response>> retry) {
+            byte[] messageId = HexUtil.decodeHexString(normalizedId);
+            PendingMessageStatus pending = gateway.pendingMessageStatus(messageId).orElse(null);
+            if (pending == null) {
+                return retry.get().orElseGet(() -> notFinalized(normalizedId, null, false));
+            }
+            return notFinalized(normalizedId, pending, false);
+        }
+
+        /** The finalized message under {@code messageId}, tagged with the id it was re-sequenced from, if any. */
+        private Optional<Response> finalizedMessage(byte[] messageId, String resequencedFrom) {
+            String normalizedId = HexUtil.encodeHexString(messageId);
             return gateway.messageHeight(messageId)
                     .flatMap(height -> gateway.block(height).map(b -> {
                         int index = 0;
                         for (var m : b.messages()) {
                             if (m.getMessageIdHex().equalsIgnoreCase(normalizedId)) {
                                 Map<String, Object> result = new LinkedHashMap<>();
+                                if (resequencedFrom != null) {
+                                    result.put("resequencedFrom", resequencedFrom);
+                                }
                                 result.put("messageId", m.getMessageIdHex());
                                 result.put("chainId", b.chainId());
                                 result.put("height", height);
@@ -995,10 +1098,8 @@ public class AppChainResource {
                             index++;
                         }
                         return Response.status(Response.Status.NOT_FOUND)
-                                .entity(Map.of("error", "Message index inconsistent for " + messageIdHex)).build();
-                    }))
-                    .orElse(Response.status(Response.Status.NOT_FOUND)
-                            .entity(Map.of("error", "No finalized message with id " + messageIdHex)).build());
+                                .entity(Map.of("error", "Message index inconsistent for " + normalizedId)).build();
+                    }));
         }
 
         /** Finalized message refs on a topic, ascending (height, index). */
@@ -1095,6 +1196,122 @@ public class AppChainResource {
             return Response.ok(result).build();
         }
 
+        /**
+         * ADR-059 D14 outcome-proof contract (ADR-071 D2): an outcome record, its Merkle path to the block's outcome
+         * root, the block's entry (which carries that root and the record count) and the entry's state proof under
+         * the requested root: the latest committed one by default, {@code rootHeight}, or with {@code anchored=true}
+         * the latest L1-anchored one (with its anchor reference). {@code recordHeight} and {@code ordinal} come from a
+         * saved receipt. The answer names no state key: a verifier derives the entry key from the record's height.
+         *
+         * <p>404 {@code NOT_INDEXED}: no index row (every miss of a lookup by id alone; not an authenticated
+         * absence). 409 {@code NOT_IN_ROOT}: the requested root precedes the record. 410 {@code STATE_PRUNED}: the
+         * requested root's proofs were pruned. 500 {@code INTEGRITY}: an entry without its side-store rows.</p>
+         */
+        @GET
+        @Path("outcomes/{source}/{lookupKeyHex}/proof")
+        public Response outcomeProof(@PathParam("source") String source,
+                                     @PathParam("lookupKeyHex") String lookupKeyHex,
+                                     @QueryParam("rootHeight") Long rootHeight,
+                                     @QueryParam("anchored") boolean anchored,
+                                     @QueryParam("recordHeight") Long recordHeight,
+                                     @QueryParam("ordinal") Integer ordinal) {
+            byte[] lookupKey;
+            try {
+                lookupKey = HexFormat.of().parseHex(lookupKeyHex);
+                OutcomeRecordV1.requireSource(source);
+                OutcomeRecordV1.requireLookupKey(lookupKey);
+            } catch (IllegalArgumentException invalid) {
+                return outcomeBadRequest(invalid.getMessage());
+            }
+            if ((recordHeight == null) != (ordinal == null)) {
+                return outcomeBadRequest("recordHeight and ordinal go together");
+            }
+            if (anchored && rootHeight != null) {
+                return outcomeBadRequest("use rootHeight or anchored, not both");
+            }
+            AppAnchorCommitment anchor = null;
+            long root;
+            if (anchored) {
+                anchor = gateway.latestAnchorCommitment().orElse(null);
+                if (anchor == null) {
+                    return Response.status(Response.Status.NOT_FOUND).entity(Map.of("code", "NO_ANCHOR",
+                            "error", "No L1-confirmed anchor yet")).build();
+                }
+                root = anchor.anchoredHeight();
+            } else {
+                root = rootHeight != null ? rootHeight : gateway.tipHeight();
+            }
+            OutcomeProofLookup lookup;
+            try {
+                lookup = gateway.outcomeProof(source, lookupKey,
+                        recordHeight != null ? OptionalLong.of(recordHeight) : OptionalLong.empty(),
+                        ordinal != null ? OptionalInt.of(ordinal) : OptionalInt.empty(), root);
+            } catch (IllegalStateException integrity) {
+                return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("code", "INTEGRITY",
+                        "error", integrity.getMessage())).build();
+            }
+            switch (lookup.status()) {
+                case NOT_INDEXED -> {
+                    return Response.status(Response.Status.NOT_FOUND).entity(Map.of("code", "NOT_INDEXED",
+                            "error", "No outcome record of " + source + " is indexed under that key on this node"
+                                    + " (not an authenticated absence)")).build();
+                }
+                case NOT_IN_ROOT -> {
+                    return Response.status(Response.Status.CONFLICT).entity(Map.of("code", "NOT_IN_ROOT",
+                            "rootHeight", root, "error", "The requested root precedes the record")).build();
+                }
+                case STATE_PRUNED -> {
+                    return Response.status(Response.Status.GONE).entity(Map.of("code", "STATE_PRUNED",
+                            "rootHeight", root, "error", "State proofs at that root were pruned on this node"))
+                            .build();
+                }
+                case NO_ROOT -> {
+                    return outcomeBadRequest("no committed root at height " + root);
+                }
+                case AVAILABLE -> {
+                    var proof = lookup.proof();
+                    var record = OutcomeRecordV1.decode(
+                            proof.record());
+                    Map<String, Object> result = new LinkedHashMap<>();
+                    result.put("version", 1);
+                    result.put("chainId", gateway.chainId());
+                    result.put("source", record.source());
+                    result.put("lookupKeyHex", HexUtil.encodeHexString(record.lookupKey()));
+                    result.put("height", record.height());
+                    result.put("ordinal", record.ordinal());
+                    result.put("recordCborHex", HexUtil.encodeHexString(proof.record()));
+                    result.put("count", proof.count());
+                    List<Map<String, String>> path = new ArrayList<>(proof.merklePath().size());
+                    for (var step : proof.merklePath()) {
+                        path.add(Map.of("side", step.side().name(),
+                                "siblingHashHex", HexUtil.encodeHexString(step.siblingHash())));
+                    }
+                    result.put("merklePath", path);
+                    result.put("blockEntryCborHex", HexUtil.encodeHexString(proof.entryValue()));
+                    result.put("stateHeight", proof.stateHeight());
+                    result.put("stateRootHex", HexUtil.encodeHexString(proof.stateRoot()));
+                    result.put("stateProofWireHex", HexUtil.encodeHexString(proof.stateProofWire()));
+                    gateway.stateCommitmentIdentity().ifPresent(identity ->
+                            result.put("stateCommitmentProfile", identity.profile().id()));
+                    if (anchor != null) {
+                        Map<String, Object> reference = new LinkedHashMap<>();
+                        reference.put("anchoredHeight", anchor.anchoredHeight());
+                        reference.put("transactionHash", anchor.transactionHash());
+                        reference.put("l1Slot", anchor.l1Slot());
+                        reference.put("stateRootHex", HexUtil.encodeHexString(anchor.stateRoot()));
+                        result.put("anchor", reference);
+                    }
+                    return Response.ok(result).build();
+                }
+            }
+            throw new IllegalStateException("unknown outcome lookup status " + lookup.status());
+        }
+
+        private static Response outcomeBadRequest(String message) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("code", "INVALID_OUTCOME_REQUEST",
+                    "error", message == null ? "invalid request" : message)).build();
+        }
+
         /** Effect consensus/runtime gauges and cumulative totals. */
         @GET
         @Path("effects/stats")
@@ -1122,7 +1339,16 @@ public class AppChainResource {
         public Response cancelEffect(@PathParam("height") long height,
                                      @PathParam("ordinal") int ordinal,
                                      @QueryParam("reason") @DefaultValue("operator-cancel") String reason) {
-            boolean cancelled = gateway.cancelEffect(height, ordinal, reason);
+            boolean cancelled;
+            try {
+                cancelled = gateway.cancelEffect(height, ordinal, reason);
+            } catch (PoolFullException busy) {
+                // Backpressure: the CANCELLED result was not pooled, so nothing was cancelled yet.
+                return Response.status(429).entity(Map.of("error", busy.getMessage())).build();
+            } catch (IllegalStateException unavailable) {
+                return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                        .entity(Map.of("error", unavailable.getMessage())).build();
+            }
             return cancelled
                     ? Response.accepted(Map.of("cancelled", true)).build()
                     : Response.status(Response.Status.CONFLICT)
@@ -1285,6 +1511,25 @@ public class AppChainResource {
             }
         }
 
+        /**
+         * ADR-059 D8b: submit this member's approval to cancel the pending
+         * {@code membership.anchor-handoff} change. Each approving member calls it; the change is
+         * withdrawn once the current threshold approves.
+         */
+        @POST
+        @Path("admin/membership-handoff/cancel")
+        public Response cancelMembershipHandoff() {
+            try {
+                long committedHeight = gateway.cancelPendingMembershipHandoff();
+                return Response.ok(Map.of("chainId", gateway.chainId(),
+                        "cancelSubmitted", true, "committedHeight", committedHeight)).build();
+            } catch (MembershipChangeRejectedException e) {
+                return membershipRejected(e);
+            } catch (UnsupportedOperationException | IllegalStateException | IllegalArgumentException e) {
+                return badRequest(e.getMessage());
+            }
+        }
+
         // --- Admin (ADR 006 E5.4): node-local operability controls ---
 
         @POST
@@ -1313,6 +1558,43 @@ public class AppChainResource {
         public Response forceAnchor() {
             boolean triggered = gateway.forceAnchor();
             return Response.ok(Map.of("chainId", gateway.chainId(), "anchorTriggered", triggered)).build();
+        }
+
+        /**
+         * ADR-059 design A.6: this member's time-boxed publication override, {@code {untilMs, reason}}, at most 24 h
+         * ahead. It lowers this member's {@code min-retrievable} to 1, never 0, for pointers that match its own change
+         * set; a new call replaces the old one. Coordinated through the leader handover runbook.
+         */
+        @POST
+        @Path("admin/anchor/publication-override")
+        public Response setPublicationOverride(Map<String, Object> request) {
+            Object until = request == null ? null : request.get("untilMs");
+            Object reason = request == null ? null : request.get("reason");
+            if (!(until instanceof Number untilMs) || !(reason instanceof String text)) {
+                throw jsonError(Response.Status.BAD_REQUEST, "body must be {\"untilMs\": <epoch ms>, \"reason\":"
+                        + " <text>}");
+            }
+            try {
+                gateway.setPublicationOverride(untilMs.longValue(), text);
+            } catch (UnsupportedOperationException e) {
+                throw jsonError(Response.Status.CONFLICT, e.getMessage());
+            } catch (IllegalArgumentException e) {
+                throw jsonError(Response.Status.BAD_REQUEST, e.getMessage());
+            }
+            return Response.ok(Map.of("chainId", gateway.chainId(), "overrideUntilMs", untilMs.longValue()))
+                    .build();
+        }
+
+        /** Ends this member's publication override (design A.6). */
+        @DELETE
+        @Path("admin/anchor/publication-override")
+        public Response clearPublicationOverride() {
+            try {
+                boolean wasActive = gateway.clearPublicationOverride();
+                return Response.ok(Map.of("chainId", gateway.chainId(), "overrideWasActive", wasActive)).build();
+            } catch (UnsupportedOperationException e) {
+                throw jsonError(Response.Status.CONFLICT, e.getMessage());
+            }
         }
 
         /**
@@ -1419,6 +1701,11 @@ public class AppChainResource {
                 return badRequest("Message id must be 32 bytes of canonical lowercase hex");
             }
             byte[] messageId = HexUtil.decodeHexString(messageIdHex);
+            return messageProofResponse(messageId).orElseGet(() -> proofNotFound(messageIdHex,
+                    () -> messageProofResponse(messageId)));
+        }
+
+        private Optional<Response> messageProofResponse(byte[] messageId) {
             return gateway.messageInclusionProof(messageId).map(proof -> {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("schemaVersion", proof.schemaVersion());
@@ -1433,9 +1720,7 @@ public class AppChainResource {
                 result.put("siblings", proof.siblings().stream()
                         .map(HexUtil::encodeHexString).toList());
                 return Response.ok(result).build();
-            }).orElse(Response.status(Response.Status.NOT_FOUND)
-                    .entity(Map.of("error", "No finalized message with id "
-                            + messageIdHex)).build());
+            });
         }
 
         /** Assemble every locally available ADR-037 message proof path. */
@@ -1445,10 +1730,10 @@ public class AppChainResource {
             if (messageIdHex == null || !messageIdHex.matches("[0-9a-f]{64}")) {
                 return badRequest("Message id must be 32 bytes of canonical lowercase hex");
             }
-            return gateway.messageProofPackage(HexUtil.decodeHexString(messageIdHex))
-                    .map(value -> Response.ok(value).build())
-                    .orElse(Response.status(Response.Status.NOT_FOUND).entity(Map.of(
-                            "error", "No finalized message with id " + messageIdHex)).build());
+            byte[] messageId = HexUtil.decodeHexString(messageIdHex);
+            Supplier<Optional<Response>> read = () -> gateway.messageProofPackage(messageId)
+                    .map(value -> Response.ok(value).build());
+            return read.get().orElseGet(() -> proofNotFound(messageIdHex, read));
         }
 
         /** Profile-tagged native proof for a canonical state key. */
@@ -2445,6 +2730,9 @@ public class AppChainResource {
             }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("scheme", certificate.scheme());
+            if (certificate.scheme() == FinalityCert.SCHEME_ED25519_CERTIFIED_VIEW) {
+                result.put("view", certificate.view()); // ADR-068 D8: scheme-0 JSON is unchanged
+            }
             result.put("signatures", signatures);
             return result;
         }

@@ -83,7 +83,7 @@ class ProofVerifierProfileTest {
         java.util.Arrays.fill(seed, (byte) 7);
         byte[] publicKey = KeyGenUtil.getPublicKeyFromPrivateKey(seed);
         byte[] signature = CryptoConfiguration.INSTANCE.getSigningProvider()
-                .sign(header.canonicalHeader(CHAIN).commitDigest(), seed);
+                .sign(header.canonicalHeader(CHAIN).commitDigest(header.view()), seed);
         AppChainClient.FinalityCertificate certificate = new AppChainClient.FinalityCertificate(
                 0, List.of(new AppChainClient.FinalitySignature(
                 Hex.encode(publicKey), Hex.encode(signature))));

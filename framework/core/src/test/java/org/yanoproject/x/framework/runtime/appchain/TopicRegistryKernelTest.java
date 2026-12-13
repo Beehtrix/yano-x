@@ -528,7 +528,7 @@ class TopicRegistryKernelTest {
                     memberA.publicKey(), FinalityCert.empty());
             // refused before the machine or any reader is consulted
             assertThatThrownBy(() -> kernel.apply(null, AppBlockExecutionContext.fromValidatedBlock(block),
-                    new MapState(), null)).hasMessageContaining("topic registry is not available");
+                    new MapState(), null, new byte[32])).hasMessageContaining("topic registry is not available");
         }
     }
 

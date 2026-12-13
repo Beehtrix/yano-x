@@ -54,6 +54,19 @@ appchain_help() {
     exit 0
 }
 
+# ADR-068 D7: the offline cutover tool runs from the node's own yano.jar, so a report, a plan and a marker name
+# the build the node will start with.
+appchain_cutover() {
+    shift
+    if [ ! -f "$YANO_ROOT/yano.jar" ]; then
+        echo "Error: yano.jar not found under $YANO_ROOT; the cutover tool runs from it." >&2
+        exit 1
+    fi
+    cd "$CALLER_DIR"
+    exec java ${JAVA_OPTS:-} -cp "$YANO_ROOT/yano.jar" \
+        org.yanoproject.x.framework.runtime.appchain.AppChainCutover "$@"
+}
+
 dispatch_appchain() {
     shift
     if [ "$#" -eq 0 ]; then
@@ -62,6 +75,9 @@ dispatch_appchain() {
     case "$1" in
         help|-h|--help)
             appchain_help
+            ;;
+        cutover)
+            appchain_cutover "$@"
             ;;
     esac
     local cli

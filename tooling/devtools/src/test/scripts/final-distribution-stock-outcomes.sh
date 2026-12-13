@@ -45,8 +45,15 @@ audit="$(curl -fsS -H 'content-type: application/json' \
   -d '{"topic":"acceptance","body":"packaged-audit-outcome"}' "$(api carol)/orders/messages")"
 audit_id="$(jq -er '.messageId' <<<"$audit")"
 final carol orders "$audit_id"
-curl -fsS "$(api alice)/orders/state/proof/$audit_id" \
-  | jq -e --arg id "$audit_id" '.key == $id and .proofWireHex != ""' >/dev/null
+# ADR-071: the message is proven by its path and its block's entry; it has no state key of its own.
+inclusion="$(curl -fsS "$(api alice)/orders/messages/$audit_id/proof")"
+entry="$(curl -fsS -X POST -H 'content-type: application/json' \
+  -d "$(jq -nc --arg height "$(jq -r .blockHeight <<<"$inclusion")" \
+    '{coordinates:{height:$height},view:"latest",includeEvidence:false}')" \
+  "$(api alice)/orders/proof-subjects/finalized-block-messages-v1/proof")"
+jq -e '.proof.presence == "PRESENT" and .proof.proofWireHex != ""' <<<"$entry" >/dev/null
+python3 "$codec" message-path "$inclusion" "$(jq -r '.fact.fields["messages-root"]' <<<"$entry")" \
+  "$(jq -r '.fact.fields["message-count"]' <<<"$entry")" >/dev/null
 
 # recipe-owned-registry: first writer owns a committed value with a state proof.
 put="$(submit bob registry kv.command.v1 "$(python3 "$codec" kv put supplier-42 active)")"

@@ -4,11 +4,14 @@ import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.codec.MessageCodec;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** Pure single-message ordered-log transition for composition. */
+/**
+ * Pure single-message ordered-log transition for composition. It writes no state (ADR-071 D4): a message's finality
+ * is the per-block entry plus the message path, and its content is the block. It emits one
+ * {@value #EVENT_ID} event per message.
+ */
 public final class OrderedLogKernel implements TransitionKernel<byte[], Boolean> {
     public static final String EVENT_ID = "ordered-log.message-finalized.v1";
     private static final MessageCodec<byte[]> CODEC = new MessageCodec<>() {
@@ -32,13 +35,11 @@ public final class OrderedLogKernel implements TransitionKernel<byte[], Boolean>
                 field("index", TransitionScalars.Type.INTEGER), field("bodyHash", TransitionScalars.Type.BYTES))));
     }
     @Override public TransitionDecision decide(byte[] command, TransitionContext context, Boolean facts) {
-        List<StateMutation> writes = new ArrayList<>(FinalizedMessageIndex.planMessage(context).mutations());
-        writes.addAll(FinalizedMessageIndex.planTip(context.height()).mutations());
         byte[] payload = TransitionScalars.encode(Map.of(
                 "topic", context.topic(), "sender", context.sender(), "messageId", context.messageId(),
                 "height", context.height(), "index", (long) context.originalMessageIndex(),
                 "bodyHash", Blake2bUtil.blake2bHash256(command)));
-        return TransitionDecision.approve(new TransitionPlan(writes, List.of(), List.of(), List.of(),
+        return TransitionDecision.approve(new TransitionPlan(List.of(), List.of(), List.of(), List.of(),
                 List.of(new TransitionEvent(EVENT_ID, payload))));
     }
     private static CommandDescriptor.Field field(String name, TransitionScalars.Type type) {

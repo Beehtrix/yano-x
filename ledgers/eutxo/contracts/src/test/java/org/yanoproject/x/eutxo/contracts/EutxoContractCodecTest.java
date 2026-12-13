@@ -674,4 +674,39 @@ class EutxoContractCodecTest {
             throw new IllegalStateException(failure);
         }
     }
+
+    /**
+     * Z6: a record list is an aggregate whose item count grows with its records; the pre-decode check bounds it by
+     * the encoded size, so a list of more than 2^20 items decodes.
+     */
+    @Test
+    void aRecordListOfMoreThanAMillionItemsDecodes() {
+        int count = (1 << 20) / 7 + 1;
+        List<EutxoRecord> records = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            records.add(new EutxoRecord(new EutxoOutpoint(String.format("%064x", i), i % 65_536), "a",
+                    new byte[] {0x01}, EutxoRecord.Origin.TRANSACTION));
+        }
+        byte[] encoded = EutxoQueryCodec.records(records);
+        List<EutxoRecord> decoded = EutxoQueryCodec.decodeRecords(encoded);
+        assertThat(decoded).hasSize(count);
+        assertThat(decoded.getLast().outpoint().index()).isEqualTo((count - 1) % 65_536);
+    }
+
+    /**
+     * Q4: a single fixed-shape value keeps the default item ceiling; only a record list counts its items against its
+     * own length.
+     */
+    @Test
+    void aSingleValueKeepsTheDefaultItemCeiling() {
+        int count = (1 << 20) + 1;
+        byte[] wide = new byte[5 + count];
+        wide[0] = (byte) 0x9a;
+        wide[1] = (byte) (count >>> 24);
+        wide[2] = (byte) (count >>> 16);
+        wide[3] = (byte) (count >>> 8);
+        wide[4] = (byte) count;
+        assertThatThrownBy(() -> EutxoSettlementBatch.decode(wide)).hasMessageContaining("more than 1048576 items");
+        assertThatThrownBy(() -> EutxoRecord.decode(wide)).hasMessageContaining("more than 1048576 items");
+    }
 }

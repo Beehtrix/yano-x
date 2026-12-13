@@ -78,6 +78,16 @@ public record AppChainConfig(String chainId,
     public static final long DEFAULT_MAX_TTL_SECONDS = 3600;
     public static final long DEFAULT_DEFAULT_TTL_SECONDS = 600;
     public static final long DEFAULT_BLOCK_INTERVAL_MS = 2000;
+
+    /**
+     * This node's anchoring cadence, {@code anchor.max-interval-minutes} in milliseconds, when it anchors; empty when
+     * anchoring is off here. Node operations, never consensus: a state machine may validate its genesis against it.
+     */
+    public java.util.OptionalLong anchorMaxIntervalMs() {
+        return anchor != null && anchor.enabled()
+                ? java.util.OptionalLong.of(Math.multiplyExact(anchor.maxIntervalMinutes(), 60_000L))
+                : java.util.OptionalLong.empty();
+    }
     /**
      * Primary block-size cap: the serialized block (a proposal carries the whole
      * block over the app-message transport) must fit this. 4 MiB by default —

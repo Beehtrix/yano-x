@@ -38,7 +38,7 @@ final class TopicAuthorshipVerifier {
             throw TopicPlan.invalid("expected TopicAuthorshipBundle schemaVersion 1");
         }
         TopicPlan.fields(trust, Set.of("chainId", "profile", "genesisId", "height", "blockHash", "messagesRoot",
-                "parentStateRoot", "timestamp"));
+                "messageCount", "parentStateRoot", "timestamp"));
         String chain = TopicPlan.text(trust, "chainId");
         String profile = TopicPlan.text(trust, "profile");
         StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(StateCommitmentProfiles.require(profile),
@@ -47,7 +47,8 @@ final class TopicAuthorshipVerifier {
         long timestamp = TopicPlan.number(trust, "timestamp", 0);
         byte[] parentRoot = exact32(trust, "parentStateRoot");
         var trustedBlock = new PortableProofBundle.TrustedBlock(chain, height, exact32(trust, "blockHash"),
-                exact32(trust, "messagesRoot"), PortableProofBundle.TrustedBlock.Source.CALLER_PINNED);
+                exact32(trust, "messagesRoot"), (int) Math.min(TopicPlan.number(trust, "messageCount", 1), Integer.MAX_VALUE),
+                PortableProofBundle.TrustedBlock.Source.CALLER_PINNED);
         MessageInclusionProof inclusion = AppChainClient.decodeMessageProof(bundle.path("messageProof").toString());
         AppMessage message = message(bundle.path("message"));
         if (!messageId.equals(Hex.encode(message.getMessageId()))) throw TopicPlan.invalid("message id mismatch");

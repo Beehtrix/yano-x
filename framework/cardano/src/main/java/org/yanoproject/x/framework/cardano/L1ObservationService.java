@@ -7,6 +7,7 @@ import org.yanoproject.api.plugin.PluginActivationException;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
 import org.yanoproject.runtime.util.LifecycleFailures;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
+import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.SequencedL1Observation;
 import org.yanoproject.x.framework.api.appchain.l1view.L1EpochObserverProvider;
@@ -339,12 +340,21 @@ final class L1ObservationService {
         if (journal != null) {
             return journal.pending(stableSlot, maxCount, maxBytes);
         }
-        List<L1Observation> ready = new ArrayList<>();
-        var eligible = pendingInjection.headMap(stableSlot, true);
-        for (var iterator = eligible.entrySet().iterator(); iterator.hasNext(); ) {
-            ready.addAll(iterator.next().getValue());
-            iterator.remove();
+        // Without a journal the proposer, like its followers, keeps a fact queued until a block finalizes it
+        // (stageFinalized): after a failed round it still expects the fact in the next leader's prefix.
+        return peekInjectable(stableSlot, maxCount, maxBytes);
+    }
+
+    /**
+     * The facts {@link #drainInjectable} would return, without draining the queue or advancing journal records
+     * (ADR-068 D3: validating a proposal has no side effects). Followers keep their queue until the facts finalize.
+     */
+    List<L1Observation> peekInjectable(long stableSlot, int maxCount, long maxBytes) {
+        if (journal != null) {
+            return journal.pendingView(stableSlot, maxCount, maxBytes);
         }
+        List<L1Observation> ready = new ArrayList<>();
+        pendingInjection.headMap(stableSlot, true).values().forEach(ready::addAll);
         return ready;
     }
 
@@ -358,7 +368,7 @@ final class L1ObservationService {
         if (newestSlot < stableSlot) {
             return AppChainEngine.L1RefVerdict.AHEAD;
         }
-        List<L1Observation> expected = drainInjectable(stableSlot, maxCount, maxBytes);
+        List<L1Observation> expected = peekInjectable(stableSlot, maxCount, maxBytes);
         if (actual.size() != expected.size()) {
             return AppChainEngine.L1RefVerdict.MISMATCH;
         }
@@ -515,6 +525,24 @@ final class L1ObservationService {
     void stageFinalized(AppBlock block, WriteBatch batch) {
         if (journal != null) {
             journal.stageFinalized(block, batch);
+            return;
+        }
+        // Without a journal, a follower's queue keeps a fact until a block finalizes it: validation no longer
+        // drains (ADR-068 D3), so a later proposal of this member never repeats it.
+        for (var sequenced : AppBlockExecutionContext.fromValidatedBlock(block).l1Observations()) {
+            L1Observation observation = sequenced.observation();
+            List<L1Observation> atSlot = pendingInjection.get(observation.slot());
+            if (atSlot == null) {
+                continue;
+            }
+            byte[] encoded = observation.encode();
+            List<L1Observation> remaining = atSlot.stream()
+                    .filter(pending -> !Arrays.equals(pending.encode(), encoded)).toList();
+            if (remaining.isEmpty()) {
+                pendingInjection.remove(observation.slot());
+            } else {
+                pendingInjection.put(observation.slot(), remaining);
+            }
         }
     }
 
@@ -524,9 +552,13 @@ final class L1ObservationService {
         }
     }
 
-    void markPrepared(AppBlock block) {
+    /**
+     * @param recoveredValue true for a prepared value re-proposed with its origin bytes (ADR-068 D3): an observation it
+     *                       carries without a journal row here was accepted on the prepared QC and is recorded
+     */
+    void markPrepared(AppBlock block, boolean recoveredValue) {
         if (journal != null) {
-            journal.markPrepared(block);
+            journal.markPrepared(block, recoveredValue);
         }
     }
 

@@ -43,7 +43,7 @@ bundles differ instead of accepting replaced bundles silently.
 
 ## Current execution-version boundary
 
-The current provider constructs workflow and profile version **1.2.0**. ADR-031.3
+The current provider constructs workflow and profile version **1.3.0**. ADR-031.3
 (admission rules) amended the version-one binding IR, expression dialect and
 receipt layouts in place: every amended structure changed its array arity, so IR
 and receipts written by the 1.1.0 or 1.0.0 runtimes fail decode with an explicit
@@ -60,6 +60,14 @@ and receipts without a rule failure are unaffected. Because the version still
 reads 1.2.0, the version alone does not tell you which layout a retained chain
 wrote; run `profile-check` against the candidate bundles.
 
+ADR-066 then amended the component and limits layouts in place and raised the
+execution version to **1.3.0**: each component carries its owned topics, the
+limits gain `afterEventsPerBlock`, and the workflow drains after-commit events
+before message sources. IR written before ADR-066 fails decode with an explicit
+"predates ADR-066" error, whatever its version. A composite profile's identity
+also commits the components' owned topics, so a 1.2.0 profile cannot be
+reproduced by this release.
+
 The stock provider does **not** select an old workflow implementation from a
 version field in IR, and it cannot decode pre-ADR-031.3 IR at all: supplying an
 earlier deployment's original IR in `machines.composite.binding-ir-catalog[...]`
@@ -67,9 +75,18 @@ fails construction. No ADR-015 epoch from pre-ADR bytes is supported. Likewise,
 one currently selected machine provider cannot automatically supply both its old
 and new descriptor/implementation merely because both IR documents are present.
 
-Declarative composition is experimental. Re-create a 1.1.0 or 1.0.0 chain, or a
-1.2.0 chain whose rules predate ADR-031.4, from its YAML with this release; do
-not upgrade it in place. Keep a retained chain on
+Declarative composition is experimental. A declarative chain that predates
+ADR-066 (any 1.2.0, 1.1.0 or 1.0.0 chain) must be re-created from its YAML with
+this release; do not upgrade it in place. Add `ownedTopics` for any component
+that handles its own topics (an `asset-payments` component must own all of
+them) before recompiling.
+
+Settling nodes of `asset-payments` (standalone or composite) now re-derive
+each dedicated vault from this release's validator, its parameters and the key
+layout, and refuse to start when the pinned script hash, or the registry's
+vault, differs. A retained deployment whose vaults were applied from another
+build will therefore refuse to start until it is checked: compare its pinned
+hashes with this release's derivation before upgrading a settling node. Keep a retained chain on
 its exact qualified runtime, or design and independently qualify a migration.
 A fresh chain with a new identity is a separate deployment, not preservation of
 the old history. Do not delete state, rewrite profile markers, regenerate a
@@ -106,8 +123,8 @@ protocol. Before using it for a declarative profile:
 Historical executable profiles must remain available. An on-chain approval
 does not manufacture a missing implementation or authorize an unimplemented
 state migration. In particular, this protocol alone cannot bridge any of the
-stock provider's earlier boundaries: versions 1.0.0 and 1.1.0, or rules written
-before ADR-031.4.
+stock provider's earlier boundaries: versions 1.0.0, 1.1.0 and 1.2.0, rules
+written before ADR-031.4, or IR written before ADR-066.
 
 ## Check a candidate bundle set without touching retained state
 

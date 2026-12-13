@@ -13,6 +13,7 @@ def packageOwners = [
         ':framework:host-adapter': 'org/yanoproject/x/framework/host/',
         ':framework:standalone': 'org/yanoproject/x/framework/standalone/',
         ':framework:proof-verifier': 'org/yanoproject/x/framework/proof/',
+        ':framework:publication': 'org/yanoproject/x/framework/publication/',
         ':framework:rest': 'org/yanoproject/x/framework/rest/'
 ]
 def violations = { Map<String, List<String>> entries ->

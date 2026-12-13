@@ -6,6 +6,7 @@ import org.yanoproject.x.composite.bindings.BindingCommandView;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
+import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateMachineContext;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
@@ -38,6 +39,7 @@ import org.yanoproject.x.roles.contracts.SignedActorCommandV1;
 import org.yanoproject.x.roles.contracts.StagedActorCommandV1;
 
 import java.util.Arrays;
+import java.util.OptionalLong;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -346,5 +348,23 @@ class DeclarativeRoleProvidersTest {
             values.put(HexFormat.of().formatHex(key), value.clone());
         }
         @Override public void delete(byte[] key) { values.remove(HexFormat.of().formatHex(key)); }
+    }
+
+    /** RT1: the declarative leaf forwards its delegate's node-local proof-retention floor, like every wrapper. */
+    @Test
+    void theLeafForwardsTheProofRetentionFloor() throws Exception {
+        AppStateMachine floored = new AppStateMachine() {
+            @Override public String id() { return "floored"; }
+            @Override public OptionalLong proofRetentionFloor(AppStateReader committedState) {
+                return OptionalLong.of(5);
+            }
+            @Override public void apply(AppBlockExecutionContext execution, AppStateWriter state,
+                                        AppEffectEmitter effects) { }
+        };
+        Class<?> leaf = Class.forName("org.yanoproject.x.roles.DeclarativeRoleProviders$Leaf");
+        var constructor = leaf.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        AppStateMachine machine = (AppStateMachine) constructor.newInstance("leaf", floored, null, null);
+        assertThat(machine.proofRetentionFloor(null)).hasValue(5);
     }
 }

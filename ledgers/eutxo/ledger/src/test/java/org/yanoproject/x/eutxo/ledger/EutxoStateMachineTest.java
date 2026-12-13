@@ -189,6 +189,50 @@ class EutxoStateMachineTest {
         assertThat(firstState.stateRoot()).isEqualTo(secondState.stateRoot());
     }
 
+    /**
+     * A V1 payment whose metadata nests 129 lists is decoded and applied as before: the pre-decode CBOR check bounds
+     * nesting only by the transaction's own size.
+     */
+    @Test
+    void aPaymentWithDeeplyNestedMetadataIsAppliedAsBefore() throws Exception {
+        EutxoStateMachine machine = machine(ALICE.address(), 100);
+        MemoryAppState state = new MemoryAppState();
+        apply(machine, block(1), state);
+        EutxoRecord genesis = records(machine, state, ALICE.address()).getFirst();
+        com.bloxbean.cardano.client.metadata.cbor.CBORMetadataList nested =
+                new com.bloxbean.cardano.client.metadata.cbor.CBORMetadataList().add("leaf");
+        for (int level = 1; level < 129; level++) {
+            nested = new com.bloxbean.cardano.client.metadata.cbor.CBORMetadataList().add(nested);
+        }
+        com.bloxbean.cardano.client.metadata.cbor.CBORMetadata metadata =
+                new com.bloxbean.cardano.client.metadata.cbor.CBORMetadata();
+        metadata.put(BigInteger.ONE, nested);
+        com.bloxbean.cardano.client.transaction.spec.AuxiliaryData auxiliary =
+                com.bloxbean.cardano.client.transaction.spec.AuxiliaryData.builder().metadata(metadata).build();
+        Transaction unsigned = Transaction.builder()
+                .body(TransactionBody.builder()
+                        .inputs(List.of(TransactionInput.builder()
+                                .transactionId(genesis.outpoint().transactionId())
+                                .index(genesis.outpoint().index()).build()))
+                        .outputs(List.of(TransactionOutput.builder().address(BOB.address())
+                                .value(Value.fromCoin(BigInteger.valueOf(100))).build()))
+                        .fee(BigInteger.ZERO)
+                        .networkId(NetworkId.TESTNET)
+                        .auxiliaryDataHash(auxiliary.getAuxiliaryDataHash())
+                        .build())
+                .auxiliaryData(auxiliary)
+                .isValid(true)
+                .build();
+        Transaction signed = com.bloxbean.cardano.client.transaction.TransactionSigner.INSTANCE.sign(unsigned,
+                ALICE.signingKey());
+        AppMessage submitted = message(57, signed);
+        apply(machine, block(2, submitted), state);
+
+        assertThat(receipt(machine, state, submitted).status()).as(receipt(machine, state, submitted).code())
+                .isEqualTo(EutxoReceipt.Status.ACCEPTED);
+        assertThat(records(machine, state, BOB.address())).hasSize(1);
+    }
+
     @Test
     void threeMemberReplayRestartAndSnapshotProduceIdenticalRoots() {
         Map<String, String> settings = Map.of(
@@ -334,6 +378,66 @@ class EutxoStateMachineTest {
         assertThat(receipt(machine, state, submitted).code())
                 .isEqualTo("SCRIPT_WITNESS_MISSING");
         assertThat(records(machine, state, scriptAddress)).hasSize(1);
+    }
+
+    /**
+     * The stable-vault deposit with {@code depositorSigned=false} written as the two-byte simple value {@code f8 14}
+     * still yields one deposit record: the pre-decode check leaves simple-value forms to the decoder.
+     */
+    @Test
+    void aDepositClaimWithATwoByteFalseStillYieldsOneDepositRecord() throws Exception {
+        String vaultAddress = "addr_test1_bridge_vault";
+        String vaultScriptHash = "11".repeat(28);
+        EutxoStateMachine machine = (EutxoStateMachine) new EutxoStateMachineProvider().create(context(Map.of(
+                "machines.eutxo.profile", EutxoProfile.V2.id(),
+                "machines.eutxo.bridge.observer-id", "bridge-deposits",
+                "machines.eutxo.bridge.vault-address", vaultAddress,
+                "machines.eutxo.bridge.vault-script-hash", vaultScriptHash)));
+        MemoryAppState state = new MemoryAppState();
+        EutxoDepositClaim claim = depositClaim(vaultAddress, vaultScriptHash, BigInteger.valueOf(25));
+        assertThat(claim.depositorSigned()).isFalse();
+        byte[] encoded = claim.encode();
+        assertThat(encoded[encoded.length - 1]).isEqualTo((byte) 0xf4);
+        byte[] twoByteFalse = Arrays.copyOf(encoded, encoded.length + 1);
+        twoByteFalse[encoded.length - 1] = (byte) 0xf8;
+        twoByteFalse[encoded.length] = 0x14;
+        L1Observation observation = L1Observation.transaction("bridge-deposits",
+                java.util.HexFormat.of().parseHex(claim.acceptedOutpoint().transactionId()), claim.l1Slot(),
+                claim.l1BlockHash(), twoByteFalse);
+
+        apply(machine, block(1, observationMessage(52, observation)), state);
+
+        assertThat(state.get(EutxoStateKeys.deposit(claim.acceptedOutpoint()))).isPresent();
+        assertThat(records(machine, state, ALICE.address())).hasSize(1);
+    }
+
+    /**
+     * Q1: a stable-vault deposit claim prefixed with an indefinite-length tag ({@code df}) was read as one tagged
+     * array by the decoder before the pre-decode check, and credited; it still credits one record.
+     */
+    @Test
+    void aDepositClaimPrefixedWithAnIndefiniteTagStillCreditsOneRecord() throws Exception {
+        String vaultAddress = "addr_test1_bridge_vault";
+        String vaultScriptHash = "11".repeat(28);
+        EutxoStateMachine machine = (EutxoStateMachine) new EutxoStateMachineProvider().create(context(Map.of(
+                "machines.eutxo.profile", EutxoProfile.V2.id(),
+                "machines.eutxo.bridge.observer-id", "bridge-deposits",
+                "machines.eutxo.bridge.vault-address", vaultAddress,
+                "machines.eutxo.bridge.vault-script-hash", vaultScriptHash)));
+        MemoryAppState state = new MemoryAppState();
+        EutxoDepositClaim claim = depositClaim(vaultAddress, vaultScriptHash, BigInteger.valueOf(25));
+        byte[] encoded = claim.encode();
+        byte[] tagged = new byte[encoded.length + 1];
+        tagged[0] = (byte) 0xdf;
+        System.arraycopy(encoded, 0, tagged, 1, encoded.length);
+        L1Observation observation = L1Observation.transaction("bridge-deposits",
+                java.util.HexFormat.of().parseHex(claim.acceptedOutpoint().transactionId()), claim.l1Slot(),
+                claim.l1BlockHash(), tagged);
+
+        apply(machine, block(1, observationMessage(53, observation)), state);
+
+        assertThat(state.get(EutxoStateKeys.deposit(claim.acceptedOutpoint()))).isPresent();
+        assertThat(records(machine, state, ALICE.address())).hasSize(1);
     }
 
     @Test

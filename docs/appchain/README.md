@@ -42,6 +42,8 @@ credentials unless a guide explicitly says otherwise.
 | Reuse stock transitions and verify portable proofs | [Composable state and proofs](COMPOSABLE_STATE_AND_PROOFS.md) | Java/configuration |
 | Archive and prove large immutable period datasets | [Authenticated snapshots](AUTHENTICATED_SNAPSHOTS.md) | Configuration/API |
 | Query and prove historical Cardano parameters, stake, and governance | [Cardano History product](CARDANO_HISTORY.md) | Plugin configuration/CLI |
+| Keep a payments ledger's exits working with every operator gone: data-availability modes, published state and its stores | [State publication and data availability](STATE_PUBLICATION.md) | Configuration and store operations |
+| Hand the anchor leader role to another member, or ride out a store outage | [Anchor leader handover runbook](ANCHOR_LEADER_HANDOVER.md) | Operations work |
 | Take an app ledger from a demonstration to a deployment: the genesis ceremony, members and threshold, where keys live, what each service may reach, anchoring, and what the demo does that production must not | [Production deployment](PRODUCTION_DEPLOYMENT.md) | Operations and governance work |
 | Prepare a pilot deployment | [From demo to pilot](tutorials/09-from-demo-to-pilot.md) | Operations work |
 
@@ -159,6 +161,9 @@ need full detail:
 - [Consensus and state-machine internals](../APP_CHAIN_CONSENSUS_GUIDE.md)
 - [Message submission and HTTP outcomes](submission.md)
 - [Certified observations (preview)](observations.md)
+- [Asset controls in the payments ledger (ADR-066)](ASSET_CONTROLS.md)
+- [State publication and data availability for the payments ledger (ADR-059)](STATE_PUBLICATION.md)
+- [Anchor leader handover and store incidents runbook (ADR-059)](ANCHOR_LEADER_HANDOVER.md)
 - [Standalone application ledgers (`yano.mode=app-ledger`)](STANDALONE.md)
 - [Yano core host boundary](../core-host.md)
 - [Migrating to Yano-X-owned app chains (ADR-064)](MIGRATION-ADR-064.md)

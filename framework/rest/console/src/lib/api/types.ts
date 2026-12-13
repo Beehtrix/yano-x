@@ -235,8 +235,11 @@ export interface AppChainBlockDetail {
   timestamp: number;
   messagesRoot: string;
   stateRoot: string;
+  /** Origin proposer: a recovered value keeps the block of its first proposal (ADR-068 D2, D8). */
   proposer: string;
   certSignatures: number;
+  /** View of the certificate this node serves; it can differ between members (ADR-068 D8). */
+  certifiedView?: number;
   messages: AppChainMessage[];
 }
 
@@ -406,7 +409,17 @@ export interface StateProofEnvelope {
   version?: number;
   blockHash?: string;
   block?: Record<string, unknown>;
-  finalityCertificate?: Record<string, unknown>;
+  finalityCertificate?: FinalityCertificate;
+}
+
+/**
+ * Finality certificate of a proof. Scheme 0 certifies the header view and has no `view`; scheme 1
+ * carries the later view its signatures were signed in (ADR-068 D5, D8).
+ */
+export interface FinalityCertificate {
+  scheme?: number;
+  view?: number;
+  signatures?: { signer: string; signature: string }[];
 }
 
 export interface ProofVerificationRequest {

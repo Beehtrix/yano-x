@@ -22,7 +22,7 @@ Two ideas apply to every machine on these pages:
 
 | Machine | Maturity | Use it for | State key | Proof subject |
 |---|---|---|---|---|
-| [`ordered-log`](ordered-log.md) | stable | One agreed order of opaque events | hash of the message id | `finalized-message-v1` |
+| [`ordered-log`](ordered-log.md) | stable | One agreed order of opaque events | none of its own (the per-block entry) | `finalized-block-messages-v1` plus the message path |
 | [`kv-registry`](kv-registry.md) | stable | Mutable records owned by their first writer | the key bytes | `registry-entry-v1` |
 | [`authenticated-map`](authenticated-map.md) | preview | Several collections with their own authorization and validation | collection and key | `authenticated-map-entry-v1` |
 | [`approvals`](approvals.md) | stable | Decisions taken by member nodes | `i/<itemId>` | `basic-approval-outcome-v1` |

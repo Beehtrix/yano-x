@@ -142,12 +142,12 @@ final class SharedTransportTestFakes {
         }
 
         @Override
-        boolean enqueue(String endpointKey, AppMessage message) {
+        AgentOffer.Result enqueue(String endpointKey, AppMessage message) {
             if (up && acceptEnqueue) {
                 enqueued.add(message);
-                return true;
+                return AgentOffer.Result.ACCEPTED;
             }
-            return false;
+            return AgentOffer.Result.RETRY;
         }
 
         @Override
