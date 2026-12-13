@@ -10,7 +10,6 @@ public final class AppCapabilityIds {
     public static final String L1_VAULT_DEPOSIT = "l1-observer:eutxo-vault-deposit-v1";
     public static final String L1_WITHDRAWAL_CONFIRMATION =
             "l1-observer:eutxo-withdrawal-confirmation-v1";
-    public static final String FINALIZED_MESSAGE = "state-index:finalized-message-v1";
     public static final String FINALIZED_BLOCK_MESSAGES =
             "state-index:finalized-block-messages-v1";
     public static final String MPF = "state-commitment:mpf-blake2b256-v1";

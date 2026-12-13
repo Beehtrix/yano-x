@@ -10,7 +10,6 @@ import org.yanoproject.x.framework.api.appchain.observation.ObservationReporterM
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndexedStateMachine;
 import org.yanoproject.x.framework.config.AppChainConfigParser;
 import org.yanoproject.x.framework.config.AppChainEffectsConfig;
 import org.yanoproject.x.stdlib.AdaUsdReferenceStateMachine;
@@ -181,11 +180,10 @@ public final class ObservationQualificationConfig {
             throw new IllegalArgumentException("Qualification fixture does not select authenticated snapshots");
         }
         var config = AppChainConfigParser.parse(settings);
-        int maxMessages = AppChainEffectsConfig.from(config).consensusProfile(config).maxBlockMessages();
-        var identity = StateCommitmentIdentity.fromSettings(settings).withApplicationProfile(
+        AppChainEffectsConfig.from(config).consensusProfile(config); // a malformed profile fails here, as on a node
+        // ADR-071: every chain's identity carries the per-block entry format; there is no other index.
+        return StateCommitmentIdentity.fromSettings(settings).withApplicationProfile(
                 FinalizedBlockMessageRootIndex.formatDigest());
-        return FinalizedMessageIndexedStateMachine.configuration(settings, maxMessages)
-                .map(index -> identity.withApplicationProfile(index.digest())).orElse(identity);
     }
 
     /** Read declarative dependencies without loading or activating any plugin implementation. */

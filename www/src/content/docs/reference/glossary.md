@@ -163,8 +163,8 @@ preset (default `params-only-v1`).
 order, routes, versions, and quotas, committed at height 1. It changes only
 through [profile governance](/deployment/profile-governance/).
 
-**Proof subject.** A typed descriptor, such as `finalized-message-v1`, that turns
-an application identity (a message id, an account, a key) into the canonical
+**Proof subject.** A typed descriptor, such as `finalized-block-messages-v1`, that turns
+an application identity (a block height, an account, a key) into the canonical
 state key and evaluates declared claims on the proven value. See
 [State and proofs](/concepts/state-and-proofs/).
 

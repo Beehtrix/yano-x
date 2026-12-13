@@ -724,13 +724,15 @@ the edge (undecodable → reject at admission / skip at apply);
 ### 10.1 `ordered-log`
 
 The default. Bodies are fully opaque — nothing is validated, everything
-finalizes. Per message it writes
-`sha256("~yano/finalized-message/v1/" || messageId) →
-cbor([schemaVersion, height, index, topic, sender])` and maintains a namespaced
-tip record. Resolve the public message ID through the `finalized-message-v1`
-typed proof subject; `state/proof/{keyHex}` is the lower-level route for the
-resolved physical key. The record format is shared (`FinalizedMessageIndex` in
-`framework/api`) with opt-in indexes so proofs never diverge.
+finalizes. It writes no state of its own (ADR-071 D4). Every chain, whatever
+its machine, writes one entry per block at
+`"~yano/finalized-block-messages/v1/block/" || uint64-be(height)` →
+`cbor([1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs,
+parentStateRoot])`. A message's proof is its path to the block's
+`messagesRoot` (`messages/{messageId}/proof`) plus the entry's proof under a
+state root (the `finalized-block-messages-v1` typed proof subject);
+`messages/{messageId}/proof-package` returns both, and `MessageProofVerifier`
+checks them.
 
 Additional state machines are ServiceLoader plugins under
 [`state-machines/`](../state-machines). Their wire formats, typed clients,

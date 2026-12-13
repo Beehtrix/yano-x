@@ -100,7 +100,7 @@ class MessageProofVerifierCertificateTest {
     private static MessageProofPackageV1 proofPackage(AppMessage target, MessageInclusionProof inclusion,
                                                       EvidenceBundle evidence) {
         return new MessageProofPackageV1(MessageProofPackageV1.SCHEMA, CHAIN, IDENTITY, target.getMessageId(),
-                target, inclusion, evidence, null, null, null,
+                target, inclusion, evidence, null, null,
                 MessageProofPackageV1.VerificationPolicy.FINALITY_ONLY,
                 ProofLabVocabulary.Availability.LOCALLY_RETAINED, null);
     }

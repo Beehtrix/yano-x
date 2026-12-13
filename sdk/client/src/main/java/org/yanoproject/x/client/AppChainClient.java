@@ -9,14 +9,21 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationHashes;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
+import org.yanoproject.x.framework.api.appchain.proof.MessageProofPackageV1;
+import org.yanoproject.x.framework.api.appchain.proof.ProofLabVocabulary;
 import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotCanonicalCodec;
 import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
+import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.api.appchain.state.StateProofSubject;
+import org.yanoproject.x.framework.api.appchain.state.StateSnapshot;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -63,9 +70,10 @@ import java.util.function.Consumer;
  *         .build();
  *
  * SubmitResult r = client.submitText("orders", "order #1");
- * Proof proof = client.proof(HexUtil.decode(r.messageId())).orElseThrow();
- * ProofVerifier.TrustedStateRoot trustedRoot = loadVerifiedCardanoAnchor();
- * boolean ok = ProofVerifier.verify(proof, trustedRoot);
+ * MessageProofVerifier.TrustContext trusted = loadVerifiedCardanoAnchor();
+ * MessageProofPackageV1 pkg = client.messageProofPackage(HexUtil.decode(r.messageId()), trusted.height())
+ *         .orElseThrow();
+ * boolean ok = MessageProofVerifier.verify(pkg, trusted).accepted();
  * </pre>
  */
 public final class AppChainClient {
@@ -332,6 +340,47 @@ public final class AppChainClient {
         } catch (Exception failure) {
             throw new AppChainClientException("App-chain message proof request failed", failure);
         }
+    }
+
+    /**
+     * A message's proof package (ADR-071 D1, D4), composed from this node's answers: the compact path from the
+     * message id to its block's {@code messagesRoot}, and the proof of that block's entry, at the key derived from the
+     * path's height, under the node's state root at its tip. The node vouches for nothing here: check the package with
+     * {@link MessageProofVerifier} against a chain identity and root you trust.
+     *
+     * @return empty when the message is not finalized on this node
+     */
+    public Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId) {
+        return messageProofPackage(messageId, null);
+    }
+
+    /**
+     * As {@link #messageProofPackage(byte[])}, with the block's entry proven under the root at retained {@code height}.
+     */
+    public Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId, long height) {
+        return messageProofPackage(messageId, Long.valueOf(height));
+    }
+
+    private Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId, Long height) {
+        Optional<MessageInclusionProof> inclusion = messageProof(messageId);
+        if (inclusion.isEmpty()) return Optional.empty();
+        byte[] entryKey = FinalizedBlockMessageRootIndex.blockKey(inclusion.get().blockHeight());
+        Proof entry = proof(entryKey, height).orElseThrow(() -> new AppChainClientException(
+                "App-chain node finalized the message but serves no proof of its block's entry"));
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.require(entry.profile()), Hex.decode(entry.genesisIdHex()));
+        StateProof state = new StateProof(new StateSnapshot(identity, entry.committedHeight(),
+                Hex.decode(entry.stateRootHex())), Hex.decode(entry.keyHex()),
+                entry.valueHex() == null ? null : Hex.decode(entry.valueHex()),
+                StateProof.Presence.valueOf(entry.presence().name()), entry.proofEncodingId(),
+                Hex.decode(entry.proofWireHex()));
+        // The verifier reads the proof, not this envelope's certificate; finality evidence is a separate input.
+        StateProofEnvelope envelope = new StateProofEnvelope(StateProofEnvelope.PROOF_SCHEMA_VERSION, entry.chainId(),
+                Hex.decode(entry.block().blockHashHex()), state, FinalityCert.empty());
+        return Optional.of(new MessageProofPackageV1(MessageProofPackageV1.SCHEMA, inclusion.get().chainId(),
+                identity, messageId, null, inclusion.get(), null, envelope, null,
+                MessageProofPackageV1.VerificationPolicy.CALLER_PINNED_ROOT_OR_ANCHOR,
+                ProofLabVocabulary.Availability.NOT_PROVEN, null));
     }
 
     /** Strict offline decoder for a persisted compact message-proof response. */

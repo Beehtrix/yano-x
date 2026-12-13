@@ -2,6 +2,8 @@ package org.yanoproject.x.testkit;
 
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
 import org.junit.jupiter.api.Test;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.StandardCharsets;
@@ -37,8 +39,14 @@ class AppChainClusterExtensionTest {
         assertThat(cluster.node(2).block(height).orElseThrow().cert().signatures())
                 .hasSizeBetween(2, 3);
 
-        // Proof available from any node
-        assertThat(cluster.node(2).stateProof(HexUtil.decodeHexString(id))).isPresent();
+        // ADR-071: any node proves the message by its path and its block's entry; it has no state key of its own.
+        var proof = cluster.node(2).messageProofPackage(HexUtil.decodeHexString(id)).orElseThrow();
+        assertThat(proof.messageInclusionProof().verifiesRoot()).isTrue();
+        var entry = proof.blockMessageRootProof().proof();
+        assertThat(entry.presence()).isEqualTo(StateProof.Presence.PRESENT);
+        assertThat(FinalizedBlockMessageRootIndex.decode(entry.value()).messagesRoot())
+                .isEqualTo(proof.messageInclusionProof().messagesRoot());
+        assertThat(cluster.node(2).messageProofPackage(new byte[32])).isEmpty();
     }
 
     @Test

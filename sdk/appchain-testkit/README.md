@@ -34,9 +34,12 @@ class OrdersAppChainTest {
 
         cluster.awaitFinalized(messageId);
 
-        assertThat(cluster.node(2)
-                .stateProof(HexUtil.decodeHexString(messageId)))
-                .isPresent();
+        // The message's path and its block's entry, proven under node 2's root;
+        // check the package with MessageProofVerifier (yano-x-client).
+        var proof = cluster.node(2)
+                .messageProofPackage(HexUtil.decodeHexString(messageId))
+                .orElseThrow();
+        assertThat(proof.messageInclusionProof().verifiesRoot()).isTrue();
     }
 }
 ```

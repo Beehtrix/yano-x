@@ -43,18 +43,21 @@ until FINALIZED="$(curl -fsS \
 done
 printf '%s\n' "$FINALIZED" | jq '{messageId,height,index,topic,bodyHex}'
 
+INCLUSION="$(curl -fsS \
+  "$BASE/api/v1/app-chain/chains/orders-chain/messages/$MESSAGE_ID/proof")"
 curl -fsS -X POST \
-  "$BASE/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-message-v1/proof" \
+  "$BASE/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg id "$MESSAGE_ID" '
-    {coordinates:{"message-id":$id}, view:"latest",
-     claim:{claimId:"recorded",operands:{}}, includeEvidence:false}')" \
-  | jq '{proof:.proof,position:.fact.fields,claim:.claimResult}'
+  -d "$(jq -nc --arg height "$(printf '%s' "$INCLUSION" | jq -r .blockHeight)" \
+    --arg root "$(printf '%s' "$INCLUSION" | jq -r .messagesRoot)" '
+    {coordinates:{"height":$height}, view:"latest",
+     claim:{claimId:"messages-root-equals",operands:{expected:$root}}, includeEvidence:false}')" \
+  | jq '{proof:.proof,entry:.fact.fields,claim:.claimResult}'
 ```
 
-The typed subject resolves the public message ID to the reserved physical MPF
-key. The lower-level `state/proof/{keyHex}` route accepts that physical key,
-not the message ID.
+The message's path folds to its block's `messagesRoot`; the typed subject
+derives the block's entry key from the height and proves the entry, with that
+root, under the state root. The chain keeps no state record per message.
 
 The packaged helper is the same operation, kept deliberately visible:
 

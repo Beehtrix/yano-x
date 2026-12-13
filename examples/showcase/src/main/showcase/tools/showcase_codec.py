@@ -61,6 +61,23 @@ def canonical_order(value: str) -> bytes:
                       ensure_ascii=False).encode("utf-8")
 
 
+def message_path_ok(inclusion: dict, entry_root: str, entry_count: int) -> bool:
+    """The message's path folds to the proven entry's messages root (ADR-071): the binary blake2b-256 tree of the
+    block's message ids, an odd last node paired with itself; the ordinal is below the entry's message count."""
+    count, index = inclusion["leafCount"], inclusion["messageIndex"]
+    if count != entry_count or not 0 <= index < count or inclusion["messagesRoot"] != entry_root:
+        return False
+    node, width = bytes.fromhex(inclusion["messageId"]), count
+    for sibling_hex in inclusion["siblings"]:
+        sibling = bytes.fromhex(sibling_hex)
+        if width % 2 == 1 and index == width - 1 and sibling != node:
+            return False
+        pair = node + sibling if index % 2 == 0 else sibling + node
+        node = hashlib.blake2b(pair, digest_size=32).digest()
+        index, width = index // 2, (width + 1) // 2
+    return width == 1 and node.hex() == entry_root
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -112,11 +129,19 @@ def main() -> None:
     authmap.add_argument("value_hex", nargs="?", default="")
     authmap_receipt = sub.add_parser("authmap-receipt")
     authmap_receipt.add_argument("message_id")
+    message_path = sub.add_parser("message-path")
+    message_path.add_argument("inclusion_json")
+    message_path.add_argument("entry_messages_root")
+    message_path.add_argument("entry_message_count", type=int)
     authmap_value = sub.add_parser("authmap-value")
     authmap_value.add_argument("kind", choices=("opaque", "event", "product", "gtin"))
     authmap_value.add_argument("values", nargs="+")
     args = parser.parse_args()
 
+    if args.command == "message-path":
+        ok = message_path_ok(json.loads(args.inclusion_json), args.entry_messages_root, args.entry_message_count)
+        print("true" if ok else "false")
+        sys.exit(0 if ok else 1)
     if args.command == "kv":
         op = 0 if args.operation == "put" else 1
         emit(array(uint(op), bstr(args.key.encode()), bstr(args.value.encode())))

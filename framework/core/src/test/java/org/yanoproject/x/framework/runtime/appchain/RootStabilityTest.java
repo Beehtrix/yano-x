@@ -9,10 +9,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * ADR-059 addition 15: machines that emit no outcomes keep byte-identical state roots. The golden roots were
  * computed on the commit before outcome commitments existed (08dc9b36e) with this exact corpus, and re-pinned at
- * ADR-071 M1, which writes a permanent entry for every block.
+ * ADR-071 M1, which writes a permanent entry for every block, and M2, where the ordered log writes nothing of its
+ * own.
  */
 class RootStabilityTest {
-    static final String ORDERED_LOG_GOLDEN = "5fcf5205980f42173a47e005d1295c195baf1295d0f2ee878196216603afe32b";
+    static final String ORDERED_LOG_GOLDEN = "348df36791c431c2e48ac2ab8009fb80d44b28cb45f2a530e4b02376f373cabd";
 
     @Test
     void orderedLogRootsAreUnchanged() {

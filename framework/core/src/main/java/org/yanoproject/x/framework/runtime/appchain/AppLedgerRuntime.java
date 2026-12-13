@@ -113,8 +113,6 @@ import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWireCodec;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessagesProofSubjectProvider;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndexedStateMachine;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
 import org.yanoproject.x.framework.api.events.AppBlockFinalizedEvent;
 import org.yanoproject.x.framework.api.events.AppChainStalledEvent;
@@ -637,21 +635,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             Set<String> normalizedMembers = AppChainConfigSemantics.validate(config);
             this.effectsSettings = EffectsSettings.from(config);
             this.consensusProfile = effectsSettings.consensusProfile(config);
-            String effectiveStateMachineId = stateMachine == null
-                    ? config.stateMachineId()
-                    : Objects.requireNonNull(stateMachine.id(), "AppStateMachine.id returned null");
+            if (stateMachine != null) {
+                Objects.requireNonNull(stateMachine.id(), "AppStateMachine.id returned null");
+            }
             StateCommitmentIdentity baseStateIdentity = StateCommitmentIdentity.fromSettings(
                     config.pluginSettings());
             // ADR-071 D1: every chain carries the per-block entry; its format is part of the state identity.
             StateCommitmentIdentity blockIndexedStateIdentity =
                     baseStateIdentity.withApplicationProfile(FinalizedBlockMessageRootIndex.formatDigest());
             StateCommitmentIdentity applicationStateIdentity = blockIndexedStateIdentity;
-            if (!OrderedLogStateMachine.ID.equals(effectiveStateMachineId)) {
-                applicationStateIdentity = FinalizedMessageIndexedStateMachine.configuration(
-                                config.pluginSettings(), consensusProfile.maxBlockMessages())
-                        .map(index -> blockIndexedStateIdentity.withApplicationProfile(index.digest()))
-                        .orElse(blockIndexedStateIdentity);
-            }
             AuthenticatedSnapshotSettings snapshotSettings =
                     AuthenticatedSnapshotSettings.from(config);
             StateCommitmentIdentity provisionalStateIdentity = snapshotSettings.enabled()
@@ -737,10 +729,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     ? stateMachine
                     : resolveStateMachine(config.stateMachineId(), pluginProviders,
                             stateMachineContext, log);
-            AppStateMachine applicationMachine = OrderedLogStateMachine.ID.equals(effectiveStateMachineId)
-                    ? resolvedStateMachine
-                    : maybeFinalizedMessageIndexed(resolvedStateMachine, stateMachineContext);
-            AppStateMachine effectiveStateMachine = applicationMachine;
+            AppStateMachine effectiveStateMachine = resolvedStateMachine;
             if (snapshotSettings.enabled()) {
                 boolean l1ProofRequired = Boolean.parseBoolean(config.pluginSettings().getOrDefault(
                         StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "false"));
@@ -754,10 +743,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         provisionalStateIdentity.digest(), finalIdentity.digest())) {
                     resolvedStateMachine = resolveStateMachine(config.stateMachineId(), pluginProviders,
                             stateMachineContext, log);
-                    applicationMachine = OrderedLogStateMachine.ID.equals(effectiveStateMachineId)
-                            ? resolvedStateMachine
-                            : maybeFinalizedMessageIndexed(resolvedStateMachine, stateMachineContext);
-                    effectiveStateMachine = applicationMachine;
+                    effectiveStateMachine = resolvedStateMachine;
                     var recreatedSelected = snapshotSettings.select(
                             effectiveStateMachine.authenticatedSnapshotSeries(),
                             applicationStateIdentity.profile(), l1ProofRequired);
@@ -1231,21 +1217,6 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 delegate.onObservationResult(context, result, writer, effects, observations);
             }
         };
-    }
-
-    private static AppStateMachine maybeFinalizedMessageIndexed(
-            AppStateMachine machine,
-            AppStateMachineContext context
-    ) {
-        int frameworkLimit = context.consensusProfile().orElseThrow(() ->
-                new IllegalArgumentException(
-                        "finalized-message index requires normalized consensus profile"))
-                .maxBlockMessages();
-        return FinalizedMessageIndexedStateMachine.configuration(
-                        context.settings(), frameworkLimit)
-                .<AppStateMachine>map(index ->
-                        new FinalizedMessageIndexedStateMachine(machine, index))
-                .orElse(machine);
     }
 
     private static SequencerMode
@@ -3133,12 +3104,6 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 blockRootProof = null;
             }
 
-            var directProof = currentLedger.stateProofEnvelopeAtHeight(config.chainId(), proofHeight,
-                    FinalizedMessageIndex.messageKey(id)).orElse(null);
-            if (directProof != null && directProof.proof().presence()
-                    == StateProof.Presence.ABSENT) {
-                directProof = null;
-            }
             var evidence = evidenceWithinGeneration(id).orElse(null);
             var availability = supplied != null && supplied.getAuthProof() != null
                     && supplied.getAuthProof().length == AppChainConfig.ED25519_SIGNATURE_BYTES
@@ -3154,7 +3119,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return Optional.of(new MessageProofPackageV1(
                     MessageProofPackageV1.SCHEMA,
                     config.chainId(), stateCommitmentIdentity, id, supplied, inclusion,
-                    evidence, blockRootProof, directProof, anchor,
+                    evidence, blockRootProof, anchor,
                     MessageProofPackageV1
                             .VerificationPolicy.NODE_CONFIRMED_ANCHOR_LINKAGE,
                     availability, explanatory));

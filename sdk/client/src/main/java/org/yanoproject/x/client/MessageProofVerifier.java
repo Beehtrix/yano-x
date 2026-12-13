@@ -13,7 +13,6 @@ import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateProof;
 import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
 
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -49,20 +48,6 @@ public final class MessageProofVerifier {
                         bundle.messageInclusionProof().messagesRoot());
             }
 
-            boolean directRecorded = identityBound && verifyStateProof(
-                    bundle.stateRecordProof(), trust,
-                    FinalizedMessageIndex.messageKey(bundle.messageId()));
-            if (directRecorded) {
-                var record = FinalizedMessageIndex.decode(bundle.stateRecordProof().proof().value());
-                directRecorded = record.height() == bundle.messageInclusionProof().blockHeight()
-                        && record.originalMessageIndex()
-                        == bundle.messageInclusionProof().messageIndex();
-                if (directRecorded && bundle.suppliedMessage() != null) {
-                    directRecorded = record.topic().equals(bundle.suppliedMessage().getTopic())
-                            && Arrays.equals(record.sender(), bundle.suppliedMessage().getSender());
-                }
-            }
-
             EvidenceVerifier.Result evidence = trust == null || trust.evidenceTrust() == null
                     || bundle.evidence() == null ? null
                     : EvidenceVerifier.verify(bundle.evidence(), trust.evidenceTrust());
@@ -83,8 +68,7 @@ public final class MessageProofVerifier {
                     && (blockBound || certificateFinality)
                     && trust.trustLevel()
                     != ProofLabVocabulary.TrustLevel.INTERNAL_CONSISTENCY_ONLY;
-            return new Result(inclusion, content, identityBound, finality, blockBound,
-                    directRecorded, anchorBound,
+            return new Result(inclusion, content, identityBound, finality, blockBound, anchorBound,
                     ProofLabVocabulary.Availability.NOT_PROVEN, trust == null
                     ? ProofLabVocabulary.TrustLevel.INTERNAL_CONSISTENCY_ONLY
                     : trust.trustLevel(), accepted, accepted ? null : "required checks did not pass");
@@ -174,7 +158,6 @@ public final class MessageProofVerifier {
             boolean identityBound,
             ProofLabVocabulary.FinalityEvidence finalityEvidence,
             boolean messageRootStateBound,
-            boolean stateRecorded,
             boolean anchorBound,
             ProofLabVocabulary.Availability availability,
             ProofLabVocabulary.TrustLevel trust,
@@ -183,7 +166,7 @@ public final class MessageProofVerifier {
     ) {
         static Result invalid(String reason) {
             return new Result(false, ContentStatus.INVALID, false,
-                    ProofLabVocabulary.FinalityEvidence.UNVERIFIED, false, false, false,
+                    ProofLabVocabulary.FinalityEvidence.UNVERIFIED, false, false,
                     ProofLabVocabulary.Availability.NOT_PROVEN,
                     ProofLabVocabulary.TrustLevel.INTERNAL_CONSISTENCY_ONLY, false, reason);
         }

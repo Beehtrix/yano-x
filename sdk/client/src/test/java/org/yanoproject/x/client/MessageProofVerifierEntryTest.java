@@ -87,7 +87,7 @@ class MessageProofVerifierEntryTest {
     private static MessageProofPackageV1 pkg(AppMessage target, AppBlock block, StateProofEnvelope entryProof) {
         MessageInclusionProof inclusion = MessageInclusionProof.fromBlock(block, target.getMessageId()).orElseThrow();
         return new MessageProofPackageV1(MessageProofPackageV1.SCHEMA, CHAIN, IDENTITY, target.getMessageId(),
-                null, inclusion, null, entryProof, null, null,
+                null, inclusion, null, entryProof, null,
                 MessageProofPackageV1.VerificationPolicy.NODE_CONFIRMED_ANCHOR_LINKAGE,
                 ProofLabVocabulary.Availability.NOT_PROVEN, null);
     }

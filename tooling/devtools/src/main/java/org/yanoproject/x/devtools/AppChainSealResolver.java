@@ -119,11 +119,11 @@ public final class AppChainSealResolver {
      * @param key relative to {@code yano.app-chain.chains[i].}
      */
     /**
-     * Settings removed by ADR-071 under the open machines.* space: the former block-message wrapper's (D1) and the
-     * payments receipt retention, now each node's storage tier (D2).
+     * Settings removed by ADR-071 under the open machines.* space: the former block-message wrapper's (D1), the
+     * payments receipt retention, now each node's storage tier (D2), and the former finalized-message index's (D4).
      */
     private static final List<String> REMOVED_MACHINE_SETTINGS = List.of("machines.finalized-block-message-root.",
-            "machines.asset-payments.receipts.retention");
+            "machines.asset-payments.receipts.retention", "machines.finalized-message-index.");
 
     public static SettingPlace settingPlace(String key) {
         if (key.isEmpty() || !key.equals(key.strip())) {

@@ -176,18 +176,17 @@ class TransitionKernelTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("64-bit");
     }
 
+    /** ADR-071 D4, I4: the ordered-log kernel writes no state key per message; it only emits its event. */
     @Test
-    void orderedLogKernelPreservesMessageAndTipWrites() {
+    void orderedLogKernelWritesNothingAndEmitsItsEvent() {
         var kernel = new OrderedLogKernel();
         var context = new TransitionContext(5, 10, 3, new byte[32], "orders", new byte[32]);
         var decision = (TransitionDecision.Approved) kernel.decide(new byte[]{42}, context, true);
-        assertThat(decision.plan().mutations()).hasSize(2);
-        assertThat(decision.plan().mutations().getFirst().key())
-                .isEqualTo(FinalizedMessageIndex.planMessage(context).mutations().getFirst().key());
-        assertThat(decision.plan().mutations().getFirst().value())
-                .isEqualTo(FinalizedMessageIndex.planMessage(context).mutations().getFirst().value());
-        assertThat(decision.plan().mutations().getLast().value())
-                .isEqualTo(FinalizedMessageIndex.planTip(5).mutations().getFirst().value());
+        assertThat(decision.plan().mutations()).isEmpty();
+        assertThat(decision.plan().consumptions()).isEmpty();
+        assertThat(decision.plan().receipts()).isEmpty();
+        assertThat(decision.plan().events()).singleElement()
+                .satisfies(event -> assertThat(event.eventId()).isEqualTo(OrderedLogKernel.EVENT_ID));
         assertThat(TransitionScalars.decode(decision.plan().events().getFirst().payload()))
                 .containsEntry("index", 3L).containsEntry("height", 5L);
     }

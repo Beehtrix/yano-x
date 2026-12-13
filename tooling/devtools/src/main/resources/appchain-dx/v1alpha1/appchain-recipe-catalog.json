@@ -40,7 +40,7 @@
       "description": "A replicated append-only log for opaque application records.",
       "primaryOutcome": "One opaque record is threshold-finalized in the shared application order.",
       "firstCommand": "submit <topic> <payload>",
-      "verificationQuery": "messages/{messageId} and state/proof/{messageId}",
+      "verificationQuery": "messages/{messageId}/proof-package (the message path and its block entry)",
       "capabilities": [
         "state:ordered-log",
         "sequencer:fixed"

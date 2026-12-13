@@ -6,21 +6,19 @@ import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.parallel.ParallelExecutionSupport;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndexedStateMachine;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * ADR-067 M3 (Fable's M2 review, item 1): a machine's opt-in to the parallel executor and its commit-only prefixes pass
- * through every wrapper the runtime puts around a resolved machine (the resolver's startup marker and the two
- * finalized-message indexes), so the engine engages the executor for it. Without the forwarding every wrapped machine
- * reports {@code SERIAL}.
+ * through every wrapper the runtime puts around a resolved machine (the resolver's startup marker; ADR-071 removed the
+ * two finalized-message index wrappers), so the engine engages the executor for it. Without the forwarding every
+ * wrapped machine reports {@code SERIAL}.
  */
 class ParallelExecutionForwardingTest {
     private static final byte[] QUEUE = "q/".getBytes(StandardCharsets.UTF_8);
@@ -37,10 +35,7 @@ class ParallelExecutionForwardingTest {
 
     /** The wrappers in the order {@code AppLedgerRuntime} applies them to a resolved plugin machine. */
     private static AppStateMachine asTheRuntimeWrapsIt(AppStateMachine resolved) {
-        AppStateMachine marked = AppLedgerRuntime.startupMarkedStateMachine(resolved, resolved.id());
-        return new FinalizedMessageIndexedStateMachine(marked,
-                FinalizedMessageIndexedStateMachine.configuration(
-                        Map.of(FinalizedMessageIndexedStateMachine.ENABLED_SETTING, "true"), 100).orElseThrow());
+        return AppLedgerRuntime.startupMarkedStateMachine(resolved, resolved.id());
     }
 
     @Test

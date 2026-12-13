@@ -65,26 +65,27 @@ evaluates only the claims it declares.
 
 ```bash
 curl -s -X POST \
-  "http://127.0.0.1:7070/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-message-v1/proof" \
+  "http://127.0.0.1:7070/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
   -d '{
-        "coordinates": {"message-id": "<id>"},
+        "coordinates": {"height": "<height>"},
         "view": "latest",
-        "claim": {"claimId": "recorded", "operands": {}},
+        "claim": {"claimId": "messages-root-equals", "operands": {"expected": "<messages root>"}},
         "includeEvidence": false
       }' | jq
 ```
 
-You supply coordinates in your own vocabulary: a message id, an account, a
+You supply coordinates in your own vocabulary: a block height, an account, a
 registry key, a document id. The response includes a `trust` field with the
 result's trust level; see [How much does a proof prove?](#how-much-does-a-proof-prove).
 
-`finalized-message-v1` is built into `ordered-log`, which `orders-chain` uses.
-Other state machines provide it only when the chain is created with
-`machines.finalized-message-index.enabled=true`.
+`finalized-block-messages-v1` is on every chain: each block writes one entry
+that commits its messages root and count. A message is proven by its path to
+that root (`messages/{id}/proof`) plus this subject at its block's height;
+`messages/{id}/proof-package` returns both. No chain keeps a state record per
+message.
 
-Stock v1 subjects cover finalized block messages, finalized message records,
-balances, registry entries, document heads, basic approval outcomes,
+Stock v1 subjects cover finalized block messages, balances, registry entries, document heads, basic approval outcomes,
 authenticated-map entries, actor roles, role approval outcomes, and composite
 profile markers. Composite subjects are rebound to their component namespace
 automatically and get component-qualified ids.

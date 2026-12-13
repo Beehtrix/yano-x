@@ -1,0 +1,8 @@
+# ADR-071 M2: OrderedLogBoundedStateTest COST lines, three alternating runs on an idle machine.
+# before = feat/adr-071-m1 at 8c1e508c6 (finalized-message index), test assertions removed; after = feat/adr-071-m2.
+before COST|ordered-log|blocks 39|messages 9750|updates 9828|updates/message 1.0080|hashes/message 63.75|flush ns/message 25636
+after  COST|ordered-log|blocks 39|messages 9750|updates 39|updates/message 0.0040|hashes/message 0.13|flush ns/message 273
+before COST|ordered-log|blocks 39|messages 9750|updates 9828|updates/message 1.0080|hashes/message 63.75|flush ns/message 21430
+after  COST|ordered-log|blocks 39|messages 9750|updates 39|updates/message 0.0040|hashes/message 0.13|flush ns/message 267
+before COST|ordered-log|blocks 39|messages 9750|updates 9828|updates/message 1.0080|hashes/message 63.75|flush ns/message 21247
+after  COST|ordered-log|blocks 39|messages 9750|updates 39|updates/message 0.0040|hashes/message 0.13|flush ns/message 262

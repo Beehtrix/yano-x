@@ -190,17 +190,9 @@ fails 'unknown showcase anchor chain: typo-chain' "$ROOT/showcase.sh" anchor typ
 "$ROOT/showcase.sh" config export "$WORK/export.chain" --instance three >/dev/null
 cmp -s "$WORK/export.chain" "$THREE/coordinator/showcase.chain"
 
-# ADR-033 finalized-message indexes are sealed draft settings; their scope is retained and validated.
-"$ROOT/showcase.sh" prepare --instance indexed --http-base 19570 --server-base 19170 \
-  --enable-finalized-message-index=documents-chain,workflow-chain >/dev/null
-INDEXED="$(data indexed)"
-jq -e '.finalizedMessageIndex == ["documents-chain", "workflow-chain"]' "$INDEXED/instance.json" >/dev/null
-jq -e '[.genesis.chains[] | select(.settings["machines.finalized-message-index.enabled"] == "true") | .id]
-  == ["documents-chain", "workflow-chain"]' "$INDEXED/coordinator/showcase.chain" >/dev/null
-fails 'finalized-message index scope differs' \
-  "$ROOT/showcase.sh" prepare --instance indexed --enable-finalized-message-index=workflow-chain
-fails 'duplicate finalized-message index chain' \
-  "$ROOT/showcase.sh" prepare --instance invalid-index --enable-finalized-message-index=documents-chain,documents-chain
+# ADR-071 D4: no chain carries a finalized-message index; a message's finality is its block entry and path.
+jq -e '[.genesis.chains[].settings | keys[] | select(startswith("machines.finalized-message-index."))] == []' \
+  "$THREE/coordinator/showcase.chain" >/dev/null
 
 # ADR-028/035: Cardano History presets and snapshots go into the history application; archives stay per node.
 "$ROOT/showcase.sh" prepare --instance snapshots --http-base 19470 --server-base 19070 \

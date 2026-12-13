@@ -1,8 +1,9 @@
-// One event through the built-in ordered-log machine, ending at its
-// finalized-message record and typed proof. Facts follow Yano's
-// OrderedLogStateMachine, FinalizedMessageIndex and the submission path.
+// One event through the built-in ordered-log machine, ending at its block's
+// entry and the message proof. Facts follow Yano X's OrderedLogStateMachine,
+// the per-block entry (FinalizedBlockMessageRootIndex, BlockEntryKernel) and
+// the submission path.
 
-const RECORD = '`[1, height, index, topic, sender]`';
+const ENTRY = '`[1, messagesRoot, messageCount, …]`';
 const MESSAGES = 'http://127.0.0.1:$PORT/api/v1/app-chain/chains/orders/messages';
 
 const submit = {
@@ -26,19 +27,19 @@ const certify = {
 };
 
 const record = {
-  title: 'Record the position',
-  text: '`ordered-log` writes one record per message, keyed by a hash of a reserved namespace and the message id, '
-    + 'and updates a tip record. It never decodes the body and never rejects a message for business reasons.',
+  title: 'Commit the block',
+  text: '`ordered-log` writes nothing. The framework writes one entry per block, under a key made of a reserved '
+    + 'prefix and the height, committing the block\'s messages root and message count. The machine never decodes '
+    + 'the body and never rejects a message for business reasons.',
   state: {
-    caption: 'ordered-log state',
+    caption: 'chain state',
     columns: ['Key', 'Value'],
     rows: [
-      ['`sha256("~yano/finalized-message/v1/" ‖ id)`', RECORD],
-      ['`sha256("~yano/finalized-message/v1/" ‖ "tip")`', '`height`'],
+      ['`"~yano/finalized-block-messages/v1/block/" ‖ u64be(h)`', ENTRY],
     ],
-    highlight: [0, 1],
+    highlight: [0],
   },
-  cards: { log: { title: 'Record written', detail: 'height, index, topic, sender', tone: 'final' } },
+  cards: { log: { title: 'Entry written', detail: 'messages root and count of block h', tone: 'final' } },
 };
 
 const find = {
@@ -51,10 +52,12 @@ const find = {
 
 const prove = {
   title: 'Prove it',
-  text: 'Ask for the typed proof subject `finalized-message-v1` with the message id and the claim `recorded`. The '
-    + 'answer proves the record under the returned state root. Check that root against evidence you trust.',
-  wires: [{ from: 'log', to: 'verifier', label: 'proof: `PRESENT`' }],
-  cards: { verifier: { title: '`recorded` holds', detail: 'height, index, topic, sender', tone: 'ok' } },
+  text: 'The message\'s path folds to its block\'s `messagesRoot`, and the typed proof subject '
+    + '`finalized-block-messages-v1` at that height proves the block\'s entry, with that root, under the returned '
+    + 'state root. Check that root against evidence you trust.',
+  command: `curl -sS ${MESSAGES}/$MESSAGE_ID/proof-package`,
+  wires: [{ from: 'log', to: 'verifier', label: 'path + entry: `PRESENT`' }],
+  cards: { verifier: { title: 'Final at h', detail: 'position i of block h', tone: 'ok' } },
 };
 
 export default {
@@ -79,12 +82,13 @@ export default {
       steps: [submit, {
         title: 'Submit again',
         text: 'Each envelope carries its own sender sequence and expiry, so the second submission gets a different '
-          + 'message id and, once final, its own record. Deduplicating business events is your application’s job.',
+          + 'message id and, once final, its own position in a block. Deduplicating business events is your '
+          + 'application’s job.',
         wires: [{ from: 'app', to: 'member', label: 'same `{topic, body}`' }],
         state: {
-          caption: 'ordered-log state',
-          columns: ['Key', 'Value'],
-          rows: [['record for id 1', RECORD], ['record for id 2', RECORD]],
+          caption: 'block messages',
+          columns: ['Position', 'Message'],
+          rows: [['block h, index i', 'id 1'], ['block h′, index j', 'id 2']],
           highlight: [1],
         },
         cards: { member: { title: '202', detail: 'a second message id' } },
@@ -124,17 +128,18 @@ export default {
     { repo: 'yano-x', path: 'tooling/devtools/src/main/resources/appchain-dx/v1alpha1/appchain-recipe-catalog.json',
       anchors: ['"id": "audit-log"', '"state:ordered-log"'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/OrderedLogStateMachine.java',
-      anchors: ['ID = "ordered-log"', 'FinalizedMessageIndex.plan(context, FinalizedMessageIndex.Config.allMessages())'] },
-    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedMessageIndex.java',
-      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-message/v1/"', 'TIP_KEY = key("tip".getBytes(StandardCharsets.US_ASCII));',
-        'value.add(new UnsignedInteger(SCHEMA_VERSION));', 'value.add(new UnicodeString(record.topic()));',
-        'MessageDigest.getInstance("SHA-256")'] },
-    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedMessageProofSubjectProvider.java',
-      anchors: ['SUBJECT_ID = "finalized-message-v1"', '"message-id"', '"recorded"'] },
+      anchors: ['ID = "ordered-log"', '// Nothing to write: the per-block entry is the ordered log\'s whole authenticated state.'] },
+    { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/BlockEntryKernel.java',
+      anchors: ['byte[] key = FinalizedBlockMessageRootIndex.blockKey(block.height());', 'state.put(key, entry.canonicalBytes());'] },
+    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessageRootIndex.java',
+      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-block-messages/v1/"', 'KEY_PREFIX = LOGICAL_NAMESPACE + "block/"'] },
+    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessagesProofSubjectProvider.java',
+      anchors: ['new ProofSubjectDescriptorV1.Coordinate("height"', '"messages-root-equals"'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',
       anchors: ['"Topics starting with \'~\' are reserved for the framework"', 'throw new IllegalArgumentException("body must not be empty");'] },
     { repo: 'yano-x', path: 'framework/rest/src/main/java/org/yanoproject/x/framework/rest/AppChainResource.java',
-      anchors: ['@Path("proof-subjects/{subjectId}/proof")', '"No finalized message with id "'] },
+      anchors: ['@Path("proof-subjects/{subjectId}/proof")', '@Path("messages/{messageIdHex}/proof-package")',
+        '"No finalized message with id "'] },
     { repo: 'yano-x', path: 'docs/appchain/state-machines/ordered-log.md',
       anchors: ['Submitting the same bytes twice creates two messages with two ids.'] },
   ],

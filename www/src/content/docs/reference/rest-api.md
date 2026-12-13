@@ -81,7 +81,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 
 | Method and path | Access | Purpose |
 |---|---|---|
-| `GET /state/proof/{keyHex}` | Read | Profile-tagged inclusion or exclusion proof for a canonical state key at the tip or a retained `?height=`. OrderedLog derives its key from a namespace and message id; use the `finalized-message-v1` typed proof subject to avoid constructing it yourself. A `finalityCertificate` signed in a later view than the block header has `scheme` 1 and its `view`. |
+| `GET /state/proof/{keyHex}` | Read | Profile-tagged inclusion or exclusion proof for a canonical state key at the tip or a retained `?height=`. To prove a message, use `messages/{messageId}/proof-package` or the `finalized-block-messages-v1` typed proof subject at its block's height. A `finalityCertificate` signed in a later view than the block header has `scheme` 1 and its `view`. |
 | `GET /state/entry/{keyHex}` | Read | The same lookup without proof bytes. |
 | `GET /proof-subjects` | Read | The typed proof subjects this chain offers. |
 | `POST /proof-subjects/{subjectId}/proof`, `.../package` | Read | Typed proof in application language. See [State and proofs](/concepts/state-and-proofs/). |
