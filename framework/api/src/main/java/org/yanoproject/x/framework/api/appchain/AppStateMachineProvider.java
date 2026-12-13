@@ -18,8 +18,8 @@ public interface AppStateMachineProvider {
 
     /**
      * Create a state machine with access to its chain's config (ADR
-     * app-layer/006). Config-driven plugins (e.g. the ZK verifier, which needs a
-     * circuit → VK registry) override this; the default ignores the context so
+     * app-layer/006). Config-driven plugins (e.g. a ledger that reads its own
+     * settings) override this; the default ignores the context so
      * existing no-config providers keep working unchanged.
      */
     default AppStateMachine create(AppStateMachineContext context) {

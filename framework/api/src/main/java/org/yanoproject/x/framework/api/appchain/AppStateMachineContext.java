@@ -13,15 +13,15 @@ import java.util.Optional;
  * state machine, so plugins can read their configuration (ADR app-layer/006).
  * The settings map carries the chain's dynamic plugin config — every
  * {@code yano.app-chain.<prefix>.*} key with the {@code yano.app-chain.} stem
- * stripped (e.g. {@code zk.circuits[0].vk-file}). A machine reads its own
- * namespaced sub-map (e.g. keys under {@code zk.}).
+ * stripped (e.g. {@code machines.<machine-id>.<key>}). A machine reads
+ * its own namespaced sub-map (e.g. keys under {@code machines.<machine-id>.}).
  */
 public interface AppStateMachineContext {
 
     /** The chain this machine instance belongs to. */
     String chainId();
 
-    /** Dynamic plugin settings (suffix-keyed, e.g. {@code zk.max-proofs-per-block}). */
+    /** Dynamic plugin settings (suffix-keyed, e.g. {@code machines.<machine-id>.<key>}). */
     Map<String, String> settings();
 
     /** Catalog bridge for declared component construction; never call during deterministic execution. */
