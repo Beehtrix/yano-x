@@ -1,6 +1,6 @@
 # ADR-068 — A recovered prepared value keeps its block identity
 
-- **Status:** Proposed (2026-12-08, r12). r2–r10 fold in nine review rounds
+- **Status:** Accepted (2026-12-13, r14) by the maintainer. r2–r10 fold in nine review rounds
   (Fable accepted r8; Codex); see the revision history.
 - **Prerequisite:** the commit-after-timeout safety fix (D10), branch `fix/no-commit-after-timeout` (PR #144, head
   `73e13eb4c`), merged into `integ/payments-final`. ADR-068 must not land before it.
@@ -891,3 +891,4 @@ all merged into `integ/payments-final` together with the D10 prerequisite (#144)
   prerequisite (`fix/no-commit-after-timeout`, #144) is merged into `integ/payments-final`; the header drops "design
   only" and "PR to main pending". D8 notes that ADR-073 amends how a historical view's leader is derived in `fixed`
   mode and removes the rotating L1-slot window rule. No decision changes.
+- **r14** (2026-12-13): Accepted by the maintainer. Implemented by #154 (M1), #159 (M2), #163 (M3) and #167 (M0).
