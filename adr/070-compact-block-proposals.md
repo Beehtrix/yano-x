@@ -1,6 +1,6 @@
 # ADR-070 — Compact block proposals: send message IDs, not bodies
 
-- **Status:** Proposed (2026-12-11, r5). r2 answers the r1 review; r3 records the first release as built; r4 removes
+- **Status:** Accepted (2026-12-13, r7) by the maintainer. r2 answers the r1 review; r3 records the first release as built; r4 removes
   every interaction with ADR-069, which was withdrawn, and records the release's new base; r5 makes compact the only
   proposal format and removes the rollout setting (§17); see the revision history.
 - **Builds on:** ADR-060 (app-message gossip throughput and the protocol-100 priority lane), ADR-068 (a recovered
@@ -818,3 +818,4 @@ PR #182 → PR #173, with no ADR-069 code. It follows D2–D6, D8–D11, D13 and
   observation prefix that is still being produced is retried, not rejected (D4 step 4).
 - **r6** (2026-12-13): the Base line records that #182, #173 and #184 are merged into `integ/payments-final`. The
   README row names the only setting, the node-local `block.compact.gossip-wait-percent`. No decision changes.
+- **r7** (2026-12-13): Accepted by the maintainer. Implemented by #184 (on #182 and #173).
