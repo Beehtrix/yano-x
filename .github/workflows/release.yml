@@ -320,12 +320,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The build JDK's jmods become the bundled runtime (jlink), so this JDK ships to users. Corretto, because
-      # Temurin has no build with the CVE-2026-114938 (Java4Shell) fix yet; the jobs that only build and test
-      # stay on Temurin.
+      # The build JDK's jmods become the bundled runtime (jlink), so this JDK ships to users. Temurin 25.0.5.1
+      # (jdk-25.0.5.1+2) is the first build with the CVE-2026-114938 fix; the next step refuses anything older.
       - uses: actions/setup-java@v6
         with:
-          distribution: corretto
+          distribution: temurin
           java-version: '25'
       # Refuses a JDK older than the first fixed build, e.g. from a stale tool cache or a vendor regression.
       - name: Require a patched build JDK

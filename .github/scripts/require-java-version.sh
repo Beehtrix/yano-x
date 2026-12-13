@@ -2,8 +2,8 @@
 # Usage: require-java-version.sh <version> <minimum>
 # Fails unless <version> (a Java version number such as 25.0.5.1, without the +build suffix) is at or above
 # <minimum>. Components compare numerically, and a missing component counts as 0, so 25.0.5 < 25.0.5.1 < 25.0.6.
-# The release workflow uses it to refuse a bundled Java runtime that lacks a security fix (CVE-2026-114938, fixed
-# in 25.0.5.1).
+# The release workflow uses it to refuse a bundled Java runtime older than the first build with a required
+# security fix (CVE-2026-114938, fixed in 25.0.5.1).
 set -euo pipefail
 
 version=${1:-}
