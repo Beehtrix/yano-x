@@ -1582,10 +1582,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
      * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
      * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
      * version survives until it confirms. Proof pruning keeps the versions of those from the latest L1-stable anchor
-     * on. An unreadable journal names none of its entries.
+     * on. Defer the sweep if the journal cannot account for all those versions.
      */
     @Override
-    protected long[] anchoredHeights() {
+    protected Optional<long[]> anchoredHeights(long stable) {
         java.util.stream.LongStream heights = java.util.stream.LongStream.empty();
         AnchorService metadataAnchor = anchorService;
         if (metadataAnchor != null) {
@@ -1595,20 +1595,30 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         ScriptAnchorService scriptAnchor = scriptAnchorService;
         if (scriptAnchor != null) {
             heights = java.util.stream.LongStream.concat(heights,
-                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchoredHeight())));
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stable)));
         }
         AppLedgerStore currentLedger = ledger;
         byte[] encoded = currentLedger == null ? null : currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded != null && encoded.length > 0) {
-            try {
-                heights = java.util.stream.LongStream.concat(heights,
-                        AnchorService.ConfirmationHistory.decode(encoded).stream()
-                                .mapToLong(AnchorService.Confirmation::toHeight));
-            } catch (IllegalArgumentException unreadable) {
-                // An unreadable journal names no confirmed anchor.
-            }
+        List<AnchorService.Confirmation> history;
+        try {
+            history = encoded == null || encoded.length == 0 ? List.of()
+                    : AnchorService.ConfirmationHistory.decode(encoded);
+        } catch (IllegalArgumentException unreadable) {
+            log.warn("Deferring proof pruning for '{}': unreadable anchor journal", config.chainId());
+            return Optional.empty();
         }
-        return heights.toArray();
+        // The journal may have rolled over before the first sweep, then shrunk on rollback. Previously held
+        // pins alone cannot protect an anchor that disappeared before it was ever pinned. The stable height
+        // was read separately, so also check that this journal still covers it.
+        boolean covered = stable > 0 ? history.stream().anyMatch(entry -> entry.toHeight() == stable)
+                : history.isEmpty() || history.getFirst().fromHeight() <= 1;
+        if (!covered) {
+            log.warn("Deferring proof pruning for '{}': anchor journal lacks coverage from stable height {}",
+                    config.chainId(), stable);
+            return Optional.empty();
+        }
+        return Optional.of(java.util.stream.LongStream.concat(heights,
+                history.stream().mapToLong(AnchorService.Confirmation::toHeight)).toArray());
     }
 
     @Override

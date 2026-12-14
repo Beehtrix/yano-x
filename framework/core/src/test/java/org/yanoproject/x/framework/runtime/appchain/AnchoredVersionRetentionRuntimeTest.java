@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -146,7 +147,7 @@ class AnchoredVersionRetentionRuntimeTest {
             }
 
             @Override
-            protected long[] anchoredHeights() {
+            protected Optional<long[]> anchoredHeights(long stableHeight) {
                 long[] readNow = anchored.get().clone();
                 if (startAnchorDuringPinRead.compareAndSet(true, false)) {
                     // After this read, an anchor starts at the current tip and one more block is finalized.
@@ -160,7 +161,7 @@ class AnchoredVersionRetentionRuntimeTest {
                     }
                     assertThat(self[0].tipHeight()).isGreaterThan(tip);
                 }
-                return readNow;
+                return Optional.of(readNow);
             }
         };
         self[0] = runtime;
@@ -341,8 +342,8 @@ class AnchoredVersionRetentionRuntimeTest {
             }
 
             @Override
-            protected long[] anchoredHeights() {
-                return anchored.get().clone();
+            protected Optional<long[]> anchoredHeights(long stableHeight) {
+                return Optional.of(anchored.get().clone());
             }
         };
     }

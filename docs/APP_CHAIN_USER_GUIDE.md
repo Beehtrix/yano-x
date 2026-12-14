@@ -1670,7 +1670,12 @@ heights can lose a target. The default 10,000 heights covers this at one-second
 blocks. The node also records
 at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
 window, so the journal still holds the latest stable anchor; at the default
-cadence the chain makes a few. The history window ends `keep-blocks` below the
+cadence the chain makes a few. If the confirmation journal is unreadable, omits
+the known stable anchor, or starts after height 1 while the stable anchor is
+unknown, the node logs a warning and skips that proof pruning pass. Scheduled
+passes retry automatically. Disk usage can grow until coverage returns.
+
+The history window ends `keep-blocks` below the
 last confirmed L1 anchor: a chain without anchors prunes no history.
 
 Below the history window, a `prune-history` node strips message **bodies** and

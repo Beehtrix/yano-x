@@ -3379,8 +3379,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 }
             }
             // The pins are read after the requested height is fixed, as in the scheduled pass.
-            long[] pins = pinsForPruning();
-            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pins);
+            var pins = pinsForPruning();
+            return pins.isEmpty() ? 0 : currentLedger.pruneStateProofsBefore(requested, retentionRecheck(),
+                    pins.orElseThrow());
         });
     }
 
@@ -3388,23 +3389,24 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * The anchored heights whose trie versions every prune keeps (ADR-071 D9, I14): those from the latest L1-stable
      * anchor on. Recorded for the status. The caller holds a generation lease.
      */
-    private long[] pinsForPruning() {
+    private Optional<long[]> pinsForPruning() {
         long stable = stableAnchoredHeight();
         proofPruningLastStableAnchorHeight = stable;
         AppLedgerStore currentLedger = ledger;
         long[] held = currentLedger == null ? new long[0] : currentLedger.mpfProofPinnedHeights();
-        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable, held);
-        proofPruningLastPins = pins;
+        var pins = anchoredHeights(stable)
+                .map(heights -> StorageTierSettings.pinnedAnchorHeights(heights, stable, held));
+        proofPruningLastPins = pins.orElseGet(() -> new long[0]);
         return pins;
     }
 
     /**
      * The heights of the anchors this node has recorded as confirmed on L1, stable or not, and the target of an anchor
      * it has in flight; an L1 rollback removes the rolled-back ones. The framework core has no L1 anchor; the Cardano
-     * runtime overrides it.
+     * runtime overrides it. An empty Optional defers this pass when journal coverage cannot be established.
      */
-    protected long[] anchoredHeights() {
-        return new long[0];
+    protected Optional<long[]> anchoredHeights(long stable) {
+        return Optional.of(new long[0]);
     }
 
     /**
@@ -5190,15 +5192,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // or above the tip read here, so the window still covers it (I14).
                 long retainFrom = StorageTierSettings.clampToRetentionFloor(
                         storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));
-                long[] pins = pinsForPruning();
-                if (retainFrom == 0) {
-                    return new long[]{retainFrom, 0};
+                var pins = pinsForPruning();
+                if (retainFrom == 0 || pins.isEmpty()) {
+                    return new long[]{0, 0};
                 }
                 // The state machine's retention floor can sit below the watermark (it appeared later). The watermark
                 // never moves back, so such a pass only refreshes the pins.
                 retainFrom = Math.max(retainFrom, currentLedger.mpfProofPruneWatermark());
                 return new long[]{retainFrom,
-                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(), pins)};
+                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(), pins.orElseThrow())};
             });
             proofPruningLastRetainFrom = outcome[0];
             proofPruningLastDeleted = outcome[1];
