@@ -88,12 +88,12 @@ class WebUiTest {
                 "/org/yanoproject/x/exitapp/WebUi.class", "/.hidden.js", "/assets/.x.js")) {
             assertThat(get(path).statusCode()).as(path).isEqualTo(404);
         }
-        // A raw request line keeps the dot segments the HTTP client would normalise away. The JDK server itself
-        // refuses some of these request targets with 400 (since JDK 25.0.5, "//index.html"); either way none is served.
-        for (String path : List.of("/../exit-web-test/index.html", "/assets/../index.html", "/%2e%2e/index.html",
-                "//index.html")) {
-            assertThat(raw(path)).as(path).matches("(?s)HTTP/1\\.1 40[04] .*");
+        // A raw request line keeps the dot segments the HTTP client would normalise away; the UI refuses them.
+        for (String path : List.of("/../exit-web-test/index.html", "/assets/../index.html", "/%2e%2e/index.html")) {
+            assertThat(raw(path)).as(path).startsWith("HTTP/1.1 404");
         }
+        // Since JDK 25.0.5 the JDK server itself refuses this request target with 400; before, the UI answered 404.
+        assertThat(raw("//index.html")).matches("(?s)HTTP/1\\.1 40[04] .*");
         assertThat(http.send(HttpRequest.newBuilder(URI.create(base + "/")).POST(HttpRequest.BodyPublishers
                 .noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(405);
     }
