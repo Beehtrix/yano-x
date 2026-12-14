@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -62,6 +63,8 @@ class AppChainRotationIntegrationTest {
         for (AppChainSubsystem subsystem : nodes.values()) {
             try {
                 subsystem.stop();
+                // stop() returns before the deferred ledger close; @TempDir must not be deleted under it.
+                subsystem.awaitStopped(Duration.ofSeconds(30));
             } catch (Exception ignored) {
             }
         }

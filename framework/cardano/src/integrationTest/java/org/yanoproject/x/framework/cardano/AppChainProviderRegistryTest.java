@@ -79,13 +79,17 @@ class AppChainProviderRegistryTest {
     // temporary directory is not deleted while that cleanup still writes there. Some tests make it fail on purpose.
     @AfterEach
     void awaitRuntimeCleanup() {
+        List<String> pending = new ArrayList<>();
         for (AppChainSubsystem subsystem : created) {
             try {
-                subsystem.awaitStopped(Duration.ofSeconds(30));
-            } catch (RuntimeException | AssertionError cleanupFailure) {
+                subsystem.stop();
+                if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pending.add(subsystem.toString());
+            } catch (RuntimeException | Error cleanupFailure) {
+                if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
                 LOG.debug("cleanup of {} failed as its test arranged", subsystem, cleanupFailure);
             }
         }
+        assertThat(pending).as("runtime cleanup still pending after 30 s").isEmpty();
     }
 
     @Test

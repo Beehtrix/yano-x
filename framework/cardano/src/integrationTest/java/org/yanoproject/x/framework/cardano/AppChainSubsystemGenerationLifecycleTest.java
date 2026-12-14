@@ -28,11 +28,13 @@ import org.yanoproject.x.framework.api.appchain.sequencer.SequencerModeProvider;
 import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSink;
 import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSinkFactory;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
@@ -66,6 +68,33 @@ class AppChainSubsystemGenerationLifecycleTest {
 
     @TempDir
     Path tempDir;
+
+    // stop() and a failed start() return before the runtime's deferred cleanup finishes; wait for it so the
+    // temporary directory is not deleted while that cleanup still writes there. Some tests make it fail on purpose.
+    private static final List<AppChainSubsystem> CREATED = new CopyOnWriteArrayList<>();
+
+    private static AppChainSubsystem track(AppChainSubsystem subsystem) {
+        CREATED.add(subsystem);
+        return subsystem;
+    }
+
+    @AfterEach
+    void awaitRuntimeCleanup() {
+        List<String> pending = new ArrayList<>();
+        try {
+            for (AppChainSubsystem subsystem : CREATED) {
+                try {
+                    subsystem.stop();
+                    if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pending.add(subsystem.toString());
+                } catch (RuntimeException | Error cleanupFailure) {
+                    if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
+                }
+            }
+        } finally {
+            CREATED.clear();
+        }
+        assertThat(pending).as("runtime cleanup still pending after 30 s").isEmpty();
+    }
 
     @Test
     void startCallbackRejectsRecursiveLifecycleButAllowsSafeStateSnapshots() {
@@ -178,9 +207,9 @@ class AppChainSubsystemGenerationLifecycleTest {
                 .l1StabilityDepth(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, eventBus, new NoOpStateMachine(),
+        AppChainSubsystem subsystem = track(new AppChainSubsystem(config, 42, eventBus, new NoOpStateMachine(),
                 tempDir.resolve("concurrent-stop").toString(), null, PluginProviderRegistry.empty(),
-                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class));
+                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class)));
         subsystem.wireL1Chain(new L1TestChain().reader(), null);
         eventBus.subsystem.set(subsystem);
         ExecutorService callers = Executors.newFixedThreadPool(2);
@@ -381,9 +410,9 @@ class AppChainSubsystemGenerationLifecycleTest {
                 .pluginSettings(Map.of("sequencer.mode", BlockingSequencerMode.ID))
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        return new AppChainSubsystem(config, 42, null, null,
+        return track(new AppChainSubsystem(config, 42, null, null,
                 ledgerBase.toString(), null, registry,
-                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class));
+                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class)));
     }
 
     private static AppChainSubsystem subsystem(
@@ -402,9 +431,9 @@ class AppChainSubsystemGenerationLifecycleTest {
                 .pluginSettings(pluginSettings)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        return new AppChainSubsystem(config, 42, eventBus, stateMachine,
+        return track(new AppChainSubsystem(config, 42, eventBus, stateMachine,
                 ledgerBase.toString(), null, registry,
-                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class));
+                LoggerFactory.getLogger(AppChainSubsystemGenerationLifecycleTest.class)));
     }
 
     private static PluginProviderRegistry sinkRegistry(ReentrantCloseSink sink) {
