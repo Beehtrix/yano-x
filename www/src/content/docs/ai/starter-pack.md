@@ -51,10 +51,10 @@ in its `gradle.properties`.
 | Value | Current |
 |---|---|
 | Yano X version | `0.1.0-pre6` |
-| Yano host version | `0.1.0-pre22` |
+| Yano host version | `0.1.0-pre23-a865ade-SNAPSHOT` |
 | Maven group | `org.yanoproject.x` |
 | Java | `25` |
-| Base Yano JVM ZIP | [`yano-0.1.0-pre22.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre22/yano-0.1.0-pre22.zip) |
+| Base Yano JVM ZIP | [`yano-0.1.0-pre23-a865ade.zip`](https://repo.bloxbean.org/dist/snapshots/yano/0.1.0-pre23-a865ade/yano-0.1.0-pre23-a865ade.zip) |
 
 <!-- catalog:versions-end -->
 
