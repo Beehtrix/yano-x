@@ -44,7 +44,7 @@ def source_manifests(repo):
     assert required["id"] == REQUIRED_BUNDLE
     manifests[REQUIRED_BUNDLE] = required
     assert len(manifests) == 9
-    assert sum(len(value["contributions"]) for value in manifests.values()) == 31
+    assert sum(len(value["contributions"]) for value in manifests.values()) == 33
     return manifests
 
 
