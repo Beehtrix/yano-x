@@ -739,10 +739,12 @@ class AppChainEngineIdentityValidationTest {
         AppLedgerStore ledger = new AppLedgerStore(directory.resolve("ledger").toString(), logger);
         CountDownLatch voted = new CountDownLatch(1);
         AtomicLong votes = new AtomicLong();
+        AtomicReference<byte[]> votedHash = new AtomicReference<>();
         AppChainEngine engine = new AppChainEngine(config, ledger, new AppMsgPool(10), new NoOpMachine(),
                 follower, new MemberGroup(members, 1), new AlwaysSequencer(), 60_000, 10,
                 config.blockMaxBytes(), (topic, body) -> {
                     if (ConsensusCodec.TOPIC_PREPARE.equals(topic)) {
+                        votedHash.set(CertifiedConsensusCodec.decodeVote(body).blockHash());
                         votes.incrementAndGet();
                         voted.countDown();
                     }
@@ -764,6 +766,8 @@ class AppChainEngineIdentityValidationTest {
             engine.onConsensusMessage(proposal(proposer, next, 2));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(votes.get()).isEqualTo(1);
+            // The one vote is for the valid proposal, not the L1-linked one delivered first.
+            assertThat(votedHash.get()).isEqualTo(AppBlockCodec.blockHash(next));
         } finally {
             engine.close();
             engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);

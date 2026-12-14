@@ -302,6 +302,8 @@ class AcceptedMessageLossTest {
             assertThat(drops(node.runtime)).containsEntry("stale_seq", 1L);
 
             node.runtime.stop();
+            // The ledger closes after stop() returns; restarting before that hits its RocksDB lock.
+            assertThat(node.runtime.awaitStopped(java.time.Duration.ofSeconds(30))).isTrue();
             node.runtime.start();
             AppMessage admitted = signed(peer, "floor-restart", 76, new byte[] {2});
             node.runtime.onInboundMessages(List.of(admitted));
