@@ -34,7 +34,7 @@ cd yano-x
 ./gradlew clean build -PskipSigning=true
 ```
 
-For a checkout pinned to a released host version, no `-PyanoVersion`,
+For a checkout pinned to a released or published-snapshot host version, no `-PyanoVersion`,
 `-PuseMavenLocal`, or `-PyanoJvmDist` override is needed. If the version table
 below says **Local build required**, first publish that exact Yano version and
 build its ordinary JVM ZIP, following [Developing Yano X](/contributing/).
