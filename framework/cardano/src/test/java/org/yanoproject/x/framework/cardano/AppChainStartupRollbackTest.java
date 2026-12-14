@@ -112,7 +112,7 @@ class AppChainStartupRollbackTest {
     }
 
     @Test
-    void normalStopAllowsSameSubsystemToRestart() {
+    void normalStopAllowsSameSubsystemToRestart() throws InterruptedException {
         AppChainSubsystem subsystem = subsystem(tempDir.resolve("restart-ledger"), Map.of());
         try {
             subsystem.start();
@@ -121,11 +121,28 @@ class AppChainStartupRollbackTest {
             subsystem.stop();
             assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.DOWN);
 
-            subsystem.start();
+            startAfterCleanup(subsystem);
             assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
             assertThat(subsystem.tipHeight()).isZero();
         } finally {
             subsystem.stop();
+        }
+    }
+
+    // stop() returns before the runtime's deferred cleanup has finished (the host waits for it through
+    // AppLedgerManager.awaitStopped); until then start() refuses with "still draining", so retry that refusal only.
+    private static void startAfterCleanup(AppChainSubsystem subsystem) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            try {
+                subsystem.start();
+                return;
+            } catch (IllegalStateException e) {
+                if (!String.valueOf(e.getMessage()).contains("still draining") || System.nanoTime() > deadline) {
+                    throw e;
+                }
+                Thread.sleep(10);
+            }
         }
     }
 
