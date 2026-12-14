@@ -35,7 +35,7 @@ class StickyViewProposalTest extends StickyViewClusterSupport {
     @Test
     void compactProposalsFromTheStickyLeaderAreAcceptedAndFromTheFixedProposerOffTheLatticeRejected()
             throws Exception {
-        run(cluster(4, 3).handBackInterval(64)); // no real hand-back height while F is back
+        run(cluster(4, 3).handBackInterval(1 << 20)); // no real hand-back height while F is back, at any block rate
         cluster.startLoad(40);
         awaitTip(3);
         failFixedProposer();
@@ -51,7 +51,7 @@ class StickyViewProposalTest extends StickyViewClusterSupport {
         awaitTip(target);
         await("A's view-0 proposal at the target height is refused", 30_000,
                 () -> rejectedAsNotLeader(C) > rejectedBefore);
-        cluster.engines[A].setHandBackIntervalForTesting(64);
+        cluster.engines[A].setHandBackIntervalForTesting(1 << 20);
         assertThat(cluster.sentSince(sentBefore)).anySatisfy(sent -> {
             assertThat(sent.from()).isEqualTo(A);
             assertThat(sent.envelope().getTopic()).isEqualTo(ConsensusCodec.TOPIC_PROPOSE_COMPACT);

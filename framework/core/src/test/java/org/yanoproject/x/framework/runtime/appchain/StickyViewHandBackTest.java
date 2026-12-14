@@ -113,7 +113,7 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
      */
     @Test
     void aFixedProposerThatWinsALaterViewBecomesStickyAtOnce() throws Exception {
-        run(cluster(3, 2).handBackInterval(64)); // no hand-back height while F is back
+        run(cluster(3, 2).handBackInterval(1 << 20)); // no hand-back height while F is back, at any block rate
 
         cluster.startLoad(40);
         awaitTip(3);
