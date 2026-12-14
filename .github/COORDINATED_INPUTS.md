@@ -55,12 +55,10 @@ while IFS='=' read -r name value; do export "$name=$value"; done < "$inputs_env"
 This stages only this checkout's X publications locally; upstream host inputs
 come from the verified artifact. No Maven Local or sibling checkout is used.
 
-**Current state (ADR-064 PR).** No pin file is committed, so CI resolves the
-`gradle.properties` versions as published inputs. Those versions currently name
-locally staged ADR-064 Yano artifacts, so ordinary CI cannot resolve them yet.
-The final pin is set before merge: either a committed `ci-input-pins.json` for a
-`stage-consumer-inputs.yml` run, or `gradle.properties` moved to the published
-Yano snapshot (ADR-064 "PRs and merge order"). The retired #245 sequences
+**Current state.** No pin file is committed, so CI resolves the
+`gradle.properties` versions as published inputs: `yanoVersion` names a
+published BloxBean Yano commit snapshot, whose JVM ZIP the distribution tasks
+download and check against its published manifest. The retired #245 sequences
 (foundation scope, X `framework-stage` job and their pins) are deleted. The
 Host API 1.2 host-matrix baseline fixture is recorded from the first released
 Yano version that contains Host API 1.2 (see `qa/framework/host-matrix/README.md`);

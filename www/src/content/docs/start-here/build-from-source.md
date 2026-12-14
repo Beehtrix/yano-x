@@ -80,9 +80,11 @@ https://github.com/bloxbean/yano/releases/download/v<version>/yano-<version>.zip
 ```
 
 For a published release, `-PyanoJvmDist` optionally overrides that asset.
-For snapshot or locally staged builds, it is required: the Maven artifacts and
-ZIP must carry the same exact build identity. A snapshot version is not a
-downloadable GitHub release.
+For a published BloxBean commit snapshot (`<base>-<commit>-SNAPSHOT`) the ZIP
+and its manifest are resolved from `https://repo.bloxbean.org/dist/snapshots/yano/`
+and the ZIP is checked against the manifest. `-PyanoJvmDist` is required only
+for locally staged or locally built Yano versions, whose Maven artifacts and ZIP
+must carry the same exact build identity; it skips the manifest check.
 
 `-PskipSigning=true` skips artifact signing, which is only relevant when
 publishing.

@@ -10,8 +10,9 @@
 - **Builds on:** ADR-025 (authenticated state backends and candidates), app-layer/031 and 031.1 (`TransitionKernel`,
   `TransitionPlan`), ADR-066 D7 (the plan-form payments kernel), app-layer/008.1.1 (own-message order), ADR-060
   (app-message gossip throughput, PR #114).
-- **Upstream dependency:** the parallel flush (D14) needs a batch update in cardano-client-lib's MPF trie. That is a
-  separate upstream PR, pending its maintainers' approval.
+- **Upstream dependency:** the parallel flush (D14) uses the batch update in cardano-client-lib's MPF trie
+  (`MpfTrie.applyBatch`, cardano-client-lib PR #764, merged 2026-12-08). Yano X takes it from cardano-client-lib
+  `0.8.0-pre9-SNAPSHOT`, the Yano host's version; the re-pin to a release is tracked in `future-ideas.md`.
 - **Evidence base:** Yano X branch `perf/wallet-signature-verify` at `50aae9b34` (PR #139, the top of the current
   stack). Every Yano X path and line below was read at that commit. Measurements are from the block-burst note
   (`BlockBurstProbe`, a QA probe that is not on this branch) and from the WAN cluster.
@@ -678,7 +679,7 @@ trie whose subtrees under the root's children are disjoint in keys and nodes.
   `OverlayNodeStore` (`engine/MpfAuthenticatedStateBackend.java:581-619`) in nibble order, so the overlay needs no
   concurrent `put` and its contents do not depend on timing. (A concurrent `OverlayNodeStore` is the alternative.)
 
-This is a separate upstream PR, pending CCL maintainer approval. `MpfCandidate`'s flush calls `applyBatch` with the
+This is cardano-client-lib PR #764 (merged 2026-12-08). `MpfCandidate`'s flush calls `applyBatch` with the
 D11 pool when `threads ≥ 1`; with `threads = 0` (the CCL flag off) it runs today's per-key loop, so behavior is
 unchanged.
 

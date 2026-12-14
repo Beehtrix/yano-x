@@ -414,7 +414,7 @@ catch-up, restart, and anchor state.
 | `verifyJvmOnlyBuild` fails | A native-image build or distribution task crept in | Remove it. Yano X is JVM-only by decision |
 | `verifyArtifactInventory` fails | Module identity changed without updating `config/artifacts-v1.json` | Update the inventory and its verification tests |
 | Build tries to reach Maven Local | `-PuseMavenLocal=true` needed but that is the contributor track | Users need no flags at all |
-| Missing release asset for `yanoVersion` | SNAPSHOT or staged Yano version | Supply `-PyanoJvmDist` with the exact matching ZIP |
+| Missing release asset for `yanoVersion` | Staged or locally built Yano version | Supply `-PyanoJvmDist` with the exact matching ZIP |
 | `join` or `start` refuses the plugin bundles | `plugins/` differs from the sealed set (a JAR added, removed or rebuilt) | Install exactly the sealed JARs, or after an agreed upgrade run `join <app>.chain --accept-bundles` |
 | Node refuses to start with a catalog error | Two bundles provide the same contribution | Install exactly one of them |
 | `POST /messages` returns 429 | Pending pool at its local submission limit (75% by default) or full — backpressure working | Back off and retry; tune `pool.max-messages` deliberately |
