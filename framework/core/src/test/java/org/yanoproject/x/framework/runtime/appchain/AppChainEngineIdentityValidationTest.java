@@ -757,7 +757,9 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(valid, proposer))));
             awaitTip(ledger, 1);
             assertThat(ledger.block(1).orElseThrow().l1Slot()).isZero();
-            AppBlock next = nextBlock(valid, System.currentTimeMillis(), proposer.publicKey(), ledger);
+            // Stamped as the proposer does: block 1 may be up to 1 s ahead of the clock, and a child never precedes it.
+            AppBlock next = nextBlock(valid, Math.max(System.currentTimeMillis(), valid.timestamp()),
+                    proposer.publicKey(), ledger);
             engine.onConsensusMessage(proposal(proposer, withL1(next), 1));
             engine.onConsensusMessage(proposal(proposer, next, 2));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();

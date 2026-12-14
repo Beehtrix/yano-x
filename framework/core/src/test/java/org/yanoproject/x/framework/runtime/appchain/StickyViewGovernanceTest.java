@@ -20,7 +20,7 @@ import static org.yanoproject.x.framework.runtime.appchain.EngineCluster.await;
 @Timeout(300)
 class StickyViewGovernanceTest extends StickyViewClusterSupport {
 
-    private static final long WIDE_K = 64;
+    private static final long WIDE_K = 1 << 20;
     private static final long LAG = 3;
 
     /** A governed removal of s taking effect at h gives s(h) = F (D4): F leads view 0 at h. */

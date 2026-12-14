@@ -880,6 +880,8 @@ class AppChainProviderRegistryTest {
         assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
         assertThat(closes).hasValue(2);
         subsystem.stop();
+        // The ledger closes after stop() returns; reopening before that hits its RocksDB lock.
+        assertThat(subsystem.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         try (AppLedgerStore reopened = openStore(
                 base.resolve(chainId).toString(), LOG)) {

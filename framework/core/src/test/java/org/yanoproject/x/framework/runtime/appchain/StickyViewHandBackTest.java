@@ -119,11 +119,15 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         awaitTip(3);
         failFixedProposer();
         cluster.bringUp(A, B);
-        long target = tip() + 3;
+        // With the load stopped and the pools drained nobody proposes the target before the drop rule is in place.
+        cluster.stopLoad();
+        awaitDrained();
+        long target = tip() + 1;
         assertThat(cluster.stickyOf(A)).isEqualTo(B);
         // P(target) = [B, C, A]: B's and C's proposals there never arrive, so A leads view 2.
         cluster.dropRule = (from, to, envelope) -> (from == B || from == C) && cluster.isFreshProposal(envelope)
                 && cluster.heightOf(envelope) == target;
+        cluster.startLoad(40);
         awaitTip(target + 1);
         assertBlock(target, A, 2);
         assertBlock(target + 1, A, 0);
@@ -194,8 +198,10 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         cluster.startLoad(40);
         awaitTip(3);
         failFixedProposer();
-        cluster.bringUp(A, B);
+        // Idle while F is still down: with work in its pool, a caught-up F would correctly take a hand-back height
+        // crossed while idling and become s. It returns to an idle chain with empty pools.
         long handBack = idleJustBeforeAHandBack(2);
+        cluster.bringUp(A, B);
         assertThat(cluster.engines[A].tipHeight()).isEqualTo(handBack - 1);
         assertThat(cluster.stickyOf(A)).isEqualTo(B);
         assertThat(cluster.leaderOf(B)).isEqualTo(A);

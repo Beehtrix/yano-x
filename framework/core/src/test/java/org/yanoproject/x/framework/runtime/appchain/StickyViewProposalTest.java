@@ -47,10 +47,13 @@ class StickyViewProposalTest extends StickyViewClusterSupport {
         long rejectedBefore = rejectedAsNotLeader(C);
         int sentBefore = cluster.sent.size();
         cluster.engines[A].setHandBackIntervalForTesting(target); // A alone believes target is a hand-back height
-        cluster.fillNext(5);
-        awaitTip(target);
+        // A gets work first: once the others finalize the target, a late proposal is dropped as already finalized,
+        // before the leader check this test is about.
+        cluster.fillNextOnly(5, A);
         await("A's view-0 proposal at the target height is refused", 30_000,
                 () -> rejectedAsNotLeader(C) > rejectedBefore);
+        cluster.fillNext(5);
+        awaitTip(target);
         cluster.engines[A].setHandBackIntervalForTesting(1 << 20);
         assertThat(cluster.sentSince(sentBefore)).anySatisfy(sent -> {
             assertThat(sent.from()).isEqualTo(A);
