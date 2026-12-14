@@ -151,10 +151,9 @@ tasks.register('verifyAdr025DependencyBaseline') {
     group = 'verification'
     description = 'Fails unless ADR-025 contract/proof tests resolve the pinned CCL development baseline'
     doLast {
-        // The expected version per module comes from the catalog: MPF takes the temporary batch-update snapshot
-        // (cardano-client-mpf-batch, ADR-067 M1b); JMT and crypto stay on cardano-client-lib.
+        // The expected version per module comes from the catalog.
         def expectedVersions = [
-                'cardano-client-merkle-patricia-forestry': libs.versions.cardano.client.mpf.batch.get(),
+                'cardano-client-merkle-patricia-forestry': libs.versions.cardano.client.lib.get(),
                 'cardano-client-jellyfish-merkle'        : libs.versions.cardano.client.lib.get(),
                 'cardano-client-crypto'                  : libs.versions.cardano.client.lib.get()
         ]

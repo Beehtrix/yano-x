@@ -1,10 +1,8 @@
 [versions]
 cel = "0.14.0"
-yaci = "0.5.0-pre18-gossip-31cf9ff-SNAPSHOT"
-cardano-client-lib = "0.8.0-pre8"
-# Temporary (ADR-067 M1b): the MPF batch update (cardano-client-lib PR #764) from the BloxBean snapshot repository,
-# until a cardano-client-lib release contains it.
-cardano-client-mpf-batch = "0.8.0-pre9-SNAPSHOT"
+# The Yano host's Yaci and cardano-client-lib (one family per executable); both move to releases with the host.
+yaci = "0.5.0-pre18-c6c1f43-SNAPSHOT"
+cardano-client-lib = "0.8.0-pre9-SNAPSHOT"
 julc="0.1.0-pre22"
 zeroj = "0.1.0-pre13"
 bouncycastle = "1.84"
@@ -40,8 +38,8 @@ cardano-client-backend-blockfrost = { module = "com.bloxbean.cardano:cardano-cli
 cardano-client-quicktx = { module = "com.bloxbean.cardano:cardano-client-quicktx", version.ref = "cardano-client-lib" }
 cardano-client-cip20 = { module = "com.bloxbean.cardano:cardano-client-cip20", version.ref = "cardano-client-lib" }
 
-cardano-client-mpf = { module = "com.bloxbean.cardano:cardano-client-merkle-patricia-forestry", version.ref = "cardano-client-mpf-batch" }
-cardano-client-mpf-rocksdb = { module = "com.bloxbean.cardano:cardano-client-merkle-patricia-forestry-rocksdb", version.ref = "cardano-client-mpf-batch" }
+cardano-client-mpf = { module = "com.bloxbean.cardano:cardano-client-merkle-patricia-forestry", version.ref = "cardano-client-lib" }
+cardano-client-mpf-rocksdb = { module = "com.bloxbean.cardano:cardano-client-merkle-patricia-forestry-rocksdb", version.ref = "cardano-client-lib" }
 cardano-client-jmt = { module = "com.bloxbean.cardano:cardano-client-jellyfish-merkle", version.ref = "cardano-client-lib" }
 cardano-client-jmt-rocksdb = { module = "com.bloxbean.cardano:cardano-client-jellyfish-merkle-rocksdb", version.ref = "cardano-client-lib" }
 

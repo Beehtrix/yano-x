@@ -50,29 +50,9 @@ def useLocalRepository = Boolean.parseBoolean(localRepositoryValue)
 def internalRepository = providers.gradleProperty('internalRepository')
 def yanoRepository = providers.gradleProperty('yanoRepository')
 
-// Temporary (ADR-067 M1b): the MPF modules that take the cardano-client-lib PR #764 batch-update snapshot.
-ext.cclBatchSnapshot = libs.versions.cardano.client.mpf.batch.get()
-ext.cclBatchModules = ['cardano-client-merkle-patricia-forestry', 'cardano-client-merkle-patricia-forestry-rocksdb',
-                       'cardano-client-verified-structures-core', 'cardano-client-rocksdb-core']
-
 allprojects {
     group = providers.gradleProperty('group').get()
     version = providers.gradleProperty('version').get()
-
-    // Temporary (ADR-067 M1b, cardano-client-lib PR #764): only the MPF modules, which the Yano host does not ship,
-    // take the batch-update snapshot. Its other CCL dependencies stay on the host's version, so the integrated jar
-    // keeps the host's CCL libraries (verifyYanoInputs). Remove with the snapshot pin.
-    def cclBatchSnapshot = rootProject.ext.cclBatchSnapshot
-    def cclBatchModules = rootProject.ext.cclBatchModules
-    configurations.configureEach {
-        resolutionStrategy.eachDependency { details ->
-            if (details.requested.group == 'com.bloxbean.cardano' && details.requested.version == cclBatchSnapshot
-                    && !(details.requested.name in cclBatchModules)) {
-                details.useVersion(libs.versions.cardano.client.lib.get())
-                details.because('only the MPF modules take the temporary batch-update snapshot')
-            }
-        }
-    }
 
     repositories {
         if (internalRepository.isPresent()) {
