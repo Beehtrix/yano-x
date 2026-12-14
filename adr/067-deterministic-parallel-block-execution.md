@@ -985,7 +985,7 @@ How to read it:
   random put/delete/get sequences with mid-block `stateRoot()`, **with prefetch on**, including a cached absence
   followed by a put and a cached presence followed by a delete across a flush; apply, rollback, replay and restart
   parity on a local cluster; probe ≤ 28 nodes written and ≤ 0.30 ms apply per payment.
-- **M1b — Parallel flush.** The CCL `applyBatch` (upstream PR, pending approval) and its use in `MpfCandidate`'s
+- **M1b — Parallel flush.** The CCL `applyBatch` (cardano-client-lib PR #764, merged 2026-12-08) and its use in `MpfCandidate`'s
   flush. Gate: D14's two parity gates, V3, probe flush time. No runtime serial recheck; minority-first rollout and
   `threads=0` (§9).
 - **Parallel admission (D9.1).** Engine-only. Gate: V7, V3; rollout as M1b.
@@ -1029,7 +1029,7 @@ reused as senders, one hot key). M3's gate (V2, V5, V6) is met; **M4 is still no
 ## 14. Open questions
 
 - **Q1 (closed in r2).** M1b lands before M2, and M2 is gated (D16).
-- **Q2 (closed in r2).** CCL owns the batch update (D14); a separate upstream PR, pending maintainer approval.
+- **Q2 (closed in r2).** CCL owns the batch update (D14); a separate upstream PR (cardano-client-lib PR #764, merged 2026-12-08).
 - **Q3** Bound-checked commutative credits for merchant-shaped load (and for a future fee), only if M4 shows the need.
 - **Q4 (closed in r4).** `mode=on` is never the default; it is opt-in per node (§9).
 - **Q5** Parallel cascades for `declarative-composite` chains, one task per root message, are left for a later ADR.
