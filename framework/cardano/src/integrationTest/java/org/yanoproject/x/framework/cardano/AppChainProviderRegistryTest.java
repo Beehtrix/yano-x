@@ -9,6 +9,7 @@ import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures
 
 import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
+import com.bloxbean.cardano.yaci.events.api.EventBus;
 import com.bloxbean.cardano.yaci.events.impl.SimpleEventBus;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
@@ -35,6 +36,7 @@ import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSinkFactory;
 import org.yanoproject.api.plugin.PluginActivationException;
 import org.yanoproject.runtime.kernel.SubsystemHealth;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
@@ -70,6 +72,21 @@ class AppChainProviderRegistryTest {
 
     @TempDir
     Path tempDir;
+
+    private final List<AppChainSubsystem> created = new ArrayList<>();
+
+    // stop() and a failed start() return before the runtime's deferred cleanup finishes; wait for it so the
+    // temporary directory is not deleted while that cleanup still writes there. Some tests make it fail on purpose.
+    @AfterEach
+    void awaitRuntimeCleanup() {
+        for (AppChainSubsystem subsystem : created) {
+            try {
+                subsystem.awaitStopped(Duration.ofSeconds(30));
+            } catch (RuntimeException | AssertionError cleanupFailure) {
+                LOG.debug("cleanup of {} failed as its test arranged", subsystem, cleanupFailure);
+            }
+        }
+    }
 
     @Test
     void allSixTypedProvidersResolveThroughOneRegistryWithFreshChainOutputs() {
@@ -541,9 +558,7 @@ class AppChainProviderRegistryTest {
         AppChainConfig config = baseConfig("state-init-activation")
                 .stateMachineId("broken-machine")
                 .build();
-        AppChainSubsystem failed = new AppChainSubsystem(
-                config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem failed = newSubsystem(config, new SimpleEventBus(), base, registry);
 
         assertThatThrownBy(failed::start)
                 .isInstanceOf(PluginActivationException.class)
@@ -583,9 +598,7 @@ class AppChainProviderRegistryTest {
                         "observers.audit.type", "broken-observer",
                         "observation.l1-network-genesis-id", "01".repeat(32)))
                 .build();
-        AppChainSubsystem failed = new AppChainSubsystem(
-                config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem failed = newSubsystem(config, new SimpleEventBus(), base, registry);
         failed.wireL1Chain(new L1TestChain().reader(), null);
 
         assertThatThrownBy(failed::start)
@@ -1137,8 +1150,7 @@ class AppChainProviderRegistryTest {
                 .pluginSettings(settings)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem subsystem = newSubsystem(config, new SimpleEventBus(), base, registry);
         subsystem.wireL1Chain(new L1TestChain().reader(), null);
         return subsystem;
     }
@@ -1148,8 +1160,15 @@ class AppChainProviderRegistryTest {
             Path base,
             PluginProviderRegistry registry
     ) {
-        return new AppChainSubsystem(config, 42, null, null,
+        return newSubsystem(config, null, base, registry);
+    }
+
+    private AppChainSubsystem newSubsystem(AppChainConfig config, EventBus eventBus, Path base,
+                                           PluginProviderRegistry registry) {
+        AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, eventBus, null,
                 base.toString(), null, registry, LOG);
+        created.add(subsystem);
+        return subsystem;
     }
 
     private static AppChainConfig.Builder baseConfig(String chainId) {
@@ -1172,8 +1191,7 @@ class AppChainProviderRegistryTest {
                 .pluginSettings(settings)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        return new AppChainSubsystem(config, 42, null, null,
-                base.toString(), null, registry, LOG);
+        return newSubsystem(config, null, base, registry);
     }
 
     private static Map<String, String> configuredSettings() {

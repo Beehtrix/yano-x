@@ -5372,6 +5372,30 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return deferredRuntimeShutdown;
     }
 
+    /**
+     * Wait for the cleanup that a preceding {@link #stop()} or failed {@link #start()} left running; this chain's
+     * counterpart of {@link AppLedgerManager#awaitStopped(java.time.Duration)}. It does not stop or start anything.
+     *
+     * @return false only when cleanup is still pending at the deadline
+     * @throws IllegalStateException if interrupted (the interrupt flag is retained)
+     * @throws RuntimeException if the cleanup failed
+     */
+    public boolean awaitStopped(java.time.Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative()) throw new IllegalArgumentException("timeout must not be negative");
+        try {
+            deferredRuntimeShutdown.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            return true;
+        } catch (TimeoutException pending) {
+            return false;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while awaiting app-chain cleanup", interrupted);
+        } catch (ExecutionException failed) {
+            throw propagateLifecycleFailure(failed.getCause(), "App-chain cleanup failed");
+        }
+    }
+
     private void startTransition() {
         if (!deferredRuntimeShutdown.isDone()) {
             throw new IllegalStateException("App-chain '" + config.chainId()
