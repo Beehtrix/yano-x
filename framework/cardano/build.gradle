@@ -11,6 +11,8 @@ dependencies {
     implementation libs.cardano.client.core
     implementation libs.cardano.client.quicktx
     implementation libs.julc.cardano.client.lib
+    // julc requests an older cardano-client-lib; this pins the aggregate to the catalog's, in the published POM too.
+    implementation libs.cardano.client.lib
     implementation libs.jackson.databind
     implementation libs.cbor
     implementation libs.rocksdb

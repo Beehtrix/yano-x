@@ -28,7 +28,6 @@ apply from: rootProject.file('gradle/plugin-index.gradle')
 // The executable dependency rules of Yano's own app (app/build.gradle).
 def jacksonPatchVersion = libs.versions.jackson.get()
 def jacksonAnnotationsVersion = jacksonPatchVersion.replaceFirst(/\.\d+$/, '')
-def cardanoClientLibVersion = libs.versions.cardano.client.lib.get()
 
 configurations.configureEach {
     // Quarkus owns the application logging provider on one SLF4J API.
@@ -46,11 +45,6 @@ configurations.configureEach {
             details.useVersion(details.requested.name == 'jackson-annotations'
                     ? jacksonAnnotationsVersion : jacksonPatchVersion)
             details.because('ADR-013 release image requires the fixed Jackson family')
-        }
-        // One executable carries one cardano-client-lib family, the catalog's.
-        if (group == 'com.bloxbean.cardano' && details.requested.name.startsWith('cardano-client-')) {
-            details.useVersion(cardanoClientLibVersion)
-            details.because('the executable aligns the cardano-client-lib family to the catalog version')
         }
     }
 }

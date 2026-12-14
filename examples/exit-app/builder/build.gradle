@@ -30,6 +30,8 @@ dependencies {
     implementation project(':sdk:client')
     // The applied exit-mode, forced-inbox and dedicated-vault validators (derivation checks and witness scripts).
     implementation libs.julc.cardano.client.lib
+    // julc requests an older cardano-client-lib; this pins the aggregate to the catalog's, in the published POM too.
+    implementation libs.cardano.client.lib
     implementation "org.julclang:julc-core:${libs.versions.julc.get()}"
     implementation libs.jackson.databind
     runtimeOnly libs.slf4j.reload4j

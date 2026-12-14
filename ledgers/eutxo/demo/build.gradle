@@ -12,6 +12,8 @@ dependencies {
     implementation project(':ledgers:eutxo:bridge-onchain')
     implementation project(':framework:cardano-onchain')
     implementation "org.julclang:julc-cardano-client-lib:${libs.versions.julc.get()}"
+    // julc requests an older cardano-client-lib; this pins the aggregate to the catalog's, in the published POM too.
+    implementation libs.cardano.client.lib
     implementation libs.cardano.client.backend.blockfrost
     implementation libs.cardano.client.quicktx
     implementation libs.cardano.client.core

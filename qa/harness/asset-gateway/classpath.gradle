@@ -14,7 +14,7 @@ allprojects {
                 files.addAll(project(':capabilities:asset-gateway-cardano-support').sourceSets.test.runtimeClasspath.files)
                 files.addAll(project(':framework:cardano').sourceSets.main.runtimeClasspath.files)
                 def bf = configurations.detachedConfiguration(
-                        dependencies.create('com.bloxbean.cardano:cardano-client-backend-blockfrost:0.8.0-pre7'))
+                        dependencies.create("com.bloxbean.cardano:cardano-client-backend-blockfrost:${libs.versions.cardano.client.lib.get()}"))
                 files.addAll(bf.files)
                 def keep = files.findAll { f -> !(f.path =~ /test-classes|classes\/java\/test|resources\/test|reload4j|log4j/) }
                 new File(System.getProperty('cpOut')).text = keep.join(File.pathSeparator)
