@@ -113,8 +113,12 @@ public final class AppLedgerStore implements AutoCloseable {
     private static final byte DEDUPE_ID = 0;
     /** Dedupe-set key tag: {@code 0x01 ‖ u64be(expiresAt) ‖ messageId} → empty, the expiry order of non-durable ids. */
     private static final byte DEDUPE_EXPIRY = 1;
-    /** CCL's temporary MPF GC mark sets: {@code __vds_gc_marks_<digits>}, and 0.8.0-pre6's {@code marks_<nanoTime>}. */
-    private static final List<String> CF_MPF_GC_MARKS_PREFIXES = List.of("__vds_gc_marks_", "marks_");
+    /**
+     * Temporary MPF mark sets left by an interrupted prune: our own ({@link MpfReachableMarks#CF_PREFIX}), CCL's
+     * {@code __vds_gc_marks_<digits>}, and 0.8.0-pre6's {@code marks_<nanoTime>}.
+     */
+    private static final List<String> CF_MPF_GC_MARKS_PREFIXES =
+            List.of(MpfReachableMarks.CF_PREFIX, "__vds_gc_marks_", "marks_");
     private static final int STANDARD_COLUMN_FAMILY_COUNT = 22;
     /**
      * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The 22

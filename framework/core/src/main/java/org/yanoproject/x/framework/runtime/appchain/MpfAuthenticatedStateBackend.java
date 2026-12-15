@@ -3,7 +3,6 @@ package org.yanoproject.x.framework.runtime.appchain;
 import com.bloxbean.cardano.vds.core.api.NodeStore;
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
-import com.bloxbean.cardano.vds.mpf.rocksdb.gc.internal.DiskMarkSet;
 import com.bloxbean.cardano.vds.rocksdb.namespace.KeyPrefixer;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ReadOptions;
@@ -79,6 +78,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * {@code "sweep"} before the sweep.
      */
     volatile Consumer<String> pruneHook;
+    /** Tests and diagnostics: the largest pending stack of the last pass's mark. */
+    volatile int lastMarkPeakPending;
     /** Export leases (ADR-059 addition 14, design A.2): heights a running export reads, which pruning keeps. */
     private final Set<ExportLease> leases = ConcurrentHashMap.newKeySet();
     /** The node's parallel-execution pool (ADR-067 D11); a candidate keeps the one it was opened with. */
@@ -449,6 +450,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     /**
      * Marks every node reachable from {@code retained} into a temporary column family, then deletes the snapshot's
      * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held.
+     *
+     * <p>Marking is bounded-memory ({@link MpfReachableMarks}). It walks the newest version first: the total work
+     * does not depend on the order, but the tip's nodes are the ones live reads also touch, and every older version
+     * then mostly reaches nodes already marked.</p>
      */
     private long markAndSweep(RocksDB db, Snapshot snapshot, List<StateSnapshot> retained, WrittenNodes written) {
         ColumnFamilyHandle nodes = durableNodes.nodesHandle();
@@ -466,8 +471,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             }
             hook("mark");
             long deleted = 0;
-            try (DiskMarkSet marks = DiskMarkSet.create(db)) {
-                marks.markReachable(nodes, prefixer, roots);
+            try (MpfReachableMarks marks = MpfReachableMarks.create(db)) {
+                marks.markReachable(nodes, prefixer, snapshot, roots.reversed());
+                lastMarkPeakPending = marks.peakPending();
                 hook("sweep");
                 int nodeKeyLength = prefixer.namespaceStart().length + EMPTY_ROOT.length;
                 List<byte[]> step = new ArrayList<>(SWEEP_STEP_KEYS);
