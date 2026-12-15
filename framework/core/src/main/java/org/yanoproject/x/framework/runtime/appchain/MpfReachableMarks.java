@@ -23,23 +23,32 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Bounded-memory marking for MPF proof pruning: the set of node hashes reachable from the retained roots, kept in a
  * temporary column family ({@value #CF_PREFIX}{@code <nanoTime>}), which {@link #close} drops and
  * {@code AppLedgerStore} drops at open after a process death.
  *
- * <p>The walk is depth-first, one root at a time, over a RocksDB snapshot. A node is marked when it is pushed, and a
- * child is pushed only if it is not marked yet, so every node is pushed, read and expanded at most once, and the
- * pending stack never holds more than the trie depth times 16 entries. A root that is already marked costs one
- * lookup. The total work (one read per reachable node, one batched mark lookup per expanded node) does not depend on
- * the order of the roots.</p>
+ * <p>The walk is depth-first over a RocksDB snapshot, shared by a few workers (node reads are random and wait on
+ * the disk, so several reads in flight mark faster than one). A node is marked when it is claimed, and a worker
+ * claims a child only if it is not marked yet, as one step under a striped lock, so every node is claimed, read and
+ * expanded by one worker at most once, and each worker's pending stack never holds more than the trie depth times 16
+ * entries. A root that is already marked costs one lookup. The total work (one read per reachable node, one batched
+ * mark lookup per expanded node) does not depend on the order of the roots or the number of workers. A failure in
+ * any worker stops them all and fails the pass before anything is deleted.</p>
  *
  * <p>Nodes are decoded strictly, as the trie's own codec reads them: a branch is 17 items whose first 16 are empty or
  * a 32-byte child hash; a two- or three-item node is a leaf (no children) or, by its hex-prefix flag, an extension of
@@ -56,8 +65,15 @@ final class MpfReachableMarks implements AutoCloseable {
     /** The block cache of the marks, index and filter blocks included: 256 MiB of native memory at most. */
     static final long MARK_CACHE_BYTES = 256L * 1024 * 1024;
     private static final long PROGRESS_NANOS = TimeUnit.SECONDS.toNanos(60);
+    /**
+     * Mark workers: the JVM system property {@code yano.app-chain.prune-mark-threads} (node-local, internal), default
+     * 4. Node reads are random and wait on the disk, so a few reads in flight mark several times faster than one.
+     */
+    static final int THREADS = Math.max(1, Integer.getInteger("yano.app-chain.prune-mark-threads", 4));
     private static final int HASH_BYTES = 32;
     private static final byte[] ONE = {1};
+    /** Lock stripes for claims: many, so two workers' claims (at most 16 hashes each) rarely share one. */
+    private static final int CLAIM_STRIPES = 4096;
 
     private final RocksDB db;
     private final LRUCache cache;
@@ -66,11 +82,14 @@ final class MpfReachableMarks implements AutoCloseable {
     private final ColumnFamilyHandle marks;
     /** Marks are scratch: a process death drops the column family, so they need no write-ahead log. */
     private final WriteOptions markWrites = new WriteOptions().setDisableWAL(true);
-    private long marked;
-    private int peakPending;
+    private final AtomicLong marked = new AtomicLong();
+    private final AtomicInteger peakPending = new AtomicInteger();
+    /** Make the check-and-mark of a hash a single step across workers; a hash always maps to the same stripe. */
+    private final ReentrantLock[] claimLocks = new ReentrantLock[CLAIM_STRIPES];
 
     private MpfReachableMarks(RocksDB db, LRUCache cache, BloomFilter filter, ColumnFamilyOptions cfOptions,
                               ColumnFamilyHandle marks) {
+        Arrays.setAll(claimLocks, stripe -> new ReentrantLock());
         this.db = db;
         this.cache = cache;
         this.filter = filter;
@@ -103,32 +122,158 @@ final class MpfReachableMarks implements AutoCloseable {
     }
 
     /**
-     * Marks every node reachable from {@code roots}, reading the nodes of {@code prefixer}'s namespace in
-     * {@code nodes} as of {@code snapshot}; returns how many hashes it marked by this call.
-     *
-     * @throws IllegalStateException when a reachable node is missing or malformed; nothing is deleted then
+     * Marks every node reachable from {@code roots} with {@link #THREADS} workers; see
+     * {@link #markReachable(ColumnFamilyHandle, KeyPrefixer, Snapshot, Collection, int)}.
      */
     long markReachable(ColumnFamilyHandle nodes, KeyPrefixer prefixer, Snapshot snapshot, Collection<byte[]> roots)
             throws RocksDBException {
-        long before = marked;
+        return markReachable(nodes, prefixer, snapshot, roots, THREADS);
+    }
+
+    /**
+     * Marks every node reachable from {@code roots}, reading the nodes of {@code prefixer}'s namespace in
+     * {@code nodes} as of {@code snapshot}; returns how many hashes it marked by this call.
+     *
+     * <p>{@code threads} workers share the walk. Each runs the bounded depth-first walk with mark-on-push; a worker
+     * whose own stack holds more than one entry while the shared queue runs short hands its oldest entry (the
+     * largest subtree it has not started) to the queue, so a single large root is split among the workers. The
+     * check-and-mark of a node's children is one step under their lock stripes ({@link #claim}), so a node is
+     * claimed, and so read and expanded, by one worker only. A failure in any worker stops them all.</p>
+     *
+     * @throws IllegalStateException when a reachable node is missing or malformed; nothing is deleted then
+     */
+    long markReachable(ColumnFamilyHandle nodes, KeyPrefixer prefixer, Snapshot snapshot, Collection<byte[]> roots,
+                       int threads) throws RocksDBException {
+        if (threads < 1) {
+            throw new IllegalArgumentException("mark threads must be positive: " + threads);
+        }
+        long before = marked.get();
         long startedAt = System.nanoTime();
-        long reportAt = startedAt + PROGRESS_NANOS;
-        byte[] namespace = prefixer.namespaceStart();
-        byte[] nodeKey = new byte[namespace.length + HASH_BYTES];
-        System.arraycopy(namespace, 0, nodeKey, 0, namespace.length);
-        List<byte[]> pending = new ArrayList<>();
-        long expanded = 0;
         // Each node is read once, so filling the block cache with it would only evict what live reads use.
         try (ReadOptions read = new ReadOptions().setSnapshot(snapshot).setFillCache(false)) {
+            Walk walk = new Walk(nodes, prefixer.namespaceStart(), read, threads);
+            // The roots are the first units of work; a worker splits off subtrees when the queue runs short.
             for (byte[] root : roots) {
-                if (contains(root)) {
-                    continue;
+                for (byte[] claimed : claim(List.of(root))) {
+                    walk.offer(claimed);
                 }
-                mark(root);
-                pending.add(root);
-                while (!pending.isEmpty()) {
-                    peakPending = Math.max(peakPending, pending.size());
-                    byte[] hash = pending.removeLast();
+            }
+            List<Thread> workers = new ArrayList<>(threads);
+            for (int index = 0; index < threads; index++) {
+                Thread worker = new Thread(walk.new Worker(), "app-chain-prune-mark-" + index);
+                worker.setDaemon(true);
+                workers.add(worker);
+                worker.start();
+            }
+            long reportAt = startedAt + PROGRESS_NANOS;
+            for (Thread worker : workers) {
+                while (worker.isAlive()) {
+                    try {
+                        worker.join(1_000);
+                    } catch (InterruptedException interrupted) {
+                        walk.fail(new IllegalStateException("MPF pruning mark interrupted", interrupted));
+                        Thread.currentThread().interrupt();
+                    }
+                    if (System.nanoTime() >= reportAt) {
+                        reportAt = System.nanoTime() + PROGRESS_NANOS;
+                        progress(before, startedAt);
+                    }
+                }
+            }
+            walk.rethrow();
+        }
+        return marked.get() - before;
+    }
+
+    private void progress(long before, long startedAt) {
+        double seconds = (System.nanoTime() - startedAt) / 1e9;
+        long count = marked.get() - before;
+        log.info("MPF pruning mark in progress: {} nodes marked, {} nodes/s, peak pending {}",
+                count, Math.round(count / seconds), peakPending.get());
+    }
+
+    /** The shared state of one marking walk. */
+    private final class Walk {
+        private final ColumnFamilyHandle nodes;
+        private final byte[] namespace;
+        private final ReadOptions read;
+        private final int threads;
+        private final ConcurrentLinkedQueue<byte[]> queue = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger queued = new AtomicInteger();
+        /** Entries queued or being walked from; the walk is done when it reaches zero. */
+        private final AtomicInteger outstanding = new AtomicInteger();
+        private final AtomicReference<Throwable> failure = new AtomicReference<>();
+
+        private Walk(ColumnFamilyHandle nodes, byte[] namespace, ReadOptions read, int threads) {
+            this.nodes = nodes;
+            this.namespace = namespace;
+            this.read = read;
+            this.threads = threads;
+        }
+
+        private void offer(byte[] hash) {
+            outstanding.incrementAndGet();
+            queued.incrementAndGet();
+            queue.offer(hash);
+        }
+
+        private void fail(Throwable thrown) {
+            failure.compareAndSet(null, thrown);
+        }
+
+        private void rethrow() throws RocksDBException {
+            Throwable thrown = failure.get();
+            if (thrown instanceof RocksDBException rocks) {
+                throw rocks;
+            }
+            if (thrown instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (thrown instanceof Error error) {
+                throw error;
+            }
+            if (thrown != null) {
+                throw new IllegalStateException("MPF pruning mark failed", thrown);
+            }
+        }
+
+        /** One worker: walks queued entries depth-first until the walk is done or failed. */
+        private final class Worker implements Runnable {
+            private final ArrayDeque<byte[]> stack = new ArrayDeque<>();
+            private final byte[] nodeKey = Arrays.copyOf(namespace, namespace.length + HASH_BYTES);
+
+            @Override
+            public void run() {
+                try {
+                    while (failure.get() == null) {
+                        byte[] seed = queue.poll();
+                        if (seed == null) {
+                            if (outstanding.get() == 0) {
+                                return;
+                            }
+                            LockSupport.parkNanos(50_000);
+                            continue;
+                        }
+                        queued.decrementAndGet();
+                        try {
+                            walk(seed);
+                        } finally {
+                            outstanding.decrementAndGet();
+                        }
+                    }
+                } catch (Throwable thrown) {
+                    fail(thrown);
+                }
+            }
+
+            private void walk(byte[] seed) throws RocksDBException {
+                stack.push(seed);
+                while (!stack.isEmpty() && failure.get() == null) {
+                    peakPending.accumulateAndGet(stack.size(), Math::max);
+                    if (threads > 1 && stack.size() > 1 && queued.get() < threads) {
+                        offer(stack.pollLast()); // the oldest entry: the largest subtree not started
+                    }
+                    byte[] hash = stack.pop();
                     if (hash.length != HASH_BYTES) {
                         throw missingOrMalformed(hash, null);
                     }
@@ -143,37 +288,51 @@ final class MpfReachableMarks implements AutoCloseable {
                     } catch (RuntimeException malformed) {
                         throw missingOrMalformed(hash, malformed);
                     }
-                    pushUnmarked(children, pending);
-                    if (++expanded % 4096 == 0 && System.nanoTime() >= reportAt) {
-                        reportAt = System.nanoTime() + PROGRESS_NANOS;
-                        double seconds = (System.nanoTime() - startedAt) / 1e9;
-                        log.info("MPF pruning mark in progress: {} nodes marked, {} nodes/s, peak pending {}",
-                                marked - before, Math.round((marked - before) / seconds), peakPending);
-                    }
+                    claim(children).forEach(stack::push);
                 }
             }
         }
-        return marked - before;
     }
 
-    /** Looks up the distinct {@code children} in one batch; marks and pushes each one not marked yet. */
-    private void pushUnmarked(List<byte[]> children, List<byte[]> pending) throws RocksDBException {
-        if (children.isEmpty()) {
-            return;
+    /**
+     * Claims the distinct {@code hashes} not marked yet and returns them: one batched lookup and the marks of the
+     * absent ones, as one step under the lock stripes of those hashes (taken in ascending order, so two workers never
+     * wait on each other in a cycle). A hash always maps to the same stripe, so no two workers claim the same hash.
+     */
+    private List<byte[]> claim(List<byte[]> hashes) throws RocksDBException {
+        if (hashes.isEmpty()) {
+            return List.of();
         }
-        List<byte[]> distinct = new ArrayList<>(children.size());
-        for (byte[] child : children) {
-            if (distinct.stream().noneMatch(seen -> Arrays.equals(seen, child))) {
-                distinct.add(child);
+        List<byte[]> distinct = new ArrayList<>(hashes.size());
+        for (byte[] hash : hashes) {
+            if (distinct.stream().noneMatch(seen -> Arrays.equals(seen, hash))) {
+                distinct.add(hash);
             }
         }
-        List<byte[]> found = db.multiGetAsList(Collections.nCopies(distinct.size(), marks), distinct);
-        for (int index = 0; index < distinct.size(); index++) {
-            if (found.get(index) == null) {
-                mark(distinct.get(index));
-                pending.add(distinct.get(index));
+        int[] stripes = distinct.stream()
+                .mapToInt(hash -> Math.floorMod(Arrays.hashCode(hash), CLAIM_STRIPES))
+                .distinct().sorted().toArray();
+        List<byte[]> claimed = new ArrayList<>(distinct.size());
+        int locked = 0;
+        try {
+            for (int stripe : stripes) {
+                claimLocks[stripe].lock();
+                locked++;
+            }
+            List<byte[]> found = db.multiGetAsList(Collections.nCopies(distinct.size(), marks), distinct);
+            for (int index = 0; index < distinct.size(); index++) {
+                if (found.get(index) == null) {
+                    db.put(marks, markWrites, distinct.get(index), ONE);
+                    claimed.add(distinct.get(index));
+                }
+            }
+        } finally {
+            while (locked > 0) {
+                claimLocks[stripes[--locked]].unlock();
             }
         }
+        marked.addAndGet(claimed.size());
+        return claimed;
     }
 
     /**
@@ -238,17 +397,12 @@ final class MpfReachableMarks implements AutoCloseable {
 
     /** Hashes marked so far. */
     long marked() {
-        return marked;
+        return marked.get();
     }
 
-    /** The most entries the pending stack held at once so far. */
+    /** The most entries one worker's pending stack held at once so far. */
     int peakPending() {
-        return peakPending;
-    }
-
-    private void mark(byte[] hash) throws RocksDBException {
-        db.put(marks, markWrites, hash, ONE);
-        marked++;
+        return peakPending.get();
     }
 
     /** Drops the column family and releases its handle, options and cache; never throws. */
