@@ -3380,7 +3380,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             }
             // The pins are read after the requested height is fixed, as in the scheduled pass.
             long[] pins = pinsForPruning();
-            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pins);
+            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pins,
+                    storageTier.markThreads());
         });
     }
 
@@ -5147,6 +5148,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         pruning.put("enabled", storageTier.prunesTrieVersions());
         pruning.put("retainHeights", storageTier.retainHeights());
         pruning.put("intervalSeconds", storageTier.intervalSeconds());
+        pruning.put("markThreads", storageTier.markThreads());
         // ADR-071 D9, I14: the anchored versions kept below the window, from the latest L1-stable anchor on.
         pruning.put("stableAnchorHeight", proofPruningLastStableAnchorHeight);
         pruning.put("requestedPins", Arrays.stream(proofPruningLastPins).boxed().toList());
@@ -5198,7 +5200,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // never moves back, so such a pass only refreshes the pins.
                 retainFrom = Math.max(retainFrom, currentLedger.mpfProofPruneWatermark());
                 return new long[]{retainFrom,
-                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(), pins)};
+                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(), pins,
+                                storageTier.markThreads())};
             });
             proofPruningLastRetainFrom = outcome[0];
             proofPruningLastDeleted = outcome[1];

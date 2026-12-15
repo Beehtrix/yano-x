@@ -685,12 +685,14 @@ public final class AppLedgerStore implements AutoCloseable {
 
     /**
      * {@link #pruneStateProofsBefore(long)} with a retention recheck under the MPF backend's write lock, keeping the
-     * versions of the {@code pinned} anchored heights below the window (ADR-071 D9, I14).
+     * versions of the {@code pinned} anchored heights below the window (ADR-071 D9, I14); an MPF pass marks with
+     * {@code markThreads} workers.
      */
     int pruneStateProofsBefore(long retainFromHeight, MpfAuthenticatedStateBackend.LockedRetention recheck,
-                               long[] pinned) {
+                               long[] pinned, int markThreads) {
         return stateBackend instanceof MpfAuthenticatedStateBackend mpf
-                ? mpf.pruneBefore(retainFromHeight, recheck, pinned) : stateBackend.pruneBefore(retainFromHeight);
+                ? mpf.pruneBefore(retainFromHeight, recheck, pinned, markThreads)
+                : stateBackend.pruneBefore(retainFromHeight);
     }
 
     /** Whether the trie version of {@code height} is stored (ADR-071 D9): in the window or pinned below it. */

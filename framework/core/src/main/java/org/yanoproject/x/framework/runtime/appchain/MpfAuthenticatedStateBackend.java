@@ -301,14 +301,14 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     @Override
     public int pruneBefore(long retainFromHeight) {
-        return pruneBefore(retainFromHeight, null, new long[0]);
+        return pruneBefore(retainFromHeight, null, new long[0], StorageTierSettings.DEFAULT_MARK_THREADS);
     }
 
     /**
      * {@link #pruneBefore(long)}, with {@code recheck} applied under the write lock: the prune goes no further than it
      * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
      * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
-     * that are still stored, and drops every earlier pin.
+     * that are still stored, and drops every earlier pin. The mark uses {@code markThreads} workers.
      *
      * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
@@ -333,16 +333,16 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      *   under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
      * </ul>
      */
-    int pruneBefore(long requestedHeight, LockedRetention recheck, long[] pinned) {
+    int pruneBefore(long requestedHeight, LockedRetention recheck, long[] pinned, int markThreads) {
         pruning.lock();
         try {
-            return prunePass(requestedHeight, recheck, pinned);
+            return prunePass(requestedHeight, recheck, pinned, markThreads);
         } finally {
             pruning.unlock();
         }
     }
 
-    private int prunePass(long requestedHeight, LockedRetention recheck, long[] pinned) {
+    private int prunePass(long requestedHeight, LockedRetention recheck, long[] pinned, int markThreads) {
         RocksDB db = durableNodes.db();
         long tip;
         long retainFromHeight = requestedHeight;
@@ -415,7 +415,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         long deleted;
         try {
             retained = retainedVersions(pins, retainFromHeight, tip);
-            deleted = markAndSweep(db, snapshot, retained, written);
+            deleted = markAndSweep(db, snapshot, retained, written, markThreads);
         } finally {
             writtenDuringPrune = null;
             db.releaseSnapshot(snapshot);
@@ -461,7 +461,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * does not depend on the order, but the tip's nodes are the ones live reads also touch, and every older version
      * then mostly reaches nodes already marked.</p>
      */
-    private long markAndSweep(RocksDB db, Snapshot snapshot, List<StateSnapshot> retained, WrittenNodes written) {
+    private long markAndSweep(RocksDB db, Snapshot snapshot, List<StateSnapshot> retained, WrittenNodes written,
+                              int markThreads) {
         ColumnFamilyHandle nodes = durableNodes.nodesHandle();
         KeyPrefixer prefixer = durableNodes.keyPrefixer();
         List<byte[]> roots = retained.stream()
@@ -478,7 +479,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             hook("mark");
             long deleted = 0;
             try (MpfReachableMarks marks = MpfReachableMarks.create(db)) {
-                marks.markReachable(nodes, prefixer, snapshot, roots.reversed());
+                marks.markReachable(nodes, prefixer, snapshot, roots.reversed(), markThreads);
                 lastMarkCount = marks.marked();
                 lastMarkPeakPending = marks.peakPending();
                 hook("sweep");

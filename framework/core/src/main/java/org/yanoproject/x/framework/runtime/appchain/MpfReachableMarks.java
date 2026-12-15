@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -65,11 +66,10 @@ final class MpfReachableMarks implements AutoCloseable {
     /** The block cache of the marks, index and filter blocks included: 256 MiB of native memory at most. */
     static final long MARK_CACHE_BYTES = 256L * 1024 * 1024;
     private static final long PROGRESS_NANOS = TimeUnit.SECONDS.toNanos(60);
-    /**
-     * Mark workers: the JVM system property {@code yano.app-chain.prune-mark-threads} (node-local, internal), default
-     * 4. Node reads are random and wait on the disk, so a few reads in flight mark several times faster than one.
-     */
-    static final int THREADS = Math.max(1, Integer.getInteger("yano.app-chain.prune-mark-threads", 4));
+    static final String WORKER_PREFIX = "app-chain-prune-mark-";
+    private static final AtomicLong WORKER_IDS = new AtomicLong();
+    /** How long an idle worker waits before it looks at the shared queue again. */
+    private static final long IDLE_NANOS = TimeUnit.MILLISECONDS.toNanos(1);
     private static final int HASH_BYTES = 32;
     private static final byte[] ONE = {1};
     /** Lock stripes for claims: many, so two workers' claims (at most 16 hashes each) rarely share one. */
@@ -84,6 +84,8 @@ final class MpfReachableMarks implements AutoCloseable {
     private final WriteOptions markWrites = new WriteOptions().setDisableWAL(true);
     private final AtomicLong marked = new AtomicLong();
     private final AtomicInteger peakPending = new AtomicInteger();
+    private final AtomicLong handoffs = new AtomicLong();
+    private volatile ThreadFactory workerFactory = MpfReachableMarks::newWorker;
     /** Make the check-and-mark of a hash a single step across workers; a hash always maps to the same stripe. */
     private final ReentrantLock[] claimLocks = new ReentrantLock[CLAIM_STRIPES];
 
@@ -122,15 +124,6 @@ final class MpfReachableMarks implements AutoCloseable {
     }
 
     /**
-     * Marks every node reachable from {@code roots} with {@link #THREADS} workers; see
-     * {@link #markReachable(ColumnFamilyHandle, KeyPrefixer, Snapshot, Collection, int)}.
-     */
-    long markReachable(ColumnFamilyHandle nodes, KeyPrefixer prefixer, Snapshot snapshot, Collection<byte[]> roots)
-            throws RocksDBException {
-        return markReachable(nodes, prefixer, snapshot, roots, THREADS);
-    }
-
-    /**
      * Marks every node reachable from {@code roots}, reading the nodes of {@code prefixer}'s namespace in
      * {@code nodes} as of {@code snapshot}; returns how many hashes it marked by this call.
      *
@@ -138,9 +131,14 @@ final class MpfReachableMarks implements AutoCloseable {
      * whose own stack holds more than one entry while the shared queue runs short hands its oldest entry (the
      * largest subtree it has not started) to the queue, so a single large root is split among the workers. The
      * check-and-mark of a node's children is one step under their lock stripes ({@link #claim}), so a node is
-     * claimed, and so read and expanded, by one worker only. A failure in any worker stops them all.</p>
+     * claimed, and so read and expanded, by one worker only.</p>
      *
-     * @throws IllegalStateException when a reachable node is missing or malformed; nothing is deleted then
+     * <p>A failure in any worker, a worker that cannot start, or an interrupt of the calling thread stops every
+     * worker; the call returns or throws only after every started worker has ended, so none outlives the snapshot's
+     * read options. An interrupt fails the call with the interrupt flag set again.</p>
+     *
+     * @throws IllegalStateException when a reachable node is missing or malformed, or the walk was interrupted;
+     *                               nothing is deleted then
      */
     long markReachable(ColumnFamilyHandle nodes, KeyPrefixer prefixer, Snapshot snapshot, Collection<byte[]> roots,
                        int threads) throws RocksDBException {
@@ -159,30 +157,75 @@ final class MpfReachableMarks implements AutoCloseable {
                 }
             }
             List<Thread> workers = new ArrayList<>(threads);
-            for (int index = 0; index < threads; index++) {
-                Thread worker = new Thread(walk.new Worker(), "app-chain-prune-mark-" + index);
-                worker.setDaemon(true);
-                workers.add(worker);
-                worker.start();
-            }
-            long reportAt = startedAt + PROGRESS_NANOS;
-            for (Thread worker : workers) {
-                while (worker.isAlive()) {
-                    try {
-                        worker.join(1_000);
-                    } catch (InterruptedException interrupted) {
-                        walk.fail(new IllegalStateException("MPF pruning mark interrupted", interrupted));
-                        Thread.currentThread().interrupt();
+            boolean interrupted = false;
+            try {
+                for (int index = 0; index < threads; index++) {
+                    Thread worker = workerFactory.newThread(walk.new Worker());
+                    workers.add(worker);
+                    worker.start();
+                }
+                long reportAt = startedAt + PROGRESS_NANOS;
+                for (Thread worker : workers) {
+                    while (worker.isAlive()) {
+                        try {
+                            worker.join(1_000);
+                        } catch (InterruptedException interrupt) {
+                            // The flag is clear now; the remaining joins wait for the workers to see the failure.
+                            if (!interrupted) {
+                                interrupted = true;
+                                walk.fail(new IllegalStateException("MPF pruning mark interrupted", interrupt));
+                            }
+                        }
+                        if (System.nanoTime() >= reportAt) {
+                            reportAt = System.nanoTime() + PROGRESS_NANOS;
+                            progress(before, startedAt);
+                        }
                     }
-                    if (System.nanoTime() >= reportAt) {
-                        reportAt = System.nanoTime() + PROGRESS_NANOS;
-                        progress(before, startedAt);
-                    }
+                }
+            } catch (Throwable abnormal) {
+                walk.fail(abnormal);
+                throw abnormal;
+            } finally {
+                for (Thread worker : workers) {
+                    interrupted |= joinUninterruptibly(worker);
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
             walk.rethrow();
         }
         return marked.get() - before;
+    }
+
+    /** Waits for {@code worker} to end, whatever interrupts arrive; returns whether one arrived. */
+    private static boolean joinUninterruptibly(Thread worker) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                worker.join();
+                return interrupted;
+            } catch (InterruptedException interrupt) {
+                interrupted = true;
+            }
+        }
+    }
+
+    /** The default worker threads: daemons named {@code app-chain-prune-mark-<n>}. */
+    static Thread newWorker(Runnable walk) {
+        Thread worker = new Thread(walk, WORKER_PREFIX + WORKER_IDS.incrementAndGet());
+        worker.setDaemon(true);
+        return worker;
+    }
+
+    /** Tests only: the factory of worker threads, to inject a worker that cannot start. */
+    void workerFactory(ThreadFactory factory) {
+        this.workerFactory = factory;
+    }
+
+    /** Subtrees workers handed to the shared queue so far. */
+    long handoffs() {
+        return handoffs.get();
     }
 
     private void progress(long before, long startedAt) {
@@ -251,7 +294,7 @@ final class MpfReachableMarks implements AutoCloseable {
                             if (outstanding.get() == 0) {
                                 return;
                             }
-                            LockSupport.parkNanos(50_000);
+                            LockSupport.parkNanos(IDLE_NANOS);
                             continue;
                         }
                         queued.decrementAndGet();
@@ -272,6 +315,7 @@ final class MpfReachableMarks implements AutoCloseable {
                     peakPending.accumulateAndGet(stack.size(), Math::max);
                     if (threads > 1 && stack.size() > 1 && queued.get() < threads) {
                         offer(stack.pollLast()); // the oldest entry: the largest subtree not started
+                        handoffs.incrementAndGet();
                     }
                     byte[] hash = stack.pop();
                     if (hash.length != HASH_BYTES) {

@@ -34,19 +34,25 @@ import java.util.OptionalLong;
  * @param tier                 the configured tier
  * @param retainHeights        the trie-version window
  * @param intervalSeconds      the delay between trie-version pruning passes
+ * @param markThreads          the workers that mark retained trie nodes in a pass, {@value #MIN_MARK_THREADS} to
+ *                             {@value #MAX_MARK_THREADS}: more workers mark faster and raise random-read IOPS
  * @param archivePeers         archive nodes the operator names for this chain; without one, a
  *                             {@code prune-history} node, which cannot serve catch-up from genesis, reports a status
  *                             warning (Q8)
  * @param trieVersionsPrunable whether the chain's state backend can prune trie versions (MPF only)
  */
-record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, List<String> archivePeers,
-                           boolean trieVersionsPrunable) {
+record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, int markThreads,
+                           List<String> archivePeers, boolean trieVersionsPrunable) {
     static final String TIER = "storage.tier";
     static final String ARCHIVE_PEERS = "storage.archive-peers";
     static final String RETAIN_HEIGHTS = "state.proof-pruning.retain-heights";
     static final String INTERVAL_SECONDS = "state.proof-pruning.interval-seconds";
+    static final String MARK_THREADS = "state.proof-pruning.mark-threads";
     static final long DEFAULT_RETAIN_HEIGHTS = 10_000;
     static final long DEFAULT_INTERVAL_SECONDS = 3_600;
+    static final int DEFAULT_MARK_THREADS = 2;
+    static final int MIN_MARK_THREADS = 1;
+    static final int MAX_MARK_THREADS = 16;
 
     /** The storage tiers of ADR-071 D9. */
     enum Tier {
@@ -77,11 +83,16 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
         Tier tier = configuredTier == null ? Tier.ARCHIVE : Tier.parse(configuredTier);
         long retainHeights = parsePositive(settings, RETAIN_HEIGHTS, DEFAULT_RETAIN_HEIGHTS);
         long intervalSeconds = parsePositive(settings, INTERVAL_SECONDS, DEFAULT_INTERVAL_SECONDS);
+        long markThreads = parsePositive(settings, MARK_THREADS, DEFAULT_MARK_THREADS);
+        if (markThreads < MIN_MARK_THREADS || markThreads > MAX_MARK_THREADS) {
+            throw new IllegalArgumentException(
+                    MARK_THREADS + " must be " + MIN_MARK_THREADS + " to " + MAX_MARK_THREADS);
+        }
         List<String> archivePeers = Arrays.stream(settings.getOrDefault(ARCHIVE_PEERS, "").split(","))
                 .map(String::trim).filter(peer -> !peer.isEmpty()).toList();
         boolean mpf = StateCommitmentProfiles.MPF.id().equals(
                 StateCommitmentIdentity.fromSettings(settings).profile().id());
-        return new StorageTierSettings(tier, retainHeights, intervalSeconds, archivePeers, mpf);
+        return new StorageTierSettings(tier, retainHeights, intervalSeconds, (int) markThreads, archivePeers, mpf);
     }
 
     /** Whether this node prunes trie versions: a pruning tier on a backend that can. */

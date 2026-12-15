@@ -148,6 +148,7 @@ the next start.
 | `yano.app-chain.storage.archive-peers` | — | Comma-separated archive nodes for this chain, such as `http://archive-1:7070`. The node does not fetch from them; the list tells operators where the full history is. Without one, a `prune-history` node logs a warning at start and reports it in its status under `storage.warnings`. |
 | `yano.app-chain.state.proof-pruning.retain-heights` | `10000` | Heights, a positive integer. The trie-version window behind the tip in the `prune-proofs` and `prune-history` tiers. MPF state only. |
 | `yano.app-chain.state.proof-pruning.interval-seconds` | `3600` | Seconds, a positive integer. The delay between trie-version prune passes. |
+| `yano.app-chain.state.proof-pruning.mark-threads` | `2` | Workers, 1 to 16. How many workers read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. |
 | `yano.app-chain.retention.keep-blocks` | `10000` | Blocks. In `prune-history`, block bodies, message ids and outcome records are kept for this many blocks below the last anchored height. A negative value counts as `0`. The history pass runs every 30 seconds. |
 
 What each tier keeps:

@@ -477,9 +477,9 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   node keys later blocks write. It then marks the retained roots and sweeps unmarked nodes with no state lock held,
   in short delete steps that skip every node a block wrote since the pass began. Admission reads and proofs do not
   wait for it; a block waits at most for the one delete step in progress (milliseconds; the lock is fair). The mark
-  phase reads nodes with a few workers in parallel (4 by default; a node-local internal setting), because its random
-  node reads wait on the disk; it never reads or marks a node twice, and a failure in any worker fails the pass
-  before anything is deleted. A pass uses up to 256 MiB of native cache for its temporary marks. A pass with nothing
+  phase reads nodes with parallel workers (`state.proof-pruning.mark-threads`, node-local, 1 to 16, default 2),
+  because its random node reads wait on the disk: more workers mark faster and raise the disk's random-read IOPS. It
+  never reads or marks a node twice, and a failure in any worker fails the pass before anything is deleted. A pass uses up to 256 MiB of native cache for its temporary marks. A pass with nothing
   below height 1 completes without a sweep.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
@@ -951,4 +951,5 @@ showcase contracts and `integrationTest`; M1, M1b and M3a run `cryptoTest`.
     the new set (D9). Q-A to Q-C, the node table and T13 use the new names.
 - **r4.7** (2026-12-15; implementation alignment): D9 says how trie-version pruning runs. It no longer holds the
   exclusive state lock across the mark phase; it takes it briefly at the start of a pass and sweeps in short steps.
-- **r4.8** (2026-12-15; implementation alignment): D9 says the mark phase reads nodes with parallel workers.
+- **r4.8** (2026-12-16; implementation alignment): D9 says the mark phase reads nodes with parallel workers, set by
+  `state.proof-pruning.mark-threads`.

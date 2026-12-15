@@ -98,6 +98,7 @@ public final class AppChainConfigParser {
                     StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING,
                     "state.proof-pruning.retain-heights",
                     "state.proof-pruning.interval-seconds",
+                    "state.proof-pruning.mark-threads",
                     "state.mpf-node-cache.max-bytes"),
             "storage.", Set.of("storage.path", "storage.tier", "storage.archive-peers"));
 

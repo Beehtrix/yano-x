@@ -110,6 +110,9 @@ nesting).
   restore it from an archive.
 - Keep `retain-heights` above the blocks the chain finalizes while an anchor confirms. The default covers this at
   one-second blocks.
+- A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
+  many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
+  runs, which blocks and proofs share. Raise it on disks with IOPS to spare.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old proofs at an
   archive node.
 

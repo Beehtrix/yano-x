@@ -24,6 +24,7 @@ class StorageTierSettingsTest {
         assertThat(defaults.needsArchivePeer()).isFalse();
         assertThat(defaults.retainHeights()).isEqualTo(10_000);
         assertThat(defaults.intervalSeconds()).isEqualTo(3_600);
+        assertThat(defaults.markThreads()).isEqualTo(2);
         assertThat(defaults.archivePeers()).isEmpty();
         assertThat(defaults.retainFrom(8_000)).isEqualTo(1);
         assertThat(defaults.retainFrom(10_001)).isEqualTo(2);
@@ -88,6 +89,21 @@ class StorageTierSettingsTest {
                 Map.of(StorageTierSettings.INTERVAL_SECONDS, "-1"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(StorageTierSettings.INTERVAL_SECONDS);
+    }
+
+    @Test
+    void markThreadsRangeFromOneToSixteen() {
+        for (String threads : new String[]{"1", "8", "16"}) {
+            assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(StorageTierSettings.MARK_THREADS, threads))).markThreads())
+                    .isEqualTo(Integer.parseInt(threads));
+        }
+        for (String threads : new String[]{"0", "17", "-2", "two"}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(StorageTierSettings.MARK_THREADS, threads)))).as(threads)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(StorageTierSettings.MARK_THREADS);
+        }
     }
 
     @Test

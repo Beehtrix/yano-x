@@ -332,6 +332,11 @@ public final class AppChainPropertyRegistry {
                 PropertyType.LONG, "3600", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
                 "Interval between MPF trie-version pruning passes"));
+        definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_MARK_THREADS,
+                PropertyType.INTEGER, "2", 1L, 16L, PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
+                "Workers that mark retained trie nodes in a pruning pass; more workers mark faster and raise "
+                        + "random-read IOPS"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_MPF_NODE_CACHE_MAX_BYTES,
                 PropertyType.LONG, "268435456", 0L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

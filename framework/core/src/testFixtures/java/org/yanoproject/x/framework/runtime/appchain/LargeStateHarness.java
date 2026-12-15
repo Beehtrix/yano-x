@@ -162,7 +162,7 @@ public final class LargeStateHarness implements AutoCloseable {
      * heights; returns the deleted node count.
      */
     public int pruneTrieVersions(long retainFrom, long[] pinned) {
-        return store.pruneStateProofsBefore(retainFrom, null, pinned);
+        return store.pruneStateProofsBefore(retainFrom, null, pinned, StorageTierSettings.DEFAULT_MARK_THREADS);
     }
 
     /** ADR-071 D9: strips message bodies through {@code height} (the {@code prune-history} tier). */

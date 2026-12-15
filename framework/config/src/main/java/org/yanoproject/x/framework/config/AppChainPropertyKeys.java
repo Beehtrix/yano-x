@@ -62,6 +62,9 @@ public final class AppChainPropertyKeys {
     /** Delay between background proof-pruning passes. */
     public static final String STATE_PROOF_PRUNING_INTERVAL_SECONDS =
             "yano.app-chain.state.proof-pruning.interval-seconds";
+    /** Workers that mark retained trie nodes in a proof-pruning pass; more workers raise random-read IOPS. */
+    public static final String STATE_PROOF_PRUNING_MARK_THREADS =
+            "yano.app-chain.state.proof-pruning.mark-threads";
     /**
      * The node's storage tier (ADR-071 D9): {@code archive} (default), {@code prune-proofs} or
      * {@code prune-history}. Node-local; never in consensus identity.
