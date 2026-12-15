@@ -110,8 +110,10 @@ state:
 ```
 
 The node retains every root in the configured contiguous height horizon, advances
-`oldestProvableHeight` before destructive work, verifies each retained root after the sweep, and
-compacts the MPF column family. A failure disables further pruning for that runtime generation and
+`oldestProvableHeight` before destructive work, and verifies each retained root after the sweep. The
+pass runs in the background: blocks, reads and proofs do not wait for it. Disk space comes back as
+RocksDB's automatic compaction processes the deletes, so the MPF column family shrinks after the pass
+completes, not at its end. A failure disables further pruning for that runtime generation and
 is reported under `stateCommitment.proofPruning`; consensus continues. Cardano History is
 append-only, so a recent retained root still proves facts from older epochs even when the node no
 longer generates a proof against an older anchor height. Already-issued proofs remain verifiable.

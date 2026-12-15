@@ -418,8 +418,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         }
         verifyRetainedRoots(retained);
         verifyTip();
-        // No manual compaction: the deletes are complete, and automatic compaction reclaims their space. A pass that
-        // waited on a full-range manual compaction could keep every later pass waiting with it.
+        // No manual compaction: the deletes are complete and durable. Their space comes back as automatic compaction
+        // processes them, later than the pass (on an idle node, once writes resume). A pass that waited on a
+        // full-range manual compaction could keep every later pass waiting with it.
         ledger.completeMpfProofGc(retainFromHeight);
         return deleted > Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.toIntExact(deleted);
     }
