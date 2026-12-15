@@ -472,6 +472,11 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   cannot find an archive peer configured for the chain (Q8, resolved).
 - A tier is never raised in place: at startup `archive` refuses a store with any pruning (trie watermark, body or
   history cursor), `prune-proofs` one with a body or history cursor above 0, and `prune-history` accepts any store.
+- **Trie-version pruning runs in the background (r4.7).** A pass holds the exclusive state lock only briefly at its
+  start: it fixes the retained heights at the tip, advances the watermark and the pins, and starts recording the
+  node keys later blocks write. It then marks the retained roots and sweeps unmarked nodes with no state lock held,
+  in short delete steps that skip every node a block wrote since the pass began, so blocks, admission reads and
+  proofs do not wait for it. A pass with nothing below height 1 completes without a sweep.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
 - Body pruning (`AppLedgerStore.pruneBodiesBelow`, `:955`) already keeps ids, header fields and certificates; it is
@@ -940,3 +945,5 @@ showcase contracts and `integrationTest`; M1, M1b and M3a run `cryptoTest`.
     new: it prunes trie versions only, keeps every block and serves catch-up from genesis. `prune-history` is r2's
     `pruned`. The archive-peer warning applies to `prune-history` only. The startup refusal of a raised tier follows
     the new set (D9). Q-A to Q-C, the node table and T13 use the new names.
+- **r4.7** (2026-12-15; implementation alignment): D9 says how trie-version pruning runs. It no longer holds the
+  exclusive state lock across the mark phase; it takes it briefly at the start of a pass and sweeps in short steps.

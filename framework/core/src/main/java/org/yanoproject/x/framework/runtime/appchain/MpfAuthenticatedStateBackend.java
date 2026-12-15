@@ -3,11 +3,16 @@ package org.yanoproject.x.framework.runtime.appchain;
 import com.bloxbean.cardano.vds.core.api.NodeStore;
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
-import com.bloxbean.cardano.vds.mpf.rocksdb.gc.GcOptions;
-import com.bloxbean.cardano.vds.mpf.rocksdb.gc.GcReport;
-import com.bloxbean.cardano.vds.mpf.rocksdb.gc.strategy.OnDiskMarkSweepStrategy;
+import com.bloxbean.cardano.vds.mpf.rocksdb.gc.internal.DiskMarkSet;
+import com.bloxbean.cardano.vds.rocksdb.namespace.KeyPrefixer;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ReadOptions;
+import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
+import org.rocksdb.Snapshot;
 import org.rocksdb.WriteBatch;
+import org.rocksdb.WriteOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
@@ -38,7 +43,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.StampedLock;
+import java.util.function.Consumer;
 
 /** CCL MPF adapter with side-effect-free candidates and external-batch preparation. */
 final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
@@ -54,8 +61,22 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     private final MpfNodeCache nodeCache;
     private final StateCommitmentIdentity identity;
     private final StateCommitFaultInjector faults;
-    /** Candidates/proofs are readers; destructive reachability GC is the sole writer. */
+    /**
+     * Candidates, proofs and reads take the read side. Pruning takes the write side once per pass, briefly, to fix its
+     * retained heights and start recording block writes; it marks and sweeps without it.
+     */
     private final StampedLock access = new StampedLock();
+    /** Serializes pruning passes. Held for a whole pass; never taken by a read or a block. */
+    private final ReentrantLock pruning = new ReentrantLock();
+    /** The node keys blocks stage while a pruning pass runs; {@code null} when none runs. */
+    private volatile WrittenNodes writtenDuringPrune;
+    /** Unmarked node keys one sweep step deletes in one write: a few milliseconds of work. */
+    static final int SWEEP_STEP_KEYS = 2_048;
+    /**
+     * Tests only: called on the pruning thread with no lock held, with {@code "mark"} before the mark and
+     * {@code "sweep"} before the sweep.
+     */
+    volatile Consumer<String> pruneHook;
     /** Export leases (ADR-059 addition 14, design A.2): heights a running export reads, which pruning keeps. */
     private final Set<ExportLease> leases = ConcurrentHashMap.newKeySet();
     /** The node's parallel-execution pool (ADR-067 D11); a candidate keeps the one it was opened with. */
@@ -283,13 +304,46 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
      * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
      * that are still stored, and drops every earlier pin.
+     *
+     * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
+     * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
+     * RocksDB snapshot. It then marks every node reachable from the retained roots and sweeps the snapshot's unmarked
+     * nodes with no state lock held, so blocks, candidates, reads and proofs carry on meanwhile. Why that is safe:</p>
+     * <ul>
+     *   <li>A block's new root references only nodes it writes and nodes reachable from its base root, the tip; by
+     *   induction from the locked tip, whose root is retained, every node a later root reaches is marked or was staged
+     *   by a later block. Each sweep step skips every staged key, so a node a later block wrote again (nodes are
+     *   content-addressed, so an identical subtree has the same keys) stays. A key recorded after a step checked it is
+     *   written by its block after that step's delete, because the record precedes the block's write and the check
+     *   and the delete are one step under the record's monitor; the block's write then stores it again.</li>
+     *   <li>The trie writes every node it creates (it never skips a node because a copy is stored), and a block's
+     *   overlay stages them all, so every such key is recorded.</li>
+     *   <li>A node created after the snapshot is not visible to the sweep. Reads of a pruned height are refused by
+     *   the watermark, which moves before any delete; every other read reaches only kept nodes.</li>
+     *   <li>Each step drops exactly the nodes it deleted from the node cache, so every cached node is also stored.</li>
+     *   <li>A process death mid-pass leaves deleted nodes that no retained root reaches, a watermark that can only
+     *   under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
+     * </ul>
      */
     int pruneBefore(long requestedHeight, LockedRetention recheck, long[] pinned) {
-        long stamp = access.writeLock();
-        int deleted;
-        long retainFromHeight = requestedHeight;
+        pruning.lock();
         try {
-            long tip = ledger.tipHeight();
+            return prunePass(requestedHeight, recheck, pinned);
+        } finally {
+            pruning.unlock();
+        }
+    }
+
+    private int prunePass(long requestedHeight, LockedRetention recheck, long[] pinned) {
+        RocksDB db = durableNodes.db();
+        long tip;
+        long retainFromHeight = requestedHeight;
+        long[] pins;
+        WrittenNodes written = new WrittenNodes();
+        Snapshot snapshot;
+        long stamp = access.writeLock();
+        try {
+            tip = ledger.tipHeight();
             long current = oldestProvableHeight();
             if (recheck != null) {
                 long allowed = recheck.retainFrom(tip, lockedReader(tip));
@@ -319,7 +373,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             // A pin can only keep a version that is still stored: one inside the current window, or one kept before.
             long[] previousPins = ledger.mpfProofPinnedHeights();
             long finalRetainFrom = retainFromHeight;
-            long[] pins = Arrays.stream(pinned)
+            pins = Arrays.stream(pinned)
                     .filter(height -> height >= 1 && height < finalRetainFrom
                             && (height >= current || Arrays.binarySearch(previousPins, height) >= 0))
                     .sorted().distinct().toArray();
@@ -327,23 +381,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                     && ledger.mpfProofGcCompletedWatermark() >= retainFromHeight) {
                 return 0;
             }
-
-            List<StateSnapshot> retained = new ArrayList<>();
-            for (long height : pins) {
-                retained.add(ledger.block(height)
-                        .map(AppBlock::stateRoot)
-                        .map(root -> new StateSnapshot(identity, height, root))
-                        .orElseThrow(() -> new IllegalStateException(
-                                "Missing finalized app block while pinning MPF root at height " + height)));
-            }
-            for (long height = retainFromHeight; height <= tip; height++) {
-                long retainedHeight = height;
-                retained.add(ledger.block(retainedHeight)
-                        .map(AppBlock::stateRoot)
-                        .map(root -> new StateSnapshot(identity, retainedHeight, root))
-                        .orElseThrow(() -> new IllegalStateException(
-                                "Missing finalized app block while retaining MPF root at height "
-                                        + retainedHeight)));
+            if (retainFromHeight == 1) {
+                // No version lies below height 1 (so no pin either): nothing to sweep, the range is complete.
+                ledger.completeMpfProofGc(1);
+                return 0;
             }
 
             // Advance the visible boundary and the pinned set first. A process death can under-claim retained
@@ -352,36 +393,225 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             if (retainFromHeight > current) {
                 ledger.advanceMpfProofPruneWatermark(retainFromHeight);
             }
-            GcOptions options = new GcOptions();
-            options.useSnapshot = true;
-            options.deleteBatchSize = 10_000;
-            GcReport report;
-            try {
-                report = new OnDiskMarkSweepStrategy().run(
-                        durableNodes, null,
-                        ignored -> retained.stream().map(StateSnapshot::stateRoot).toList(),
-                        options);
-            } catch (Exception failure) {
-                throw new RuntimeException("MPF reachability pruning failed", failure);
-            } finally {
-                // The sweep deleted nodes no retained root reaches. Every read of a pruned height is refused by the
-                // watermark before the trie is opened, so a cached copy could not be served; the cache is still
-                // emptied, even after a failed sweep, so that every cached node is also stored. Sweeps run in the full and
-                // pruned storage tiers, hourly by default, and each marks the whole reachable trie, so one refill costs
-                // little beside it.
-                nodeCache.clear();
-            }
-            verifyRetainedRoots(retained);
-            deleted = report.deleted > Integer.MAX_VALUE
-                    ? Integer.MAX_VALUE : Math.toIntExact(report.deleted);
+            // No block is between staging and its write here, so every later write is recorded or postdates the
+            // snapshot.
+            writtenDuringPrune = written;
+            snapshot = db.getSnapshot();
         } finally {
             access.unlockWrite(stamp);
         }
-        // RocksDB compaction is concurrency-safe and need not extend the exclusive
-        // candidate/proof pause imposed by the reachability mark-and-sweep itself.
+
+        List<StateSnapshot> retained;
+        long deleted;
+        try {
+            retained = retainedVersions(pins, retainFromHeight, tip);
+            deleted = markAndSweep(db, snapshot, retained, written);
+        } finally {
+            writtenDuringPrune = null;
+            db.releaseSnapshot(snapshot);
+        }
+        verifyRetainedRoots(retained);
+        verifyTip();
+        // RocksDB compaction is concurrency-safe and runs with no state lock held.
         ledger.compactMpfNodes();
         ledger.completeMpfProofGc(retainFromHeight);
-        return deleted;
+        return deleted > Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.toIntExact(deleted);
+    }
+
+    /** The versions a pass keeps: the pins, then every height from {@code retainFrom} to the locked tip. */
+    private List<StateSnapshot> retainedVersions(long[] pins, long retainFrom, long tip) {
+        List<StateSnapshot> retained = new ArrayList<>();
+        for (long height : pins) {
+            retained.add(ledger.block(height)
+                    .map(AppBlock::stateRoot)
+                    .map(root -> new StateSnapshot(identity, height, root))
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Missing finalized app block while pinning MPF root at height " + height)));
+        }
+        for (long height = retainFrom; height <= tip; height++) {
+            long retainedHeight = height;
+            retained.add(ledger.block(retainedHeight)
+                    .map(AppBlock::stateRoot)
+                    .map(root -> new StateSnapshot(identity, retainedHeight, root))
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Missing finalized app block while retaining MPF root at height " + retainedHeight)));
+        }
+        return retained;
+    }
+
+    /**
+     * Marks every node reachable from {@code retained} into a temporary column family, then deletes the snapshot's
+     * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held.
+     */
+    private long markAndSweep(RocksDB db, Snapshot snapshot, List<StateSnapshot> retained, WrittenNodes written) {
+        ColumnFamilyHandle nodes = durableNodes.nodesHandle();
+        KeyPrefixer prefixer = durableNodes.keyPrefixer();
+        List<byte[]> roots = retained.stream()
+                .map(StateSnapshot::stateRoot)
+                .filter(root -> !Arrays.equals(root, EMPTY_ROOT))
+                .toList();
+        try {
+            for (byte[] root : roots) {
+                // A retained root without its node would mark nothing below it; refuse before anything is deleted.
+                if (db.get(nodes, prefixer.prefix(root)) == null) {
+                    throw new IllegalStateException("Retained MPF root has no stored node");
+                }
+            }
+            hook("mark");
+            long deleted = 0;
+            try (DiskMarkSet marks = DiskMarkSet.create(db)) {
+                marks.markReachable(nodes, prefixer, roots);
+                hook("sweep");
+                int nodeKeyLength = prefixer.namespaceStart().length + EMPTY_ROOT.length;
+                List<byte[]> step = new ArrayList<>(SWEEP_STEP_KEYS);
+                try (ReadOptions options = prefixer.createNamespaceScanReadOptions();
+                     RocksIterator iterator = db.newIterator(nodes, options.setSnapshot(snapshot))) {
+                    for (iterator.seek(prefixer.namespaceStart()); iterator.isValid(); iterator.next()) {
+                        byte[] key = iterator.key();
+                        if (!prefixer.hasCorrectPrefix(key)) {
+                            break;
+                        }
+                        if (key.length != nodeKeyLength) {
+                            continue;
+                        }
+                        byte[] hash = prefixer.unprefix(key);
+                        if (!marks.contains(hash)) {
+                            step.add(hash);
+                            if (step.size() == SWEEP_STEP_KEYS) {
+                                deleted += deleteStep(db, step, written);
+                                step.clear();
+                            }
+                        }
+                    }
+                    iterator.status();
+                }
+                deleted += deleteStep(db, step, written);
+            }
+            return deleted;
+        } catch (RocksDBException failure) {
+            throw new RuntimeException("MPF reachability pruning failed", failure);
+        }
+    }
+
+    /**
+     * One sweep step: under {@code written}'s monitor, deletes every key of {@code hashes} no block staged since the
+     * pass began, and drops each deleted key from the node cache (also after a failed write).
+     */
+    private long deleteStep(RocksDB db, List<byte[]> hashes, WrittenNodes written) throws RocksDBException {
+        if (hashes.isEmpty()) {
+            return 0;
+        }
+        ColumnFamilyHandle nodes = durableNodes.nodesHandle();
+        KeyPrefixer prefixer = durableNodes.keyPrefixer();
+        synchronized (written) {
+            List<byte[]> deleting = new ArrayList<>(hashes.size());
+            try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions()) {
+                for (byte[] hash : hashes) {
+                    if (!written.contains(hash)) {
+                        batch.delete(nodes, prefixer.prefix(hash));
+                        deleting.add(hash);
+                    }
+                }
+                db.write(options, batch);
+                return deleting.size();
+            } finally {
+                deleting.forEach(nodeCache::invalidate);
+            }
+        }
+    }
+
+    private void hook(String phase) {
+        Consumer<String> hook = pruneHook;
+        if (hook != null) {
+            hook.accept(phase);
+        }
+    }
+
+    /** Verifies the committed tip's root after a pass, under a read lock so the tip and its root agree. */
+    private void verifyTip() {
+        long stamp = access.readLock();
+        try {
+            long tip = ledger.tipHeight();
+            if (tip > 0) {
+                verifyRetainedRoots(List.of(new StateSnapshot(identity, tip, committedRoot())));
+            }
+        } finally {
+            access.unlockRead(stamp);
+        }
+    }
+
+    /**
+     * The node keys blocks stage while a pruning pass runs, held by the first eight bytes of each hash in an
+     * open-addressing set: a collision only keeps an unreachable node until a later pass. Its monitor orders a
+     * block's record before its write against a sweep step's check-and-delete.
+     */
+    static final class WrittenNodes {
+        private long[] slots = new long[1 << 12];
+        private int size;
+        private boolean zero;
+
+        synchronized void record(Collection<byte[]> hashes) {
+            for (byte[] hash : hashes) {
+                add(prefix(hash));
+            }
+        }
+
+        synchronized boolean contains(byte[] hash) {
+            long value = prefix(hash);
+            if (value == 0) {
+                return zero;
+            }
+            int mask = slots.length - 1;
+            for (int index = slot(value, mask); slots[index] != 0; index = (index + 1) & mask) {
+                if (slots[index] == value) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void add(long value) {
+            if (value == 0) {
+                zero = true;
+                return;
+            }
+            if (2 * (size + 1) > slots.length) {
+                long[] old = slots;
+                slots = new long[old.length * 2];
+                size = 0;
+                for (long kept : old) {
+                    if (kept != 0) {
+                        insert(kept);
+                    }
+                }
+            }
+            insert(value);
+        }
+
+        private void insert(long value) {
+            int mask = slots.length - 1;
+            int index = slot(value, mask);
+            while (slots[index] != 0) {
+                if (slots[index] == value) {
+                    return;
+                }
+                index = (index + 1) & mask;
+            }
+            slots[index] = value;
+            size++;
+        }
+
+        private static int slot(long value, int mask) {
+            return (int) (value ^ (value >>> 29)) & mask;
+        }
+
+        private static long prefix(byte[] hash) {
+            long value = 0;
+            for (int index = 0; index < Long.BYTES && index < hash.length; index++) {
+                value = (value << 8) | (hash[index] & 0xFF);
+            }
+            return value;
+        }
     }
 
     /**
@@ -1071,6 +1301,14 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 throw new IllegalStateException("prepared MPF commit is already consumed");
             }
             faults.at(StateCommitFaultInjector.FaultPoint.BEFORE_BACKEND_STAGE);
+            WrittenNodes written = writtenDuringPrune;
+            if (written != null) {
+                // Before the block's write: a running prune's sweep never deletes a node this block stores.
+                written.record(mutations.entrySet().stream()
+                        .filter(entry -> !entry.getValue().delete())
+                        .map(entry -> entry.getKey().bytes)
+                        .toList());
+            }
             try {
                 for (Map.Entry<ByteKey, Mutation> entry : mutations.entrySet()) {
                     byte[] durableKey = durableNodes.keyPrefixer().prefix(entry.getKey().bytes());
