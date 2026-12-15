@@ -169,17 +169,20 @@ class MpfConcurrentPruningTest {
      * Blocks flip a few hundred of a few thousand keys between two values, so they keep writing again nodes earlier
      * versions held, while another thread runs pass after pass at {@code tip - 4}. Every value at every height the
      * passes must keep reads back; afterwards every proof, the integrity check and the cache agree with the store,
-     * also after a reopen.
+     * also after a reopen. It runs until {@code MIN_SWEEPS} passes have swept and advanced the completed watermark
+     * (and at least {@code MIN_MS}), with a generous cap, so a slow machine runs longer instead of passing vacuously.
      */
     @Test
     void blocksThatKeepRecreatingNodesSurviveBackToBackPasses(@TempDir Path directory) throws Exception {
         int keys = 3_000;
         int perBlock = 300;
         int window = 4;
-        long runMs = 6_000;
+        int minSweeps = 25;
+        long minMs = 4_000;
+        long capMs = 120_000;
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        AtomicLong passes = new AtomicLong();
+        AtomicLong sweeps = new AtomicLong();
         AtomicLong deleted = new AtomicLong();
         TreeMap<Long, Map<String, String>> model = new TreeMap<>();
         long checks = 0;
@@ -189,8 +192,11 @@ class MpfConcurrentPruningTest {
                     while (!stop.get()) {
                         long tip = ledger.tipHeight();
                         if (tip > window + 2) {
+                            long completed = ledger.mpfProofGcCompletedWatermark();
                             deleted.addAndGet(ledger.pruneStateProofsBefore(tip - window));
-                            passes.incrementAndGet();
+                            if (ledger.mpfProofGcCompletedWatermark() > completed) {
+                                sweeps.incrementAndGet(); // a pass that marked, swept and moved the watermark
+                            }
                         } else {
                             Thread.sleep(5);
                         }
@@ -203,9 +209,13 @@ class MpfConcurrentPruningTest {
             Map<String, String> state = new HashMap<>();
             SplittableRandom random = new SplittableRandom(7);
             long height = 0;
-            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(runMs);
+            long started = System.nanoTime();
             try {
-                while (System.nanoTime() < end && failure.get() == null) {
+                while (failure.get() == null) {
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                    if (elapsedMs >= capMs || sweeps.get() >= minSweeps && elapsedMs >= minMs) {
+                        break;
+                    }
                     height++;
                     Map<String, String> writes = new LinkedHashMap<>();
                     for (int i = 0; i < perBlock; i++) {
@@ -238,7 +248,7 @@ class MpfConcurrentPruningTest {
                 throw new AssertionError("pruning pass failed", failure.get());
             }
             assertThat(pruner.isAlive()).isFalse();
-            assertThat(passes.get()).as("passes ran during the blocks").isGreaterThan(10);
+            assertThat(sweeps.get()).as("passes that swept while blocks committed").isGreaterThanOrEqualTo(minSweeps);
             assertThat(deleted.get()).isPositive();
             for (Map.Entry<Long, Map<String, String>> version : model.entrySet()) {
                 byte[] root = ledger.stateBackend().snapshot(version.getKey()).orElseThrow().stateRoot();

@@ -476,8 +476,8 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   start: it fixes the retained heights at the tip, advances the watermark and the pins, and starts recording the
   node keys later blocks write. It then marks the retained roots and sweeps unmarked nodes with no state lock held,
   in short delete steps that skip every node a block wrote since the pass began. Admission reads and proofs do not
-  wait for it; a block waits at most for one delete step (milliseconds). A pass with nothing below height 1
-  completes without a sweep.
+  wait for it; a block waits at most for the one delete step in progress (milliseconds; the lock is fair). A pass
+  with nothing below height 1 completes without a sweep.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
 - Body pruning (`AppLedgerStore.pruneBodiesBelow`, `:955`) already keeps ids, header fields and certificates; it is

@@ -311,15 +311,16 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
      * RocksDB snapshot. It then marks every node reachable from the retained roots and sweeps the snapshot's unmarked
      * nodes with no state lock held, so blocks, candidates, reads and proofs carry on meanwhile. Admission reads and
-     * proofs never wait on a sweep step; a block's {@code stage} can wait for one step's write (one batch of
-     * {@link #SWEEP_STEP_KEYS} deletes, milliseconds) on the record's monitor. Why that is safe:</p>
+     * proofs never wait on a sweep step. A block's {@code stage} waits at most for the one step in progress (one
+     * write of up to {@link #SWEEP_STEP_KEYS} deletes, milliseconds): the record lock is fair, so a waiting block
+     * goes before the sweep's next step. Why that is safe:</p>
      * <ul>
      *   <li>A block's new root references only nodes it writes and nodes reachable from its base root, the tip; by
      *   induction from the locked tip, whose root is retained, every node a later root reaches is marked or was staged
      *   by a later block. Each sweep step skips every staged key, so a node a later block wrote again (nodes are
      *   content-addressed, so an identical subtree has the same keys) stays. A key recorded after a step checked it is
      *   written by its block after that step's delete, because the record precedes the block's write and the check
-     *   and the delete are one step under the record's monitor; the block's write then stores it again.</li>
+     *   and the delete are one step under the record lock; the block's write then stores it again.</li>
      *   <li>The trie writes every node it creates (it never skips a node because a copy is stored), and a block's
      *   overlay stages them all, so every such key is recorded.</li>
      *   <li>A node created after the snapshot is not visible to the sweep. Reads of a pruned height are refused by
@@ -343,7 +344,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         long tip;
         long retainFromHeight = requestedHeight;
         long[] pins;
-        WrittenNodes written = new WrittenNodes();
+        WrittenNodes written;
         Snapshot snapshot;
         long stamp = access.writeLock();
         try {
@@ -397,8 +398,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             if (retainFromHeight > current) {
                 ledger.advanceMpfProofPruneWatermark(retainFromHeight);
             }
-            // No block is between staging and its write here, so every later write is recorded or postdates the
-            // snapshot.
+            // Only a pass that sweeps allocates the filter. No block is between staging and its write here, so every
+            // later write is recorded or postdates the snapshot.
+            written = new WrittenNodes();
             writtenDuringPrune = written;
             snapshot = db.getSnapshot();
         } finally {
@@ -498,8 +500,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     }
 
     /**
-     * One sweep step: under {@code written}'s monitor, deletes every key of {@code hashes} no block staged since the
-     * pass began, and drops each deleted key from the node cache (also after a failed write).
+     * One sweep step: under {@code written}'s record lock, deletes every key of {@code hashes} no block staged since
+     * the pass began, and drops each deleted key from the node cache (also after a failed write).
      */
     private long deleteStep(RocksDB db, List<byte[]> hashes, WrittenNodes written) throws RocksDBException {
         if (hashes.isEmpty()) {
@@ -507,19 +509,22 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         }
         ColumnFamilyHandle nodes = durableNodes.nodesHandle();
         KeyPrefixer prefixer = durableNodes.keyPrefixer();
-        synchronized (written) {
-            List<byte[]> deleting = new ArrayList<>(hashes.size());
-            try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions()) {
-                for (byte[] hash : hashes) {
-                    if (!written.contains(hash)) {
-                        batch.delete(nodes, prefixer.prefix(hash));
-                        deleting.add(hash);
-                    }
+        List<byte[]> deleting = new ArrayList<>(hashes.size());
+        written.lock.lock();
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions()) {
+            for (byte[] hash : hashes) {
+                if (!written.contains(hash)) {
+                    batch.delete(nodes, prefixer.prefix(hash));
+                    deleting.add(hash);
                 }
-                db.write(options, batch);
-                return deleting.size();
-            } finally {
+            }
+            db.write(options, batch);
+            return deleting.size();
+        } finally {
+            try {
                 deleting.forEach(nodeCache::invalidate);
+            } finally {
+                written.lock.unlock();
             }
         }
     }
@@ -546,12 +551,12 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     /**
      * The node keys blocks stage while a pruning pass runs, in a fixed Bloom filter of {@link #BITS} bits and
-     * {@link #PROBES} probes, allocated once when the pass is created (before its write lock) and never grown, so
-     * recording on the commit path allocates nothing. A node key is a Blake2b-256 output: its four 8-byte words are
+     * {@link #PROBES} probes. It is allocated once, by a pass that will sweep, and preallocated: recording never grows
+     * or rehashes it. A node key is a Blake2b-256 output: its four 8-byte words are
      * the four probes, masked to the filter's size; a key of another length is first hashed with SHA-256. There is no
      * false negative; a false positive only keeps an unreachable node until a later pass (about 3 in 100,000 at 10
-     * million recorded keys). Its monitor orders a block's record before its write against a sweep step's
-     * check-and-delete.
+     * million recorded keys). Its fair {@link #lock} orders a block's record before its write against a sweep step's
+     * check-and-delete, and lets a waiting block in before the sweep's next step.
      */
     static final class WrittenNodes {
         /** 2^29 bits: a 64 MiB {@code long[]}. */
@@ -560,18 +565,34 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         static final int PROBES = 4;
         private static final long MASK = BITS - 1;
         private final long[] words = new long[(int) (BITS / Long.SIZE)];
+        /** Fair: a block waiting to record gets the lock before the sweep's next step does. */
+        final ReentrantLock lock = new ReentrantLock(true);
 
-        synchronized void record(Collection<byte[]> hashes) {
-            for (byte[] hash : hashes) {
-                byte[] key = digest(hash);
-                for (int probe = 0; probe < PROBES; probe++) {
-                    long bit = bit(key, probe);
-                    words[(int) (bit >>> 6)] |= 1L << bit;
+        void record(Collection<byte[]> hashes) {
+            lock.lock();
+            try {
+                for (byte[] hash : hashes) {
+                    byte[] key = digest(hash);
+                    for (int probe = 0; probe < PROBES; probe++) {
+                        long bit = bit(key, probe);
+                        words[(int) (bit >>> 6)] |= 1L << bit;
+                    }
                 }
+            } finally {
+                lock.unlock();
             }
         }
 
-        synchronized boolean contains(byte[] hash) {
+        boolean contains(byte[] hash) {
+            lock.lock();
+            try {
+                return mayContain(hash);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private boolean mayContain(byte[] hash) {
             byte[] key = digest(hash);
             for (int probe = 0; probe < PROBES; probe++) {
                 long bit = bit(key, probe);
@@ -1293,7 +1314,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             faults.at(StateCommitFaultInjector.FaultPoint.BEFORE_BACKEND_STAGE);
             WrittenNodes written = writtenDuringPrune;
             if (written != null) {
-                // Before the block's write: a running prune's sweep never deletes a node this block stores.
+                // Before the block's write: a running prune's sweep never deletes a node this block stores. The
+                // filter is preallocated; recording never grows or rehashes it.
                 written.record(mutations.entrySet().stream()
                         .filter(entry -> !entry.getValue().delete())
                         .map(entry -> entry.getKey().bytes)
