@@ -51,6 +51,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -113,12 +114,11 @@ public final class AppLedgerStore implements AutoCloseable {
     private static final byte DEDUPE_ID = 0;
     /** Dedupe-set key tag: {@code 0x01 ‖ u64be(expiresAt) ‖ messageId} → empty, the expiry order of non-durable ids. */
     private static final byte DEDUPE_EXPIRY = 1;
-    /**
-     * Temporary MPF mark sets left by an interrupted prune: our own ({@link MpfReachableMarks#CF_PREFIX}), CCL's
-     * {@code __vds_gc_marks_<digits>}, and 0.8.0-pre6's {@code marks_<nanoTime>}.
-     */
-    private static final List<String> CF_MPF_GC_MARKS_PREFIXES =
-            List.of(MpfReachableMarks.CF_PREFIX, "__vds_gc_marks_", "marks_");
+    /** CCL's temporary MPF GC mark sets: {@code __vds_gc_marks_<digits>}, and 0.8.0-pre6's {@code marks_<nanoTime>}. */
+    private static final List<String> CF_MPF_GC_MARKS_PREFIXES = List.of("__vds_gc_marks_", "marks_");
+    /** Our own temporary mark set ({@link MpfReachableMarks}), left by an interrupted prune: matched exactly. */
+    private static final Pattern MPF_PRUNE_MARKS =
+            Pattern.compile(Pattern.quote(MpfReachableMarks.CF_PREFIX) + "[0-9]+");
     private static final int STANDARD_COLUMN_FAMILY_COUNT = 22;
     /**
      * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The 22
@@ -881,7 +881,8 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     private static boolean isMpfGcMarksColumnFamily(String name) {
-        return CF_MPF_GC_MARKS_PREFIXES.stream().anyMatch(name::startsWith);
+        return MPF_PRUNE_MARKS.matcher(name).matches()
+                || CF_MPF_GC_MARKS_PREFIXES.stream().anyMatch(name::startsWith);
     }
 
     /** Recover a process death during CCL's on-disk mark phase before normal use. */

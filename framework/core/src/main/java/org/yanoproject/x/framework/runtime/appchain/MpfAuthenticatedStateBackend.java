@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -78,8 +79,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * {@code "sweep"} before the sweep.
      */
     volatile Consumer<String> pruneHook;
-    /** Tests and diagnostics: the largest pending stack of the last pass's mark. */
-    volatile int lastMarkPeakPending;
+    /** The last pass's mark: nodes marked and the largest pending stack, for its end-of-pass log. */
+    private long lastMarkCount;
+    private int lastMarkPeakPending;
     /** Export leases (ADR-059 addition 14, design A.2): heights a running export reads, which pruning keeps. */
     private final Set<ExportLease> leases = ConcurrentHashMap.newKeySet();
     /** The node's parallel-execution pool (ADR-067 D11); a candidate keeps the one it was opened with. */
@@ -408,6 +410,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             access.unlockWrite(stamp);
         }
 
+        long passStartedAt = System.nanoTime();
         List<StateSnapshot> retained;
         long deleted;
         try {
@@ -423,6 +426,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         // processes them, later than the pass (on an idle node, once writes resume). A pass that waited on a
         // full-range manual compaction could keep every later pass waiting with it.
         ledger.completeMpfProofGc(retainFromHeight);
+        log.info("MPF proof pruning pass below height {}: {} retained versions, {} nodes marked (peak pending {}), "
+                        + "{} nodes deleted in {} ms", retainFromHeight, retained.size(), lastMarkCount,
+                lastMarkPeakPending, deleted, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - passStartedAt));
         return deleted > Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.toIntExact(deleted);
     }
 
@@ -473,6 +479,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             long deleted = 0;
             try (MpfReachableMarks marks = MpfReachableMarks.create(db)) {
                 marks.markReachable(nodes, prefixer, snapshot, roots.reversed());
+                lastMarkCount = marks.marked();
                 lastMarkPeakPending = marks.peakPending();
                 hook("sweep");
                 int nodeKeyLength = prefixer.namespaceStart().length + EMPTY_ROOT.length;

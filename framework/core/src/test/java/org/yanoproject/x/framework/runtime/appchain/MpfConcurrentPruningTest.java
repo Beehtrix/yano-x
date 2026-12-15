@@ -1,6 +1,7 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
+import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.rocksdb.WriteBatch;
@@ -18,6 +19,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * A pruning pass marks and sweeps without the exclusive state lock: reads, proofs, candidates and commits go on while
@@ -272,6 +275,44 @@ class MpfConcurrentPruningTest {
             }
         }
         assertThat(checks).isPositive();
+    }
+
+    /** A node that retained state references but the store lacks aborts the pass before the sweep deletes anything. */
+    @Test
+    void aMissingReferencedNodeAbortsThePassBeforeAnythingIsDeleted(@TempDir Path directory) throws Exception {
+        try (AppLedgerStore ledger = ledger(directory)) {
+            for (int height = 1; height <= 8; height++) {
+                commit(ledger, height, Map.of("key-" + height, "value-" + height, "changing", "at-" + height));
+            }
+            RocksDbNodeStore nodes = ledger.mpfNodeStore();
+            byte[] child = MpfReachableMarks.children(nodes.get(ledger.stateRoot())).getFirst();
+            nodes.db().delete(nodes.nodesHandle(), nodes.keyPrefixer().prefix(child));
+            long stored = storedNodeCount(nodes);
+            MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) ledger.stateBackend();
+            List<String> phases = new ArrayList<>();
+            backend.pruneHook = phases::add;
+
+            assertThatThrownBy(() -> ledger.pruneStateProofsBefore(5))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("pruning pass aborted: node " + HexFormat.of().formatHex(child))
+                    .hasMessageContaining("missing or malformed");
+
+            assertThat(phases).containsExactly("mark");
+            assertThat(storedNodeCount(nodes)).as("nothing deleted").isEqualTo(stored);
+            assertThat(ledger.mpfProofGcCompletedWatermark()).as("the pass did not complete").isLessThan(5);
+        }
+    }
+
+    private static long storedNodeCount(RocksDbNodeStore nodes) {
+        long count = 0;
+        try (org.rocksdb.ReadOptions options = nodes.keyPrefixer().createNamespaceScanReadOptions();
+             org.rocksdb.RocksIterator iterator = nodes.db().newIterator(nodes.nodesHandle(), options)) {
+            for (iterator.seek(nodes.keyPrefixer().namespaceStart()); iterator.isValid(); iterator.next()) {
+                if (!nodes.keyPrefixer().hasCorrectPrefix(iterator.key())) break;
+                count++;
+            }
+        }
+        return count;
     }
 
     /** The written-key filter never misses a recorded key, whatever its length, and rarely claims a new one. */

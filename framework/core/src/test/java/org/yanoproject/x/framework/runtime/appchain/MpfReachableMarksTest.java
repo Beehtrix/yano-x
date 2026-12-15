@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.SplittableRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Bounded-memory marking: a small pending stack over many versions that share nodes, and the same reachable set. */
 class MpfReachableMarksTest {
@@ -65,8 +66,9 @@ class MpfReachableMarksTest {
     }
 
     /**
-     * On a randomized store (puts, deletes, 32-byte values, a random subset of retained roots) the walk marks exactly
-     * the hashes CCL's own on-disk marking marks.
+     * On a randomized store (puts, deletes, 32-byte values, a random subset of retained roots) the walk marks every
+     * stored node exactly as CCL's on-disk marking does. (That marking also records a leaf's 32-byte value as if it
+     * were a child hash; such a value names no stored node, so the counts may differ but no stored node does.)
      */
     @Test
     void marksExactlyTheSameSetAsTheLibraryMarking(@TempDir Path directory) throws Exception {
@@ -105,18 +107,45 @@ class MpfReachableMarksTest {
                 long ourCount = ours.markReachable(store.nodesHandle(), store.keyPrefixer(), snapshot, retained);
                 long libraryCount = library.markReachable(store.nodesHandle(), store.keyPrefixer(), retained);
 
-                assertThat(ourCount).isEqualTo(libraryCount);
+                assertThat(ourCount).isPositive().isLessThanOrEqualTo(libraryCount);
                 int reachable = 0;
                 for (byte[] hash : storedNodes(store)) {
                     boolean marked = ours.contains(hash);
                     assertThat(marked).isEqualTo(library.contains(hash));
                     if (marked) reachable++;
                 }
-                assertThat(reachable).isPositive().isLessThan(storedNodes(store).size());
+                assertThat(reachable).isEqualTo(ourCount).isLessThan(storedNodes(store).size());
             } finally {
                 db.releaseSnapshot(snapshot);
             }
         }
+    }
+
+    /** Nodes decode strictly: a branch's child slots, no child for a leaf, and any other shape is refused. */
+    @Test
+    void decodesNodesStrictly() throws Exception {
+        for (int seed = 0; seed < 50; seed++) {
+            assertThat(MpfReachableMarks.children(MpfNodeCacheTest.leaf(seed))).isEmpty();
+            List<byte[]> children = MpfReachableMarks.children(MpfNodeCacheTest.branch(seed));
+            assertThat(children).isNotEmpty().allSatisfy(child -> assertThat(child).hasSize(32));
+        }
+        co.nstant.in.cbor.model.Array badBranch = new co.nstant.in.cbor.model.Array();
+        for (int slot = 0; slot < 17; slot++) {
+            badBranch.add(new co.nstant.in.cbor.model.ByteString(slot == 3 ? new byte[5] : new byte[0]));
+        }
+        co.nstant.in.cbor.model.Array badExtension = new co.nstant.in.cbor.model.Array();
+        badExtension.add(new co.nstant.in.cbor.model.ByteString(new byte[]{0x00, 0x12})); // HP: even extension
+        badExtension.add(new co.nstant.in.cbor.model.ByteString(new byte[31]));
+        for (byte[] malformed : List.of(cbor(badBranch), cbor(badExtension), bytes("not a node"), new byte[0])) {
+            assertThatThrownBy(() -> MpfReachableMarks.children(malformed))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    private static byte[] cbor(co.nstant.in.cbor.model.DataItem item) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        new co.nstant.in.cbor.CborEncoder(out).encode(item);
+        return out.toByteArray();
     }
 
     private static List<byte[]> storedNodes(RocksDbNodeStore store) {
