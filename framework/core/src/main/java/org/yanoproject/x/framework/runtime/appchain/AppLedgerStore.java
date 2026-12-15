@@ -892,11 +892,11 @@ public final class AppLedgerStore implements AutoCloseable {
             try {
                 db.dropColumnFamily(handle);
             } catch (RocksDBException failure) {
-                handle.close();
+                db.destroyColumnFamilyHandle(handle);
                 throw new RuntimeException(
                         "Failed to remove an interrupted MPF GC mark column family", failure);
             }
-            handle.close();
+            db.destroyColumnFamilyHandle(handle);
             log.warn("Removed an interrupted MPF GC mark column family during app-ledger startup");
         }
     }

@@ -97,6 +97,11 @@ class MpfProofPruningRuntimeTest {
             assertThat(reopened.stateBackend().oldestProvableHeight()).isEqualTo(6);
             assertThat(reopened.stateBackend().snapshot(5)).isEmpty();
             assertProofs(reopened, 6, 8);
+            // The first pass after recovering leftover mark families runs normally.
+            commit(reopened, 9);
+            assertThat(reopened.pruneStateProofsBefore(7)).isGreaterThanOrEqualTo(0);
+            assertThat(reopened.stateBackend().oldestProvableHeight()).isEqualTo(7);
+            assertProofs(reopened, 7, 9);
             assertThat(reopened.stateBackend().verifyIntegrity().valid()).isTrue();
         }
         try (Options options = new Options()) {

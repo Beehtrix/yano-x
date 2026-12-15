@@ -202,10 +202,12 @@ final class MpfReachableMarks implements AutoCloseable {
                     throw new IllegalArgumentException("branch slot " + slot + " holds " + child.length + " bytes");
                 }
             }
+            bytes(fields.get(16));
             return children;
         }
         if (fields.size() == 2 || fields.size() == 3) {
             if (Nibbles.unpackHP(bytes(fields.get(0))).isLeaf) {
+                fields.stream().skip(1).forEach(MpfReachableMarks::bytes);
                 return List.of();
             }
             if (fields.size() != 2 || bytes(fields.get(1)).length != HASH_BYTES) {
