@@ -270,6 +270,8 @@ class AppChainProviderRegistryTest {
         subsystem.start();
         subsystem.stop();
         awaitValue(closes, 1);
+        // The failed cleanup completes after stop() returns; a start before then reports that it is still draining.
+        assertThatThrownBy(() -> subsystem.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(subsystem::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
@@ -1079,6 +1081,9 @@ class AppChainProviderRegistryTest {
                 .anyMatch(message -> message.contains("Invalid effects.executor.* settings"))
                 .contains("ordinary sink close");
         assertThat(closes).hasValue(2);
+        // The failed cleanup can complete after start() has thrown; a start before then reports that it is still
+        // draining.
+        assertThatThrownBy(() -> failed.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(failed::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
