@@ -17,14 +17,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.SplittableRandom;
+import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -156,6 +163,145 @@ class MpfConcurrentPruningTest {
             ledger.pruneStateProofsBefore(2);
             assertThat(phases).containsExactly("mark", "sweep");
         }
+    }
+
+    /**
+     * Blocks flip a few hundred of a few thousand keys between two values, so they keep writing again nodes earlier
+     * versions held, while another thread runs pass after pass at {@code tip - 4}. Every value at every height the
+     * passes must keep reads back; afterwards every proof, the integrity check and the cache agree with the store,
+     * also after a reopen.
+     */
+    @Test
+    void blocksThatKeepRecreatingNodesSurviveBackToBackPasses(@TempDir Path directory) throws Exception {
+        int keys = 3_000;
+        int perBlock = 300;
+        int window = 4;
+        long runMs = 6_000;
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        AtomicLong passes = new AtomicLong();
+        AtomicLong deleted = new AtomicLong();
+        TreeMap<Long, Map<String, String>> model = new TreeMap<>();
+        long checks = 0;
+        try (AppLedgerStore ledger = ledger(directory)) {
+            Thread pruner = new Thread(() -> {
+                try {
+                    while (!stop.get()) {
+                        long tip = ledger.tipHeight();
+                        if (tip > window + 2) {
+                            deleted.addAndGet(ledger.pruneStateProofsBefore(tip - window));
+                            passes.incrementAndGet();
+                        } else {
+                            Thread.sleep(5);
+                        }
+                    }
+                } catch (Throwable thrown) {
+                    failure.compareAndSet(null, thrown);
+                }
+            }, "prune-stress");
+            pruner.start();
+            Map<String, String> state = new HashMap<>();
+            SplittableRandom random = new SplittableRandom(7);
+            long height = 0;
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(runMs);
+            try {
+                while (System.nanoTime() < end && failure.get() == null) {
+                    height++;
+                    Map<String, String> writes = new LinkedHashMap<>();
+                    for (int i = 0; i < perBlock; i++) {
+                        writes.put("key-" + random.nextInt(keys), "v" + random.nextInt(2));
+                    }
+                    commit(ledger, height, writes);
+                    state.putAll(writes);
+                    model.put(height, new HashMap<>(state));
+                    while (model.size() > window) {
+                        model.pollFirstEntry();
+                    }
+                    // Every height from tip - window + 1 is kept by whichever pass runs.
+                    for (Map.Entry<Long, Map<String, String>> version : model.entrySet()) {
+                        if (version.getKey() != height && height % 5 != 0) {
+                            continue;
+                        }
+                        for (Map.Entry<String, String> entry : version.getValue().entrySet()) {
+                            Optional<byte[]> read = ledger.stateBackend().get(version.getKey(), bytes(entry.getKey()));
+                            assertThat(read).as("value of " + entry.getKey() + " at " + version.getKey()
+                                    + " (tip " + height + ")").contains(bytes(entry.getValue()));
+                            checks++;
+                        }
+                    }
+                }
+            } finally {
+                stop.set(true);
+                pruner.join(TimeUnit.SECONDS.toMillis(30));
+            }
+            if (failure.get() != null) {
+                throw new AssertionError("pruning pass failed", failure.get());
+            }
+            assertThat(pruner.isAlive()).isFalse();
+            assertThat(passes.get()).as("passes ran during the blocks").isGreaterThan(10);
+            assertThat(deleted.get()).isPositive();
+            for (Map.Entry<Long, Map<String, String>> version : model.entrySet()) {
+                byte[] root = ledger.stateBackend().snapshot(version.getKey()).orElseThrow().stateRoot();
+                MpfTrie verifier = new MpfTrie(ledger.mpfNodeStore(), root);
+                for (Map.Entry<String, String> entry : version.getValue().entrySet()) {
+                    StateProof proof = ledger.stateBackend().prove(version.getKey(), bytes(entry.getKey()))
+                            .orElseThrow();
+                    assertThat(verifier.verifyProofWire(root, proof.canonicalKey(), proof.value(), true,
+                            proof.nativeProof())).isTrue();
+                }
+            }
+            assertThat(ledger.stateBackend().verifyIntegrity().valid()).isTrue();
+            assertCacheMirrorsStore(ledger);
+        }
+        try (AppLedgerStore reopened = ledger(directory)) {
+            for (Map.Entry<Long, Map<String, String>> version : model.entrySet()) {
+                for (Map.Entry<String, String> entry : version.getValue().entrySet()) {
+                    assertThat(reopened.stateBackend().get(version.getKey(), bytes(entry.getKey())))
+                            .contains(bytes(entry.getValue()));
+                }
+            }
+        }
+        assertThat(checks).isPositive();
+    }
+
+    /** The written-key filter never misses a recorded key, whatever its length, and rarely claims a new one. */
+    @Test
+    void writtenNodesHasNoFalseNegatives() {
+        MpfAuthenticatedStateBackend.WrittenNodes written = new MpfAuthenticatedStateBackend.WrittenNodes();
+        int recorded = 3_000_000;
+        int batch = 10_000;
+        SplittableRandom keys = new SplittableRandom(20261215);
+        for (int done = 0; done < recorded; done += batch) {
+            List<byte[]> hashes = new ArrayList<>(batch);
+            for (int i = 0; i < batch; i++) {
+                hashes.add(randomKey(keys, 32));
+            }
+            written.record(hashes);
+        }
+        List<byte[]> odd = List.of(bytes("short"), new byte[0], randomKey(keys, 40), new byte[32]);
+        written.record(odd);
+
+        SplittableRandom replay = new SplittableRandom(20261215);
+        for (int i = 0; i < recorded; i++) {
+            byte[] key = randomKey(replay, 32);
+            if (!written.contains(key)) {
+                throw new AssertionError("recorded key " + i + " not found");
+            }
+        }
+        odd.forEach(key -> assertThat(written.contains(key)).isTrue());
+        int falsePositives = 0;
+        SplittableRandom fresh = new SplittableRandom(99);
+        for (int i = 0; i < 1_000_000; i++) {
+            if (written.contains(randomKey(fresh, 32))) falsePositives++;
+        }
+        // About 0.2 expected at 3 million keys (k = 4 over 2^29 bits).
+        assertThat(falsePositives).isLessThan(20);
+    }
+
+    private static byte[] randomKey(SplittableRandom random, int length) {
+        byte[] key = new byte[length];
+        random.nextBytes(key);
+        return key;
     }
 
     private static void assertCacheMirrorsStore(AppLedgerStore ledger) {

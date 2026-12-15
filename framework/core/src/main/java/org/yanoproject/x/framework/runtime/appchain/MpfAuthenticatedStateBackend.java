@@ -25,6 +25,8 @@ import org.yanoproject.x.framework.api.appchain.state.StateIntegrityReport;
 import org.yanoproject.x.framework.api.appchain.state.StateProof;
 import org.yanoproject.x.framework.api.appchain.state.StateSnapshot;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -308,7 +310,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
      * RocksDB snapshot. It then marks every node reachable from the retained roots and sweeps the snapshot's unmarked
-     * nodes with no state lock held, so blocks, candidates, reads and proofs carry on meanwhile. Why that is safe:</p>
+     * nodes with no state lock held, so blocks, candidates, reads and proofs carry on meanwhile. Admission reads and
+     * proofs never wait on a sweep step; a block's {@code stage} can wait for one step's write (one batch of
+     * {@link #SWEEP_STEP_KEYS} deletes, milliseconds) on the record's monitor. Why that is safe:</p>
      * <ul>
      *   <li>A block's new root references only nodes it writes and nodes reachable from its base root, the tip; by
      *   induction from the locked tip, whose root is retained, every node a later root reaches is marked or was staged
@@ -541,76 +545,62 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     }
 
     /**
-     * The node keys blocks stage while a pruning pass runs, held by the first eight bytes of each hash in an
-     * open-addressing set: a collision only keeps an unreachable node until a later pass. Its monitor orders a
-     * block's record before its write against a sweep step's check-and-delete.
+     * The node keys blocks stage while a pruning pass runs, in a fixed Bloom filter of {@link #BITS} bits and
+     * {@link #PROBES} probes, allocated once when the pass is created (before its write lock) and never grown, so
+     * recording on the commit path allocates nothing. A node key is a Blake2b-256 output: its four 8-byte words are
+     * the four probes, masked to the filter's size; a key of another length is first hashed with SHA-256. There is no
+     * false negative; a false positive only keeps an unreachable node until a later pass (about 3 in 100,000 at 10
+     * million recorded keys). Its monitor orders a block's record before its write against a sweep step's
+     * check-and-delete.
      */
     static final class WrittenNodes {
-        private long[] slots = new long[1 << 12];
-        private int size;
-        private boolean zero;
+        /** 2^29 bits: a 64 MiB {@code long[]}. */
+        static final int BITS_LOG2 = 29;
+        static final long BITS = 1L << BITS_LOG2;
+        static final int PROBES = 4;
+        private static final long MASK = BITS - 1;
+        private final long[] words = new long[(int) (BITS / Long.SIZE)];
 
         synchronized void record(Collection<byte[]> hashes) {
             for (byte[] hash : hashes) {
-                add(prefix(hash));
+                byte[] key = digest(hash);
+                for (int probe = 0; probe < PROBES; probe++) {
+                    long bit = bit(key, probe);
+                    words[(int) (bit >>> 6)] |= 1L << bit;
+                }
             }
         }
 
         synchronized boolean contains(byte[] hash) {
-            long value = prefix(hash);
-            if (value == 0) {
-                return zero;
-            }
-            int mask = slots.length - 1;
-            for (int index = slot(value, mask); slots[index] != 0; index = (index + 1) & mask) {
-                if (slots[index] == value) {
-                    return true;
+            byte[] key = digest(hash);
+            for (int probe = 0; probe < PROBES; probe++) {
+                long bit = bit(key, probe);
+                if ((words[(int) (bit >>> 6)] & (1L << bit)) == 0) {
+                    return false;
                 }
             }
-            return false;
+            return true;
         }
 
-        private void add(long value) {
-            if (value == 0) {
-                zero = true;
-                return;
-            }
-            if (2 * (size + 1) > slots.length) {
-                long[] old = slots;
-                slots = new long[old.length * 2];
-                size = 0;
-                for (long kept : old) {
-                    if (kept != 0) {
-                        insert(kept);
-                    }
-                }
-            }
-            insert(value);
-        }
-
-        private void insert(long value) {
-            int mask = slots.length - 1;
-            int index = slot(value, mask);
-            while (slots[index] != 0) {
-                if (slots[index] == value) {
-                    return;
-                }
-                index = (index + 1) & mask;
-            }
-            slots[index] = value;
-            size++;
-        }
-
-        private static int slot(long value, int mask) {
-            return (int) (value ^ (value >>> 29)) & mask;
-        }
-
-        private static long prefix(byte[] hash) {
+        /** Probe {@code probe}: the {@code probe}-th 8-byte word of the 32-byte key, masked to the filter's size. */
+        private static long bit(byte[] key, int probe) {
             long value = 0;
-            for (int index = 0; index < Long.BYTES && index < hash.length; index++) {
-                value = (value << 8) | (hash[index] & 0xFF);
+            for (int index = probe * Long.BYTES; index < (probe + 1) * Long.BYTES; index++) {
+                value = (value << 8) | (key[index] & 0xFF);
             }
-            return value;
+            return value & MASK;
+        }
+
+        /** The key itself when it is a 32-byte hash; otherwise its SHA-256, so every key gives four probe words. */
+        private static byte[] digest(byte[] hash) {
+            if (hash.length == PROBES * Long.BYTES) {
+                return hash;
+            }
+            try {
+                return MessageDigest.getInstance("SHA-256").digest(hash);
+            } catch (NoSuchAlgorithmException unavailable) {
+                throw new IllegalStateException("SHA-256 is unavailable", unavailable);
+            }
         }
     }
 
