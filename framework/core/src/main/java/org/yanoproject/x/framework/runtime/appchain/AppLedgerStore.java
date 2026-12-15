@@ -790,14 +790,6 @@ public final class AppLedgerStore implements AutoCloseable {
         }
     }
 
-    void compactMpfNodes() {
-        try {
-            db.compactRange(mpfNodeStore.nodesHandle());
-        } catch (RocksDBException failure) {
-            throw new RuntimeException("Failed to compact MPF node storage", failure);
-        }
-    }
-
     public StateCommitmentIdentity stateCommitmentIdentity() {
         return stateCommitmentIdentity;
     }

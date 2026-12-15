@@ -418,8 +418,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         }
         verifyRetainedRoots(retained);
         verifyTip();
-        // RocksDB compaction is concurrency-safe and runs with no state lock held.
-        ledger.compactMpfNodes();
+        // No manual compaction: the deletes are complete, and automatic compaction reclaims their space. A pass that
+        // waited on a full-range manual compaction could keep every later pass waiting with it.
         ledger.completeMpfProofGc(retainFromHeight);
         return deleted > Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.toIntExact(deleted);
     }
