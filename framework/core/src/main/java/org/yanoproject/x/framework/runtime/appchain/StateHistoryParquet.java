@@ -4,7 +4,6 @@ import org.duckdb.DuckDBAppender;
 import org.duckdb.DuckDBConnection;
 import org.duckdb.DuckDBDriver;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,26 +68,23 @@ final class StateHistoryParquet implements AutoCloseable {
     }
 
     /**
-     * Whether this JVM runs on musl (for example Alpine). The DuckDB jar carries glibc builds only; on musl the library
-     * may load and then crash the JVM (seen on Alpine arm64), so it is never loaded there (ADR-076 T3). The running
-     * process's own mappings decide, so a glibc host that merely has musl installed is not refused; if they cannot be
-     * read, the presence of musl's loader decides.
+     * Whether DuckDB must not be loaded because this is a Linux JVM not positively running on glibc. The DuckDB jar
+     * carries glibc builds only; on musl (for example Alpine) the library may load and then crash the JVM (seen on
+     * Alpine arm64), so it is loaded only when the running process maps glibc's {@code libc.so.6} (or an older
+     * {@code libc-2.x.so}) or its {@code ld-linux-*} loader (ADR-076 T3). Unreadable mappings also refuse.
      */
-    private static final boolean MUSL = muslLinux();
+    private static final java.util.regex.Pattern GLIBC_MAPPING =
+            java.util.regex.Pattern.compile("/(libc\\.so\\.6|libc-2\\.\\d+\\.so|ld-linux-[^/]+\\.so\\.\\d+)$");
 
-    private static boolean muslLinux() {
+    private static final boolean NOT_GLIBC = !linuxOnGlibcOrNotLinux();
+
+    private static boolean linuxOnGlibcOrNotLinux() {
         if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("linux")) {
-            return false;
+            return true;
         }
         try (java.util.stream.Stream<String> maps = Files.lines(Path.of("/proc/self/maps"))) {
-            return maps.anyMatch(line -> line.contains("/ld-musl-"));
+            return maps.anyMatch(line -> GLIBC_MAPPING.matcher(line).find());
         } catch (IOException | java.io.UncheckedIOException | SecurityException unreadable) {
-            for (String dir : new String[]{"/lib", "/usr/lib"}) {
-                String[] names = new File(dir).list((parent, name) -> name.startsWith("ld-musl-"));
-                if (names == null || names.length > 0) {
-                    return true; // musl's loader is present, or the library directory cannot be listed
-                }
-            }
             return false;
         }
     }
@@ -109,7 +105,7 @@ final class StateHistoryParquet implements AutoCloseable {
         } catch (IOException failure) {
             throw new SQLException("cannot create the DuckDB temporary directory " + tempDirectory, failure);
         }
-        if (MUSL) {
+        if (NOT_GLIBC) {
             throw new SQLException("DuckDB is not loaded: this JVM runs on musl (for example Alpine) or its C library"
                     + " could not be identified, and there the DuckDB native library can crash the process instead of"
                     + " failing to load. Run the node on a glibc base image to archive state history");
