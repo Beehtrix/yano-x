@@ -71,10 +71,11 @@ final class StateHistoryParquet implements AutoCloseable {
      * Whether DuckDB must not be loaded because this is a Linux JVM not positively running on glibc. The DuckDB jar
      * carries glibc builds only; on musl (for example Alpine) the library may load and then crash the JVM (seen on
      * Alpine arm64), so it is loaded only when the running process maps glibc's {@code libc.so.6} (or an older
-     * {@code libc-2.x.so}) or its {@code ld-linux-*} loader (ADR-076 T3). Unreadable mappings also refuse.
+     * {@code libc-2.x.so}) or its {@code ld-linux-*} loader, also when replaced on disk by an upgrade (ADR-076 T3).
+     * Unreadable mappings also refuse.
      */
     private static final java.util.regex.Pattern GLIBC_MAPPING =
-            java.util.regex.Pattern.compile("/(libc\\.so\\.6|libc-2\\.\\d+\\.so|ld-linux-[^/]+\\.so\\.\\d+)$");
+            java.util.regex.Pattern.compile("/(libc\\.so\\.6|libc-2\\.\\d+\\.so|ld-linux-[^/]+\\.so\\.\\d+)(?: \\(deleted\\))?$");
 
     private static final boolean NOT_GLIBC = !linuxOnGlibcOrNotLinux();
 
