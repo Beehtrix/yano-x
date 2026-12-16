@@ -244,13 +244,17 @@ holds its id; it then answers with its position:
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
 `historyPrunedThrough`, `warnings` and `history`. `storage.history` describes
-the state history archive (ADR-076): `state` (`OK`, `DEGRADED`, or `OFF` with a
-`reason` outside the `archive` tier or on a `classic-jmt` chain), `start`,
-`queueBytes`, `queueMaxBytes`, `queueHeights`, `captureSuspended` (with
-`suspendedReason`), `gapCount`, `gapHeights`, `gaps` (the oldest 100 gap
-ranges, each `from`, `to` and the `skipNotes` that explain it, with
-`gapsTruncated: true` when there are more), `lastError` when there is one, and
-`dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
+the state history archive (ADR-076): `state` (`OK`; `LAGGING` when the oldest
+queued range is past twice a sealing threshold; `DEGRADED` on a gap or while
+capture is suspended; `FAILED` when a start check or the last seal failed, with
+`failure`; or `OFF` with a `reason` outside the `archive` tier or on a
+`classic-jmt` chain), `start`, `queueBytes`, `queueMaxBytes`, `queueHeights`,
+`captureSuspended` (with `suspendedReason`), `newestSealedHeight`,
+`sealLagHeights`, `oldestQueuedAgeMs`, `segments`, `seals`, `lastSealMillis`,
+`lastSealBytes`, `lastSealHeights`, `gapCount`, `gapHeights`, `gaps` (the
+oldest 100 gap ranges, each `from`, `to` and the `skipNotes` that explain it,
+with `gapsTruncated: true` when there are more), `lastError` when there is
+one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
 `free-space-sample-stale`, `record-too-large`, `encoding-failed`,
 `no-write-record` or `internal`.
 

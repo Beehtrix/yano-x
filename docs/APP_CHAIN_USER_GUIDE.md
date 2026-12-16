@@ -1047,7 +1047,11 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
 | `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
 | `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured. Restart required |
-| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive; nothing is written there yet. Restart required |
+| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`). Restart required |
+| `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a Parquet segment once it holds this many heights. Restart required |
+| `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
+| `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
+| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal (at least 64). Restart required |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
 | `observation.l1-network-genesis-id` | — | Required when any block or epoch observer is configured: 32-byte L1 network genesis identity as 64 lowercase hex characters. Use the SHA-256 of the exact Shelley genesis file and configure the same value on every member (§5.5) |
@@ -1659,6 +1663,23 @@ free space is above the threshold plus 25 %. The settings are node-local and
 need a restart. On a `classic-jmt` chain, `archive` keeps every trie version and
 captures nothing; the status says so.
 
+A sealer thread moves the queue into the archive directory
+(`storage.history.dir`, default `<ledger path>-history`). Once the oldest
+queued range holds `segment-heights` heights (default 10,000), `segment-max-mb`
+of records (default 512) or has waited `segment-max-seconds` (default 900), it
+is written as an immutable segment, `segments/<from>-<to>-<id>/`: the change
+rows in Parquet parts of at most 64 MiB (ZSTD), the block rows, and a
+`manifest.json` with the chain identity, the range, the state roots before and
+after it, each height's digest and each file's size and SHA-256. The range
+leaves the queue only after the segment is durable under its final name. A
+segment never spans a gap. Sealing runs on its own thread with a bounded DuckDB
+instance and never delays a commit; if it fails, the status reports it and it
+retries. Before sealing, every segment must belong to this chain and the newest
+segment's state root must equal this ledger's header root at its height, at or
+below the tip; otherwise the archive is `FAILED`, nothing is sealed, and capture
+continues into the bounded queue. A height that is neither queued nor in a
+segment whose files are present at their manifest sizes is a gap.
+
 The tier is checked against the store at startup: a node that stripped bodies
 or dropped message ids or outcome records does not restart as `archive` or
 `prune-proofs` ("restore from an archive or keep the lower tier"); pruned trie
@@ -1731,9 +1752,10 @@ snapshot. Pruned trie versions never limit catch-up, since a catching-up peer
 re-executes blocks. The chain status reports the tier, the windows and the
 pinned anchored heights under `storage`, with a warning when a `prune-history`
 node has no archive peer configured. On an `archive` node, `storage.history`
-reports the capture: its state (such as `OK`, `DEGRADED` or `OFF`), the height
-capture started from, the queued bytes and heights, whether capture is
-suspended, the gaps with their skip notes, and the last error.
+reports the archive: its state (`OK`, `LAGGING`, `DEGRADED`, `FAILED` or
+`OFF`), the height capture started from, the queued bytes and heights, whether
+capture is suspended, the newest sealed height and the seal lag, the last seal,
+the gaps with their skip notes, and the last error.
 
 To rebuild older history, restore a snapshot (§14) and replay an archive's
 blocks over it: `POST /app-chain[/chains/{id}]/replay` with
@@ -1920,6 +1942,13 @@ near `max_bytes` and evictions rising, means the working set does not fit; raise
 the bound if the heap allows. The default is 256 MiB, or an eighth of the heap
 if less, so a 2 GB heap gets about 256 MiB (the JVM's usable heap varies by
 garbage collector).
+An `archive` node adds the state history archive (ADR-076, `storage.history`
+in the status): `yano_appchain_storage_history_queue_bytes`, `_queue_heights`,
+`_capture_suspended` (0/1), `_gap_heights`, `_start`, `_sealed_newest`,
+`_seal_lag_heights`, `_lagging` (0/1), `_failed` (0/1), `_seal_last_millis`
+and `_seal_last_bytes` (gauges), and `_captured_total`, `_skipped_total`,
+`_stage_nanos_total` and `_seals_total` (counters). Alert on `_failed`, on
+`_lagging` that persists, and on `_gap_heights` above 0.
 Effects add `yano_appchain_effects_open`, `queue_depth`, `in_flight`,
 `runtime_status{status}`, `result_backlog`,
 `result_backlog_by_type{type}`, `oldest_pending_age_blocks`, and

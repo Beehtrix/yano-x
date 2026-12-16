@@ -153,7 +153,11 @@ the next start.
 | `yano.app-chain.storage.history.queue-max-mb` | `16384` | MiB, a positive integer. In `archive`, the bound of the queue of state write records. A height whose record would take the queued bytes above it is not captured: it becomes a gap with a skip note in the status. |
 | `yano.app-chain.storage.history.min-free-mb` | `4096` | MiB, `0` or more. In `archive`, a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. |
 | `yano.app-chain.storage.history.max-record-mb` | `64` | MiB, a positive integer. In `archive`, a block's write record larger than this is not captured. |
-| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Nothing is written there yet. |
+| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Segments are written under `segments/`. |
+| `yano.app-chain.storage.history.segment-heights` | `10000` | Heights, a positive integer. In `archive`, the oldest queued range is sealed into a Parquet segment once it holds this many heights. |
+| `yano.app-chain.storage.history.segment-max-mb` | `512` | MiB, a positive integer. In `archive`, the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. |
+| `yano.app-chain.storage.history.segment-max-seconds` | `900` | Seconds, a positive integer. In `archive`, the oldest queued range is also sealed once its oldest height has been queued this many seconds. |
+| `yano.app-chain.storage.history.memory-limit-mb` | `256` | MiB, at least `64`. In `archive`, DuckDB's memory limit for each seal. |
 
 What each tier keeps:
 
