@@ -4,6 +4,7 @@ import org.duckdb.DuckDBAppender;
 import org.duckdb.DuckDBConnection;
 import org.duckdb.DuckDBDriver;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,6 +68,25 @@ final class StateHistoryParquet implements AutoCloseable {
         this.partMaxBytes = partMaxBytes;
     }
 
+    /**
+     * Whether this is a musl Linux. The DuckDB jar carries glibc builds only; on musl the library may load and then
+     * crash the JVM (seen on Alpine arm64), so it is never loaded there (ADR-076 T3).
+     */
+    private static final boolean MUSL = muslLinux();
+
+    private static boolean muslLinux() {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("linux")) {
+            return false;
+        }
+        for (String dir : new String[]{"/lib", "/usr/lib"}) {
+            String[] names = new File(dir).list((parent, name) -> name.startsWith("ld-musl-"));
+            if (names != null && names.length > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The part bound under {@code memoryLimitBytes}: {@code min(64 MiB, memory_limit / 8)}. */
     static long partMaxBytes(long memoryLimitBytes) {
         return Math.min(PART_MAX_BYTES, memoryLimitBytes / PARTS_PER_MEMORY_LIMIT);
@@ -82,6 +102,11 @@ final class StateHistoryParquet implements AutoCloseable {
             Files.createDirectories(tempDirectory);
         } catch (IOException failure) {
             throw new SQLException("cannot create the DuckDB temporary directory " + tempDirectory, failure);
+        }
+        if (MUSL) {
+            throw new SQLException("DuckDB needs a glibc Linux; this system's C library is musl (for example Alpine),"
+                    + " where the DuckDB native library can crash the process instead of failing to load."
+                    + " Run the node on a glibc base image to archive state history");
         }
         Connection opened;
         try {

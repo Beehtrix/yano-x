@@ -123,6 +123,12 @@ nesting).
   directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
   to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
   volume holds the stop, with a warning in the log every 10 seconds.
+- Sealing needs a glibc Linux (or macOS). DuckDB ships no musl build, so on Alpine or another musl base image the
+  sealer does not load it and the status shows `FAILED`; capture continues into the queue up to its bound. Use a glibc
+  base image on `archive` nodes, such as the Ubuntu-based Temurin image the cluster scaffold uses.
+- The block-data column families (`app_blocks`, `app_msgs`, `app_outcomes`, `app_query_index`) are compressed with
+  ZSTD in 16 KiB blocks, about 11 % smaller than Snappy. Ledgers written by earlier builds are read as they are and
+  shrink as RocksDB compacts them.
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how

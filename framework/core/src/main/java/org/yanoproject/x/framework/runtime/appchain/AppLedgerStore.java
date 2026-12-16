@@ -231,14 +231,15 @@ public final class AppLedgerStore implements AutoCloseable {
         try (ColumnFamilyOptions defaultCfOptions = new ColumnFamilyOptions();
              ColumnFamilyOptions mpfCfOptions = new ColumnFamilyOptions()
                      .useFixedLengthPrefixExtractor(1);
-             ColumnFamilyOptions stateChangesCfOptions = stateChangesOptions()) {
+             ColumnFamilyOptions stateChangesCfOptions = stateChangesOptions();
+             ColumnFamilyOptions blockDataCfOptions = blockDataOptions()) {
             List<ColumnFamilyDescriptor> descriptors = new ArrayList<>(List.of(
                     new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_BLOCKS, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_BLOCKS, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_META, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_MSGS, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_MSGS, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_MPF_NODES, mpfCfOptions),
-                    new ColumnFamilyDescriptor(CF_QUERY_INDEX, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_QUERY_INDEX, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_FX_RECORDS, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_FX_RUNTIME, defaultCfOptions),
                     new ColumnFamilyDescriptor(SharedRocksDbJmtStore.CF_NODES, defaultCfOptions),
@@ -253,7 +254,7 @@ public final class AppLedgerStore implements AutoCloseable {
                     new ColumnFamilyDescriptor(CF_SNAPSHOT_LIFECYCLE, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_OBSERVATIONS, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_OBSERVATION_RUNTIME, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_OUTCOMES, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_OUTCOMES, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_ENVELOPE_DEDUPE, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_STATE_CHANGES, stateChangesCfOptions)));
             for (byte[] staleMarks : staleMpfGcColumnFamilies(path)) {
@@ -313,6 +314,20 @@ public final class AppLedgerStore implements AutoCloseable {
 
     RocksDbNodeStore mpfNodeStore() {
         return mpfNodeStore;
+    }
+
+    /**
+     * Options of the block-data column families ({@code app_blocks}, {@code app_msgs}, {@code app_query_index},
+     * {@code app_outcomes}; ADR-076 D10): ZSTD at its default level (3) and 16 KiB blocks. Measured on payment blocks (T11), this keeps
+     * about 11 % fewer bytes than Snappy with 4 KiB blocks, at less compaction CPU and faster block reads. A node-local
+     * storage option, not a format: files written with the old options are read as they are and rewritten by
+     * compaction.
+     */
+    private static ColumnFamilyOptions blockDataOptions() {
+        return new ColumnFamilyOptions()
+                .setCompressionType(CompressionType.ZSTD_COMPRESSION)
+                .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
+                .setTableFormatConfig(new BlockBasedTableConfig().setBlockSize(16 * 1024));
     }
 
     /**
