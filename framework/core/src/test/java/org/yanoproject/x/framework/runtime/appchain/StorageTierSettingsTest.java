@@ -121,6 +121,33 @@ class StorageTierSettingsTest {
                         + StateHistorySettings.MAX_RECORD_MB);
     }
 
+    /** ADR-076 D4: the sealing settings, with their defaults and bounds. */
+    @Test
+    void theSealingSettingsParseWithTheirDefaults() {
+        StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.SEGMENT_HEIGHTS, "500", StateHistorySettings.SEGMENT_MAX_MB, "32",
+                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MEMORY_LIMIT_MB, "128")))
+                .history();
+
+        assertThat(history.segmentHeights()).isEqualTo(500);
+        assertThat(history.segmentMaxBytes()).isEqualTo(32L << 20);
+        assertThat(history.segmentMaxSeconds()).isEqualTo(60);
+        assertThat(history.memoryLimitBytes()).isEqualTo(128L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.segmentHeights()).isEqualTo(10_000);
+        assertThat(StateHistorySettings.DEFAULTS.segmentMaxBytes()).isEqualTo(512L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.segmentMaxSeconds()).isEqualTo(900);
+        assertThat(StateHistorySettings.DEFAULTS.memoryLimitBytes()).isEqualTo(256L << 20);
+        for (String key : new String[]{StateHistorySettings.SEGMENT_HEIGHTS, StateHistorySettings.SEGMENT_MAX_MB,
+                StateHistorySettings.SEGMENT_MAX_SECONDS}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(key, "0")))).as(key).isInstanceOf(IllegalArgumentException.class).hasMessageContaining(key);
+        }
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "63"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+    }
+
     @Test
     void refusesUnknownTiersAndNonPositiveWindows() {
         assertThatThrownBy(() -> tier("Archive"))

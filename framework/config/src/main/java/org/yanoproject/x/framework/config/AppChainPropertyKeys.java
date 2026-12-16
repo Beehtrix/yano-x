@@ -83,6 +83,15 @@ public final class AppChainPropertyKeys {
     public static final String STORAGE_HISTORY_MAX_RECORD_MB = "yano.app-chain.storage.history.max-record-mb";
     /** ADR-076 D4: directory of the sealed state history archive; unset, {@code <ledger path>-history}. Node-local. */
     public static final String STORAGE_HISTORY_DIR = "yano.app-chain.storage.history.dir";
+    /** ADR-076 D4: a queued range is sealed once it holds this many heights. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_HEIGHTS = "yano.app-chain.storage.history.segment-heights";
+    /** ADR-076 D4: the oldest queued range is also sealed at this many MiB of write records. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_MAX_MB = "yano.app-chain.storage.history.segment-max-mb";
+    /** ADR-076 D4: the oldest queued range is also sealed once queued this many seconds. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_MAX_SECONDS =
+            "yano.app-chain.storage.history.segment-max-seconds";
+    /** ADR-076 D4: DuckDB's memory limit in MiB for each seal. Node-local. */
+    public static final String STORAGE_HISTORY_MEMORY_LIMIT_MB = "yano.app-chain.storage.history.memory-limit-mb";
     /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.
