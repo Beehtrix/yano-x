@@ -188,6 +188,7 @@ public final class AppLedgerStore implements AutoCloseable {
     /** ADR-076 D3: the state history queue while capture is on for this ledger; {@code null} otherwise. */
     private volatile StateHistoryQueue stateHistory;
     private volatile StateHistorySealer stateHistorySealer;
+    private volatile StateHistoryFolder stateHistoryFolder;
     private final String path;
     private final RocksDbNodeStore mpfNodeStore;
     private final SharedRocksDbJmtStore jmtStore;
@@ -419,6 +420,49 @@ public final class AppLedgerStore implements AutoCloseable {
     /** The state history sealer, once started. */
     Optional<StateHistorySealer> stateHistorySealer() {
         return Optional.ofNullable(stateHistorySealer);
+    }
+
+    /**
+     * Starts the state history folder of this ledger's archive (ADR-076 D5, D6) on its own thread, writing snapshots
+     * to {@code settings}' directory. It is stopped and joined before the ledger closes.
+     */
+    synchronized StateHistoryFolder startStateHistoryFolder(StateHistorySettings settings, String chainId) {
+        StateHistoryFolder folder = stateHistoryFolder(settings, chainId, System::currentTimeMillis,
+                StateHistoryFolder.Faults.NONE);
+        folder.start(chainId);
+        return folder;
+    }
+
+    /** As {@link #startStateHistoryFolder}, without starting its thread: the caller runs its passes (tests). */
+    synchronized StateHistoryFolder stateHistoryFolder(StateHistorySettings settings, String chainId,
+                                                       java.util.function.LongSupplier clockMs,
+                                                       StateHistoryFolder.Faults faults) {
+        StateHistoryQueue queue = stateHistory;
+        if (queue == null) {
+            throw new IllegalStateException("state history capture is off");
+        }
+        if (stateHistoryFolder != null) {
+            throw new IllegalStateException("the state history folder already exists");
+        }
+        StateHistoryFolder folder = new StateHistoryFolder(queue, this,
+                StateHistorySegment.ChainIdentity.of(chainId, stateCommitmentIdentity), settings,
+                settings.directory(path), clockMs, faults, log);
+        this.stateHistoryFolder = folder;
+        return folder;
+    }
+
+    /** The state history folder, once started. */
+    Optional<StateHistoryFolder> stateHistoryFolder() {
+        return Optional.ofNullable(stateHistoryFolder);
+    }
+
+    /** Stops and forgets the folder, so another can be made over the same archive (tests). */
+    synchronized void stopStateHistoryFolderForTesting() {
+        StateHistoryFolder folder = stateHistoryFolder;
+        stateHistoryFolder = null;
+        if (folder != null) {
+            folder.close();
+        }
     }
 
     /** Stops and forgets the sealer, so another can be made over the same queue (tests). */
@@ -4258,6 +4302,15 @@ public final class AppLedgerStore implements AutoCloseable {
     @Override
     public void close() {
         Throwable closeFailure = null;
+        StateHistoryFolder folder = stateHistoryFolder;
+        if (folder != null) {
+            try {
+                // The folder is joined before the queue and the ledger close (ADR-076 D6, H6).
+                folder.close();
+            } catch (Throwable failure) {
+                closeFailure = mergeCloseFailure(closeFailure, failure);
+            }
+        }
         StateHistorySealer sealer = stateHistorySealer;
         if (sealer != null) {
             try {

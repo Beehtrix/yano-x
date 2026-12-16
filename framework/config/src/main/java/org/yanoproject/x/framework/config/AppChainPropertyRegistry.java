@@ -349,8 +349,17 @@ public final class AppChainPropertyRegistry {
                 "Seconds a queued state history range waits before it is sealed"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MEMORY_LIMIT_MB, PropertyType.LONG, "256", 64L,
                 null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
-                "DuckDB memory limit in MiB for each state history seal; at least 4 times "
+                "DuckDB memory limit in MiB for each state history seal and snapshot fold; at least 4 times "
                         + "storage.history.max-record-mb"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS, PropertyType.LONG,
+                "100000", 1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Heights between two snapshots folded from the state history archive's segments"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SNAPSHOT_KEEP, PropertyType.LONG, "2", 1L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Newest state history snapshots kept locally; older folded snapshots are deleted"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_PUBLIC_URL, PropertyType.STRING, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "URL of an appchain history serve for this chain, advertised with STATE_PRUNED"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
                 PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

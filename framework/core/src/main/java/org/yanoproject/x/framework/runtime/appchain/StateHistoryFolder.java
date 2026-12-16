@@ -1,0 +1,582 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import org.rocksdb.RocksIterator;
+import org.slf4j.Logger;
+import org.yanoproject.runtime.util.LifecycleFailures;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
+
+/**
+ * The folder of the state history archive (ADR-076 D5, D6): one thread per runtime that folds snapshots from sealed
+ * segments, never from the queue. At every multiple {@code S₂} of {@code snapshot-every-heights} it builds
+ * {@code snapshot(S₂)} from the newest usable snapshot {@code S₁ < S₂} (or the empty trie at height 0 when the archive
+ * starts at genesis) plus the change rows {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
+ * the result is written ordered by key in Parquet parts of at most {@code min(512 MiB, memory_limit / 8)}.
+ *
+ * <p>The rows are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
+ * order with the base snapshot's parts as they stream, so memory stays bounded at any snapshot size; DuckDB only reads
+ * and writes Parquet, under {@code memory-limit-mb} in total. The snapshot is written into {@code snapshots/.tmp-…},
+ * each file and that directory are fsynced, the directory is renamed to {@code <height>-<id>} and {@code snapshots/}
+ * is fsynced, as segments are (D4). A fold in progress when the runtime stops is abandoned and redone; its temporary
+ * directory is deleted at the next start.</p>
+ *
+ * <p>Retention ({@code snapshot-keep}, D7): the newest {@code snapshot-keep} snapshots stay; an older one that was
+ * folded here is deleted locally (derived data) unless it is the newest verified snapshot or the snapshot below it.
+ * A snapshot not folded here (a pinned base) is never deleted.</p>
+ *
+ * <p>Nothing here runs on, waits for, or holds a lock of the consensus, execution or commit paths (H1, H6): a
+ * failure is logged, reported in the status ({@code DEGRADED}), and retried with backoff.</p>
+ */
+final class StateHistoryFolder implements AutoCloseable {
+    static final long POLL_INTERVAL_MS = 30_000;
+    static final long MAX_BACKOFF_MS = 300_000;
+    static final String DUCKDB_TEMP = ".duckdb-fold-tmp";
+    static final String WORK = ".fold-work";
+
+    /** The steps of a fold, for fault injection (tests). */
+    enum Step {
+        /** The net delta is in the scratch store; nothing is written yet. */
+        DELTA_BUILT,
+        /** Every part and the manifest are written into the temporary directory, none fsynced yet. */
+        FILES_WRITTEN,
+        /** The directory has its final name. */
+        RENAMED
+    }
+
+    @FunctionalInterface
+    interface Faults {
+        Faults NONE = step -> { };
+
+        void at(Step step) throws Exception;
+    }
+
+    private final StateHistoryQueue queue;
+    private final AppLedgerStore ledger;
+    private final StateHistorySegment.ChainIdentity chain;
+    private final StateHistorySettings settings;
+    private final Path directory;
+    private final Path snapshotsDir;
+    private final LocalStateHistorySource source;
+    private final LongSupplier clockMs;
+    private final Faults faults;
+    private final Logger log;
+    private final Object wakeup = new Object();
+    private final Set<StateHistoryParquet> active = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Path anchor;
+    private volatile StateHistorySealer.Fsync fsync = StateHistorySealer.Fsync.DEFAULT;
+    private volatile Thread thread;
+    private volatile boolean stopping;
+    private boolean started;
+    private boolean anchorParentWarned;
+
+    // Written by the folder thread only; read by status.
+    private volatile String waiting;
+    private volatile String foldFailure;
+    private volatile long backoffMs;
+    private volatile long folds;
+    private volatile long deleted;
+    private volatile long lastFoldMillis;
+    private volatile long lastFoldHeight;
+    private volatile long lastFoldRows;
+    private volatile long lastFoldDeltaRows;
+    private volatile long lastFoldBytes;
+    private final AtomicReference<StateHistoryArchiveView.Snapshot> newest = new AtomicReference<>();
+    private volatile int snapshotCount;
+
+    StateHistoryFolder(StateHistoryQueue queue, AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain,
+                       StateHistorySettings settings, Path directory, LongSupplier clockMs, Faults faults,
+                       Logger log) {
+        this.queue = Objects.requireNonNull(queue, "queue");
+        this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.chain = Objects.requireNonNull(chain, "chain");
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.directory = Objects.requireNonNull(directory, "directory");
+        this.snapshotsDir = directory.resolve(StateHistorySnapshot.SNAPSHOTS);
+        this.source = new LocalStateHistorySource(directory);
+        this.anchor = firstExistingAncestor(directory.toAbsolutePath());
+        this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.faults = Objects.requireNonNull(faults, "faults");
+        this.log = Objects.requireNonNull(log, "log");
+    }
+
+    /** Starts the folder thread: daemon, below normal priority. */
+    synchronized void start(String name) {
+        if (thread != null) {
+            throw new IllegalStateException("the state history folder is already running");
+        }
+        Thread worker = new Thread(this::loop, "app-chain-history-folder-" + name);
+        worker.setDaemon(true);
+        worker.setPriority(Thread.NORM_PRIORITY - 1);
+        thread = worker;
+        worker.start();
+    }
+
+    /**
+     * One pass: temporary files are deleted once, then at most one fold is made when one is due, then retention. The
+     * thread calls it every {@link #POLL_INTERVAL_MS}; tests call it directly. Throws what the pass failed with.
+     */
+    void runOnce() throws Exception {
+        if (!started) {
+            deleteTemporaryFiles();
+            started = true;
+        }
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(source, chain);
+        observe(view);
+        OptionalLong start = queue.start();
+        if (start.isEmpty()) {
+            waiting = "no height has been archived yet";
+            return;
+        }
+        Optional<FoldPlan> plan = plan(view, start.getAsLong());
+        if (plan.isPresent() && !stopping) {
+            fold(view, plan.get());
+            view = StateHistoryArchiveView.scan(source, chain);
+            observe(view);
+        }
+        retain(view);
+    }
+
+    /** The fold that is due now, if any; otherwise {@link #waiting} says why not. */
+    private Optional<FoldPlan> plan(StateHistoryArchiveView view, long start) {
+        long every = settings.snapshotEveryHeights();
+        long newestAny = view.snapshots().stream().mapToLong(StateHistoryArchiveView.Snapshot::height).max()
+                .orElse(0);
+        long target = (newestAny / every + 1) * every;
+        Optional<StateHistoryArchiveView.Snapshot> base = view.newestUsable(target - 1, List.of());
+        long baseHeight;
+        if (base.isPresent()) {
+            baseHeight = base.get().height();
+        } else if (start <= 1) {
+            baseHeight = 0;
+        } else {
+            waiting = "no snapshot base: the archive starts at height " + start
+                    + "; folds wait for an imported snapshot at or below height " + (start - 1);
+            return Optional.empty();
+        }
+        StateHistoryArchiveView.Cover cover = view.cover(baseHeight, target);
+        if (!cover.complete()) {
+            waiting = cover.gapAt() > view.newestSealed()
+                    ? "waiting for height " + target + " to be sealed"
+                    : "height " + cover.gapAt() + " is in no present segment; the fold of height " + target
+                    + " from height " + baseHeight + " waits for it";
+            return Optional.empty();
+        }
+        waiting = null;
+        return Optional.of(new FoldPlan(base.orElse(null), baseHeight, target, cover.pieces()));
+    }
+
+    private record FoldPlan(StateHistoryArchiveView.Snapshot base, long baseHeight, long target,
+                            List<StateHistoryArchiveView.Piece> pieces) {
+    }
+
+    // ---- folding (D5) -------------------------------------------------------------------------------------------
+
+    private void fold(StateHistoryArchiveView view, FoldPlan plan) throws Exception {
+        long startedAt = System.nanoTime();
+        AppBlock block = ledger.block(plan.target()).orElseThrow(() ->
+                new IllegalStateException("the ledger has no block at height " + plan.target()));
+        Files.createDirectories(snapshotsDir);
+        Path work = directory.resolve(WORK);
+        StateHistorySegment.deleteTree(work);
+        Path temporary = snapshotsDir.resolve(StateHistorySnapshot.TEMP_PREFIX + plan.target() + "-"
+                + System.nanoTime());
+        Files.createDirectory(temporary);
+        boolean renamed = false;
+        long readerLimit = settings.memoryLimitBytes() / 4;
+        long writerLimit = settings.memoryLimitBytes() - readerLimit;
+        try {
+            List<StateHistoryParquet.WrittenPart> parts;
+            long rows;
+            long deltaRows;
+            StateHistoryParquet reader = openParquet(work, readerLimit, StateHistoryParquet.partMaxBytes(readerLimit));
+            try {
+                StateHistoryParquet writer = openParquet(temporary, writerLimit,
+                        StateHistorySnapshot.partMaxBytes(writerLimit));
+                try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
+                        work.resolve("delta"), () -> stopping)) {
+                    faults.at(Step.DELTA_BUILT);
+                    deltaRows = delta.rows();
+                    rows = merge(view, plan, reader, writer, delta);
+                    parts = writer.finishEntries();
+                } finally {
+                    closeParquet(writer);
+                }
+            } finally {
+                closeParquet(reader);
+                StateHistorySegment.deleteTree(work);
+            }
+            List<StateHistorySnapshot.Part> entries = new ArrayList<>();
+            long bytes = 0;
+            for (StateHistoryParquet.WrittenPart part : parts) {
+                Path path = temporary.resolve(part.name());
+                long size = Files.size(path);
+                bytes += size;
+                entries.add(new StateHistorySnapshot.Part(part.name(), part.rows(), size,
+                        StateHistorySegment.sha256Hex(path)));
+            }
+            StateHistorySnapshot.Base base = plan.base() == null ? StateHistorySnapshot.Base.EMPTY
+                    : new StateHistorySnapshot.Base(plan.baseHeight(), StateHistorySnapshot.idOf(plan.base().name()));
+            StateHistorySnapshot.Manifest manifest = new StateHistorySnapshot.Manifest(chain, plan.target(),
+                    block.stateRoot(), base, rows, entries);
+            byte[] manifestBytes = manifest.encode();
+            writeFile(temporary.resolve(StateHistorySnapshot.MANIFEST), manifestBytes);
+            faults.at(Step.FILES_WRITTEN);
+            for (StateHistorySnapshot.Part part : entries) {
+                fsync.fsync(temporary.resolve(part.name()));
+            }
+            fsync.fsync(temporary.resolve(StateHistorySnapshot.MANIFEST));
+            fsync.fsync(temporary);
+            syncArchiveDirectories();
+            Path target = snapshotsDir.resolve(StateHistorySnapshot.directoryName(plan.target(), manifestBytes));
+            if (Files.isDirectory(target)) {
+                // The same content was folded before (a redo after a stop past the rename).
+                log.info("State history: snapshot {} already exists", target.getFileName());
+                return;
+            }
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+            renamed = true;
+            faults.at(Step.RENAMED);
+            fsync.fsync(snapshotsDir);
+            folds++;
+            lastFoldMillis = (System.nanoTime() - startedAt) / 1_000_000;
+            lastFoldHeight = plan.target();
+            lastFoldRows = rows;
+            lastFoldDeltaRows = deltaRows;
+            lastFoldBytes = bytes;
+            log.info("State history: folded snapshot {} from height {} ({} entries, {} change rows, {} Parquet "
+                            + "bytes) in {} ms", target.getFileName(), plan.baseHeight(), rows, deltaRows, bytes,
+                    lastFoldMillis);
+        } finally {
+            if (!renamed) {
+                try {
+                    StateHistorySegment.deleteTree(temporary);
+                } catch (IOException cleanup) {
+                    log.debug("State history: temporary directory {} left for the next start", temporary, cleanup);
+                }
+            }
+        }
+    }
+
+    /**
+     * Streams the base snapshot's entries (keys strictly ascending) and the delta's keys together, in key order:
+     * a delta key replaces or deletes the base entry; returns the number of entries written.
+     */
+    private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryParquet reader,
+                       StateHistoryParquet writer, StateHistoryDelta delta) throws Exception {
+        long[] written = {0};
+        try (RocksIterator changes = delta.iterator()) {
+            changes.seekToFirst();
+            if (plan.base() != null) {
+                byte[][] previous = {null};
+                for (StateHistorySnapshot.Part part : plan.base().manifest().parts()) {
+                    Path file = view.source().file(StateHistorySource.Kind.SNAPSHOT, plan.base().name(), part.name());
+                    reader.readEntries(file, (key, value) -> {
+                        if (previous[0] != null && Arrays.compareUnsigned(previous[0], key) >= 0) {
+                            throw new StateHistoryRefusal(plan.baseHeight(), "snapshot " + plan.base().name()
+                                    + " holds keys out of order");
+                        }
+                        previous[0] = key;
+                        while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
+                            written[0] += emitChange(writer, changes);
+                            changes.next();
+                        }
+                        if (changes.isValid() && Arrays.equals(changes.key(), key)) {
+                            written[0] += emitChange(writer, changes);
+                            changes.next();
+                        } else {
+                            writer.appendEntry(key, value);
+                            written[0]++;
+                        }
+                        if ((written[0] & 0xFFF) == 0 && stopping) {
+                            throw new InterruptedException("stopping");
+                        }
+                    });
+                }
+            }
+            for (; changes.isValid(); changes.next()) {
+                written[0] += emitChange(writer, changes);
+                if ((written[0] & 0xFFF) == 0 && stopping) {
+                    throw new InterruptedException("stopping");
+                }
+            }
+            changes.status();
+        }
+        return written[0];
+    }
+
+    private static int emitChange(StateHistoryParquet writer, RocksIterator change) throws Exception {
+        byte[] value = StateHistoryDelta.value(change.value());
+        if (value == null) {
+            return 0;
+        }
+        writer.appendEntry(change.key(), value);
+        return 1;
+    }
+
+    // ---- retention (D5, D7) -------------------------------------------------------------------------------------
+
+    /**
+     * Deletes folded snapshots beyond {@code snapshot-keep}, never the newest verified snapshot or the one below it,
+     * never a pinned base (a snapshot not folded here).
+     */
+    private void retain(StateHistoryArchiveView view) throws IOException {
+        List<StateHistoryArchiveView.Snapshot> snapshots = view.snapshots();
+        Set<String> keep = new HashSet<>();
+        for (int index = Math.max(0, snapshots.size() - settings.snapshotKeep()); index < snapshots.size(); index++) {
+            keep.add(snapshots.get(index).name());
+        }
+        for (int index = snapshots.size() - 1; index >= 0; index--) {
+            StateHistoryArchiveView.Snapshot snapshot = snapshots.get(index);
+            if (snapshot.verified() && !snapshot.bad()) {
+                keep.add(snapshot.name());
+                for (int below = index - 1; below >= 0; below--) {
+                    if (!snapshots.get(below).bad()) {
+                        keep.add(snapshots.get(below).name());
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        boolean changed = false;
+        for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
+            if (keep.contains(snapshot.name()) || !snapshot.manifest().folded() || stopping) {
+                continue;
+            }
+            Path path = source.object(StateHistorySource.Kind.SNAPSHOT, snapshot.name());
+            // Renamed out of sight first, so a stop mid-delete never leaves a partial snapshot under its name.
+            Path doomed = snapshotsDir.resolve(StateHistorySnapshot.TEMP_PREFIX + "deleted-" + snapshot.name());
+            Files.move(path, doomed, StandardCopyOption.ATOMIC_MOVE);
+            fsync.fsync(snapshotsDir);
+            StateHistorySegment.deleteTree(doomed);
+            source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
+            source.unmark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
+            deleted++;
+            changed = true;
+            log.info("State history: snapshot {} is beyond snapshot-keep and was deleted", snapshot.name());
+        }
+        if (changed) {
+            observe(StateHistoryArchiveView.scan(source, chain));
+        }
+    }
+
+    // ---- status and lifecycle (D6) ------------------------------------------------------------------------------
+
+    private void observe(StateHistoryArchiveView view) {
+        List<StateHistoryArchiveView.Snapshot> snapshots = view.snapshots();
+        newest.set(snapshots.isEmpty() ? null : snapshots.getLast());
+        snapshotCount = snapshots.size();
+    }
+
+    /**
+     * The folder's part of {@code storage.history}: the newest snapshot, whether it is verified, the snapshot count,
+     * the last fold, why no fold is due, and a fold failure, which makes an {@code OK} or {@code LAGGING} archive
+     * {@code DEGRADED}.
+     */
+    void addStatus(Map<String, Object> status) {
+        StateHistoryArchiveView.Snapshot snapshot = newest.get();
+        status.put("newestSnapshotHeight", snapshot == null ? 0L : snapshot.height());
+        status.put("newestSnapshotVerified", snapshot != null && snapshot.verified() && !snapshot.bad());
+        if (snapshot != null && snapshot.bad()) {
+            status.put("newestSnapshotBad", true);
+        }
+        status.put("snapshots", snapshotCount);
+        status.put("snapshotEveryHeights", settings.snapshotEveryHeights());
+        status.put("folds", folds);
+        status.put("lastFoldHeight", lastFoldHeight);
+        status.put("lastFoldMillis", lastFoldMillis);
+        status.put("lastFoldEntries", lastFoldRows);
+        status.put("lastFoldChangeRows", lastFoldDeltaRows);
+        status.put("lastFoldBytes", lastFoldBytes);
+        status.put("deletedSnapshots", deleted);
+        String reason = waiting;
+        if (reason != null) {
+            status.put("foldWaiting", reason);
+        }
+        String failure = foldFailure;
+        if (failure != null) {
+            status.put("foldFailure", failure);
+            Object state = status.get("state");
+            if ("OK".equals(state) || "LAGGING".equals(state)) {
+                status.put("state", "DEGRADED");
+            }
+        }
+    }
+
+    /** Runs the next pass now instead of at the next poll. */
+    void wake() {
+        synchronized (wakeup) {
+            wakeup.notifyAll();
+        }
+    }
+
+    /** Stops the thread, abandoning a fold in progress, and waits for it; before the ledger closes (D6). */
+    @Override
+    public void close() {
+        stopping = true;
+        Thread worker = thread;
+        synchronized (wakeup) {
+            wakeup.notifyAll();
+        }
+        if (worker == null) {
+            return;
+        }
+        boolean interrupted = false;
+        while (worker.isAlive()) {
+            active.forEach(StateHistoryParquet::cancel);
+            worker.interrupt();
+            try {
+                worker.join(10_000);
+            } catch (InterruptedException wait) {
+                interrupted = true;
+            }
+            if (worker.isAlive()) {
+                log.warn("State history folder still stopping; the ledger closes after it");
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void loop() {
+        while (!stopping) {
+            long waitMs = POLL_INTERVAL_MS;
+            try {
+                runOnce();
+                if (foldFailure != null) {
+                    log.info("State history folder recovered");
+                }
+                foldFailure = null;
+                backoffMs = 0;
+            } catch (Throwable failure) {
+                LifecycleFailures.rethrowIfProcessFatal(failure);
+                if (stopping) {
+                    break;
+                }
+                backoffMs = Math.min(MAX_BACKOFF_MS, Math.max(POLL_INTERVAL_MS, backoffMs * 2));
+                waitMs = backoffMs;
+                foldFailure = StateHistoryArchiveView.describe(failure);
+                log.warn("State history folder failed; retrying in {} ms (errorType={})", backoffMs,
+                        failure.getClass().getName(), failure);
+            }
+            synchronized (wakeup) {
+                if (stopping) {
+                    break;
+                }
+                try {
+                    wakeup.wait(waitMs);
+                } catch (InterruptedException interrupted) {
+                    if (stopping) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private void deleteTemporaryFiles() throws IOException {
+        StateHistorySegment.deleteTree(directory.resolve(DUCKDB_TEMP));
+        StateHistorySegment.deleteTree(directory.resolve(WORK));
+        if (!Files.isDirectory(snapshotsDir)) {
+            return;
+        }
+        try (var entries = Files.list(snapshotsDir)) {
+            for (Path entry : (Iterable<Path>) entries::iterator) {
+                if (entry.getFileName().toString().startsWith(StateHistorySnapshot.TEMP_PREFIX)) {
+                    StateHistorySegment.deleteTree(entry);
+                }
+            }
+        }
+    }
+
+    /** Fsyncs every directory from {@code snapshots/} up to the archive's first pre-existing ancestor, as seals do. */
+    private void syncArchiveDirectories() throws IOException {
+        for (Path path = snapshotsDir.toAbsolutePath(); path != null; path = path.getParent()) {
+            fsync.fsync(path);
+            if (path.equals(anchor)) {
+                break;
+            }
+        }
+        Path above = anchor == null ? null : anchor.getParent();
+        if (above == null) {
+            return;
+        }
+        try {
+            fsync.fsync(above);
+        } catch (IOException | RuntimeException failure) {
+            if (!anchorParentWarned) {
+                anchorParentWarned = true;
+                log.warn("State history: fsync of {} failed and is ignored; it held {} before the archive did: {}",
+                        above, anchor, StateHistoryArchiveView.describe(failure));
+            }
+        }
+    }
+
+    private static Path firstExistingAncestor(Path directory) {
+        Path path = directory.getParent();
+        while (path != null && !Files.isDirectory(path)) {
+            path = path.getParent();
+        }
+        return path;
+    }
+
+    private StateHistoryParquet openParquet(Path files, long memoryLimit, long partMax) throws java.sql.SQLException {
+        StateHistoryParquet parquet = StateHistoryParquet.open(files, memoryLimit, directory.resolve(DUCKDB_TEMP),
+                partMax);
+        active.add(parquet);
+        if (stopping) {
+            parquet.cancel();
+        }
+        return parquet;
+    }
+
+    private void closeParquet(StateHistoryParquet parquet) throws java.sql.SQLException {
+        active.remove(parquet);
+        parquet.close();
+    }
+
+    private static void writeFile(Path path, byte[] bytes) throws IOException {
+        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            ByteBuffer buffer = ByteBuffer.wrap(bytes);
+            while (buffer.hasRemaining()) {
+                channel.write(buffer);
+            }
+        }
+    }
+
+    /** Observes every fsync the folder makes (tests). */
+    void fsyncForTesting(StateHistorySealer.Fsync observer) {
+        this.fsync = Objects.requireNonNull(observer, "observer");
+    }
+
+    Path snapshotsDirectory() {
+        return snapshotsDir;
+    }
+
+    String waiting() {
+        return waiting;
+    }
+
+    String foldFailure() {
+        return foldFailure;
+    }
+}

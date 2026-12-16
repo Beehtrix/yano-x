@@ -5131,6 +5131,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             long tip = currentLedger.tipHeight();
             history.putAll(queue.get().status(tip));
             currentLedger.stateHistorySealer().ifPresent(sealer -> sealer.addStatus(history, tip));
+            currentLedger.stateHistoryFolder().ifPresent(folder -> folder.addStatus(history));
             history.put("dir", storageTier.history().directory(ledgerPath).toString());
             return history;
         }
@@ -5629,6 +5630,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
                 // ADR-076 D4, D6: one sealer thread per runtime generation, joined when the ledger closes.
                 ledgerStore.startStateHistorySealer(storageTier.history(), config.chainId());
+                // ADR-076 D5, D6: one folder thread per runtime generation, joined when the ledger closes.
+                ledgerStore.startStateHistoryFolder(storageTier.history(), config.chainId());
             }
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {

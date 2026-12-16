@@ -36,6 +36,10 @@ final class StateHistoryTestChain implements AutoCloseable {
     final AtomicLong clock;
     final AtomicLong free;
     private final String rootSeed;
+    /** With trie roots: the trie the committed writes are applied to, and its root after each height. */
+    private final com.bloxbean.cardano.vds.mpf.MpfTrie trie;
+    private final MemoryNodes trieNodes = new MemoryNodes();
+    private final TreeMap<Long, byte[]> trieRoots;
     /** What was committed and captured, by height (tests compare segments against it). */
     final TreeMap<Long, List<StateChangeRecordCodec.Entry>> records = new TreeMap<>();
 
@@ -46,6 +50,8 @@ final class StateHistoryTestChain implements AutoCloseable {
         this.clock = clock;
         this.free = free;
         this.rootSeed = rootSeed;
+        this.trie = rootSeed == null ? new com.bloxbean.cardano.vds.mpf.MpfTrie(trieNodes) : null;
+        this.trieRoots = new TreeMap<>();
         this.store = new AppLedgerStore(ledgerPath.toString(), LoggerFactory.getLogger("state-history-chain"),
                 StateCommitmentIdentity.explicit(StateCommitmentProfiles.MPF, new byte[32]));
         this.queue = store.enableStateHistoryForTesting(settings, free::get, clock::get);
@@ -58,6 +64,35 @@ final class StateHistoryTestChain implements AutoCloseable {
     static StateHistoryTestChain open(Path ledgerPath, StateHistorySettings settings, AtomicLong clock,
                                       String rootSeed) {
         return new StateHistoryTestChain(ledgerPath, settings, clock, new AtomicLong(100 * GIB), rootSeed);
+    }
+
+    /**
+     * A chain whose header roots are the real MPF roots of its committed writes (an in-memory trie), for rebuild
+     * tests; it cannot be reopened.
+     */
+    static StateHistoryTestChain withTrieRoots(Path ledgerPath, StateHistorySettings settings) {
+        return new StateHistoryTestChain(ledgerPath, settings, new AtomicLong(1_000_000), new AtomicLong(100 * GIB),
+                null);
+    }
+
+    /** The trie of a chain {@link #withTrieRoots with trie roots} at {@code height} (every version is kept). */
+    com.bloxbean.cardano.vds.mpf.MpfTrie trieAt(long height) {
+        byte[] root = root(height);
+        return Arrays.equals(root, new byte[32]) ? new com.bloxbean.cardano.vds.mpf.MpfTrie(trieNodes)
+                : new com.bloxbean.cardano.vds.mpf.MpfTrie(trieNodes, root);
+    }
+
+    /** The state at {@code height}, replayed from the committed records: key to value, ordered by key. */
+    TreeMap<byte[], byte[]> stateAt(long height) {
+        TreeMap<byte[], byte[]> state = new TreeMap<>(Arrays::compareUnsigned);
+        records.headMap(height, true).values().forEach(entries -> entries.forEach(entry -> {
+            if (entry.value() == null) {
+                state.remove(entry.key());
+            } else {
+                state.put(entry.key(), entry.value());
+            }
+        }));
+        return state;
     }
 
     /** Closes this chain's store and opens it again over the same files and settings: a restart. */
@@ -76,8 +111,11 @@ final class StateHistoryTestChain implements AutoCloseable {
         return sealer("state-history", StateHistorySealer.Faults.NONE);
     }
 
-    /** The synthetic header root of {@code height}. */
+    /** The header root of {@code height}: synthetic, or the trie's root with trie roots. */
     byte[] root(long height) {
+        if (trie != null) {
+            return height == 0 ? new byte[32] : trieRoots.get(height).clone();
+        }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update(rootSeed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -92,6 +130,17 @@ final class StateHistoryTestChain implements AutoCloseable {
     long commit(Map<byte[], byte[]> writes) {
         long height = store.tipHeight() + 1;
         byte[] previous = height == 1 ? AppBlock.GENESIS_PREV_HASH : store.tipHash();
+        if (trie != null) {
+            List<com.bloxbean.cardano.vds.mpf.MpfTrie.Mutation> mutations = new ArrayList<>();
+            writes.forEach((key, value) -> mutations.add(value == null
+                    ? com.bloxbean.cardano.vds.mpf.MpfTrie.Mutation.delete(key)
+                    : com.bloxbean.cardano.vds.mpf.MpfTrie.Mutation.put(key, value)));
+            if (!mutations.isEmpty()) {
+                trie.applyBatch(mutations);
+            }
+            byte[] root = trie.getRootHash();
+            trieRoots.put(height, root == null ? new byte[32] : root);
+        }
         AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "state-history", height, previous, 0, new byte[0],
                 1_700_000_000_000L + height, AppBlockCodec.messagesRoot(List.of()), root(height), List.of(),
                 new byte[32], FinalityCert.empty());
@@ -260,6 +309,27 @@ final class StateHistoryTestChain implements AutoCloseable {
         }
 
         @Override public void close() { }
+    }
+
+    /** Trie nodes in memory, never deleted. */
+    static final class MemoryNodes implements com.bloxbean.cardano.vds.core.api.NodeStore {
+        private final Map<ByteBuffer, byte[]> nodes = new java.util.HashMap<>();
+
+        @Override
+        public byte[] get(byte[] key) {
+            byte[] node = nodes.get(ByteBuffer.wrap(key));
+            return node == null ? null : node.clone();
+        }
+
+        @Override
+        public void put(byte[] key, byte[] value) {
+            nodes.put(ByteBuffer.wrap(key.clone()), value.clone());
+        }
+
+        @Override
+        public void delete(byte[] key) {
+            // Content-addressed: kept, so every version stays readable.
+        }
     }
 
     /** A clock for sealer tests. */

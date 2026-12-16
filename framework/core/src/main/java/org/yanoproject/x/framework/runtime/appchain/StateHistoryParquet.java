@@ -35,6 +35,7 @@ final class StateHistoryParquet implements AutoCloseable {
     static final long ROW_OVERHEAD_BYTES = 16;
     private static final String CHANGES_TABLE = "changes";
     private static final String BLOCKS_TABLE = "blocks";
+    private static final String ENTRIES_TABLE = "entries";
 
     /** A change row (ADR-076 D2): {@code value} is {@code null} for a delete. */
     record ChangeRow(long height, int ordinal, byte[] key, byte[] value) {
@@ -51,12 +52,24 @@ final class StateHistoryParquet implements AutoCloseable {
         void accept(ChangeRow row) throws Exception;
     }
 
+    /** Receives the entries of a snapshot part, in file order. */
+    @FunctionalInterface
+    interface EntrySink {
+        void accept(byte[] key, byte[] value) throws Exception;
+    }
+
+    /** A snapshot part written by {@link #finishEntries}: its file name and row count. */
+    record WrittenPart(String name, long rows) {
+    }
+
     private final DuckDBConnection connection;
     private final Path directory;
     private final long partMaxBytes;
     private volatile Statement running;
     private DuckDBAppender changes;
     private DuckDBAppender blocks;
+    private DuckDBAppender entries;
+    private final List<WrittenPart> entryParts = new ArrayList<>();
     private long partBytes;
     private int partRows;
     private int parts;
@@ -100,6 +113,12 @@ final class StateHistoryParquet implements AutoCloseable {
      * {@code memoryLimitBytes}; files are written to and read from {@code directory}.
      */
     static StateHistoryParquet open(Path directory, long memoryLimitBytes, Path tempDirectory) throws SQLException {
+        return open(directory, memoryLimitBytes, tempDirectory, partMaxBytes(memoryLimitBytes));
+    }
+
+    /** As {@link #open(Path, long, Path)}, with parts of at most {@code partMaxBytes} raw bytes. */
+    static StateHistoryParquet open(Path directory, long memoryLimitBytes, Path tempDirectory, long partMaxBytes)
+            throws SQLException {
         Objects.requireNonNull(directory, "directory");
         try {
             Files.createDirectories(tempDirectory);
@@ -113,7 +132,10 @@ final class StateHistoryParquet implements AutoCloseable {
         }
         Connection opened;
         try {
-            opened = new DuckDBDriver().connect("jdbc:duckdb:", new Properties());
+            Properties properties = new Properties();
+            // Results are read row by row, never held whole: a read's memory does not grow with the file.
+            properties.setProperty("jdbc_stream_results", "true");
+            opened = new DuckDBDriver().connect("jdbc:duckdb:", properties);
         } catch (LinkageError failure) {
             throw new SQLException("the DuckDB native library did not load: " + failure, failure);
         }
@@ -137,7 +159,7 @@ final class StateHistoryParquet implements AutoCloseable {
             }
             throw failure;
         }
-        return new StateHistoryParquet(duck, directory, partMaxBytes(memoryLimitBytes));
+        return new StateHistoryParquet(duck, directory, partMaxBytes);
     }
 
     /** Appends one change row, closing the current part first when the row would take it past its bound. */
@@ -214,8 +236,17 @@ final class StateHistoryParquet implements AutoCloseable {
 
     /** Reads every change row of {@code file}, in file order. */
     void readChanges(String file, ChangeRowSink sink) throws Exception {
+        readChanges(directory.resolve(file), "", sink);
+    }
+
+    /** Reads the change rows of {@code file} whose height is in {@code [from, to]}, in file order. */
+    void readChanges(Path file, long from, long to, ChangeRowSink sink) throws Exception {
+        readChanges(file, " WHERE height BETWEEN " + from + " AND " + to, sink);
+    }
+
+    private void readChanges(Path file, String where, ChangeRowSink sink) throws Exception {
         String query = "SELECT height, ordinal, key, value FROM read_parquet('"
-                + sql(directory.resolve(file).toAbsolutePath().toString()) + "')";
+                + sql(file.toAbsolutePath().toString()) + "')" + where;
         try (Statement statement = connection.createStatement()) {
             running = statement;
             try (ResultSet rows = statement.executeQuery(query)) {
@@ -233,6 +264,75 @@ final class StateHistoryParquet implements AutoCloseable {
                 running = null;
             }
         }
+    }
+
+    /**
+     * Appends one snapshot entry ({@code value} never null), closing the current part first when the entry would take
+     * it past its bound. Parts are {@code part-<n>.parquet} in this instance's directory.
+     */
+    void appendEntry(byte[] key, byte[] value) throws SQLException {
+        long bytes = key.length + value.length + ROW_OVERHEAD_BYTES;
+        if (entries != null && partRows > 0 && partBytes + bytes > partMaxBytes) {
+            finishEntryPart();
+        }
+        if (entries == null) {
+            execute("CREATE TABLE " + ENTRIES_TABLE + " (key BLOB, value BLOB)");
+            entries = connection.createAppender(DuckDBConnection.DEFAULT_SCHEMA, ENTRIES_TABLE);
+        }
+        entries.beginRow();
+        entries.append(key);
+        entries.append(value);
+        entries.endRow();
+        partBytes += bytes;
+        partRows++;
+    }
+
+    /** Writes the open snapshot part; returns every part written, in order. An empty snapshot has one empty part. */
+    List<WrittenPart> finishEntries() throws SQLException {
+        if (entries != null || entryParts.isEmpty()) {
+            if (entries == null) {
+                execute("CREATE TABLE " + ENTRIES_TABLE + " (key BLOB, value BLOB)");
+                entries = connection.createAppender(DuckDBConnection.DEFAULT_SCHEMA, ENTRIES_TABLE);
+            }
+            finishEntryPart();
+        }
+        return List.copyOf(entryParts);
+    }
+
+    /** Reads every entry of a snapshot part, in file order. */
+    void readEntries(Path file, EntrySink sink) throws Exception {
+        String query = "SELECT key, value FROM read_parquet('" + sql(file.toAbsolutePath().toString()) + "')";
+        try (Statement statement = connection.createStatement()) {
+            running = statement;
+            try (ResultSet rows = statement.executeQuery(query)) {
+                while (rows.next()) {
+                    byte[] key = rows.getBytes(1);
+                    byte[] value = rows.getBytes(2);
+                    if (key == null || value == null || rows.wasNull()) {
+                        throw new IllegalArgumentException("a snapshot row of " + file.getFileName()
+                                + " has no key or no value");
+                    }
+                    sink.accept(key, value);
+                }
+            } finally {
+                running = null;
+            }
+        }
+    }
+
+    static String entryPartFile(int part) {
+        return "part-" + part + ".parquet";
+    }
+
+    private void finishEntryPart() throws SQLException {
+        entries.close();
+        entries = null;
+        String name = entryPartFile(entryParts.size());
+        copy(ENTRIES_TABLE, name);
+        execute("DROP TABLE " + ENTRIES_TABLE);
+        entryParts.add(new WrittenPart(name, partRows));
+        partBytes = 0;
+        partRows = 0;
     }
 
     /** Reads every block row of the segment's {@code blocks.parquet}, in file order. */
@@ -266,7 +366,7 @@ final class StateHistoryParquet implements AutoCloseable {
     @Override
     public void close() throws SQLException {
         SQLException failure = null;
-        for (DuckDBAppender appender : new DuckDBAppender[]{changes, blocks}) {
+        for (DuckDBAppender appender : new DuckDBAppender[]{changes, blocks, entries}) {
             if (appender != null) {
                 try {
                     appender.close();
@@ -277,6 +377,7 @@ final class StateHistoryParquet implements AutoCloseable {
         }
         changes = null;
         blocks = null;
+        entries = null;
         try {
             connection.close();
         } catch (SQLException closeFailure) {

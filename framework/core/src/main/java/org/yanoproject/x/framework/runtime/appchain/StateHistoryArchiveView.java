@@ -1,0 +1,263 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BooleanSupplier;
+
+/**
+ * One reading of an archive (ADR-076 D4, D5): the present segments and snapshots of one chain, and the plan of which
+ * segment each height is read from. A segment or snapshot counts only when its manifest matches its name, names this
+ * chain, and each of its files is there at its manifest size; anything else is listed in {@link #problems()} and
+ * ignored. Overlapping segments are allowed; each height is read from one of them.
+ */
+final class StateHistoryArchiveView {
+    /** A present segment of this chain. */
+    record Segment(String name, StateHistorySegment.Manifest manifest) {
+        long from() {
+            return manifest.from();
+        }
+
+        long to() {
+            return manifest.to();
+        }
+    }
+
+    /** A present snapshot of this chain, with its local markers. */
+    record Snapshot(String name, StateHistorySnapshot.Manifest manifest, boolean bad, boolean verified) {
+        long height() {
+            return manifest.height();
+        }
+    }
+
+    /** The heights {@code from..to} read from one segment. */
+    record Piece(Segment segment, long from, long to) {
+    }
+
+    /** The pieces of a range; {@code gapAt} is the first height no segment holds, or {@code -1} when none. */
+    record Cover(List<Piece> pieces, long gapAt) {
+        boolean complete() {
+            return gapAt < 0;
+        }
+    }
+
+    /** Receives one height's rows in key order; an empty list for a height that wrote nothing. */
+    @FunctionalInterface
+    interface HeightSink {
+        void accept(long height, List<StateChangeRecordCodec.Entry> rows) throws Exception;
+    }
+
+    private final StateHistorySource source;
+    private final List<Segment> segments;
+    private final List<Snapshot> snapshots;
+    private final List<String> problems;
+
+    private StateHistoryArchiveView(StateHistorySource source, List<Segment> segments, List<Snapshot> snapshots,
+                                    List<String> problems) {
+        this.source = source;
+        this.segments = List.copyOf(segments);
+        this.snapshots = List.copyOf(snapshots);
+        this.problems = List.copyOf(problems);
+    }
+
+    /** Reads every manifest of {@code source} once and keeps what is present and of {@code chain}. */
+    static StateHistoryArchiveView scan(StateHistorySource source, StateHistorySegment.ChainIdentity chain)
+            throws IOException {
+        List<Segment> segments = new ArrayList<>();
+        List<Snapshot> snapshots = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
+        for (String name : source.names(StateHistorySource.Kind.SEGMENT)) {
+            if (StateHistorySegment.parseName(name).isEmpty()) {
+                continue;
+            }
+            try {
+                StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name,
+                        source.manifest(StateHistorySource.Kind.SEGMENT, name));
+                if (!manifest.chain().equals(chain)) {
+                    problems.add("segment " + name + " belongs to chain " + manifest.chain().chainId());
+                } else if (present(source, StateHistorySource.Kind.SEGMENT, name,
+                        manifest.files().stream().map(StateHistorySegment.FileEntry::name).toList(),
+                        manifest.files().stream().map(StateHistorySegment.FileEntry::bytes).toList())) {
+                    segments.add(new Segment(name, manifest));
+                } else {
+                    problems.add("segment " + name + " is incomplete");
+                }
+            } catch (IOException | RuntimeException unreadable) {
+                problems.add("segment " + name + " is unreadable: " + unreadable.getMessage());
+            }
+        }
+        for (String name : source.names(StateHistorySource.Kind.SNAPSHOT)) {
+            if (StateHistorySnapshot.parseName(name).isEmpty()) {
+                continue;
+            }
+            try {
+                StateHistorySnapshot.Manifest manifest = StateHistorySnapshot.readManifest(name,
+                        source.manifest(StateHistorySource.Kind.SNAPSHOT, name));
+                if (!manifest.chain().equals(chain)) {
+                    problems.add("snapshot " + name + " belongs to chain " + manifest.chain().chainId());
+                } else if (present(source, StateHistorySource.Kind.SNAPSHOT, name,
+                        manifest.parts().stream().map(StateHistorySnapshot.Part::name).toList(),
+                        manifest.parts().stream().map(StateHistorySnapshot.Part::bytes).toList())) {
+                    snapshots.add(new Snapshot(name, manifest,
+                            source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, name),
+                            source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name)));
+                } else {
+                    problems.add("snapshot " + name + " is incomplete");
+                }
+            } catch (IOException | RuntimeException unreadable) {
+                problems.add("snapshot " + name + " is unreadable: " + unreadable.getMessage());
+            }
+        }
+        segments.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
+                .thenComparing(Segment::name));
+        snapshots.sort(Comparator.comparingLong(Snapshot::height).thenComparing(Snapshot::name));
+        return new StateHistoryArchiveView(source, segments, snapshots, problems);
+    }
+
+    private static boolean present(StateHistorySource source, StateHistorySource.Kind kind, String name,
+                                   List<String> files, List<Long> sizes) throws IOException {
+        for (int index = 0; index < files.size(); index++) {
+            if (source.size(kind, name, files.get(index)) != sizes.get(index)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    StateHistorySource source() {
+        return source;
+    }
+
+    List<Segment> segments() {
+        return segments;
+    }
+
+    List<Snapshot> snapshots() {
+        return snapshots;
+    }
+
+    List<String> problems() {
+        return problems;
+    }
+
+    /** The newest height of a present segment; 0 when there is none. */
+    long newestSealed() {
+        return segments.stream().mapToLong(Segment::to).max().orElse(0);
+    }
+
+    /** The newest snapshot at or below {@code height} that is not marked bad and not in {@code excluded}. */
+    Optional<Snapshot> newestUsable(long height, List<String> excluded) {
+        Snapshot found = null;
+        for (Snapshot snapshot : snapshots) {
+            if (snapshot.height() <= height && !snapshot.bad() && !excluded.contains(snapshot.name())) {
+                found = snapshot;
+            }
+        }
+        return Optional.ofNullable(found);
+    }
+
+    /**
+     * Which segment each height {@code after+1..to} is read from: at each height, the segment holding it that reaches
+     * furthest. Stops at the first height no segment holds.
+     */
+    Cover cover(long after, long to) {
+        List<Piece> pieces = new ArrayList<>();
+        long height = after + 1;
+        while (height <= to) {
+            Segment best = null;
+            for (Segment segment : segments) {
+                if (segment.from() <= height && segment.to() >= height
+                        && (best == null || segment.to() > best.to())) {
+                    best = segment;
+                }
+            }
+            if (best == null) {
+                return new Cover(pieces, height);
+            }
+            long end = Math.min(best.to(), to);
+            pieces.add(new Piece(best, height, end));
+            height = end + 1;
+        }
+        return new Cover(pieces, -1);
+    }
+
+    /**
+     * Streams the rows of {@code pieces} one height at a time, in height order, holding one height's rows. The rows
+     * must be in their recorded order (heights ascending within the piece, ordinals consecutive from 0, keys strictly
+     * ascending); otherwise the read is refused at that height.
+     */
+    void readHeights(List<Piece> pieces, StateHistoryParquet parquet, BooleanSupplier stopping, HeightSink sink)
+            throws Exception {
+        for (Piece piece : pieces) {
+            HeightReader reader = new HeightReader(piece, sink, stopping);
+            for (StateHistorySegment.FileEntry file : piece.segment().manifest().files()) {
+                if (file.name().equals(StateHistorySegment.BLOCKS)) {
+                    continue;
+                }
+                parquet.readChanges(source.file(StateHistorySource.Kind.SEGMENT, piece.segment().name(),
+                        file.name()), piece.from(), piece.to(), reader::accept);
+            }
+            reader.finish();
+        }
+    }
+
+    /** Groups a piece's rows by height and checks their order. */
+    private static final class HeightReader {
+        private final Piece piece;
+        private final HeightSink sink;
+        private final BooleanSupplier stopping;
+        private final List<StateChangeRecordCodec.Entry> rows = new ArrayList<>();
+        private long height;
+        private long seen;
+
+        HeightReader(Piece piece, HeightSink sink, BooleanSupplier stopping) {
+            this.piece = piece;
+            this.sink = sink;
+            this.stopping = stopping;
+            this.height = piece.from();
+        }
+
+        void accept(StateHistoryParquet.ChangeRow row) throws Exception {
+            if ((++seen & 0xFFF) == 0 && stopping.getAsBoolean()) {
+                throw new InterruptedException("stopping");
+            }
+            if (row.height() < height || row.height() > piece.to()) {
+                throw new StateHistoryRefusal(row.height(), "segment " + piece.segment().name()
+                        + " holds a row out of height order");
+            }
+            while (height < row.height()) {
+                emit();
+            }
+            if (row.ordinal() != rows.size()) {
+                throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
+                        + " holds this height's rows out of order");
+            }
+            if (row.key() == null || !rows.isEmpty()
+                    && Arrays.compareUnsigned(rows.getLast().key(), row.key()) >= 0) {
+                throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
+                        + " holds this height's keys out of order");
+            }
+            rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
+        }
+
+        void finish() throws Exception {
+            while (height <= piece.to()) {
+                emit();
+            }
+        }
+
+        private void emit() throws Exception {
+            sink.accept(height, List.copyOf(rows));
+            rows.clear();
+            height++;
+        }
+    }
+
+    static String describe(Throwable failure) {
+        return failure.getClass().getSimpleName() + ": " + Objects.toString(failure.getMessage(), "");
+    }
+}

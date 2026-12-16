@@ -249,17 +249,40 @@ final class StateHistorySegment {
      * range the name gives.
      */
     static Manifest readManifest(Located located) throws IOException {
-        byte[] bytes = Files.readAllBytes(located.directory().resolve(MANIFEST));
-        if (!id(bytes).equals(located.id())) {
-            throw new IllegalArgumentException("the manifest of " + located.directory().getFileName()
-                    + " does not match its name");
+        return readManifest(located.directory().getFileName().toString(),
+                Files.readAllBytes(located.directory().resolve(MANIFEST)));
+    }
+
+    /** Decodes {@code bytes} as the manifest of the segment named {@code name}, checking the name against it. */
+    static Manifest readManifest(String name, byte[] bytes) {
+        Matcher matcher = NAME.matcher(name);
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException(name + " is not a segment name");
+        }
+        if (!id(bytes).equals(matcher.group(3))) {
+            throw new IllegalArgumentException("the manifest of " + name + " does not match its name");
         }
         Manifest manifest = Manifest.decode(bytes);
-        if (manifest.from() != located.from() || manifest.to() != located.to()) {
-            throw new IllegalArgumentException("the manifest of " + located.directory().getFileName()
-                    + " covers [" + manifest.from() + ", " + manifest.to() + "]");
+        if (!(manifest.from() + "-" + manifest.to()).equals(matcher.group(1) + "-" + matcher.group(2))) {
+            throw new IllegalArgumentException("the manifest of " + name + " covers [" + manifest.from() + ", "
+                    + manifest.to() + "]");
         }
         return manifest;
+    }
+
+    /** Whether {@code name} is a segment directory name. */
+    static Optional<long[]> parseName(String name) {
+        Matcher matcher = NAME.matcher(name);
+        if (!matcher.matches()) {
+            return Optional.empty();
+        }
+        try {
+            long from = Long.parseLong(matcher.group(1));
+            long to = Long.parseLong(matcher.group(2));
+            return from >= 1 && to >= from ? Optional.of(new long[]{from, to}) : Optional.empty();
+        } catch (NumberFormatException overflow) {
+            return Optional.empty();
+        }
     }
 
     /** Whether each named file is in {@code directory} at its size, and the manifest is there (D6 presence). */

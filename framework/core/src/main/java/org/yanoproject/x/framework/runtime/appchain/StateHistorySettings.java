@@ -17,11 +17,17 @@ import java.util.Optional;
  * @param segmentMaxBytes   it is also sealed at this many bytes of write records; a segment holds at most this many
  *                          (more only when its one height alone exceeds it)
  * @param segmentMaxSeconds it is also sealed once its oldest height has been queued this long
- * @param memoryLimitBytes  DuckDB's {@code memory_limit} for each seal
+ * @param memoryLimitBytes  DuckDB's {@code memory_limit} for each seal and each fold
+ * @param snapshotEveryHeights a snapshot is folded at every multiple of this many heights (ADR-076 D5)
+ * @param snapshotKeep         the newest snapshots kept locally; older folded ones are deleted unless the deletion
+ *                             rule keeps them (D5, D7)
+ * @param publicUrl            where an {@code appchain history serve} for this chain answers, advertised with
+ *                             {@code STATE_PRUNED} (D8, Q8); empty when none
  */
 record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
                             long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds,
-                            long memoryLimitBytes) {
+                            long memoryLimitBytes, long snapshotEveryHeights, int snapshotKeep,
+                            Optional<String> publicUrl) {
     static final String QUEUE_MAX_MB = "storage.history.queue-max-mb";
     static final String MIN_FREE_MB = "storage.history.min-free-mb";
     static final String MAX_RECORD_MB = "storage.history.max-record-mb";
@@ -30,6 +36,9 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final String SEGMENT_MAX_MB = "storage.history.segment-max-mb";
     static final String SEGMENT_MAX_SECONDS = "storage.history.segment-max-seconds";
     static final String MEMORY_LIMIT_MB = "storage.history.memory-limit-mb";
+    static final String SNAPSHOT_EVERY_HEIGHTS = "storage.history.snapshot-every-heights";
+    static final String SNAPSHOT_KEEP = "storage.history.snapshot-keep";
+    static final String PUBLIC_URL = "storage.history.public-url";
     static final long DEFAULT_QUEUE_MAX_MB = 16_384;
     static final long DEFAULT_MIN_FREE_MB = 4_096;
     static final long DEFAULT_MAX_RECORD_MB = 64;
@@ -37,6 +46,8 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final long DEFAULT_SEGMENT_MAX_MB = 512;
     static final long DEFAULT_SEGMENT_MAX_SECONDS = 900;
     static final long DEFAULT_MEMORY_LIMIT_MB = 256;
+    static final long DEFAULT_SNAPSHOT_EVERY_HEIGHTS = 100_000;
+    static final int DEFAULT_SNAPSHOT_KEEP = 2;
     /**
      * The smallest DuckDB memory limit accepted for a seal; it must also be at least {@link #RECORDS_PER_MEMORY_LIMIT}
      * times {@code max-record-mb}.
@@ -49,7 +60,8 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
 
     StateHistorySettings {
         if (queueMaxBytes <= 0 || minFreeBytes < 0 || maxRecordBytes <= 0 || segmentHeights <= 0
-                || segmentMaxBytes <= 0 || segmentMaxSeconds <= 0 || memoryLimitBytes <= 0) {
+                || segmentMaxBytes <= 0 || segmentMaxSeconds <= 0 || memoryLimitBytes <= 0
+                || snapshotEveryHeights <= 0 || snapshotKeep <= 0) {
             throw new IllegalArgumentException("state history bounds must be positive");
         }
         if (queueMaxBytes < maxRecordBytes) {
@@ -60,6 +72,15 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
                     + " times " + MAX_RECORD_MB);
         }
         dir = dir.map(String::trim).filter(value -> !value.isEmpty());
+        publicUrl = publicUrl.map(String::trim).filter(value -> !value.isEmpty());
+        publicUrl.ifPresent(StateHistorySettings::requireHttpUrl);
+    }
+
+    /** The queue bounds, directory and sealing settings with the default snapshot settings and no public URL. */
+    StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
+                         long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds, long memoryLimitBytes) {
+        this(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights, segmentMaxBytes, segmentMaxSeconds,
+                memoryLimitBytes, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_KEEP, Optional.empty());
     }
 
     /** The queue bounds and directory with the default sealing settings. */
@@ -77,13 +98,40 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
                 parse(settings, SEGMENT_HEIGHTS, DEFAULT_SEGMENT_HEIGHTS, 1),
                 mib(parse(settings, SEGMENT_MAX_MB, DEFAULT_SEGMENT_MAX_MB, 1)),
                 parse(settings, SEGMENT_MAX_SECONDS, DEFAULT_SEGMENT_MAX_SECONDS, 1),
-                mib(parse(settings, MEMORY_LIMIT_MB, DEFAULT_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB)));
+                mib(parse(settings, MEMORY_LIMIT_MB, DEFAULT_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB)),
+                parse(settings, SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, 1),
+                Math.toIntExact(Math.min(Integer.MAX_VALUE, parse(settings, SNAPSHOT_KEEP, DEFAULT_SNAPSHOT_KEEP, 1))),
+                Optional.ofNullable(settings.get(PUBLIC_URL)));
     }
 
     /** These settings with other sealing thresholds (tests). */
     StateHistorySettings withSealing(long heights, long maxBytes, long maxSeconds) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, heights, maxBytes, maxSeconds,
-                memoryLimitBytes);
+                memoryLimitBytes, snapshotEveryHeights, snapshotKeep, publicUrl);
+    }
+
+    /** These settings with other snapshot settings (tests). */
+    StateHistorySettings withSnapshots(long everyHeights, int keep) {
+        return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
+                segmentMaxBytes, segmentMaxSeconds, memoryLimitBytes, everyHeights, keep, publicUrl);
+    }
+
+    /** These settings with another DuckDB memory limit (tests). */
+    StateHistorySettings withMemoryLimit(long bytes) {
+        return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
+                segmentMaxBytes, segmentMaxSeconds, bytes, snapshotEveryHeights, snapshotKeep, publicUrl);
+    }
+
+    private static void requireHttpUrl(String url) {
+        java.net.URI uri;
+        try {
+            uri = java.net.URI.create(url);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(PUBLIC_URL + " must be an http or https URL", invalid);
+        }
+        if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) || uri.getHost() == null) {
+            throw new IllegalArgumentException(PUBLIC_URL + " must be an http or https URL");
+        }
     }
 
     /** The archive directory: {@code dir}, or {@code <ledgerPath>-history} beside the ledger. */
