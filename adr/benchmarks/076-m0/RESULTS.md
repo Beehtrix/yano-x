@@ -330,6 +330,10 @@ with `--network none`; the x86-64 runs were emulated on Apple silicon.
   are byte-identical on Linux arm64, Linux x86-64 and macOS arm64.
 - The jar has no musl library. On Alpine arm64 the library loads and then crashes the process, so the node does not
   survive the way D6 expects for a load failure. The shipped images are glibc (Ubuntu noble and jammy).
+- **Handled since (ADR-076 r9):** the archiver does not load DuckDB when the running JVM maps musl's loader
+  (`/proc/self/maps`), and sets `FAILED`. Rerunning the probe: Alpine arm64 and x86-64 refuse with that message
+  instead of crashing; the glibc images pass, also with a `/lib/ld-musl-*` file present (musl installed on a glibc
+  host is not refused).
 
 ## 8. Block-data compression in RocksDB (T11, D10)
 
@@ -352,15 +356,11 @@ across two runs; CPU and latency are medians of two runs on a shared host.
 | same, bottommost ZSTD-9 | 293.4 | 106.7 | 34.9 | 66.7 | 501.7 | −12.6 % | 3.17 s | 18 µs | 10 µs |
 
 - **The dictionary's best gain over Snappy is 11.0 to 11.8 % (12.6 % with ZSTD-9 at the bottom), below D10's 15 %
-  gate: D10 is dropped.** Over plain ZSTD at the same block size the dictionary adds 0.6 to 2.3 points, for 1.9 to
+  gate: the dictionary is dropped.** Over plain ZSTD at the same block size the dictionary adds 0.6 to 2.3 points, for 1.9 to
   2.6 times the compaction CPU and twice the small-entry get time.
 - `app_blocks` (57 KB values, one compression unit each) gains 9.2 % with plain ZSTD and 9.7 % with a 32 or 64 KiB dictionary.
   M0's 3.1× whole-segment ratio does not carry over to per-value compression.
-- Plain ZSTD-3 with 16 KiB blocks reaches 11.2 % at 31 % less compaction CPU than Snappy; it is not D10.
+- Plain ZSTD-3 with 16 KiB blocks reaches 11.2 % at 31 % less compaction CPU than Snappy; ADR-076 r9 adopts it as D10.
+- Timings are from the macOS arm64 RocksJava build on a shared host; T10 confirms them on Linux.
 - Applied to the benchmark node's figures (343 / 138 / 128 B), plain ZSTD-3 16 KiB would give about 312 / 118 / 111 B
   per payment and the best dictionary about 310 / 119 / 109 B.
-
-- **Adopted (ADR-076 r9, D10):** plain ZSTD level 3 with 16 KiB blocks on the four families. On a musl Linux the
-  archiver no longer loads DuckDB (it sets `FAILED`); rerunning the T3 probe on Alpine arm64 and x86-64 gives a refusal
-  with that message instead of a crash, and the glibc images still pass.
-

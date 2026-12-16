@@ -432,7 +432,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   for about twice the compaction CPU and twice the small-entry read time. Block bodies (about 57 KB values, mostly
   signatures and hashes, each its own compression unit) gain 9.2 % with plain ZSTD and 9.7 % with the dictionary.
 - **Instead, the four families use plain ZSTD (level 3) with 16 KiB blocks**: 11.2 % fewer bytes, 31 % less
-  compaction CPU than Snappy, and faster block reads (13 µs against 37 µs median; small entries about 5 → 6 µs).
+  compaction CPU than Snappy, and faster block reads (13 µs against 37 µs median; small entries about 5 → 6 µs; macOS arm64 RocksJava build on a
+  shared host, T10 confirms on Linux).
   It is a node-local storage option, not a format: old files are read as they are and rewritten by compaction.
   `mpf_nodes` is unchanged (hashes do not compress).
 
@@ -486,9 +487,12 @@ two local snapshots (about 2.3 GB each at 10 M accounts plus per-block entries),
 
 **Honest position.** D1–D10 take the archive from about 27 TB to about 2.3 TB a year, a 12× reduction. Levers 2–3
 bring it to about 2.0–2.1 TB and lever 4 to about 1.8–1.9 TB. **The 1.5 TB goal (500 B per payment) is not reachable
-while block data stays in RocksDB**: block data alone is about 470 B per payment with lever 3, before any write
-record. The goal needs lever 5 (Q5), which the maintainer has ruled out for now; the 1 TB stretch (333 B per payment)
-is further below.
+while block data stays in RocksDB**: block data alone is about 470 B per payment with lever 3, which leaves 30 B for
+write records that take at least 130–150 B even with levers 2 and 4 (600–620 B in all). Lever 5 (Q5), which the
+maintainer has ruled out for now, is necessary but not sufficient on its own: with M0's upper bound for bodies in a
+segment (567 B raw at 3.1×, about 183 B, measured with recurring accounts), 183 + 118 + 40 + 130–225 B is about
+470–565 B per payment, 1.4–1.7 TB a year, so 1.5 TB is met only with levers 2–5 together and that ratio holding.
+The 1 TB stretch (333 B per payment) is further below.
 M4 reports the measured figure and the levers applied; whether that is enough is the maintainer's decision (T18).
 
 **Levers, in order** (each keeps every guarantee):
@@ -497,7 +501,7 @@ M4 reports the measured figure and the levers applied; whether that is enough is
    in D10 and already counted above.
 2. Write records sorted by key within a segment, ZSTD-19 (this ADR, M0 shows 147–221 B; the archiver's CPU, not the
    validator's).
-3. A per-chain option to turn off the topic/sender query index (84 B per payment); needs a maintainer decision because
+3. A per-chain option to turn off the topic/sender query index (about 71 B per payment with D10; 84 B with Snappy); needs a maintainer decision because
    it removes a query feature on chains that turn it off (Q9).
 4. The ADR-071 replay-window marker outside the trie (about 75 B per payment of write records); an ADR-071 change,
    later.
@@ -559,7 +563,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   blocks are kept (H7).
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
 - **Budget.** About 2.3 TB a year without levers, 2.0–2.1 TB with levers 2–3, 1.8–1.9 TB with lever 4; the 1.5 TB
-  goal needs block data out of RocksDB (lever 5, Q5). §7 states the levers and which need a maintainer decision.
+  goal needs block data out of RocksDB (lever 5, Q5), together with levers 2–4. §7 states the levers and which need a maintainer decision.
 
 ## 11. Related findings (out of scope)
 
@@ -708,4 +712,6 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     because on Alpine arm64 it crashes the JVM.
   - T11 → D10: the trained dictionary gains 11.8 % (< 15 %) and is dropped; the block-data families use plain ZSTD with
     16 KiB blocks (11.2 %, less compaction CPU). §7 updated with measured figures: ~765 B / ~2.3 TB a year, 2.0–2.1 TB
-    with levers 2–3; 1.5 TB needs lever 5 (Q5).
+    with levers 2–3; 1.5 TB needs lever 5 (Q5) together with levers 2–4.
+  - Fable's r9 notes: lever 5 necessary but not sufficient (§7); lever 3 at about 71 B under D10; latency platform
+    stated; musl is detected from the running process's mappings, so a glibc host with musl installed is not refused.
