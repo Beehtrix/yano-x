@@ -29,7 +29,8 @@ import java.util.function.LongSupplier;
  * segments, never from the queue. At every multiple {@code S₂} of {@code snapshot-every-heights} it builds
  * {@code snapshot(S₂)} from the newest usable snapshot {@code S₁ < S₂} (or the empty trie at height 0 when the archive
  * starts at genesis) plus the change rows {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
- * the result is written ordered by key in Parquet parts of at most {@code min(512 MiB, memory_limit / 8)}.
+ * the result is written ordered by key in Parquet parts of at most {@code min(512 MiB, memory_limit / 8)}. The
+ * reader of the base and the segments has a quarter of {@code memory_limit}, the writer the rest.
  *
  * <p>The rows are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
  * order with the base snapshot's parts as they stream, so memory stays bounded at any snapshot size; DuckDB only reads
@@ -209,7 +210,7 @@ final class StateHistoryFolder implements AutoCloseable {
             StateHistoryParquet reader = openParquet(work, readerLimit, StateHistoryParquet.partMaxBytes(readerLimit));
             try {
                 StateHistoryParquet writer = openParquet(temporary, writerLimit,
-                        StateHistorySnapshot.partMaxBytes(writerLimit));
+                        StateHistorySnapshot.partMaxBytes(settings.memoryLimitBytes()));
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
                         work.resolve("delta"), () -> stopping)) {
                     faults.at(Step.DELTA_BUILT);

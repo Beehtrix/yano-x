@@ -172,8 +172,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             Optional<Candidate> candidate = candidate(view, height);
             if (candidate.isEmpty()) {
                 long sealed = view.newestSealed();
-                StateHistoryArchiveView.Cover cover = view.cover(0, height);
-                long gap = cover.complete() ? -1 : cover.gapAt();
+                long after = view.newestUsable(height, List.copyOf(failedBases))
+                        .map(StateHistoryArchiveView.Snapshot::height).orElse(0L);
+                long gap = view.cover(after, height).gapAt();
                 if (height > sealed) {
                     return notAnswered(Status.PENDING, height, key, "height " + height
                             + " is committed but not sealed yet; the archive is sealed through height " + sealed);
@@ -213,13 +214,12 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private Optional<Candidate> candidate(StateHistoryArchiveView view, long height) {
         List<String> excluded = List.copyOf(failedBases);
         Optional<StateHistoryArchiveView.Snapshot> snapshot = view.newestUsable(height, excluded);
-        while (snapshot.isPresent()) {
+        if (snapshot.isPresent()) {
             StateHistoryArchiveView.Cover cover = view.cover(snapshot.get().height(), height);
-            if (cover.complete()) {
-                return Optional.of(new Candidate(snapshot.get(), snapshot.get().height(), cover.pieces()));
-            }
             // A gap above this base is a gap for every older base too.
-            return Optional.empty();
+            return cover.complete()
+                    ? Optional.of(new Candidate(snapshot.get(), snapshot.get().height(), cover.pieces()))
+                    : Optional.empty();
         }
         StateHistoryArchiveView.Cover cover = view.cover(0, height);
         return cover.complete() ? Optional.of(new Candidate(null, 0, cover.pieces())) : Optional.empty();

@@ -273,7 +273,7 @@ class StateHistoryRebuilderTest {
         Map<byte[], byte[]> writes = new LinkedHashMap<>();
         writes.put(largeKey, "large-key".getBytes(StandardCharsets.UTF_8));
         writes.put("one-mebibyte".getBytes(StandardCharsets.UTF_8), mebibyte);
-        for (int index = 0; index < 30; index++) {
+        for (int index = 0; index < 40; index++) {
             byte[] value = mebibyte.clone();
             value[0] = (byte) index;
             writes.put(("part-spanning-" + index).getBytes(StandardCharsets.UTF_8), value);
@@ -286,7 +286,7 @@ class StateHistoryRebuilderTest {
                 StateHistoryFolder.Faults.NONE).runOnce();
         List<Path> snapshots = StateHistoryFolderTest.snapshots(chain);
         assertThat(snapshots).hasSize(1);
-        assertThat(StateHistoryFolderTest.manifest(snapshots.get(0)).parts()).as("31 MiB in parts of 24 MiB")
+        assertThat(StateHistoryFolderTest.manifest(snapshots.get(0)).parts()).as("41 MiB in parts of 32 MiB")
                 .hasSizeGreaterThan(1);
         assertThat(StateHistoryFolderTest.entries(snapshots.get(0)))
                 .isEqualTo(StateHistoryFolderTest.hex(chain.stateAt(5)));
@@ -294,7 +294,7 @@ class StateHistoryRebuilderTest {
         StateHistoryRebuilder rebuilder = rebuilder(chain, 1);
         for (long height : new long[]{1, 3, 5}) {
             for (byte[] key : List.of(largeKey, "one-mebibyte".getBytes(StandardCharsets.UTF_8),
-                    "part-spanning-29".getBytes(StandardCharsets.UTF_8))) {
+                    "part-spanning-39".getBytes(StandardCharsets.UTF_8))) {
                 StateHistoryRebuilder.Answer answer = rebuilder.state(height, key);
                 assertThat(answer.value()).isEqualTo(chain.trieAt(height).get(key));
                 assertThat(answer.proofWire()).isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
