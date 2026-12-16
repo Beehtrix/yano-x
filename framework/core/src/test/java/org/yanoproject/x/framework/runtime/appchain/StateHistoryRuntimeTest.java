@@ -222,6 +222,93 @@ class StateHistoryRuntimeTest {
         }
     }
 
+    /**
+     * T5 (H4): the runtime's folder thread folds snapshots, and for random heights and keys the archive tool's proof
+     * bytes equal the proof of the node itself, which retains every trie version ({@code archive}).
+     */
+    @Test
+    void theRebuiltProofsAreTheNodesProofs() throws Exception {
+        Path base = directory.resolve("proofs");
+        Map<String, String> folding = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "4",
+                StateHistorySettings.SNAPSHOT_EVERY_HEIGHTS, "8");
+        AppLedgerRuntime runtime = runtime(base, "archive", folding);
+        try {
+            submit(runtime, 0, 60, 2);
+            StateHistoryFolder folder = runtime.ledger.stateHistoryFolder().orElseThrow();
+            await(() -> {
+                folder.wake();
+                return ((Number) history(runtime).get("newestSnapshotHeight")).longValue() >= 24;
+            }, 60);
+            Map<?, ?> history = history(runtime);
+            assertThat(history.get("state")).isIn("OK", "LAGGING");
+            assertThat(((Number) history.get("folds")).longValue()).isGreaterThanOrEqualTo(3);
+            long sealed = ((Number) history.get("newestSealedHeight")).longValue();
+            AppLedgerStore ledger = runtime.ledger;
+            StateHistoryRebuilder.Trust trust = new StateHistoryRebuilder.Trust() {
+                @Override
+                public Optional<byte[]> stateRoot(long height) {
+                    return ledger.block(height).map(block -> block.stateRoot());
+                }
+
+                @Override
+                public long tipHeight() {
+                    return ledger.tipHeight();
+                }
+
+                @Override
+                public String describe() {
+                    return "the node";
+                }
+            };
+            StateCommitmentIdentity identity = ledger.stateCommitmentIdentity();
+            java.util.Random random = new java.util.Random(5);
+            try (StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(
+                    StateHistorySource.local(Path.of(base.resolve(CHAIN) + "-history")), CHAIN,
+                    HexFormat.of().formatHex(identity.genesisId()), identity.profile().id(), trust,
+                    directory.resolve("tool-work"), 64L * 1024 * 1024, 2)) {
+                for (int query = 0; query < 25; query++) {
+                    long height = 1 + random.nextInt((int) sealed);
+                    String name = random.nextInt(5) == 0 ? "counter" : "acct/" + random.nextInt(60);
+                    byte[] key = name.getBytes(StandardCharsets.UTF_8);
+                    StateHistoryRebuilder.Answer answer = rebuilder.state(height, key);
+                    var proof = ledger.stateBackend().prove(height, key).orElseThrow();
+                    assertThat(answer.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+                    assertThat(answer.proofWire()).as("proof of %s at %d", name, height)
+                            .isEqualTo(proof.nativeProof());
+                    assertThat(answer.value()).isEqualTo(proof.value());
+                }
+            }
+        } finally {
+            runtime.close();
+        }
+    }
+
+    /** D5, D6: an archive that does not start at height 1 has no base to fold from and says so. */
+    @Test
+    void anArchiveStartedLateWaitsForASnapshotBase() throws Exception {
+        Path base = directory.resolve("late");
+        AppLedgerRuntime proofs = runtime(base, "prune-proofs");
+        try {
+            submit(proofs, 0, 3, 1);
+        } finally {
+            proofs.close();
+        }
+        Map<String, String> folding = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "2",
+                StateHistorySettings.SNAPSHOT_EVERY_HEIGHTS, "4");
+        AppLedgerRuntime archive = runtime(base, "archive", folding);
+        try {
+            submit(archive, 3, 12, 1);
+            StateHistoryFolder folder = archive.ledger.stateHistoryFolder().orElseThrow();
+            await(() -> {
+                folder.wake();
+                return String.valueOf(history(archive).get("foldWaiting")).contains("no snapshot base");
+            }, 30);
+            assertThat(history(archive).get("newestSnapshotHeight")).isEqualTo(0L);
+        } finally {
+            archive.close();
+        }
+    }
+
     private static byte[] digest(AppLedgerStore store, long height) {
         List<byte[]> parts = store.stateChangeRecordParts(height);
         assertThat(parts).as("record of height %d", height).isNotEmpty();

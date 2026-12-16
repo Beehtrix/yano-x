@@ -1,0 +1,725 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import com.bloxbean.cardano.vds.core.api.NodeStore;
+import com.bloxbean.cardano.vds.mpf.MpfTrie;
+import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.WriteBatch;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+/**
+ * Historical state rebuilt from a state history archive (ADR-076 D8), outside the validator: the engine of
+ * {@code appchain history prove/state/verify/serve}.
+ *
+ * <p>For height {@code H} it picks the newest usable snapshot {@code S ≤ H} (not marked bad; the empty trie at height
+ * 0 when the segments reach back to height 1), materializes it into a disk-backed CCL {@code MpfTrie} over a scratch
+ * RocksDB node store (kept in a small LRU of materialized bases, each built from its snapshot and never advanced),
+ * takes a hard-link checkpoint of it for this query alone, folds the net delta {@code S+1..H} (the last write per
+ * key), applies it once, and compares the root with the trusted {@code stateRoot(H)}. Only an equal root is answered
+ * (H3); anything else is a {@link StateHistoryRefusal} naming the height. A materialized base is also checked against
+ * the trusted root of its height first; one that does not match is not used again by this instance, and the next
+ * older base is tried. The proof is the trie's own proof wire, byte for byte what a node holding trie version
+ * {@code H} serves (H4).</p>
+ *
+ * <p>Roots in archive files are hints; the only roots trusted are the ones {@link Trust} gives. Every DuckDB use goes
+ * through {@link StateHistoryParquet}; memory is bounded by its {@code memory_limit}, the scratch stores' small
+ * caches and a fixed batch of trie mutations.</p>
+ */
+public final class StateHistoryRebuilder implements AutoCloseable {
+    /** Trie mutations applied per batch: bounds the heap a batch takes. */
+    static final int APPLY_BATCH = 16_384;
+    /** Verify writes the overlay's reachable nodes to disk once it holds this many bytes. */
+    static final long OVERLAY_FLUSH_BYTES = 64L * 1024 * 1024;
+    private static final byte[] EMPTY_ROOT = new byte[32];
+    private static final HexFormat HEX = HexFormat.of();
+
+    /** Where trusted state roots come from (ADR-076 §3): never the archive's own files. */
+    public interface Trust {
+        /** The trusted state root of {@code height}; empty when the trust source has no block at that height. */
+        Optional<byte[]> stateRoot(long height) throws IOException;
+
+        /** The trust source's tip height. */
+        long tipHeight() throws IOException;
+
+        /** A hint that roots {@code from..to} are about to be asked for one by one. */
+        default void prefetch(long from, long to) throws IOException {
+        }
+
+        /** What this trust source is, for markers and answers. */
+        String describe();
+    }
+
+    /** How a query ended. */
+    public enum Status {
+        /** The rebuilt root equals the trusted root of the height; the answer is verified. */
+        ANSWERED,
+        /** The height is committed but not yet in a sealed segment (ADR-076 D4). */
+        PENDING,
+        /** The archive does not hold the height (above the trusted tip, or a gap, or before its start). */
+        NOT_ARCHIVED
+    }
+
+    /** Where a rebuild spent its time (ADR-076 T4), in milliseconds, and how much it moved. */
+    public record Timings(long materializeMs, long checkpointMs, long foldMs, long applyMs, long proveMs,
+                          long baseEntries, long deltaRows, long deltaKeys) {
+    }
+
+    /**
+     * The answer for one key at one height.
+     *
+     * @param value     the value at the height; {@code null} when the key is absent
+     * @param proofWire the trie's proof of the key (inclusion or exclusion) under {@code stateRoot}
+     * @param detail    why there is no answer, for {@link Status#PENDING} and {@link Status#NOT_ARCHIVED}
+     */
+    public record Answer(Status status, long height, byte[] stateRoot, byte[] key, byte[] value, byte[] proofWire,
+                         long baseHeight, Timings timings, String detail) {
+        public boolean present() {
+            return value != null;
+        }
+    }
+
+    /**
+     * What {@code verify} found.
+     *
+     * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
+     * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
+     */
+    public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
+                               List<String> snapshotsVerified, List<String> snapshotsBad, long failedHeight,
+                               long gapAt, String failure) {
+        public boolean passed() {
+            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty();
+        }
+    }
+
+    private final StateHistorySource source;
+    private final StateHistorySegment.ChainIdentity chain;
+    private final Trust trust;
+    private final Path workDir;
+    private final long memoryLimitBytes;
+    private final int cachedBases;
+    private final LinkedHashMap<String, Base> bases = new LinkedHashMap<>(16, 0.75f, true);
+    private final Set<String> failedBases = ConcurrentHashMap.newKeySet();
+    private final AtomicLong sequence = new AtomicLong();
+    private final Object basesLock = new Object();
+
+    /**
+     * @param chainId          the chain whose archive this is
+     * @param genesisIdHex     its genesis id, from the trust source
+     * @param stateProfile     its state commitment profile id, from the trust source
+     * @param workDir          a directory for scratch stores, deleted when this closes
+     * @param memoryLimitBytes DuckDB's {@code memory_limit} for each query
+     * @param cachedBases      materialized bases kept at once (at least 1)
+     */
+    public StateHistoryRebuilder(StateHistorySource source, String chainId, String genesisIdHex, String stateProfile,
+                                 Trust trust, Path workDir, long memoryLimitBytes, int cachedBases)
+            throws IOException {
+        this.source = Objects.requireNonNull(source, "source");
+        this.chain = new StateHistorySegment.ChainIdentity(chainId, genesisIdHex, stateProfile);
+        this.trust = Objects.requireNonNull(trust, "trust");
+        this.workDir = Objects.requireNonNull(workDir, "workDir");
+        if (memoryLimitBytes < StateHistorySettings.MIN_MEMORY_LIMIT_MB * 1024 * 1024 || cachedBases < 1) {
+            throw new IllegalArgumentException("the memory limit must be at least "
+                    + StateHistorySettings.MIN_MEMORY_LIMIT_MB + " MiB and at least one base cached");
+        }
+        this.memoryLimitBytes = memoryLimitBytes;
+        this.cachedBases = cachedBases;
+        StateHistorySegment.deleteTree(workDir);
+        Files.createDirectories(workDir);
+    }
+
+    /** What the last reading of the archive ignored: unreadable, incomplete or other-chain objects. */
+    public List<String> problems() throws IOException {
+        return view().problems();
+    }
+
+    /** The newest height a present segment holds; 0 when none. */
+    public long newestSealedHeight() throws IOException {
+        return view().newestSealed();
+    }
+
+    /**
+     * The value and proof of {@code key} at {@code height}, rebuilt and checked against the trusted root of that
+     * height. Safe to call from several threads: each query has its own checkpoint.
+     */
+    public Answer state(long height, byte[] key) throws StateHistoryRefusal, IOException {
+        Objects.requireNonNull(key, "key");
+        if (height < 1) {
+            throw new IllegalArgumentException("height must be positive");
+        }
+        long tip = trust.tipHeight();
+        if (height > tip) {
+            return notAnswered(Status.NOT_ARCHIVED, height, key, "height " + height + " is above the trusted tip "
+                    + tip);
+        }
+        while (true) {
+            StateHistoryArchiveView view = view();
+            Optional<Candidate> candidate = candidate(view, height);
+            if (candidate.isEmpty()) {
+                long sealed = view.newestSealed();
+                StateHistoryArchiveView.Cover cover = view.cover(0, height);
+                long gap = cover.complete() ? -1 : cover.gapAt();
+                if (height > sealed) {
+                    return notAnswered(Status.PENDING, height, key, "height " + height
+                            + " is committed but not sealed yet; the archive is sealed through height " + sealed);
+                }
+                return notAnswered(Status.NOT_ARCHIVED, height, key, "height " + gap
+                        + " is in no present segment of the archive");
+            }
+            Candidate chosen = candidate.get();
+            Base base;
+            long materializeStarted = System.nanoTime();
+            try {
+                base = base(view, chosen);
+            } catch (StateHistoryRefusal refused) {
+                if (chosen.snapshot() != null) {
+                    // A base that does not match its trusted root is never used again; the next older one is tried.
+                    failedBases.add(chosen.snapshot().name());
+                    continue;
+                }
+                throw refused;
+            }
+            long materializeMs = base.fresh ? (System.nanoTime() - materializeStarted) / 1_000_000 : 0;
+            base.fresh = false;
+            return query(view, base, chosen, height, key, materializeMs);
+        }
+    }
+
+    // ---- choosing and materializing a base ----------------------------------------------------------------------
+
+    /** A base for a height and the segment pieces from it to the height. */
+    private record Candidate(StateHistoryArchiveView.Snapshot snapshot, long height,
+                             List<StateHistoryArchiveView.Piece> pieces) {
+        String name() {
+            return snapshot == null ? "empty" : snapshot.name();
+        }
+    }
+
+    private Optional<Candidate> candidate(StateHistoryArchiveView view, long height) {
+        List<String> excluded = List.copyOf(failedBases);
+        Optional<StateHistoryArchiveView.Snapshot> snapshot = view.newestUsable(height, excluded);
+        while (snapshot.isPresent()) {
+            StateHistoryArchiveView.Cover cover = view.cover(snapshot.get().height(), height);
+            if (cover.complete()) {
+                return Optional.of(new Candidate(snapshot.get(), snapshot.get().height(), cover.pieces()));
+            }
+            // A gap above this base is a gap for every older base too.
+            return Optional.empty();
+        }
+        StateHistoryArchiveView.Cover cover = view.cover(0, height);
+        return cover.complete() ? Optional.of(new Candidate(null, 0, cover.pieces())) : Optional.empty();
+    }
+
+    /** A materialized base: its scratch store, kept open for checkpoints, and its root. */
+    private static final class Base {
+        final String name;
+        final long height;
+        final byte[] root;
+        final StateHistoryScratch store;
+        final long entries;
+        volatile boolean fresh = true;
+        int users;
+        boolean evicted;
+
+        Base(String name, long height, byte[] root, StateHistoryScratch store, long entries) {
+            this.name = name;
+            this.height = height;
+            this.root = root;
+            this.store = store;
+            this.entries = entries;
+        }
+    }
+
+    private Base base(StateHistoryArchiveView view, Candidate candidate) throws StateHistoryRefusal, IOException {
+        synchronized (basesLock) {
+            Base cached = bases.get(candidate.name());
+            if (cached != null) {
+                cached.users++;
+                return cached;
+            }
+            Base made = materialize(view, candidate.snapshot());
+            bases.put(made.name, made);
+            made.users++;
+            while (bases.size() > cachedBases) {
+                Map.Entry<String, Base> eldest = bases.entrySet().iterator().next();
+                bases.remove(eldest.getKey());
+                Base old = eldest.getValue();
+                old.evicted = true;
+                if (old.users == 0) {
+                    old.store.close();
+                }
+            }
+            return made;
+        }
+    }
+
+    private void release(Base base) {
+        synchronized (basesLock) {
+            base.users--;
+            if (base.evicted && base.users == 0) {
+                base.store.close();
+            }
+        }
+    }
+
+    /** Builds a base's trie from its snapshot (or the empty trie) and checks its root against the trusted one. */
+    private Base materialize(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot snapshot)
+            throws StateHistoryRefusal, IOException {
+        Path directory = workDir.resolve("base-" + sequence.incrementAndGet());
+        StateHistoryScratch store = scratch(directory);
+        try {
+            if (snapshot == null) {
+                return new Base("empty", 0, EMPTY_ROOT, store, 0);
+            }
+            byte[] root;
+            long entries;
+            try (StateHistoryParquet parquet = parquet("materialize")) {
+                MaterializeSink sink = new MaterializeSink(store, snapshot);
+                for (StateHistorySnapshot.Part part : snapshot.manifest().parts()) {
+                    parquet.readEntries(view.source().file(StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
+                            part.name()), sink::accept);
+                }
+                root = sink.finish();
+                entries = sink.entries;
+            }
+            byte[] trusted = trustedRoot(snapshot.height());
+            if (!Arrays.equals(root, trusted)) {
+                throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
+                        + " does not rebuild the trusted state root of its height");
+            }
+            return new Base(snapshot.name(), snapshot.height(), root, store, entries);
+        } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
+            store.close();
+            throw failure;
+        } catch (Exception failure) {
+            store.close();
+            throw new IOException("materializing " + snapshot.name() + " failed: " + failure.getMessage(), failure);
+        }
+    }
+
+    /** Applies a snapshot's entries, keys strictly ascending, in fixed-size batches. */
+    private static final class MaterializeSink {
+        private final TrieWriter writer;
+        private final StateHistoryArchiveView.Snapshot snapshot;
+        private byte[] previous;
+        private long entries;
+
+        MaterializeSink(StateHistoryScratch store, StateHistoryArchiveView.Snapshot snapshot) {
+            this.writer = new TrieWriter(store, EMPTY_ROOT);
+            this.snapshot = snapshot;
+        }
+
+        void accept(byte[] key, byte[] value) throws Exception {
+            if (previous != null && Arrays.compareUnsigned(previous, key) >= 0) {
+                throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
+                        + " holds keys out of order");
+            }
+            previous = key;
+            writer.add(key, value);
+            entries++;
+        }
+
+        byte[] finish() throws Exception {
+            return writer.finish();
+        }
+    }
+
+    // ---- one query ----------------------------------------------------------------------------------------------
+
+    private Answer query(StateHistoryArchiveView view, Base base, Candidate candidate, long height, byte[] key,
+                         long materializeMs) throws StateHistoryRefusal, IOException {
+        long id = sequence.incrementAndGet();
+        Path checkpoint = workDir.resolve("query-" + id);
+        try {
+            long checkpointStarted = System.nanoTime();
+            synchronized (base) {
+                base.store.checkpoint(checkpoint);
+            }
+            long checkpointMs = (System.nanoTime() - checkpointStarted) / 1_000_000;
+            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true);
+                 StateHistoryParquet parquet = parquet("query-" + id)) {
+                long foldStarted = System.nanoTime();
+                TrieWriter writer = new TrieWriter(store, base.root);
+                long deltaRows;
+                long deltaKeys;
+                long applyNanos;
+                try (StateHistoryDelta delta = StateHistoryDelta.build(view, candidate.pieces(), parquet,
+                        workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
+                    deltaRows = delta.rows();
+                    long applyStarted = System.nanoTime();
+                    deltaKeys = delta.forEach(writer::add);
+                    writer.flush();
+                    applyNanos = System.nanoTime() - applyStarted;
+                }
+                long foldMs = (System.nanoTime() - foldStarted - applyNanos) / 1_000_000;
+                byte[] root = writer.finish();
+                byte[] trusted = trustedRoot(height);
+                if (!Arrays.equals(root, trusted)) {
+                    throw new StateHistoryRefusal(height, "the rebuilt state root differs from the trusted state "
+                            + "root (rebuilt from " + candidate.name() + ")");
+                }
+                long proveStarted = System.nanoTime();
+                MpfTrie trie = writer.trie();
+                byte[] value = trie.get(key);
+                byte[] proof = trie.getProofWire(key).orElseThrow(() ->
+                        new IllegalStateException("the trie gave no proof of the key"));
+                long proveMs = (System.nanoTime() - proveStarted) / 1_000_000;
+                return new Answer(Status.ANSWERED, height, root, key.clone(), value, proof, base.height,
+                        new Timings(materializeMs, checkpointMs, foldMs, applyNanos / 1_000_000, proveMs,
+                                base.entries, deltaRows, deltaKeys), null);
+            }
+        } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IOException("the rebuild of height " + height + " failed: " + failure.getMessage(), failure);
+        } finally {
+            release(base);
+            StateHistorySegment.deleteTree(checkpoint);
+        }
+    }
+
+    // ---- verify (D5, D8) ----------------------------------------------------------------------------------------
+
+    /**
+     * Checks every height {@code from..to} against its trusted root, replaying the archive height by height from a
+     * base at or below {@code from - 1}, and every snapshot in range by materializing it. Writes a {@code verified}
+     * marker for each segment whose every height passed and each snapshot that matched, and a {@code bad} marker for
+     * each snapshot that did not. Stops at the first height whose root differs.
+     */
+    public VerifyReport verify(long from, long to, Consumer<String> progress) throws IOException {
+        StateHistoryArchiveView view = view();
+        long last = Math.min(to, Math.min(view.newestSealed(), trust.tipHeight()));
+        long first = Math.max(1, from);
+        List<String> segmentsVerified = new ArrayList<>();
+        List<String> snapshotsVerified = new ArrayList<>();
+        List<String> snapshotsBad = new ArrayList<>();
+        if (last < first) {
+            return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad, -1, -1,
+                    "nothing sealed in range");
+        }
+        // Snapshots in range: each is materialized and checked on its own.
+        for (StateHistoryArchiveView.Snapshot snapshot : view.snapshots()) {
+            if (snapshot.height() < first || snapshot.height() > last) {
+                continue;
+            }
+            progress.accept("checking snapshot " + snapshot.name());
+            checkSnapshot(view, snapshot, snapshotsVerified, snapshotsBad);
+        }
+        view = view();
+        // A base at or below first - 1 whose root matches; bad ones are marked and skipped.
+        Candidate start = null;
+        Base base = null;
+        while (base == null) {
+            Optional<StateHistoryArchiveView.Snapshot> snapshot = view.newestUsable(first - 1,
+                    List.copyOf(failedBases));
+            Candidate candidate = snapshot.map(s -> new Candidate(s, s.height(), List.of()))
+                    .orElse(new Candidate(null, 0, List.of()));
+            try {
+                progress.accept("materializing the base " + candidate.name());
+                base = base(view, candidate);
+                start = candidate;
+            } catch (StateHistoryRefusal refused) {
+                failedBases.add(candidate.name());
+                markBad(candidate.snapshot(), snapshotsBad, refused.getMessage());
+            }
+        }
+        StateHistoryArchiveView.Cover cover = view.cover(start.height(), last);
+        long checkedTo = cover.complete() ? last : cover.gapAt() - 1;
+        trust.prefetch(start.height() + 1, checkedTo);
+        long id = sequence.incrementAndGet();
+        Path checkpoint = workDir.resolve("verify-" + id);
+        long[] verified = {0};
+        long[] failed = {-1};
+        String[] failure = {null};
+        try {
+            synchronized (base) {
+                base.store.checkpoint(checkpoint);
+            }
+            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true);
+                 StateHistoryParquet parquet = parquet("verify-" + id)) {
+                RocksDbNodeStore durable = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
+                OverlayNodes overlay = new OverlayNodes(durable, store);
+                MpfTrie trie = trie(overlay, base.root);
+                Map<String, long[]> passedBySegment = new HashMap<>();
+                long startHeight = start.height();
+                view.readHeights(cover.pieces(), parquet, () -> false, (height, rows) -> {
+                    if (failed[0] >= 0) {
+                        return;
+                    }
+                    List<MpfTrie.Mutation> mutations = new ArrayList<>(rows.size());
+                    for (StateChangeRecordCodec.Entry row : rows) {
+                        mutations.add(row.value() == null ? MpfTrie.Mutation.delete(row.key())
+                                : MpfTrie.Mutation.put(row.key(), row.value()));
+                    }
+                    if (!mutations.isEmpty()) {
+                        trie.applyBatch(mutations);
+                    }
+                    byte[] root = rootOf(trie);
+                    if (!Arrays.equals(root, trustedRoot(height))) {
+                        failed[0] = height;
+                        failure[0] = "the state root rebuilt at height " + height
+                                + " differs from the trusted state root";
+                        return;
+                    }
+                    verified[0]++;
+                    if (overlay.bytes() >= OVERLAY_FLUSH_BYTES) {
+                        overlay.flush(root);
+                    }
+                    if ((height - startHeight) % 10_000 == 0) {
+                        progress.accept("verified through height " + height);
+                    }
+                });
+                for (StateHistoryArchiveView.Piece piece : cover.pieces()) {
+                    StateHistoryArchiveView.Segment segment = piece.segment();
+                    long[] range = passedBySegment.computeIfAbsent(segment.name(), name -> new long[]{
+                            Long.MAX_VALUE, Long.MIN_VALUE});
+                    long passedTo = failed[0] >= 0 ? Math.min(piece.to(), failed[0] - 1) : piece.to();
+                    if (passedTo >= piece.from()) {
+                        range[0] = Math.min(range[0], piece.from());
+                        range[1] = Math.max(range[1], passedTo);
+                    }
+                }
+                for (StateHistoryArchiveView.Segment segment : view.segments()) {
+                    long[] range = passedBySegment.get(segment.name());
+                    if (range != null && range[0] <= segment.from() && range[1] >= segment.to()) {
+                        mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(),
+                                segment.to(), segment.manifest().stateRoot());
+                        segmentsVerified.add(segment.name());
+                    }
+                }
+            }
+        } catch (StateHistoryRefusal refused) {
+            failed[0] = refused.height();
+            failure[0] = refused.getMessage();
+        } catch (IOException | RuntimeException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IOException("verify failed: " + error.getMessage(), error);
+        } finally {
+            release(base);
+            StateHistorySegment.deleteTree(checkpoint);
+        }
+        long gapAt = cover.complete() ? -1 : cover.gapAt();
+        if (failure[0] == null && gapAt >= 0) {
+            failure[0] = "height " + gapAt + " is in no present segment";
+        }
+        return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
+                failed[0], gapAt, failure[0]);
+    }
+
+    private void checkSnapshot(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot snapshot,
+                               List<String> verified, List<String> bad) throws IOException {
+        Base base;
+        try {
+            base = materialize(view, snapshot);
+        } catch (StateHistoryRefusal refused) {
+            failedBases.add(snapshot.name());
+            markBad(snapshot, bad, refused.getMessage());
+            return;
+        }
+        try {
+            mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), snapshot.height(),
+                    base.root);
+            verified.add(snapshot.name());
+        } finally {
+            base.store.close();
+        }
+    }
+
+    private void markBad(StateHistoryArchiveView.Snapshot snapshot, List<String> bad, String reason)
+            throws IOException {
+        if (snapshot == null) {
+            return;
+        }
+        source.mark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
+                ("{\"height\":" + snapshot.height() + ",\"reason\":\"" + reason.replace("\"", "'")
+                        + "\",\"trust\":\"" + trust.describe().replace("\"", "'") + "\",\"atMs\":"
+                        + System.currentTimeMillis() + "}\n").getBytes(StandardCharsets.UTF_8));
+        bad.add(snapshot.name());
+    }
+
+    private void mark(String marker, StateHistorySource.Kind kind, String name, long height, byte[] root)
+            throws IOException {
+        source.mark(marker, kind, name, ("{\"height\":" + height + ",\"stateRoot\":\"" + HEX.formatHex(root)
+                + "\",\"trust\":\"" + trust.describe().replace("\"", "'") + "\",\"atMs\":"
+                + System.currentTimeMillis() + "}\n").getBytes(StandardCharsets.UTF_8));
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------------
+
+    private StateHistoryArchiveView view() throws IOException {
+        return StateHistoryArchiveView.scan(source, chain);
+    }
+
+    private byte[] trustedRoot(long height) throws IOException, StateHistoryRefusal {
+        return trust.stateRoot(height).orElseThrow(() ->
+                new StateHistoryRefusal(height, "the trust source has no block at this height"));
+    }
+
+    private StateHistoryScratch scratch(Path directory) throws IOException {
+        try {
+            return StateHistoryScratch.create(directory);
+        } catch (RocksDBException failure) {
+            throw new IOException("cannot open a scratch store at " + directory + ": " + failure.getMessage(),
+                    failure);
+        }
+    }
+
+    private StateHistoryParquet parquet(String name) throws IOException {
+        try {
+            return StateHistoryParquet.open(workDir, memoryLimitBytes, workDir.resolve(".duckdb-tmp-" + name));
+        } catch (java.sql.SQLException failure) {
+            throw new IOException("DuckDB is unavailable: " + failure.getMessage(), failure);
+        }
+    }
+
+    private static Answer notAnswered(Status status, long height, byte[] key, String detail) {
+        return new Answer(status, height, null, key.clone(), null, null, -1, null, detail);
+    }
+
+    static MpfTrie trie(NodeStore store, byte[] root) {
+        return Arrays.equals(root, EMPTY_ROOT) ? new MpfTrie(store) : new MpfTrie(store, root);
+    }
+
+    static byte[] rootOf(MpfTrie trie) {
+        byte[] root = trie.getRootHash();
+        return root == null ? EMPTY_ROOT.clone() : root;
+    }
+
+    @Override
+    public void close() throws IOException {
+        synchronized (basesLock) {
+            for (Base base : bases.values()) {
+                base.store.close();
+            }
+            bases.clear();
+        }
+        StateHistorySegment.deleteTree(workDir);
+    }
+
+    /** Applies mutations to a trie over a scratch store in fixed-size batches, each written as one RocksDB batch. */
+    static final class TrieWriter {
+        private final StateHistoryScratch store;
+        private final RocksDbNodeStore nodes;
+        private final MpfTrie trie;
+        private final List<MpfTrie.Mutation> pending = new ArrayList<>(APPLY_BATCH);
+
+        TrieWriter(StateHistoryScratch store, byte[] root) {
+            this.store = store;
+            this.nodes = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
+            this.trie = StateHistoryRebuilder.trie(nodes, root);
+        }
+
+        void add(byte[] key, byte[] value) throws Exception {
+            pending.add(value == null ? MpfTrie.Mutation.delete(key) : MpfTrie.Mutation.put(key, value));
+            if (pending.size() >= APPLY_BATCH) {
+                flush();
+            }
+        }
+
+        void flush() throws Exception {
+            if (pending.isEmpty()) {
+                return;
+            }
+            try (WriteBatch batch = new WriteBatch()) {
+                nodes.withBatch(batch, () -> {
+                    trie.applyBatch(pending);
+                    return null;
+                });
+                store.write(batch);
+            }
+            pending.clear();
+        }
+
+        byte[] finish() throws Exception {
+            flush();
+            return rootOf(trie);
+        }
+
+        MpfTrie trie() {
+            return trie;
+        }
+    }
+
+    /**
+     * Nodes written while verifying stay in memory until they reach {@link #OVERLAY_FLUSH_BYTES}; then only the nodes
+     * reachable from the current root are written to disk, so the nodes each height replaces do not accumulate.
+     */
+    static final class OverlayNodes implements NodeStore {
+        private final RocksDbNodeStore durable;
+        private final StateHistoryScratch store;
+        private final Map<ByteBuffer, byte[]> nodes = new HashMap<>();
+        private long bytes;
+
+        OverlayNodes(RocksDbNodeStore durable, StateHistoryScratch store) {
+            this.durable = durable;
+            this.store = store;
+        }
+
+        @Override
+        public byte[] get(byte[] key) {
+            byte[] node = nodes.get(ByteBuffer.wrap(key));
+            return node != null ? node.clone() : durable.get(key);
+        }
+
+        @Override
+        public void put(byte[] key, byte[] value) {
+            if (nodes.put(ByteBuffer.wrap(key.clone()), value.clone()) == null) {
+                bytes += key.length + value.length;
+            }
+        }
+
+        @Override
+        public void delete(byte[] key) {
+            // Nodes are content-addressed and never deleted while verifying.
+        }
+
+        long bytes() {
+            return bytes;
+        }
+
+        /** Writes the in-memory nodes reachable from {@code root} to disk and forgets every in-memory node. */
+        void flush(byte[] root) throws RocksDBException {
+            try (WriteBatch batch = new WriteBatch()) {
+                ArrayDeque<byte[]> stack = new ArrayDeque<>();
+                stack.push(root);
+                while (!stack.isEmpty()) {
+                    byte[] hash = stack.pop();
+                    byte[] node = nodes.remove(ByteBuffer.wrap(hash));
+                    if (node == null) {
+                        continue;
+                    }
+                    batch.put(durable.nodesHandle(), durable.keyPrefixer().prefix(hash), node);
+                    for (byte[] child : MpfReachableMarks.children(node)) {
+                        stack.push(child);
+                    }
+                    if (batch.getDataSize() >= StateHistoryScratch.BATCH_BYTES) {
+                        store.write(batch);
+                    }
+                }
+                store.write(batch);
+            }
+            nodes.clear();
+            bytes = 0;
+        }
+    }
+}
