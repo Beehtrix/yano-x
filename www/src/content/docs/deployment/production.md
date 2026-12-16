@@ -143,7 +143,8 @@ nesting).
 - Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` after each fold, for
   example daily, with `--from` one above the newest verified snapshot's height (the default replays from height
   1): it checks every height and snapshot against your node's roots and marks them verified (retention keeps the
-  newest verified snapshot). It exits non-zero when nothing was checked. `appchain history serve` answers
+  newest verified snapshot). It exits non-zero when nothing was checked. Advance the scheduled `--from` only after
+  a run that exited 0; after a failure, run the same range again. `appchain history serve` answers
   historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
   `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process with
   DuckDB limited to `--memory-mb` (default 256) per query and its scratch RocksDB on `--work`; a cold query

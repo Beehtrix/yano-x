@@ -1726,7 +1726,7 @@ JVM distribution, whose `yano.jar` carries DuckDB and RocksDB:
 ./yano.sh appchain history prove  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
     --height 120 --key-text acct/42          # or --key <hex>; state prints the value only
 ./yano.sh appchain history verify --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
-    --from 200001                            # one above the newest verified snapshot
+    --from 200001        # one above the newest verified snapshot; advance only after a run that exited 0
 ./yano.sh appchain history serve  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> --port 7690
 ```
 
@@ -1752,9 +1752,10 @@ folder never folds from a bad snapshot. It stops at the first height that
 fails. By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the newest verified
 snapshot's height, so each run replays from that snapshot and checks what is
-new. It exits 1 when nothing was checked, or less than an explicit `--to`
-asked for. An archive that does not start at height 1 cannot be verified until
-it holds a snapshot at or below its start.
+new. Advance a scheduled `--from` only after a run that exited 0; after a
+failure, run the same range again. It exits 1 when nothing was checked, or
+less than an explicit `--to` asked for. An archive that does not start at
+height 1 cannot be verified until it holds a snapshot at or below its start.
 
 `serve` answers
 `GET /api/v1/app-chain/chains/<chain-id>/state/proof/<keyHex>?height=<h>` with
