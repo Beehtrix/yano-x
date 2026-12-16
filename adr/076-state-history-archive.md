@@ -1,8 +1,8 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r3). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-16, r4). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
-  (`e553364e2`); see the revision history.
+  (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`); see the revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -186,12 +186,12 @@ removes); a history flag on every tier (`prune-history` plus a history archive i
   of an unchanged value, a delete of an absent key); the loader tolerates them (D8).
 - **Rows** in the archive: `(height, ordinal, key, value)`, with `value` NULL for a delete. Keys of any length the MPF
   backend accepts are stored as is. The trie path is `blake2b-256(key)` and is **derived, not stored** (r3: a stored
-  path would add about 129 B per payment of incompressible bytes). Rows of one height are ordered by path; `ordinal`
-  is the position in that order.
+  path would add about 129 B per payment of incompressible bytes). Rows of one height are ordered by key (bytewise);
+  `ordinal` is the position in that order. Trie loading does not depend on row order.
 - **Block row H**: height, block hash, timestamp, `stateRoot(H)` and `stateRoot(H−1)` as hints, the row count, and a
-  **digest**: blake2b-256 over the canonical CBOR array of `[key, value / null]` in path order. The digest is a
+  **digest**: blake2b-256 over the canonical CBOR array of `[key, value / null]` in key order. The digest is a
   comparison aid between archives, not a trust root and not consensus (H9).
-- **Snapshot S**: every live entry at height S as `(key, value)` ordered by path, in parts (D5).
+- **Snapshot S**: every live entry at height S as `(key, value)` ordered by key, in parts (D5).
 - Nothing else: messages are in `app_blocks`, outcomes in `app_outcomes`, both kept by `archive`.
 
 The state at height H is `snapshot(S) + write records S+1..H` for the newest snapshot `S ≤ H`.
@@ -208,8 +208,9 @@ set that cannot express "all keys").
   no clone, no sort. Discarded proposals and shadow or serial rechecks drop it with their prepared commit.
 - **Staging.** Only `MpfPreparedCommit.stage(batch)`, i.e. only the winning commit, serializes the map into the column
   family `app_state_changes`, keys `u64be(H) ‖ u32be(part)` with parts of at most 4 MiB, in the **same synced batch**
-  as the block. The record is durable exactly when the block is. A failure to serialize (it has no expected cause)
-  never fails the commit: the batch gets a gap record for H instead.
+  as the block. The record is durable exactly when the block is. The record is fully encoded into its parts
+  before any part is added to the batch, so a failure to serialize (it has no expected cause) leaves no partial record:
+  the batch gets a gap record for H instead, and the commit proceeds.
 - **Where capture is on.** Only the runtime's own ledger on an `archive` MPF node, in the engine's commit paths
   (`AppChainEngine.java:1173` certified catch-up, `:4380` finalization). Offline tools that commit into their own
   destination stores (`FxBlockApplier`, `ObservationLedgerRebuilder`) do not capture.
@@ -217,17 +218,23 @@ set that cannot express "all keys").
   (or moved to test fixtures) in M1, so no future caller commits a block without passing the capture point.
 - **The queue is the durable buffer**, not trie versions. Trie-version pruning is independent of the archive: no
   lease, no gate, no watermark in the pruner.
-- **Bound: when the queue is full, new heights are not captured.** The node keeps an exact byte counter of queued
-  records (rebuilt from the column family at start, increased at commit, decreased at seal). When the counter exceeds
-  `storage.history.queue-max-mb` (default 16,384), or the ledger volume's free space is below
-  `storage.history.min-free-mb` (default 4,096), the commit batch writes no record and instead opens or extends a
-  gap record (`app_meta` `history/gap/<from>` → `to`) for that height. Capture resumes when both are back under their
-  thresholds. Nothing is ever trimmed, so the sealer never races a deletion, and the decision costs the commit thread
-  one counter read and one free-space value refreshed by the archiver once a second.
-- **No write stalls from the queue.** `app_state_changes` has its own options: its write-stall triggers
-  (`level0_slowdown/stop_writes_trigger`, `soft/hard_pending_compaction_bytes_limit`) are disabled, because its size
-  is already bounded by the counter; a large write buffer, ZSTD, no bloom filter. Sealed ranges are removed with
-  `DeleteRange`. T9 runs the queue full for hours and checks commit latency.
+- **Bound: when the queue is full, new heights are not captured.** The node keeps a byte counter of queued
+  records: rebuilt from the column family at start, increased after a commit's durable write, decreased at seal, and
+  recounted from the column family by the sealer every minute, so a commit that fails after its write cannot skew it
+  for long. It is an admission bound, not a correctness input. A record of size `r` is admitted only if
+  `counter + r ≤ storage.history.queue-max-mb` (default 16,384) and the ledger volume's free space is at least
+  `storage.history.min-free-mb` (default 4,096) plus `r`, from a sample no older than five seconds; a stale or
+  unavailable sample counts as low space. Otherwise the commit batch writes no record and instead opens or extends a
+  gap record (`app_meta` `history/gap/<from>` → `to`) for that height. Capture resumes when the counter is below half the bound and free space is
+  above the threshold plus 25 % (hysteresis, so a full queue does not flap into many small gaps). Nothing is ever
+  trimmed, so the sealer never races a deletion, and the decision costs the commit thread one counter read and one
+  free-space value refreshed once a second by a small timer of its own (not by the sealer, which may be busy or
+  `FAILED`).
+- **Write stalls.** `app_state_changes` shares the ledger's WAL and write path, like every other column family, and
+  keeps RocksDB's default stall triggers. Its write volume is about 5 % of the bytes each block already writes, so it
+  adds that share to flush and compaction work and no new stall source; options: ZSTD, no bloom filter. Sealed ranges
+  are removed with `DeleteRange`. T9 measures commit latency while the queue fills, while it is full, and while seals
+  delete large ranges.
 - Commit-path cost: one serialization of the winning write set (about 425 B raw per payment, about 5 % of the bytes
   the MPF already writes per payment) and no reads. T1 measures it per committed and per attempted block.
 
@@ -257,13 +264,16 @@ produce the same name for different content.
   height from the start is in the queue, in a sealed segment, or in a gap record (H2).
 - **Sealing.** The archiver seals the oldest queued range when it reaches `storage.history.segment-heights` (default
   10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900). It reads the range under
-  one RocksDB snapshot and checks that every height of the range has a record. It streams rows to Parquet parts of at
+  one RocksDB snapshot and checks that every height of the range has a record; a segment never spans a gap. It streams rows to Parquet parts of at
   most 64 MB each through a throwaway DuckDB instance, so a seal fits the memory limit at any segment size. Then, in
   order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync that directory, rename it to its final
-  name, fsync `segments/`, and only then `DeleteRange` the queue range and lower the byte counter.
-- **Recovery at start.** Temporary directories are deleted. A complete segment whose heights are still queued (a crash
-  after the rename, before the `DeleteRange`) has its files checked against its manifest, and exactly its range is
-  removed from the queue.
+  name, fsync `segments/`, and only then, in one batch, `DeleteRange` the queue range and advance
+  `history/sealed-through`, and lower the byte counter.
+- **Recovery at start.** Temporary directories are deleted. For a complete segment whose heights are still queued (a
+  crash after the rename, before the `DeleteRange`), the sealer checks its files against its manifest **and** each
+  height's block-row digest against the digest of the queued record for that height; only if all match does it fsync
+  `segments/` again and then remove exactly that range from the queue. A segment that does not match is ignored (and
+  reported), and the queued range is sealed anew.
 - **Continuity is by height range and roots.** The reader assembles history from manifests by height: a manifest
   covers `[from, to]` with `stateRoot(from−1)` and `stateRoot(to)`; overlapping segments are allowed (a replay
   node's, D9) and the reader takes each height from one verified segment. There is no predecessor digest, so a
@@ -287,7 +297,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   from a replay archive node (D9). The node never walks its trie for the archive.
 - **Folding.** Every `storage.history.snapshot-every-heights` (default 100,000, Q6), a second archiver thread builds
   `snapshot(S₂)` from `snapshot(S₁)` plus write records `S₁+1..S₂` in DuckDB: the last write per key wins, deletes
-  remove the key, ordered by path, written in parts of at most 512 MB with a manifest. Folds never delay seals (their
+  remove the key, ordered by key, written in parts of at most 512 MB with a manifest. Folds never delay seals (their
   own thread).
 - **Verification has one owner: `appchain history verify`** (D8), run by the operator or a scheduler next to the node,
   with the node as its trust source. It loads a snapshot, checks its root against the trusted `stateRoot(S)`, and
@@ -311,15 +321,21 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   commits.
 - **Lifecycle.** On runtime stop or restart, archive threads are stopped and joined **before** the ledger and any
   DuckDB instance close; a seal or fold in progress is abandoned and redone.
-- **Start checks and coverage.** Before the first capture of a runtime generation:
-  1. every manifest's chain identity is this chain's, and the newest manifest's last root equals the ledger's header
-     root at its height, which is at most the tip; otherwise `FAILED`, nothing appended (H10);
-  2. the range from `history/start` (or genesis) to the tip is reconciled against the manifests whose files are
-     present with the right sizes, the queue, and the gap records; every uncovered range (a lost or restored archive
-     directory, heights committed while the tier was not `archive`) gets a durable gap record, and status is
-     `DEGRADED`.
-  A switch from another tier to `archive` sets `history/start` at the first capturing commit; the heights below it are
-  a gap until imported.
+- **Start checks and coverage**, in two parts so that nothing on the archive volume sits in front of a commit:
+  1. **Before the first capture** of a runtime generation, from RocksDB alone: if the last committed height is neither
+     in the queue nor in a gap record and is above the newest sealed height recorded in `app_meta`
+     (`history/sealed-through`, written with each seal's `DeleteRange`), the heights since are written as a gap
+     record. Capture then proceeds.
+  2. **On the sealer thread**, without blocking capture: every manifest's chain identity is this chain's and the
+     newest manifest's last root equals the ledger's header root at its height, which is at most the tip (otherwise
+     `FAILED`; capture continues into the bounded queue, nothing is sealed, H10); and the range from `history/start`
+     (or genesis) to the tip is reconciled against the segments that are present locally with the right sizes or
+     recorded as uploaded and verified (`markers/uploaded`, or found by `list` in a configured store), the queue and
+     the gap records. Every uncovered range (a lost or restored archive directory, a deleted segment) gets a
+     durable gap record, and status is `DEGRADED`. The same reconciliation runs periodically and closes a gap record
+     when verified segments (an import, D9) cover it.
+  `history/start` is written once, by the first capturing commit ever; it never moves. Heights below it, and heights
+  committed while the tier was not `archive`, are gaps until imported.
 - **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), start, newest
   sealed height, queue bytes and heights, capture suspended or not, gaps, newest snapshot and whether it is verified,
   upload backlog, last error; metrics for the same.
@@ -340,7 +356,10 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   (`storage.history.upload-max-mbps`). Objects stay below a single PutObject's limit because parts are capped (D4, D5).
 - **Local deletion** (`storage.history.local-retention`: `all` by default, or a height or duration). A local file is
   deleted only if **all** hold:
-  1. at least one configured store holds it, verified (with no store, nothing is deleted by age);
+  1. for a segment or a pinned base snapshot (sole copies): at least one store is configured and **every** configured
+     store holds it, verified, so each store alone can serve a bucket-only rebuild (with no store, these are never
+     deleted). A folded snapshot is derived data (rebuildable from its base and the write
+     records): beyond `snapshot-keep` it is deleted locally with or without a store;
   2. it is not a segment newer than the newest verified snapshot, nor that snapshot or its predecessor;
   3. it is not the base snapshot of a covered interval that does not start at genesis.
   The newest manifest and the queue are never deleted by retention (H5).
@@ -379,7 +398,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   commits capture the same records (D3).
 - `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
   checking every imported height's root against the trusted header root; the segments keep their own names and
-  ranges (D4), and the node's gap record for the covered range is closed.
+  ranges (D4). The tool does not write the node's ledger: the node's own reconciliation (D6) finds the verified
+  segments and closes the gap record.
 - A Parquet snapshot never seeds a replay: replay needs ledger metadata (membership, sender floors) that a state
   snapshot does not carry.
 
@@ -412,7 +432,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy or a needed base. | D4, D5, D7 |
-| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one 64 MB part; the queue cannot cause a write stall. | D3, D4, D6 |
+| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one 64 MB part. | D3, D4, D6 |
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments. | D2, D5, D9 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
@@ -447,7 +467,7 @@ M4 reports the measured figure and the levers applied; whether that is enough is
 **Levers, in order** (each keeps every guarantee):
 
 1. D10 dictionary compression for block data (this ADR; T11).
-2. Write records sorted by path within a segment, ZSTD-19 (this ADR, M0 shows 147–221 B; the archiver's CPU, not the
+2. Write records sorted by key within a segment, ZSTD-19 (this ADR, M0 shows 147–221 B; the archiver's CPU, not the
    validator's).
 3. A per-chain option to turn off the topic/sender query index (84 B per payment); needs a maintainer decision because
    it removes a query feature on chains that turn it off (Q9).
@@ -470,9 +490,9 @@ of **history** stay local cheaply as block data and write records.
 | T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load; the snapshot interval is set from it. | M2 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder rows, swap a snapshot part, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
-| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`), mid-fold, mid-upload; restart yields identical rows (Parquet bytes and seal ranges may differ) and no uncovered height; a seal at the maximum segment size under the default memory limit. H2, H5, H8 | M1, M3 |
+| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold, mid-upload; restart yields identical rows (Parquet bytes and seal ranges may differ) and no uncovered height; a seal at the maximum segment size under the default memory limit. H2, H5, H8 | M1, M3 |
 | T8 | Queue bound and low space: archiver stopped; capture is suspended with the gap record in each commit batch; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
-| T9 | Failure isolation: native-load failure, DuckDB error, archive volume full, store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
+| T9 | Failure isolation: native-load failure, DuckDB error, archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
 | T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. | M0 |
 | T12 | Upload and retention: idempotent re-upload, interrupted upload, checksum mismatch, retention never deletes a fold input; local directory deleted, then `verify` and `prove` from a private bucket only. H5, H7 | M3 |
@@ -601,3 +621,20 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - Codex P2 (query ahead of its base) → D8: the base is the newest snapshot `S ≤ H`, materialized per base in an LRU.
   - Codex P2 (seal reads) → D4: one RocksDB snapshot per seal, every height checked.
   - C4 → D2: keys of any length the MPF backend accepts.
+- **r4** (2026-12-16; Fable approved r3 `9599fe47c` with P2 notes; Codex reviewed r3, triaged by Fable):
+  - F21 → D7: folded snapshots are derived data, deleted beyond `snapshot-keep` with or without a store; only segments
+    and pinned bases need a verified store copy before deletion.
+  - F22 → D6, T9: the pre-capture check reads RocksDB only (`history/sealed-through`); manifest reconciliation runs on
+    the sealer thread and never delays a commit; it also closes gaps that imports cover.
+  - F23 → D2/D5 and §7 (order by key), D3 (resume hysteresis, free-space timer, memtable stall caveat), H6, D4 (a
+    segment never spans a gap; `sealed-through` advanced with the `DeleteRange`), D9 (the node closes imported gaps).
+  - Codex r3-1 → D4: recovery fsyncs `segments/` again before deleting a recovered range.
+  - Codex r3-2 → D3, H6, T9: the queue keeps RocksDB's default stall triggers (r3 disabled some); T9 measures commit
+    latency while filling, full and sealing.
+  - Codex r3-3 → D3, T9: admission counts the incoming record's size; a stale or missing free-space sample counts as low.
+  - Codex r3-4 → D4, T7: recovery deletes a queued range only when the segment's per-height digests match the queued
+    records.
+  - Codex r3-5 → D3: the byte counter is charged after the durable write and recounted every minute.
+  - Codex r3-6 → D3, T7: a record is fully encoded before any part enters the batch.
+  - Codex r3-7 → D6: uploaded segments count as covered; `history/start` is written once.
+  - Codex r3-8 → D7: deleting a sole copy needs every configured store to hold it.
