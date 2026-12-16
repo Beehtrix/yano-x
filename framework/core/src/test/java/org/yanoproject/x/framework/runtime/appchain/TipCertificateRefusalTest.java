@@ -3,7 +3,6 @@ package org.yanoproject.x.framework.runtime.appchain;
 import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.rocksdb.WriteBatch;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
@@ -13,7 +12,6 @@ import org.yanoproject.x.framework.api.appchain.AppLedgerOperatingProfile;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
-import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSeriesDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.snapshot.AuthenticatedSnapshotSourceCommitmentV1;
@@ -112,9 +110,7 @@ class TipCertificateRefusalTest {
             AppBlock block = ledger.block(tip).orElseThrow();
             AppBlock corrupt = block.withCert(new FinalityCert(FinalityCert.SCHEME_ED25519,
                     List.of(new FinalityCert.Signature(MEMBER_KEY, new byte[64]))));
-            try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(corrupt, AppBlockCodec.blockHash(corrupt), block.stateRoot(), batch);
-            }
+            AppLedgerTestFixtures.rewriteTipBlock(ledger, corrupt);
         }
         Snapshot before = snapshot(storePath, identity, prefix, timeoutKey, highWaterKey);
         assertThat(before.lifecycle()).isEqualTo("RESTORING");

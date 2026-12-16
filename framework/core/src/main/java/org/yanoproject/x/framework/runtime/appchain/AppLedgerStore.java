@@ -1996,36 +1996,43 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
-     * Atomically commit a finalized block: block bytes (with cert), tip, message
-     * index and everything already staged in {@code batch} (MPF nodes + state
-     * writes from apply).
-     */
-    void commitBlock(AppBlock block, byte[] blockHash, byte[] newStateRoot, WriteBatch batch) {
-        commitBlock(block, blockHash, newStateRoot, batch, List.of());
-    }
-
-    /**
-     * Commit with extra meta writes in the SAME atomic batch — used by
-     * chain-governed membership (ADR 008.3): pending-approval state and
-     * membership epochs commit atomically with the block that changed them.
-     */
-    void commitBlock(AppBlock block, byte[] blockHash, byte[] newStateRoot, WriteBatch batch,
-                     List<GovernedMembership.MetaWrite> metaWrites) {
-        commitBlockWrites(block, blockHash, newStateRoot, batch, metaWrites);
-    }
-
-    /**
-     * Consume a frozen authenticated-state update into the same durable batch
-     * as the finalized block, indexes, effects, tip, and current root.
+     * Atomically commit a finalized block: block bytes (with cert), tip, message index, the frozen authenticated-state
+     * update and everything already staged in {@code batch}, plus {@code metaWrites} (chain-governed membership, ADR
+     * 008.3), in one durable batch. This is the one commit point of every block (ADR-076 D3): the state commit stages
+     * its write record, when capture is on, into the same batch.
      */
     void commitBlock(AppBlock block, byte[] blockHash, StagedStateCommit stateCommit,
                      WriteBatch batch, List<GovernedMembership.MetaWrite> metaWrites) {
         Objects.requireNonNull(stateCommit, "stateCommit");
         validatePreparedStateCommit(block, stateCommit);
-        stateCommit.stage(batch);
-        stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_LEDGER_STAGE);
-        commitBlockWrites(block, blockHash, stateCommit.stateRoot(), batch, metaWrites);
+        try {
+            stateCommit.stage(batch);
+            stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_LEDGER_STAGE);
+            commitBlockWrites(block, blockHash, stateCommit.stateRoot(), batch, metaWrites);
+        } catch (RuntimeException | Error failure) {
+            try {
+                stateCommit.commitFailed();
+            } catch (RuntimeException | Error cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
         stateCommit.durable();
+    }
+
+    /**
+     * Tests only: replaces the stored tip block with {@code block}, which must be the same block (same height and hash)
+     * with another certificate. Writes the block bytes only; nothing else of the commit changes.
+     */
+    void rewriteTipBlockForTesting(AppBlock block) {
+        if (block.height() != tipHeight() || !Arrays.equals(AppBlockCodec.blockHash(block), tipHash())) {
+            throw new IllegalArgumentException("not the tip block");
+        }
+        try (WriteOptions writeOptions = new WriteOptions().setSync(true)) {
+            db.put(blocksCf, writeOptions, heightKey(block.height()), AppBlockCodec.serialize(block));
+        } catch (RocksDBException failure) {
+            throw new RuntimeException("Failed to rewrite the tip block", failure);
+        }
     }
 
     private void validatePreparedStateCommit(AppBlock block, StagedStateCommit stateCommit) {
