@@ -6,11 +6,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
+import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotEntry;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
 import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -44,6 +47,42 @@ class StateHistoryDeterminismTest {
                 baseline = digests;
             } else {
                 assertThat(digests).as(name + " digests per height").isEqualTo(baseline);
+            }
+        }
+    }
+
+    /**
+     * An authenticated-snapshot-session block (ADR-076 T13): the session writes its descriptor through the candidate
+     * and its secondary nodes into the block's batch. Two nodes committing the same session block record the same
+     * digest, and the record holds the descriptor write.
+     */
+    @Test
+    void anAuthenticatedSnapshotSessionBlockRecordsTheSameDigestOnTwoNodes(@TempDir Path directory) {
+        List<SnapshotEntry> entries = new ArrayList<>();
+        for (int i = 0; i < 8; i++) { // the series allows 10 entries a chunk
+            entries.add(new SnapshotEntry(("account/" + i).getBytes(StandardCharsets.UTF_8),
+                    Integer.toString(100 + i).getBytes(StandardCharsets.UTF_8)));
+        }
+        String digest = null;
+        for (String node : List.of("node-a", "node-b")) {
+            try (AppLedgerStore ledger = AuthenticatedSnapshotRuntimeTest.ledger(directory.resolve(node))) {
+                ledger.enableStateHistoryForTesting(StateHistorySettings.DEFAULTS, () -> Long.MAX_VALUE,
+                        System::currentTimeMillis);
+                AuthenticatedSnapshotRuntime runtime = AuthenticatedSnapshotRuntimeTest.runtime(ledger,
+                        directory.resolve(node + "-archives"));
+                AuthenticatedSnapshotRuntimeTest.buildSnapshot(ledger, runtime, entries);
+                List<StateChangeRecordCodec.Entry> record = StateChangeRecordCodec.decode(
+                        ledger.stateChangeRecordParts(1));
+                assertThat(record).anySatisfy(entry -> assertThat(entry.key())
+                        .isEqualTo(AuthenticatedSnapshotRuntime.descriptorKey("daily", 0)));
+                assertThat(record).noneSatisfy(entry -> assertThat(Arrays.equals(entry.key(),
+                        "account/0".getBytes(StandardCharsets.UTF_8))).isTrue());
+                String recorded = HexUtil.encodeHexString(StateChangeRecordCodec.digest(record));
+                if (digest == null) {
+                    digest = recorded;
+                } else {
+                    assertThat(recorded).as(node).isEqualTo(digest);
+                }
             }
         }
     }

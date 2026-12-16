@@ -94,6 +94,24 @@ public final class AppLedgerTestFixtures {
 
     public static byte[] stateRoot(AppLedgerStore store) { return store.stateRoot(); }
 
+    /** Turns on write-record capture (ADR-076 D3), with the free space reported as unlimited. */
+    public static void enableStateHistory(AppLedgerStore store) {
+        store.enableStateHistoryForTesting(StateHistorySettings.DEFAULTS, () -> Long.MAX_VALUE,
+                System::currentTimeMillis);
+    }
+
+    /** The keys of height {@code height}'s queued write record, in record order; empty when it is not queued. */
+    public static List<byte[]> stateChangeKeys(AppLedgerStore store, long height) {
+        return StateChangeRecordCodec.decode(store.stateChangeRecordParts(height)).stream()
+                .map(StateChangeRecordCodec.Entry::key).toList();
+    }
+
+    /** The D2 digest of height {@code height}'s queued write record, in hex. */
+    public static String stateChangeDigest(AppLedgerStore store, long height) {
+        return com.bloxbean.cardano.yaci.core.util.HexUtil.encodeHexString(StateChangeRecordCodec.digest(
+                StateChangeRecordCodec.decode(store.stateChangeRecordParts(height))));
+    }
+
     public static Optional<byte[]> voteLockEnvelope(AppLedgerStore store, long height) {
         return store.voteLockEnvelope(height);
     }

@@ -127,7 +127,7 @@ public final class AppLedgerStore implements AutoCloseable {
             Pattern.compile(Pattern.quote(MpfReachableMarks.CF_PREFIX) + "[0-9]+");
     private static final int STANDARD_COLUMN_FAMILY_COUNT = 23;
     /**
-     * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The 22
+     * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The
      * column families share one log, and a log file is kept until every family with data in it has flushed, so a
      * rarely written family would otherwise keep gigabytes of logs alive (RocksDB's default limit is four times the
      * total memtable size).
@@ -336,24 +336,32 @@ public final class AppLedgerStore implements AutoCloseable {
      * never call it.
      */
     synchronized StateHistoryQueue enableStateHistory(StateHistorySettings settings, String name) {
-        if (!(stateBackend instanceof MpfAuthenticatedStateBackend)) {
-            throw new IllegalStateException("the state history archive needs the MPF backend");
-        }
-        if (stateHistory != null) {
-            throw new IllegalStateException("state history capture is already on");
-        }
-        StateHistoryQueue queue = new StateHistoryQueue(db, stateChangesCf, metaCf, settings,
-                StateHistoryQueue.volumeFreeSpace(java.nio.file.Path.of(path)), System::currentTimeMillis, true, name, log);
-        this.stateHistory = queue;
-        return queue;
+        return enableStateHistory(settings, name,
+                StateHistoryQueue.volumeFreeSpace(java.nio.file.Path.of(path)), System::currentTimeMillis, true);
     }
 
     /** As {@link #enableStateHistory(StateHistorySettings, String)}, with the free space and clock given (tests). */
     synchronized StateHistoryQueue enableStateHistoryForTesting(StateHistorySettings settings,
                                                                java.util.function.LongSupplier freeSpace,
                                                                java.util.function.LongSupplier clockMs) {
+        return enableStateHistory(settings, "test", freeSpace, clockMs, false);
+    }
+
+    /**
+     * The one way capture is turned on: MPF only, once per open ledger. With {@code timer} the free space is sampled
+     * once a second on a daemon thread; without, only when the caller asks.
+     */
+    synchronized StateHistoryQueue enableStateHistory(StateHistorySettings settings, String name,
+                                                      java.util.function.LongSupplier freeSpace,
+                                                      java.util.function.LongSupplier clockMs, boolean timer) {
+        if (!(stateBackend instanceof MpfAuthenticatedStateBackend)) {
+            throw new IllegalStateException("the state history archive needs the MPF backend");
+        }
+        if (stateHistory != null) {
+            throw new IllegalStateException("state history capture is already on");
+        }
         StateHistoryQueue queue = new StateHistoryQueue(db, stateChangesCf, metaCf, settings, freeSpace, clockMs,
-                false, "test", log);
+                timer, name, log);
         this.stateHistory = queue;
         return queue;
     }

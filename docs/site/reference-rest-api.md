@@ -247,8 +247,12 @@ holds its id; it then answers with its position:
 the state history archive (ADR-076): `state` (`OK`, `DEGRADED`, or `OFF` with a
 `reason` outside the `archive` tier or on a `classic-jmt` chain), `start`,
 `queueBytes`, `queueMaxBytes`, `queueHeights`, `captureSuspended` (with
-`suspendedReason`), `gapCount`, `gapHeights`, `gaps` (each `from`, `to` and the
-`skipNotes` that explain it), `lastError` when there is one, and `dir`.
+`suspendedReason`), `gapCount`, `gapHeights`, `gaps` (the oldest 100 gap
+ranges, each `from`, `to` and the `skipNotes` that explain it, with
+`gapsTruncated: true` when there are more), `lastError` when there is one, and
+`dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
+`free-space-sample-stale`, `record-too-large`, `encoding-failed`,
+`no-write-record` or `internal`.
 
 ## Submission semantics
 

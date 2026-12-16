@@ -284,7 +284,7 @@ public final class StateMachineConformance {
         }
     }
 
-    /** Per-run, per-height outcomes (state root + ordered effect hashes) and the first divergence. */
+    /** Per-run, per-height outcomes ({@link HeightOutcome}) and the first divergence. */
     public record Result(List<Map<Long, HeightOutcome>> outcomesPerRun, Divergence divergence) {
 
         public boolean deterministic() {
@@ -305,11 +305,15 @@ public final class StateMachineConformance {
         }
     }
 
-    /** State root and the block's ordered effect hashes (hex). */
+    /**
+     * State root, the block's ordered effect hashes (hex), the probed state values and, on the MPF backend, the digest
+     * of the block's state write record (ADR-076 D2, hex; empty on other backends).
+     */
     public record HeightOutcome(
             String root,
             List<String> effectHashes,
-            Map<String, String> stateValues
+            Map<String, String> stateValues,
+            String stateChangeDigest
     ) {
     }
 
@@ -366,6 +370,10 @@ public final class StateMachineConformance {
                 if (!expected.effectHashes().equals(actual.effectHashes())) {
                     return new Divergence("effect-emission", height, run,
                             String.valueOf(expected.effectHashes()), String.valueOf(actual.effectHashes()));
+                }
+                if (!expected.stateChangeDigest().equals(actual.stateChangeDigest())) {
+                    return new Divergence("state-change-record", height, run,
+                            expected.stateChangeDigest(), actual.stateChangeDigest());
                 }
                 if (!expected.stateValues().equals(actual.stateValues())) {
                     return new Divergence("state-probe", height, run,
@@ -471,6 +479,7 @@ public final class StateMachineConformance {
         AppLedgerStore store = new AppLedgerStore(dir.toString(), log, stateIdentity);
         store.useParallelExecution(parallel);
         store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+        captureStateChanges(store, stateIdentity);
         try {
             new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
             new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
@@ -484,6 +493,7 @@ public final class StateMachineConformance {
                     store = new AppLedgerStore(dir.toString(), log, stateIdentity);
                     store.useParallelExecution(parallel);
                     store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+                    captureStateChanges(store, stateIdentity);
                     new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
                     new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
                     machine = provider.create(
@@ -497,6 +507,7 @@ public final class StateMachineConformance {
                     store = new AppLedgerStore(checkpoint.toString(), log, stateIdentity);
                     store.useParallelExecution(parallel);
                     store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+                    captureStateChanges(store, stateIdentity);
                     new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
                     new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
                     machine = provider.create(
@@ -543,8 +554,22 @@ public final class StateMachineConformance {
                 throw new IllegalArgumentException("duplicate state probe name: " + probe.name());
             }
         }
+        List<byte[]> record = store.stateChangeRecordParts(block.height());
+        String stateChangeDigest = record.isEmpty() ? "" : HexUtil.encodeHexString(
+                StateChangeRecordCodec.digest(StateChangeRecordCodec.decode(record)));
         return new HeightOutcome(HexUtil.encodeHexString(applied.block().stateRoot()),
-                effectHashes, Map.copyOf(stateValues));
+                effectHashes, Map.copyOf(stateValues), stateChangeDigest);
+    }
+
+    /**
+     * On the MPF backend, captures each block's state write record as an {@code archive} node does (ADR-076 D3), so
+     * runs compare its digest at every height (H9). The free space is reported as unlimited: no height is skipped.
+     */
+    private static void captureStateChanges(AppLedgerStore store, StateCommitmentIdentity stateIdentity) {
+        if (stateIdentity.profile().equals(StateCommitmentProfiles.MPF)) {
+            store.enableStateHistory(StateHistorySettings.DEFAULTS, "conformance", () -> Long.MAX_VALUE,
+                    System::currentTimeMillis, false);
+        }
     }
 
     static AppStateMachineContext contextFor(

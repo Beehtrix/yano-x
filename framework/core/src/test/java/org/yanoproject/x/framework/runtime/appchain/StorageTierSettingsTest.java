@@ -114,6 +114,11 @@ class StorageTierSettingsTest {
                 Map.of(StateHistorySettings.MIN_FREE_MB, "-1"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(StateHistorySettings.MIN_FREE_MB);
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.QUEUE_MAX_MB, "10", StateHistorySettings.MAX_RECORD_MB, "64"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.QUEUE_MAX_MB + " must be at least "
+                        + StateHistorySettings.MAX_RECORD_MB);
     }
 
     @Test

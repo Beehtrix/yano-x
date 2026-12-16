@@ -59,7 +59,8 @@ final class StateHistoryQueue implements AutoCloseable {
         FREE_SPACE_UNKNOWN("free-space-sample-stale"),
         RECORD_TOO_LARGE("record-too-large"),
         ENCODING_FAILED("encoding-failed"),
-        NO_WRITE_RECORD("no-write-record");
+        NO_WRITE_RECORD("no-write-record"),
+        INTERNAL("internal");
 
         final String wire;
 
@@ -127,6 +128,8 @@ final class StateHistoryQueue implements AutoCloseable {
     // Guarded by this.
     private long queuedBytes;
     private final TreeMap<Long, Long> queued = new TreeMap<>();
+    /** The height of a commit staged and not yet settled, else 0; coverage is not judged at or above it. */
+    private long unsettled;
     private long start;
     private SkipNote openNote;
     private SkipReason suspended;
@@ -195,13 +198,18 @@ final class StateHistoryQueue implements AutoCloseable {
     /**
      * Stages height {@code height}'s write record into the block's batch, or a skip note when it is not admitted or
      * cannot be encoded; writes {@code history/start} in the batch of the first block committed with capture on.
-     * Never throws for an archive reason: a failure leaves the batch as it was and the height uncaptured.
+     * Never throws for an archive reason: an internal failure rolls the batch back to where it was and stages the
+     * start, if not yet written, and a skip note with reason {@code internal}. It throws only when that rollback
+     * fails, since the batch's content is then unknown.
      *
      * @param writes the winning candidate's write set, or {@code null} when it has none to give
      */
     synchronized Ticket stage(WriteBatch batch, long height, StateChangeRecordCodec.Writes writes) {
         long startedAt = System.nanoTime();
         Ticket ticket = new Ticket(height);
+        if (unsettled == 0 || height < unsettled) {
+            unsettled = height;
+        }
         batch.setSavePoint();
         try {
             if (start == 0) {
@@ -240,6 +248,7 @@ final class StateHistoryQueue implements AutoCloseable {
             lastError = "stage at height " + height + ": " + describe(failure);
             log.warn("State history: height {} not captured (errorType={})", height,
                     failure.getClass().getName(), failure);
+            noteInternal(batch, ticket);
         } finally {
             lastStageNanos = System.nanoTime() - startedAt;
             stageNanosTotal += lastStageNanos;
@@ -252,7 +261,7 @@ final class StateHistoryQueue implements AutoCloseable {
         if (ticket.settled) {
             return;
         }
-        ticket.settled = true;
+        settle(ticket);
         if (ticket.startWritten) {
             start = ticket.height;
         }
@@ -281,14 +290,14 @@ final class StateHistoryQueue implements AutoCloseable {
         } catch (RocksDBException failure) {
             // Unknown: keep the charge (the counter is only an admission bound) and leave the memory as it was.
             lastError = "commit at height " + ticket.height + " unreadable after a failure: " + describe(failure);
-            ticket.settled = true;
+            settle(ticket);
             return;
         }
         if (landed) {
             durable(ticket);
             return;
         }
-        ticket.settled = true;
+        settle(ticket);
         if (ticket.captured()) {
             queuedBytes -= ticket.recordBytes;
         }
@@ -327,12 +336,15 @@ final class StateHistoryQueue implements AutoCloseable {
 
     /**
      * The gaps of {@code [history/start, tip]}: heights neither queued nor in a present sealed segment, as inclusive
-     * ranges, ascending. Empty before the start is written.
+     * ranges, ascending. Empty before the start is written. A height whose commit is staged and not yet settled (its
+     * batch may be durable while memory has not caught up) is not judged: the range ends below it.
      */
-    List<long[]> gaps(long tip) {
+    List<long[]> gaps(long tipHeight) {
         long from;
+        long tip;
         List<long[]> covered;
         synchronized (this) {
+            tip = unsettled == 0 ? tipHeight : Math.min(tipHeight, unsettled - 1);
             if (start == 0 || tip < start) {
                 return List.of();
             }
@@ -371,7 +383,11 @@ final class StateHistoryQueue implements AutoCloseable {
         try (Slice bound = new Slice(upper);
              ReadOptions options = new ReadOptions().setIterateUpperBound(bound);
              RocksIterator iterator = db.newIterator(metaCf, options)) {
-            iterator.seek(SKIP_PREFIX);
+            // Notes do not overlap, so only the newest one starting at or below from can reach into the range.
+            iterator.seekForPrev(skipKey(from));
+            if (!iterator.isValid() || !startsWith(iterator.key(), SKIP_PREFIX)) {
+                iterator.seek(SKIP_PREFIX);
+            }
             while (iterator.isValid()) {
                 SkipNote note = decodeNote(iterator.key(), iterator.value());
                 if (note != null && note.to() >= from) {
@@ -443,6 +459,9 @@ final class StateHistoryQueue implements AutoCloseable {
         status.put("gapCount", gaps.size());
         status.put("gapHeights", gapHeights);
         status.put("gaps", reported);
+        if (gaps.size() > STATUS_MAX_GAPS) {
+            status.put("gapsTruncated", true);
+        }
         return status;
     }
 
@@ -523,6 +542,38 @@ final class StateHistoryQueue implements AutoCloseable {
                     size.bytes(),
                     failure.getClass().getName(), failure);
             return SkipReason.ENCODING_FAILED;
+        }
+    }
+
+    /**
+     * After an internal failure rolled the batch back: stages the start, if not yet written, and a skip note with
+     * reason {@code internal}, so the height is explained. If that fails too, the batch is rolled back again and the
+     * height is left without a note.
+     */
+    private void noteInternal(WriteBatch batch, Ticket ticket) {
+        batch.setSavePoint();
+        try {
+            if (start == 0) {
+                batch.put(metaCf, KEY_START, u64(ticket.height));
+                ticket.startWritten = true;
+            }
+            ticket.note = openOrExtend(ticket.height, SkipReason.INTERNAL);
+            batch.put(metaCf, skipKey(ticket.note.from()), skipValue(ticket.note));
+            batch.popSavePoint();
+        } catch (Throwable failure) {
+            LifecycleFailures.rethrowIfProcessFatal(failure);
+            rollback(batch, failure);
+            ticket.startWritten = false;
+            ticket.note = null;
+            log.warn("State history: skip note of height {} not staged (errorType={})", ticket.height,
+                    failure.getClass().getName(), failure);
+        }
+    }
+
+    private void settle(Ticket ticket) {
+        ticket.settled = true;
+        if (unsettled == ticket.height) {
+            unsettled = 0;
         }
     }
 

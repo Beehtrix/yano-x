@@ -124,7 +124,8 @@ class StateHistoryQueueTest {
     @Test
     void aFullQueueSkipsHeightsWithOneNoteUntilItDrainsBelowHalf() {
         AppLedgerStore store = open(StateCommitFaultInjector.NONE);
-        StateHistoryQueue queue = enable(store, new StateHistorySettings(4 * RECORD_BYTES, 0, GIB, Optional.empty()));
+        StateHistoryQueue queue = enable(store, new StateHistorySettings(4 * RECORD_BYTES, 0, RECORD_BYTES,
+                Optional.empty()));
         for (int height = 1; height <= 7; height++) {
             commit(store, one(height));
         }
@@ -329,6 +330,106 @@ class StateHistoryQueueTest {
         opened.add(jmt);
         assertThatThrownBy(() -> jmt.enableStateHistory(StateHistorySettings.DEFAULTS, "jmt"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("MPF");
+        assertThatThrownBy(() -> enable(jmt, StateHistorySettings.DEFAULTS))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("MPF");
+    }
+
+    /** Capture is turned on once per open ledger, on every path. */
+    @Test
+    void captureIsTurnedOnOnce() {
+        AppLedgerStore store = open(StateCommitFaultInjector.NONE);
+        enable(store, StateHistorySettings.DEFAULTS);
+        assertThatThrownBy(() -> enable(store, StateHistorySettings.DEFAULTS))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("already on");
+        assertThatThrownBy(() -> store.enableStateHistory(StateHistorySettings.DEFAULTS, "again"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("already on");
+    }
+
+    /**
+     * D6: a height whose commit is staged and not yet settled is not judged, so a status read between the batch write
+     * and the memory update shows no gap. A commit that did not land is judged once it settles.
+     */
+    @Test
+    void anUnsettledCommitIsNotAGap() throws Exception {
+        AppLedgerStore store = open(StateCommitFaultInjector.NONE);
+        StateHistoryQueue queue = enable(store, StateHistorySettings.DEFAULTS);
+        commit(store, one(1));
+        StateChangeRecordCodec.Writes writes = visitor -> visitor.accept(
+                "key-0002".getBytes(StandardCharsets.UTF_8), new byte[VALUE_BYTES]);
+        try (WriteBatch batch = new WriteBatch()) {
+            StateHistoryQueue.Ticket ticket = queue.stage(batch, 2, writes);
+            assertThat(queue.gaps(2)).isEmpty();
+            assertThat(queue.status(2)).containsEntry("state", "OK").containsEntry("gapCount", 0);
+            queue.durable(ticket);
+            assertThat(queue.queuedRanges()).containsExactly(new long[]{1, 2});
+            assertThat(queue.gaps(2)).isEmpty();
+        }
+        try (WriteBatch batch = new WriteBatch()) {
+            StateHistoryQueue.Ticket ticket = queue.stage(batch, 3, writes);
+            assertThat(queue.gaps(3)).isEmpty();
+            queue.commitFailed(ticket); // the batch was never written
+            assertThat(queue.gaps(3)).containsExactly(new long[]{3, 3});
+        }
+    }
+
+    /** D3: an internal failure while staging still writes the start and a skip note with reason internal. */
+    @Test
+    void anInternalStageFailureLeavesTheStartAndAnInternalNote() throws Exception {
+        AppLedgerStore store = open(StateCommitFaultInjector.NONE);
+        StateHistoryQueue queue = enable(store, StateHistorySettings.DEFAULTS);
+        StateChangeRecordCodec.Writes failing = visitor -> {
+            throw new IllegalStateException("write set unreadable");
+        };
+        try (WriteBatch batch = new WriteBatch()) {
+            batch.put(new byte[]{1}, new byte[]{1});
+            StateHistoryQueue.Ticket ticket = queue.stage(batch, 1, failing);
+
+            assertThat(ticket.captured()).isFalse();
+            assertThat(ticket.note()).isEqualTo(new StateHistoryQueue.SkipNote(1, 1, "internal"));
+            // The earlier write, the start and the note.
+            assertThat(batch.count()).isEqualTo(3);
+            assertThat(queue.status(0).get("lastError").toString()).contains("write set unreadable");
+            queue.durable(ticket);
+            assertThat(queue.start()).hasValue(1);
+        }
+    }
+
+    /** D6: the skip notes of a range start from the newest note at or below its first height. */
+    @Test
+    void skipNotesStartFromTheNoteReachingIntoTheRange() throws Exception {
+        AppLedgerStore store = open(StateCommitFaultInjector.NONE);
+        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, 0, RECORD_BYTES, Optional.empty()));
+        commit(store, large(1)); // note [1, 2]
+        commit(store, large(2));
+        commit(store, one(3));   // captured
+        commit(store, large(4)); // note [4, 6]
+        commit(store, large(5));
+        commit(store, large(6));
+        commit(store, one(7));   // captured
+
+        assertThat(queue.skipNotes(5, 5)).containsExactly(new StateHistoryQueue.SkipNote(4, 6, "record-too-large"));
+        assertThat(queue.skipNotes(3, 3)).isEmpty();
+        assertThat(queue.skipNotes(2, 4)).containsExactly(new StateHistoryQueue.SkipNote(1, 2, "record-too-large"),
+                new StateHistoryQueue.SkipNote(4, 6, "record-too-large"));
+        assertThat(queue.skipNotes(7, 7)).isEmpty();
+    }
+
+    /** D6: the status lists the oldest 100 gap ranges and says when there are more. */
+    @Test
+    void theStatusSaysWhenTheGapListIsTruncated() {
+        AppLedgerStore store = open(StateCommitFaultInjector.NONE);
+        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, 0, RECORD_BYTES, Optional.empty()));
+        int ranges = StateHistoryQueue.STATUS_MAX_GAPS + 1;
+        for (int i = 0; i < ranges; i++) {
+            commit(store, large(2 * i + 1));
+            commit(store, one(2 * i + 2));
+        }
+        long tip = store.tipHeight();
+        Map<String, Object> status = queue.status(tip);
+        assertThat(status).containsEntry("gapCount", ranges).containsEntry("gapHeights", (long) ranges)
+                .containsEntry("gapsTruncated", true);
+        assertThat((List<?>) status.get("gaps")).hasSize(StateHistoryQueue.STATUS_MAX_GAPS);
+        assertThat(queue.status(tip - 2)).doesNotContainKey("gapsTruncated");
     }
 
     private AppLedgerStore open(StateCommitFaultInjector faults) {
@@ -358,6 +459,11 @@ class StateHistoryQueueTest {
             }
         }
         return notes;
+    }
+
+    /** A write record above {@link #RECORD_BYTES}. */
+    private static Map<String, byte[]> large(int height) {
+        return Map.of(String.format("large-%04d", height), new byte[2 * VALUE_BYTES]);
     }
 
     private static Map<String, byte[]> one(int height) {

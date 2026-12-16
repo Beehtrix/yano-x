@@ -29,6 +29,9 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
         if (queueMaxBytes <= 0 || minFreeBytes < 0 || maxRecordBytes <= 0) {
             throw new IllegalArgumentException("state history bounds must be positive");
         }
+        if (queueMaxBytes < maxRecordBytes) {
+            throw new IllegalArgumentException(QUEUE_MAX_MB + " must be at least " + MAX_RECORD_MB);
+        }
         dir = dir.map(String::trim).filter(value -> !value.isEmpty());
     }
 

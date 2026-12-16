@@ -626,7 +626,7 @@ public class AppChainMetrics {
                 .register(registry);
         FunctionCounter.builder("yano.appchain.storage.history.skipped", history, h -> h.number("skipped"))
                 .tag("chain", chain)
-                .description("Committed heights whose write record was not captured (each explained by a skip note)")
+                .description("Committed heights whose write record was not captured; the skip notes in the status give the reasons")
                 .register(registry);
         FunctionCounter.builder("yano.appchain.storage.history.stage.nanos", history, h -> h.number("stageNanos"))
                 .tag("chain", chain)
