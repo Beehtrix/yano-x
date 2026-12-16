@@ -153,11 +153,14 @@ the next start.
 | `yano.app-chain.storage.history.queue-max-mb` | `16384` | MiB, a positive integer. In `archive`, the bound of the queue of state write records. A height whose record would take the queued bytes above it is not captured: it becomes a gap with a skip note in the status. |
 | `yano.app-chain.storage.history.min-free-mb` | `4096` | MiB, `0` or more. In `archive`, a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. |
 | `yano.app-chain.storage.history.max-record-mb` | `64` | MiB, a positive integer. In `archive`, a block's write record larger than this is not captured. |
-| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Segments are written under `segments/`. |
+| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Segments are written under `segments/`, snapshots under `snapshots/`, and `appchain history verify` writes its markers under `markers/`. |
 | `yano.app-chain.storage.history.segment-heights` | `10000` | Heights, a positive integer. In `archive`, the oldest queued range is sealed into a Parquet segment once it holds this many heights. |
 | `yano.app-chain.storage.history.segment-max-mb` | `512` | MiB, a positive integer. In `archive`, the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. |
 | `yano.app-chain.storage.history.segment-max-seconds` | `900` | Seconds, a positive integer. In `archive`, the oldest queued range is also sealed once its oldest height has been queued this many seconds. |
-| `yano.app-chain.storage.history.memory-limit-mb` | `256` | MiB, at least `64` and at least 4 times `max-record-mb`. In `archive`, DuckDB's memory limit for each seal; a Parquet part holds at most an eighth of it, and at most 64 MiB. |
+| `yano.app-chain.storage.history.memory-limit-mb` | `256` | MiB, at least `64` and at least 4 times `max-record-mb`. In `archive`, DuckDB's memory limit for each seal and each snapshot fold; a segment's Parquet part holds at most an eighth of it, and at most 64 MiB, a snapshot's part at most an eighth of it, and at most 512 MiB. |
+| `yano.app-chain.storage.history.snapshot-every-heights` | `100000` | Heights, a positive integer. In `archive`, a snapshot of the whole state is folded from sealed segments at every multiple of this height. |
+| `yano.app-chain.storage.history.snapshot-keep` | `2` | A positive integer. In `archive`, the newest this many snapshots are kept; an older one folded on this node is deleted, except the newest snapshot `appchain history verify` verified and the one below it. A snapshot not folded on this node is never deleted. |
+| `yano.app-chain.storage.history.public-url` | none | An `http` or `https` URL where `appchain history serve` answers for this chain. When set, `410 STATE_PRUNED` answers name it as `archiveUrl`. |
 
 What each tier keeps:
 

@@ -207,8 +207,13 @@ header and an empty `messages` list.
 that is not an anchored version it keeps.
 
 ```json
-{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "..."}
+{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "...",
+ "archiveUrl": "https://history.example.org"}
 ```
+
+`archiveUrl` is present when the node sets `storage.history.public-url`: an
+`appchain history serve` for this chain answers the same proof route there,
+checked against the node's roots.
 
 | Route | When |
 |---|---|

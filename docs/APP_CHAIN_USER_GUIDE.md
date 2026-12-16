@@ -1047,11 +1047,14 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
 | `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
 | `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured. Restart required |
-| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`). Restart required |
+| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`, `snapshots/`, `markers/`). Restart required |
 | `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a Parquet segment once it holds this many heights. Restart required |
 | `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
 | `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
-| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal; at least 64 and at least 4 times `max-record-mb`. A Parquet part holds at most an eighth of it (and at most 64 MiB). Restart required |
+| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal and each snapshot fold; at least 64 and at least 4 times `max-record-mb`. A segment's Parquet part holds at most an eighth of it (and at most 64 MiB), a snapshot's part at most an eighth of it (and at most 512 MiB). Restart required |
+| `storage.history.snapshot-every-heights` | `100000` | Node-local, `archive` only: a snapshot of the whole state is folded from sealed segments at every multiple of this height. Restart required |
+| `storage.history.snapshot-keep` | `2` | Node-local, `archive` only: snapshots kept; an older one folded here is deleted, except the newest verified one and the one below it. A snapshot not folded here is never deleted. Restart required |
+| `storage.history.public-url` | none | Node-local: `http(s)` URL of an `appchain history serve` for this chain; `410 STATE_PRUNED` answers name it as `archiveUrl`. Restart required |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
 | `observation.l1-network-genesis-id` | — | Required when any block or epoch observer is configured: 32-byte L1 network genesis identity as 64 lowercase hex characters. Use the SHA-256 of the exact Shelley genesis file and configure the same value on every member (§5.5) |
@@ -1684,6 +1687,54 @@ segment's state root must equal this ledger's header root at its height, at or
 below the tip; otherwise the archive is `FAILED`, nothing is sealed, and capture
 continues into the bounded queue. A height that is neither queued nor in a
 segment whose files are present at their manifest sizes is a gap.
+
+A folder thread folds snapshots of the whole state from sealed segments, never
+from the queue. At every multiple of `snapshot-every-heights` (default 100,000)
+it builds the snapshot of that height from the newest usable snapshot below it
+(or from the empty state, when the archive starts at height 1) and the sealed
+rows in between: the last write of each key wins, deletes remove the key, and
+the entries are written ordered by key, as `snapshots/<height>-<id>/` with
+Parquet parts and a `manifest.json` (chain identity, height, the header root
+as a hint, the base snapshot, each part's rows, size and SHA-256). An archive
+that does not start at height 1 folds nothing until a snapshot at or below its
+start is imported; the status says so (`foldWaiting`). The folder runs below
+normal priority within `memory-limit-mb`, never delays a commit, reports a
+failure as `DEGRADED` (`foldFailure`) and retries; a fold the runtime stops is
+redone after the restart. It keeps the newest `snapshot-keep` snapshots
+(default 2), the newest verified snapshot and the one below it, and every
+snapshot it did not fold. `storage.history` reports `newestSnapshotHeight`,
+`newestSnapshotVerified`, `snapshots`, `folds` and the last fold's time,
+entries and bytes.
+
+`yano.sh appchain history` answers historical state from such an archive, in a
+process of its own, for any height the archive holds:
+
+```bash
+./yano.sh appchain history prove  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
+    --height 120 --key-text acct/42          # or --key <hex>; state prints the value only
+./yano.sh appchain history verify --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port>
+./yano.sh appchain history serve  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> --port 7690
+```
+
+`--trust` names your own node: the chain identity and the state root of every
+height come from its block routes, never from the archive. For height `H` the
+tool takes the newest snapshot at or below `H`, builds it into a disk-backed
+MPF trie in a scratch RocksDB (kept for reuse, `--bases`, default 2), applies
+the net change of the heights above it, and answers only when the rebuilt
+root equals the trusted root of `H`; the proof is the MPF proof a node keeping
+that trie version serves, byte for byte. Otherwise it refuses and names the
+height (exit 1); a committed height not yet sealed exits 3. A snapshot that
+does not rebuild its height's root is passed over for an older one. `verify`
+checks every height and every snapshot in range (`--from`, `--to`), writes
+`markers/verified/` for the segments and snapshots that passed and
+`markers/bad/` for snapshots that did not; the folder never folds from a bad
+snapshot. `serve` answers
+`GET /api/v1/app-chain/chains/<chain-id>/state/proof/<keyHex>?height=<h>` with
+the node's proof fields, one query at a time (`409 REFUSED`, `503 PENDING`,
+`404 NOT_ARCHIVED`), bound to `127.0.0.1` unless `--bind` says otherwise. Set
+`storage.history.public-url` on the node to point clients at it. DuckDB uses
+at most `--memory-mb` (default 256) per query; scratch space goes to `--work`
+(default a temporary directory) and is deleted on exit.
 
 The tier is checked against the store at startup: a node that stripped bodies
 or dropped message ids or outcome records does not restart as `archive` or
