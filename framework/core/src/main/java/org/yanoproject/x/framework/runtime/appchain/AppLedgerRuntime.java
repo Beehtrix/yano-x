@@ -3378,16 +3378,16 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     return 0;
                 }
             }
-            // The pins are read after the requested height is fixed, as in the scheduled pass.
-            long[] pins = pinsForPruning();
-            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(), pins,
-                    storageTier.markThreads());
+            // The pins are read under the backend's write lock, as in the scheduled pass.
+            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(),
+                    this::pinsForPruning, storageTier.markThreads());
         });
     }
 
     /**
      * The anchored heights whose trie versions every prune keeps (ADR-071 D9, I14): those from the latest L1-stable
-     * anchor on. Recorded for the status. The caller holds a generation lease.
+     * anchor on, and the pins already held from it on. Recorded for the status. The caller holds a generation lease;
+     * a prune pass calls it under the MPF backend's write lock, so it reads only memory and ledger meta.
      */
     private long[] pinsForPruning() {
         long stable = stableAnchoredHeight();
@@ -5188,19 +5188,20 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 if (currentLedger == null) {
                     throw new IllegalStateException("App-chain ledger is unavailable");
                 }
-                // The window first, the pins second: an anchor that starts between the two reads targets a height at
-                // or above the tip read here, so the window still covers it (I14).
+                // The window first, the pins second: an anchor that starts before the pass takes the backend's write
+                // lock is in the pins, which the pass reads under that lock (I14).
                 long retainFrom = StorageTierSettings.clampToRetentionFloor(
                         storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));
-                long[] pins = pinsForPruning();
                 if (retainFrom == 0) {
+                    pinsForPruning();
                     return new long[]{retainFrom, 0};
                 }
                 // The state machine's retention floor can sit below the watermark (it appeared later). The watermark
                 // never moves back, so such a pass only refreshes the pins.
                 retainFrom = Math.max(retainFrom, currentLedger.mpfProofPruneWatermark());
                 return new long[]{retainFrom,
-                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(), pins,
+                        currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(),
+                                this::pinsForPruning,
                                 storageTier.markThreads())};
             });
             proofPruningLastRetainFrom = outcome[0];

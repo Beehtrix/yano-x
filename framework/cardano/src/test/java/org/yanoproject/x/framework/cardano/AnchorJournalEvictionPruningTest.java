@@ -1,0 +1,137 @@
+package org.yanoproject.x.framework.cardano;
+
+import com.bloxbean.cardano.client.crypto.KeyGenUtil;
+import com.bloxbean.cardano.yaci.core.util.HexUtil;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.openStore;
+
+/**
+ * ADR-071 I14: an anchored height that leaves the bounded confirmation journal while no L1-stable anchor is known is
+ * still pinned by later prunes, also when it was inside the window when the earlier pins were recorded.
+ */
+@Timeout(120)
+class AnchorJournalEvictionPruningTest {
+    private static final String CHAIN = "journal-eviction";
+    private static final Logger log = LoggerFactory.getLogger(AnchorJournalEvictionPruningTest.class);
+
+    @TempDir
+    Path directory;
+
+    private org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity identity;
+
+    @Test
+    void anAnchoredHeightThatLeftTheJournalIsStillPinned() throws Exception {
+        AppChainConfig config = config();
+        // Six blocks; the anchor at 6 confirms; a prune keeps the window [5, 6], so 6 is not a pin below it.
+        try (AppChainSubsystem node = node(config)) {
+            node.start();
+            fill(node, 6);
+            identity = node.stateCommitmentIdentity().orElseThrow();
+        }
+        withStore(store -> journal(store, List.of(confirmation(6, 100))));
+        try (AppChainSubsystem node = node(config)) {
+            node.start();
+            node.pruneStateProofsBefore(5);
+            assertThat(node.stateRetained(6)).isTrue();
+            assertThat(node.stateRetained(4)).isFalse();
+            fill(node, 12);
+        }
+        // 256 later confirmations (heartbeats at 12) push the anchor at 6 out of the journal; none is L1-stable.
+        withStore(store -> {
+            List<AnchorService.Confirmation> history = new ArrayList<>(AnchorService.ConfirmationHistory.decode(
+                    store.metaBytes(AnchorService.META_ANCHOR_HISTORY)));
+            for (int index = 0; index < AnchorService.ConfirmationHistory.MAX_ENTRIES; index++) {
+                history = AnchorService.appendToHistory(store, history, confirmation(12, 101 + index), 0);
+            }
+            journal(store, history);
+            assertThat(history).noneMatch(entry -> entry.toHeight() == 6);
+        });
+        try (AppChainSubsystem node = node(config)) {
+            node.start();
+            node.pruneStateProofsBefore(11);
+            assertThat(node.stateRetained(6)).as("anchored height 6 after it left the journal").isTrue();
+            assertThat(node.stateRetained(5)).isFalse();
+            assertThat(node.stateRetained(11)).isTrue();
+        }
+    }
+
+    private interface StoreWork {
+        void run(AppLedgerStore store) throws Exception;
+    }
+
+    private void withStore(StoreWork work) throws Exception {
+        AppLedgerStore store = openStore(directory.resolve(CHAIN).toString(), log, identity);
+        try {
+            work.run(store);
+        } finally {
+            store.close();
+        }
+    }
+
+    private static void journal(AppLedgerStore store, List<AnchorService.Confirmation> history) {
+        store.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_HISTORY,
+                AnchorService.ConfirmationHistory.encode(history)));
+    }
+
+    private static AnchorService.Confirmation confirmation(long height, long slot) {
+        byte[] l1Hash = new byte[32];
+        Arrays.fill(l1Hash, (byte) (slot % 251 + 1));
+        return new AnchorService.Confirmation(height, height, "tx-" + slot, slot, new byte[32], l1Hash);
+    }
+
+    private AppChainSubsystem node(AppChainConfig config) {
+        return new AppChainSubsystem(config, 42, null, null, directory.toString(), null, log);
+    }
+
+    private static void fill(AppChainSubsystem node, int tip) throws InterruptedException {
+        for (long height = node.tipHeight() + 1; height <= tip; height++) {
+            node.submit("history", ("message-" + height).getBytes(StandardCharsets.UTF_8));
+            long expected = height;
+            await(() -> node.tipHeight() >= expected);
+        }
+    }
+
+    private static AppChainConfig config() {
+        byte[] seed = new byte[32];
+        Arrays.fill(seed, (byte) 0x37);
+        String publicKey = HexUtil.encodeHexString(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
+        return AppChainConfig.builder(CHAIN)
+                .signingKeyHex(HexUtil.encodeHexString(seed))
+                .memberKeysHex(Set.of(publicKey))
+                .proposerKeyHex(publicKey)
+                .threshold(1)
+                .blockIntervalMs(50)
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(
+                        "storage.tier", "prune-proofs",
+                        "state.proof-pruning.retain-heights", "2",
+                        "state.proof-pruning.interval-seconds", "3600"))
+                .build();
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
+}

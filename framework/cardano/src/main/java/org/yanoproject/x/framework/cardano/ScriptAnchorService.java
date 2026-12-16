@@ -199,6 +199,8 @@ final class ScriptAnchorService {
     private static final String META_SCRIPT_OBSERVED_BOOTSTRAP = "anchor_script_observed_bootstrap_v1";
     /** ADR-059 D8g §1 (r28): the L1 time ({@code updatedAtMs}) of the last confirmed height advance, for root age. */
     private static final String META_LAST_ROOT_ADVANCE_MS = "anchor_last_root_advance_l1_ms";
+    /** ADR-071 I14: the targets this member co-signed and still keeps (see {@link CosignedTargets}). */
+    static final String META_COSIGNED_TARGETS = "anchor_script_cosigned_targets_v1";
     private static final int MAX_ADOPTION_TXS = 8;
 
     private final String chainId;
@@ -233,8 +235,11 @@ final class ScriptAnchorService {
     private final Object anchorLock = new Object();
     private volatile PendingBootstrap pendingBootstrap;
     private volatile PendingCosign pendingCosign;
-    /** The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them. */
-    private final CosignedTargets cosignedTargets = new CosignedTargets();
+    /**
+     * The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them.
+     * Recorded in ledger meta, so a restart keeps them.
+     */
+    private final CosignedTargets cosignedTargets;
     private volatile PendingSubmit pendingSubmit;
     /** Confirmations are written only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
@@ -320,6 +325,10 @@ final class ScriptAnchorService {
         // I74 (ADR-072): coin selection never picks the pinned seed; only the pinned bootstrap spends it.
         this.cclUtxoSupplier = new NodeUtxoSupplier(utxoStateSupplier, this::notPinnedSeed);
         this.log = log;
+        this.cosignedTargets = ledger == null ? new CosignedTargets() : new CosignedTargets(
+                AnchorService.decodeHeights(ledger.metaBytes(META_COSIGNED_TARGETS)),
+                heights -> ledger.metaPutAll(Map.of(),
+                        Map.of(META_COSIGNED_TARGETS, AnchorService.encodeHeights(heights))));
         if (leader) {
             byte[] seed = HexUtil.decodeHexString(anchorConfig.signingKeyHex().trim());
             if (seed.length != 32)
@@ -379,6 +388,14 @@ final class ScriptAnchorService {
 
     void setRoundClock(LongSupplier clock) {
         this.roundClock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * The latest L1-stable anchored height ({@code 0} while unknown): it bounds the anchored heights recorded when
+     * they leave the confirmation journal (ADR-071 I14). {@link #wirePublication} wires the same value.
+     */
+    void wireStableAnchoredHeight(LongSupplier stableAnchoredHeight) {
+        this.stableAnchoredHeight = Objects.requireNonNull(stableAnchoredHeight, "stableAnchoredHeight");
     }
 
     /**
@@ -1746,12 +1763,28 @@ final class ScriptAnchorService {
                 }
             }
         }
-        // ADR-071 I14: the target this member signed stays pinned while a transaction for it can still confirm.
-        cosignedTargets.add(target.height());
+        // ADR-071 I14: the target this member signs stays pinned while a transaction for it can still confirm.
+        if (!holdCosignedTarget(target.height())) {
+            return;
+        }
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
                 HexUtil.encodeHexString(bodyHash), selfHex.substring(0, 8));
+    }
+
+    /**
+     * ADR-071 I14: registers {@code height} as a co-signed target, then confirms, under the state lock, that its trie
+     * version is still stored. Registration comes first: a prune pass that reads its pins later keeps the version, and
+     * one already under way is visible to the check. {@code false} means this member does not sign for the target.
+     */
+    boolean holdCosignedTarget(long height) {
+        cosignedTargets.add(height);
+        if (ledger.stateRetainedNow(height)) {
+            return true;
+        }
+        log.info("Script-anchor: state version at height {} is not stored on this node — not signing", height);
+        return false;
     }
 
     /**
@@ -3052,6 +3085,7 @@ final class ScriptAnchorService {
         bytes.put(META_ANCHOR_TX, new byte[0]);
         bytes.put(META_ANCHOR_HISTORY,
                 AnchorService.ConfirmationHistory.encode(List.of()));
+        bytes.put(AnchorService.META_ANCHOR_EARLIER_HEIGHTS, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_BOOTSTRAP, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_SUBMIT, new byte[0]);
     }
@@ -3090,16 +3124,7 @@ final class ScriptAnchorService {
     }
 
     private List<AnchorService.Confirmation> historyWith(AnchorService.Confirmation next) {
-        List<AnchorService.Confirmation> history = new ArrayList<>(loadHistory());
-        history.removeIf(item -> item.l1Slot() == next.l1Slot()
-                && item.txHash().equals(next.txHash()));
-        history.add(next);
-        if (history.size() > AnchorService.ConfirmationHistory.MAX_ENTRIES) {
-            history = new ArrayList<>(history.subList(
-                    history.size() - AnchorService.ConfirmationHistory.MAX_ENTRIES,
-                    history.size()));
-        }
-        return history;
+        return AnchorService.appendToHistory(ledger, loadHistory(), next, stableAnchoredHeight.getAsLong());
     }
 
     private List<AnchorService.Confirmation> loadHistory() {
@@ -3118,11 +3143,29 @@ final class ScriptAnchorService {
     /**
      * The targets this member co-signed (ADR-071 I14). Overlapping rounds each keep theirs: a leader may start a new
      * round while an earlier transaction still awaits inclusion. A target at or above the L1-stable anchor stays;
-     * at most {@link #MAX} are kept, the lowest dropped first.
+     * at most {@link #MAX} are kept, the lowest dropped first. Every addition hands the set to {@code store} before it
+     * returns, so it survives a restart; a target the L1-stable anchor passed leaves the stored set with the next.
      */
     static final class CosignedTargets {
         static final int MAX = 16;
         private final java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
+        private final Consumer<long[]> store;
+
+        CosignedTargets() {
+            this(new long[0], heights -> { });
+        }
+
+        CosignedTargets(long[] stored, Consumer<long[]> store) {
+            this.store = Objects.requireNonNull(store, "store");
+            for (long height : stored) {
+                if (height > 0) {
+                    targets.add(height);
+                }
+            }
+            while (targets.size() > MAX) {
+                targets.pollFirst();
+            }
+        }
 
         synchronized void add(long height) {
             if (height <= 0) {
@@ -3133,6 +3176,7 @@ final class ScriptAnchorService {
             while (targets.size() > MAX) {
                 targets.pollFirst();
             }
+            store.accept(targets.stream().mapToLong(Long::longValue).toArray());
         }
 
         synchronized List<Long> heights(long stableAnchoredHeight) {
@@ -3144,7 +3188,7 @@ final class ScriptAnchorService {
     /**
      * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
      * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or a target this member
-     * co-signed for another node's round (held in memory only). Proof pruning keeps
+     * co-signed for another node's round (recorded in ledger meta). Proof pruning keeps
      * their trie versions, so an anchor never loses its version before it confirms.
      */
     long[] inFlightTargetHeights(long stableAnchoredHeight) {

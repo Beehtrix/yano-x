@@ -60,6 +60,7 @@ import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Durable app-chain ledger: hash-linked blocks, tip metadata, per-height vote
@@ -690,6 +691,16 @@ public final class AppLedgerStore implements AutoCloseable {
      */
     int pruneStateProofsBefore(long retainFromHeight, MpfAuthenticatedStateBackend.LockedRetention recheck,
                                long[] pinned, int markThreads) {
+        long[] fixed = pinned.clone();
+        return pruneStateProofsBefore(retainFromHeight, recheck, () -> fixed, markThreads);
+    }
+
+    /**
+     * {@link #pruneStateProofsBefore(long, MpfAuthenticatedStateBackend.LockedRetention, long[], int)} with the pins
+     * read under the MPF backend's write lock (ADR-071 I14).
+     */
+    int pruneStateProofsBefore(long retainFromHeight, MpfAuthenticatedStateBackend.LockedRetention recheck,
+                               Supplier<long[]> pinned, int markThreads) {
         return stateBackend instanceof MpfAuthenticatedStateBackend mpf
                 ? mpf.pruneBefore(retainFromHeight, recheck, pinned, markThreads)
                 : stateBackend.pruneBefore(retainFromHeight);
@@ -699,6 +710,16 @@ public final class AppLedgerStore implements AutoCloseable {
     boolean stateRetained(long height) {
         return stateBackend instanceof MpfAuthenticatedStateBackend mpf
                 ? mpf.retained(height) : height >= stateBackend.oldestProvableHeight();
+    }
+
+    /**
+     * {@link #stateRetained(long)} for a caller that has just registered {@code height} as an anchored height to keep
+     * (ADR-071 I14): read under the MPF backend's state lock, so {@code true} means the version is stored and every
+     * later prune pass reads the registration with its pins.
+     */
+    public boolean stateRetainedNow(long height) {
+        return stateBackend instanceof MpfAuthenticatedStateBackend mpf
+                ? mpf.retainedNow(height) : height >= stateBackend.oldestProvableHeight();
     }
 
     /**

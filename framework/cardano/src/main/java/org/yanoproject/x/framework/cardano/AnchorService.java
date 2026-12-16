@@ -40,6 +40,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -64,6 +65,11 @@ final class AnchorService {
     private static final String META_ANCHOR_SLOT = "anchor_last_slot";
     private static final String META_ANCHOR_FROM = "anchor_last_from_height";
     static final String META_ANCHOR_HISTORY = "anchor_confirmation_history_v1";
+    /**
+     * The anchored heights of confirmations that left the bounded journal, at or above the L1-stable anchor when
+     * recorded (ADR-071 I14): proof pruning keeps their versions too. Shared by metadata and script anchors.
+     */
+    static final String META_ANCHOR_EARLIER_HEIGHTS = "anchor_confirmation_earlier_heights_v1";
     /** Durable L1 fact awaiting local completion (ADR-038 D4a); empty means none. */
     private static final String META_OBSERVED_CONFIRMATION = "anchor_observed_confirmation_v1";
     /** The submitted anchor awaiting L1 inclusion, so a restart still records it (ADR-038 D4a, F2); empty: none. */
@@ -93,6 +99,8 @@ final class AnchorService {
     private volatile PendingAnchor pending;
     /** Local completion runs only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
+    /** The latest L1-stable anchored height; {@code 0} while unknown. */
+    private volatile LongSupplier stableAnchoredHeight = () -> 0L;
     /** Best-effort notification after each local completion, from any path (ADR-038 D4a). */
     private volatile Consumer<ConfirmedAnchor> confirmationListener = confirmed -> { };
     private volatile boolean submissionInProgress;
@@ -147,6 +155,11 @@ final class AnchorService {
 
     void setCompletionGate(BooleanSupplier gate) {
         this.completionGate = Objects.requireNonNull(gate, "gate");
+    }
+
+    /** The latest L1-stable anchored height, which bounds {@link #META_ANCHOR_EARLIER_HEIGHTS}. */
+    void wireStableAnchoredHeight(LongSupplier stableAnchoredHeight) {
+        this.stableAnchoredHeight = Objects.requireNonNull(stableAnchoredHeight, "stableAnchoredHeight");
     }
 
     void setConfirmationListener(Consumer<ConfirmedAnchor> listener) {
@@ -690,14 +703,81 @@ final class AnchorService {
                 history.add(current);
             }
         }
-        history.removeIf(item -> item.l1Slot() == next.l1Slot()
+        return appendToHistory(ledger, history, next, stableAnchoredHeight.getAsLong());
+    }
+
+    /**
+     * {@code history} with {@code next} appended, oldest first, at most {@link ConfirmationHistory#MAX_ENTRIES}
+     * entries; an entry with the same L1 slot and transaction is replaced. Before an entry leaves the journal its
+     * anchored height is recorded durably in {@link #META_ANCHOR_EARLIER_HEIGHTS} (ADR-071 I14), so proof pruning
+     * still keeps its version; heights below {@code stableAnchoredHeight} are dropped from that record.
+     */
+    static List<Confirmation> appendToHistory(AppLedgerStore ledger, List<Confirmation> history, Confirmation next,
+                                              long stableAnchoredHeight) {
+        List<Confirmation> appended = new ArrayList<>(history);
+        appended.removeIf(item -> item.l1Slot() == next.l1Slot()
                 && item.txHash().equals(next.txHash()));
-        history.add(next);
-        if (history.size() > ConfirmationHistory.MAX_ENTRIES) {
-            history = new ArrayList<>(history.subList(
-                    history.size() - ConfirmationHistory.MAX_ENTRIES, history.size()));
+        appended.add(next);
+        List<Confirmation> leaving = List.of();
+        if (appended.size() > ConfirmationHistory.MAX_ENTRIES) {
+            int split = appended.size() - ConfirmationHistory.MAX_ENTRIES;
+            leaving = List.copyOf(appended.subList(0, split));
+            appended = new ArrayList<>(appended.subList(split, appended.size()));
         }
-        return history;
+        long[] recorded = earlierAnchoredHeights(ledger);
+        long[] updated = java.util.stream.LongStream.concat(Arrays.stream(recorded),
+                        leaving.stream().mapToLong(Confirmation::toHeight))
+                .filter(height -> height > 0 && height >= stableAnchoredHeight)
+                .sorted().distinct().toArray();
+        if (!Arrays.equals(recorded, updated)) {
+            ledger.metaPutAll(Map.of(), Map.of(META_ANCHOR_EARLIER_HEIGHTS, encodeHeights(updated)));
+        }
+        return appended;
+    }
+
+    /** The heights recorded in {@link #META_ANCHOR_EARLIER_HEIGHTS}, ascending; empty when none or unreadable. */
+    static long[] earlierAnchoredHeights(AppLedgerStore ledger) {
+        return decodeHeights(ledger.metaBytes(META_ANCHOR_EARLIER_HEIGHTS));
+    }
+
+    /**
+     * Every anchored height this node has recorded as confirmed on L1 (ADR-071 I14): the confirmation journal's, and
+     * those recorded when they left it. An unreadable journal names none of its entries.
+     */
+    static long[] recordedAnchoredHeights(AppLedgerStore ledger) {
+        java.util.stream.LongStream heights = Arrays.stream(earlierAnchoredHeights(ledger));
+        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        if (encoded != null && encoded.length > 0) {
+            try {
+                heights = java.util.stream.LongStream.concat(heights,
+                        ConfirmationHistory.decode(encoded).stream().mapToLong(Confirmation::toHeight));
+            } catch (IllegalArgumentException unreadable) {
+                // An unreadable journal names no confirmed anchor.
+            }
+        }
+        return heights.toArray();
+    }
+
+    /** Heights as consecutive big-endian longs. */
+    static byte[] encodeHeights(long[] heights) {
+        ByteBuffer encoded = ByteBuffer.allocate(heights.length * Long.BYTES);
+        for (long height : heights) {
+            encoded.putLong(height);
+        }
+        return encoded.array();
+    }
+
+    /** The inverse of {@link #encodeHeights}, ascending and distinct; empty for no value or a malformed one. */
+    static long[] decodeHeights(byte[] encoded) {
+        if (encoded == null || encoded.length == 0 || encoded.length % Long.BYTES != 0) {
+            return new long[0];
+        }
+        ByteBuffer buffer = ByteBuffer.wrap(encoded);
+        long[] heights = new long[encoded.length / Long.BYTES];
+        for (int index = 0; index < heights.length; index++) {
+            heights[index] = buffer.getLong();
+        }
+        return Arrays.stream(heights).filter(height -> height > 0).sorted().distinct().toArray();
     }
 
     private List<Confirmation> loadHistory() {

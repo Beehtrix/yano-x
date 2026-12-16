@@ -137,18 +137,15 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
     }
 
     /**
-     * The anchored heights whose trie versions pruning keeps (I14): every anchored height at or above the latest
-     * L1-stable anchor, ascending and distinct. Without a known stable anchor every recorded anchored height counts,
-     * since an L1 rollback may restore any of them, and no pin already {@code held} is retired: the journal keeps only
-     * its newest entries, so the stable anchor may have left it.
+     * The anchored heights whose trie versions pruning keeps (I14): every anchored height and every pin already
+     * {@code held} at or above the latest L1-stable anchor, ascending and distinct. Without a known stable anchor every
+     * one counts, since an L1 rollback may restore any of them. A held pin is kept whether or not its source still
+     * names it (after a restart, or once the bounded journal moved on); only a stable anchor above it retires it.
      */
     static long[] pinnedAnchorHeights(long[] anchoredHeights, long stableAnchorHeight, long[] held) {
-        java.util.stream.LongStream pins = Arrays.stream(anchoredHeights)
-                .filter(height -> height > 0 && height >= stableAnchorHeight);
-        if (stableAnchorHeight <= 0) {
-            pins = java.util.stream.LongStream.concat(pins, Arrays.stream(held).filter(height -> height > 0));
-        }
-        return pins.sorted().distinct().toArray();
+        return java.util.stream.LongStream.concat(Arrays.stream(anchoredHeights), Arrays.stream(held))
+                .filter(height -> height > 0 && height >= stableAnchorHeight)
+                .sorted().distinct().toArray();
     }
 
     /**

@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.StampedLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** CCL MPF adapter with side-effect-free candidates and external-batch preparation. */
 final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
@@ -290,6 +291,20 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     }
 
     /**
+     * {@link #retained(long)} read under the state read lock: a pruning pass that already started has recorded its
+     * watermark and pins, and one that starts later reads its pins after this returns. For a caller that registers a
+     * pin and then needs to know whether the version is still stored.
+     */
+    boolean retainedNow(long height) {
+        long stamp = access.readLock();
+        try {
+            return retained(height);
+        } finally {
+            access.unlockRead(stamp);
+        }
+    }
+
+    /**
      * Recomputes, under the backend's write lock (no candidate open, so no block can commit meanwhile), the height to
      * prune below from the committed state at the locked tip: a retention decision read before the lock may predate a
      * block that changed it.
@@ -301,14 +316,15 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     @Override
     public int pruneBefore(long retainFromHeight) {
-        return pruneBefore(retainFromHeight, null, new long[0], StorageTierSettings.DEFAULT_MARK_THREADS);
+        return pruneBefore(retainFromHeight, null, () -> new long[0], StorageTierSettings.DEFAULT_MARK_THREADS);
     }
 
     /**
      * {@link #pruneBefore(long)}, with {@code recheck} applied under the write lock: the prune goes no further than it
      * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
      * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
-     * that are still stored, and drops every earlier pin. The mark uses {@code markThreads} workers.
+     * that are still stored, and drops every earlier pin. {@code pinned} is read under the write lock, so a pin
+     * registered before the pass takes the lock is honoured. The mark uses {@code markThreads} workers.
      *
      * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
@@ -333,7 +349,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      *   under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
      * </ul>
      */
-    int pruneBefore(long requestedHeight, LockedRetention recheck, long[] pinned, int markThreads) {
+    int pruneBefore(long requestedHeight, LockedRetention recheck, Supplier<long[]> pinned, int markThreads) {
         pruning.lock();
         try {
             return prunePass(requestedHeight, recheck, pinned, markThreads);
@@ -342,7 +358,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         }
     }
 
-    private int prunePass(long requestedHeight, LockedRetention recheck, long[] pinned, int markThreads) {
+    private int prunePass(long requestedHeight, LockedRetention recheck, Supplier<long[]> pinned,
+                          int markThreads) {
         RocksDB db = durableNodes.db();
         long tip;
         long retainFromHeight = requestedHeight;
@@ -378,10 +395,12 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 throw new IllegalArgumentException(
                         "MPF proof retain height must be between 1 and the finalized tip");
             }
+            // The pins are read here, under the write lock, so they include every pin registered before this point.
             // A pin can only keep a version that is still stored: one inside the current window, or one kept before.
+            long[] requestedPins = Objects.requireNonNull(pinned.get(), "pinned heights");
             long[] previousPins = ledger.mpfProofPinnedHeights();
             long finalRetainFrom = retainFromHeight;
-            pins = Arrays.stream(pinned)
+            pins = Arrays.stream(requestedPins)
                     .filter(height -> height >= 1 && height < finalRetainFrom
                             && (height >= current || Arrays.binarySearch(previousPins, height) >= 0))
                     .sorted().distinct().toArray();

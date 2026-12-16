@@ -144,6 +144,17 @@ class StorageTierSettingsTest {
         assertThat(StorageTierSettings.pinnedAnchorHeights(new long[0], 0, new long[]{120})).containsExactly(120);
     }
 
+    /**
+     * I14: a pin already held at or above the stable anchor stays when its source no longer names it (a restart, or a
+     * journal that moved on); one below the stable anchor is retired.
+     */
+    @Test
+    void aKnownStableAnchorKeepsTheHeldPinsFromItOn() {
+        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[]{150, 200}, 150, new long[]{120, 170}))
+                .containsExactly(150, 170, 200);
+        assertThat(StorageTierSettings.pinnedAnchorHeights(new long[0], 150, new long[]{150})).containsExactly(150);
+    }
+
     /** D9: a tier never promises history the store has pruned; no tier is raised in place. */
     @Test
     void aTierPromisingPrunedHistoryIsRefused() {

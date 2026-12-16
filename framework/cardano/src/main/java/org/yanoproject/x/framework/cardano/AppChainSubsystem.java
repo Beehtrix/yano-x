@@ -1365,6 +1365,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                         anchorSlotSupplier);
                 this.anchorService.setConfirmationListener(this::publishConfirmedAnchor);
                 this.anchorService.setCompletionGate(this::l1Reconciled);
+                this.anchorService.wireStableAnchoredHeight(this::stableAnchoredHeight);
             }
         }
         // ADR-059 anchor profile (v2, pinned identity) and membership handoff: chain-wide
@@ -1426,6 +1427,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 });
                 scriptService.setConfirmationListener(this::publishConfirmedAnchor);
                 scriptService.setCompletionGate(this::l1Reconciled);
+                scriptService.wireStableAnchoredHeight(this::stableAnchoredHeight);
                 scriptService.wireAnchorProfile(anchorProfile);
                 scriptService.wireMembershipHandoff(membershipHandoff, this::pendingMembershipHandoff);
                 scriptService.wireAnchorTargetHint(this::anchorTargetHint);
@@ -1581,8 +1583,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
      * The anchored heights of this node's confirmation journal (ADR-071 D9, I14): every anchor confirmed on L1, stable
      * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
      * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
-     * version survives until it confirms. Proof pruning keeps the versions of those from the latest L1-stable anchor
-     * on. An unreadable journal names none of its entries.
+     * version survives until it confirms, and the anchored heights recorded when they left the bounded journal.
+     * Proof pruning keeps the versions of those from the latest L1-stable anchor on. An unreadable journal names none
+     * of its entries. A prune pass reads this under the state backend's write lock: memory and ledger meta only.
      */
     @Override
     protected long[] anchoredHeights() {
@@ -1598,15 +1601,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                     Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchoredHeight())));
         }
         AppLedgerStore currentLedger = ledger;
-        byte[] encoded = currentLedger == null ? null : currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded != null && encoded.length > 0) {
-            try {
-                heights = java.util.stream.LongStream.concat(heights,
-                        AnchorService.ConfirmationHistory.decode(encoded).stream()
-                                .mapToLong(AnchorService.Confirmation::toHeight));
-            } catch (IllegalArgumentException unreadable) {
-                // An unreadable journal names no confirmed anchor.
-            }
+        if (currentLedger != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(AnchorService.recordedAnchoredHeights(currentLedger)));
         }
         return heights.toArray();
     }
