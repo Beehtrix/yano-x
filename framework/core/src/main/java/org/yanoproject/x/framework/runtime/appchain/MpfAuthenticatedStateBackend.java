@@ -820,8 +820,12 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         private final ParallelExecution parallel;
         /** Pending writes in first-write order: a value, or {@code null} for a delete. */
         private final LinkedHashMap<ByteKey, byte[]> pending = new LinkedHashMap<>();
-        /** The final value of every key flushed in this block, {@code null} for a delete; it shadows the read cache. */
-        private final HashMap<ByteKey, byte[]> flushed = new HashMap<>();
+        /**
+         * The final value of every key flushed in this block, {@code null} for a delete; it shadows the read cache. At
+         * {@link #prepare()} it is the block's write set, which the prepared commit takes over when the ledger captures
+         * write records (ADR-076 D3).
+         */
+        private HashMap<ByteKey, byte[]> flushed = new HashMap<>();
         /** Base values read ahead by pool threads (ADR-067 D6), empty for a key the base does not hold. */
         private final ConcurrentHashMap<ByteKey, Optional<byte[]>> readCache = new ConcurrentHashMap<>();
         /** Read-ahead runs started since the last stop; engine thread only. */
@@ -1252,9 +1256,16 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             byte[] root = stateRoot();
             Map<ByteKey, Mutation> mutations = overlay.freeze();
             closed = true;
+            // ADR-076 D3: the write record is the flushed map itself, taken over after the root and before the reads
+            // are released: no copy, no sort. A discarded or rechecked candidate drops it with its prepared commit.
+            HashMap<ByteKey, byte[]> writes = null;
+            if (ledger.stateHistory().isPresent()) {
+                writes = flushed;
+                flushed = new HashMap<>();
+            }
             releaseReads();
             StagedStateCommit prepared = new MpfPreparedCommit(
-                    baseHeight, baseRoot, targetHeight, root, mutations, takeAccessStamp());
+                    baseHeight, baseRoot, targetHeight, root, mutations, writes, takeAccessStamp());
             try {
                 faults.at(StateCommitFaultInjector.FaultPoint.AFTER_PREPARE);
                 return prepared;
@@ -1315,19 +1326,24 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         private final byte[] stateRoot;
         private Map<ByteKey, Mutation> mutations;
         private final int mutationCount;
+        /** The block's write set (ADR-076 D3) when the ledger captures write records; {@code null} otherwise. */
+        private HashMap<ByteKey, byte[]> writes;
+        private StateHistoryQueue history;
+        private StateHistoryQueue.Ticket historyTicket;
         private long accessStamp;
         private boolean staged;
         private boolean closed;
 
         private MpfPreparedCommit(long baseHeight, byte[] baseRoot, long targetHeight,
                                   byte[] stateRoot, Map<ByteKey, Mutation> mutations,
-                                  long accessStamp) {
+                                  HashMap<ByteKey, byte[]> writes, long accessStamp) {
             this.baseHeight = baseHeight;
             this.baseRoot = baseRoot.clone();
             this.targetHeight = targetHeight;
             this.stateRoot = stateRoot.clone();
             this.mutations = mutations;
             this.mutationCount = mutations.size();
+            this.writes = writes;
             this.accessStamp = accessStamp;
         }
 
@@ -1369,12 +1385,33 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 throw new RuntimeException("Failed to stage prepared MPF nodes", failure);
             }
             staged = true;
+            // ADR-076 D3: only the winning commit serializes its write record, into the block's own batch.
+            StateHistoryQueue queue = ledger.stateHistory().orElse(null);
+            if (queue != null) {
+                HashMap<ByteKey, byte[]> captured = writes;
+                writes = null;
+                history = queue;
+                historyTicket = queue.stage(batch, targetHeight, captured == null ? null
+                        : visitor -> captured.forEach((key, value) -> visitor.accept(key.bytes, value)));
+            }
             faults.at(StateCommitFaultInjector.FaultPoint.AFTER_BACKEND_STAGE);
+        }
+
+        @Override
+        public void commitFailed() {
+            if (historyTicket != null) {
+                history.commitFailed(historyTicket);
+                historyTicket = null;
+            }
         }
 
         /** The block's batch is durable: its nodes are now stored with exactly these bytes, so the cache may hold them. */
         @Override
         public void durable() {
+            if (historyTicket != null) {
+                history.durable(historyTicket);
+                historyTicket = null;
+            }
             if (!staged || closed || mutations == null) {
                 return;
             }
@@ -1401,6 +1438,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                     mutations.clear();
                     mutations = null;
                 }
+                writes = null;
                 if (accessStamp != 0) {
                     access.unlockRead(accessStamp);
                     accessStamp = 0;

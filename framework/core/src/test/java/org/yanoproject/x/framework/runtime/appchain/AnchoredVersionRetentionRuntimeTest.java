@@ -401,6 +401,10 @@ class AnchoredVersionRetentionRuntimeTest {
         try {
             fill(runtime);
             assertThat(storageStatus(runtime).get("trieVersions")).isEqualTo("all (the state backend does not prune)");
+            Map<?, ?> history = (Map<?, ?>) storageStatus(runtime).get("history");
+            assertThat(history.get("state")).isEqualTo("OFF");
+            assertThat((String) history.get("reason")).contains("classic-jmt");
+            assertThat(runtime.ledger.stateHistory()).isEmpty();
             for (long height = 1; height <= BLOCKS; height++) {
                 assertThat(runtime.stateRetained(height)).isTrue();
             }

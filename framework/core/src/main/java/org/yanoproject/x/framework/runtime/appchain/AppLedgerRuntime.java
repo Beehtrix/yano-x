@@ -5116,7 +5116,32 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         } else {
             storage.put("warnings", List.of());
         }
+        storage.put("history", stateHistoryStatus(currentLedger));
         return storage;
+    }
+
+    /**
+     * {@code storage.history} (ADR-076 D6): the state history archive's capture, queue and coverage of
+     * {@code [start, tip]}, or {@code OFF} with the reason on a node that keeps none.
+     */
+    private Map<String, Object> stateHistoryStatus(AppLedgerStore currentLedger) {
+        Optional<StateHistoryQueue> queue = currentLedger == null ? Optional.empty() : currentLedger.stateHistory();
+        Map<String, Object> history = new LinkedHashMap<>();
+        if (queue.isPresent()) {
+            history.putAll(queue.get().status(currentLedger.tipHeight()));
+            history.put("dir", storageTier.history().directory(ledgerPath).toString());
+            return history;
+        }
+        history.put("state", "OFF");
+        if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE && !storageTier.trieVersionsPrunable()) {
+            history.put("reason", "a classic-jmt chain keeps every trie version in the archive tier; the state "
+                    + "history archive is MPF-only");
+        } else if (storageTier.tier() != StorageTierSettings.Tier.ARCHIVE) {
+            history.put("reason", "storage tier " + storageTier.tier().wire() + " keeps no state history archive");
+        } else {
+            history.put("reason", "the ledger is not open");
+        }
+        return history;
     }
 
     private Map<String, Object> stateCommitmentStatus() {
@@ -5597,6 +5622,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             verifyOperatingProfile(ledgerStore, existingStore);
             storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),
                     ledgerStore.historyPruneCursor());
+            if (storageTier.capturesStateHistory()) {
+                // ADR-076 D3: this ledger's winning commits capture their write records from now on.
+                ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
+            }
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {
                 throw new IllegalStateException("App-chain ledger integrity check failed for '"

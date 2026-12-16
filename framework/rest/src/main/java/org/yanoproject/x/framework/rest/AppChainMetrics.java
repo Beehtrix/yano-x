@@ -130,6 +130,8 @@ public class AppChainMetrics {
     private final List<EffectStatsSnapshot> effectSnapshots = new CopyOnWriteArrayList<>();
     private final List<StateMetricSnapshot> stateSnapshots = new CopyOnWriteArrayList<>();
     private final List<MpfNodeCacheReading> nodeCacheReadings = new CopyOnWriteArrayList<>();
+    /** Strong refs for the state history gauges (ADR-076), as for the node-cache readings. */
+    private final List<StateHistoryReading> stateHistoryReadings = new CopyOnWriteArrayList<>();
     private volatile ScheduledExecutorService executorMeterRefresher;
 
     /** Fixed runtime states: tag cardinality cannot grow with workload data. */
@@ -226,6 +228,9 @@ public class AppChainMetrics {
                 MpfNodeCacheReading cost = new MpfNodeCacheReading(snapshot, "mpfCost");
                 nodeCacheReadings.add(cost); // strong ref — see field comment
                 registerMpfCostMetrics(chain, cost);
+                StateHistoryReading history = new StateHistoryReading(snapshot);
+                stateHistoryReadings.add(history); // strong ref — see field comment
+                registerStateHistoryMetrics(chain, history);
             }
         });
 
@@ -588,6 +593,47 @@ public class AppChainMetrics {
                 .register(registry);
     }
 
+    /**
+     * The state history archive's capture and queue from {@code status().storage.history} (ADR-076 D6): node-local,
+     * since the ledger opened; zeros while the archive is off.
+     */
+    private void registerStateHistoryMetrics(String chain, StateHistoryReading history) {
+        Gauge.builder("yano.appchain.storage.history.queue.bytes", history, h -> h.number("queueBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes of write records queued for the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.queue.heights", history, h -> h.number("queueHeights"))
+                .tag("chain", chain)
+                .description("Heights whose write records are queued for the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.capture.suspended", history,
+                        h -> h.flag("captureSuspended"))
+                .tag("chain", chain)
+                .description("1 while write-record capture is suspended (queue full or low free space)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.gap.heights", history, h -> h.number("gapHeights"))
+                .tag("chain", chain)
+                .description("Heights from the archive start to the tip held neither in the queue nor in a segment")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.start", history, h -> h.number("start"))
+                .tag("chain", chain)
+                .description("First height of the state history archive; 0 before it starts")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.captured", history, h -> h.number("captured"))
+                .tag("chain", chain)
+                .description("Committed heights whose write record was captured")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.skipped", history, h -> h.number("skipped"))
+                .tag("chain", chain)
+                .description("Committed heights whose write record was not captured (each explained by a skip note)")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.stage.nanos", history, h -> h.number("stageNanos"))
+                .tag("chain", chain)
+                .description("Commit-path time spent admitting and encoding write records, in nanoseconds")
+                .register(registry);
+    }
+
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {
         try {
             Optional<StateCommitmentIdentity> identity = gateway.stateCommitmentIdentity();
@@ -793,6 +839,35 @@ public class AppChainMetrics {
                 last = cache;
             }
             return last.get(key) instanceof Number n ? n.doubleValue() : 0d;
+        }
+    }
+
+    /**
+     * The status's {@code storage.history} section. A status read without it keeps the last values, so a counter never
+     * dips to zero and back.
+     */
+    private static final class StateHistoryReading {
+        private final StatusSnapshot status;
+        private volatile Map<?, ?> last = Map.of();
+
+        private StateHistoryReading(StatusSnapshot status) {
+            this.status = status;
+        }
+
+        double number(String key) {
+            return section().get(key) instanceof Number n ? n.doubleValue() : 0d;
+        }
+
+        double flag(String key) {
+            return Boolean.TRUE.equals(section().get(key)) ? 1d : 0d;
+        }
+
+        private Map<?, ?> section() {
+            if (status.get().get("storage") instanceof Map<?, ?> storage
+                    && storage.get("history") instanceof Map<?, ?> history) {
+                last = history;
+            }
+            return last;
         }
     }
 
