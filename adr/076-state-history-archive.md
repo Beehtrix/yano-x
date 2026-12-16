@@ -1,10 +1,11 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r9). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r10). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
-  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); see the revision history.
+  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; see the revision
+  history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -142,9 +143,10 @@ replay windows), not messages. Message bodies live in `app_blocks`, outcome reco
 - **Archive files are untrusted**, local or remote. Anyone with write access can delete or alter them. A rebuild
   serves an answer only after the rebuilt root equals a trusted root, and `verify` checks every height against the
   trusted header root of that height (H3). Tampering causes refusal, not a wrong answer.
-- **Trusted roots for the history tool** come from a node of the operator's own organisation (certified headers;
-  `archive` and `prune-proofs` keep every header) or from an L1 anchor plus the per-block entry chain. The tool
-  refuses without one (D8). Roots stored in the archive's own files are hints, never trusted.
+- **Trusted roots for the history tool** come from a node of the operator's own organisation (its committed
+  block headers, which the tool does not re-verify; `archive` and `prune-proofs` keep every header) or from an L1
+  anchor plus the per-block entry chain (M4). The tool refuses without one (D8); a trusted root the source cannot
+  supply is an error that stops the command, never evidence against the archive. Roots stored in the archive's own files are hints, never trusted.
 - **Confidentiality.** The archive holds full state values, the same data a node serves to anyone who may query it.
   On a chain whose state is not public, the bucket must be private and encrypted at rest (Q7). Store credentials are
   node-local secrets and are never logged.
@@ -266,7 +268,8 @@ sealer and needed its own accounting; skipping capture of new heights gives the 
                                                  #   seal time, file names, sizes, SHA-256
   snapshots/<height>-<id>/part-<n>.parquet
   snapshots/<height>-<id>/manifest.json
-  markers/verified/<object>                      # written by `appchain history verify` (D5)
+  markers/verified/<segments|snapshots>/<name>   # written by `appchain history verify` (D5)
+  markers/bad/snapshots/<name>                   # a snapshot whose root did not match (D5)
   markers/uploaded/<store-alias>/<object>        # one per verified upload (D7)
 ```
 
@@ -315,19 +318,28 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 - **Base.** The empty trie at height 0 for a chain archived from genesis; otherwise an imported snapshot or segments
   from a replay archive node (D9). The node never walks its trie for the archive.
 - **Folding.** Every `storage.history.snapshot-every-heights` (default 100,000, Q6), a second archiver thread builds
-  `snapshot(S₂)` from `snapshot(S₁)` plus write records `S₁+1..S₂` in DuckDB: the last write per key wins, deletes
-  remove the key, ordered by key, written in parts of at most 512 MB with a manifest. Folds never delay seals (their
-  own thread).
+  `snapshot(S₂)` from `snapshot(S₁)` plus the sealed write records `S₁+1..S₂`: the rows are applied in height order
+  into a temporary RocksDB (the last write per key wins, deletes kept) and merged in key order with `snapshot(S₁)`'s
+  parts as they stream, then written in parts of at most `min(512 MB, memory_limit / 8)` with a manifest, by the same
+  temporary-directory, fsync and rename steps as a segment. DuckDB only reads and writes Parquet (r10: its `ORDER BY`
+  and `GROUP BY` over large values did not stay within `memory_limit`). Folds never delay seals (their own thread).
+  A fold checks the archive volume's free space against `storage.history.min-free-mb` before it starts and while it
+  writes, and is abandoned below it, so a fold never takes the ledger volume's reserve. A `bad` snapshot is not
+  folded from and not re-folded.
 - **Verification has one owner: `appchain history verify`** (D8), run by the operator or a scheduler next to the node,
   with the node as its trust source. It loads a snapshot, checks its root against the trusted `stateRoot(S)`, and
   writes `markers/verified/…`. A fold from an unverified predecessor is allowed and is itself unverified until
-  checked. A failed snapshot gets a `bad` marker and is never used.
+  checked. A snapshot whose root does not match gets a `bad` marker and is not used (a later match clears it); a root
+  the trust source cannot supply stops `verify` without marking anything.
 - Snapshots grow with blocks as well as accounts (one per-block entry per block, about 31 M a year at one block per
   second) and are about 230 B per live account (M0): about 2.3 GB at 10 M accounts plus the entries. Each fold
   rewrites the per-block entries; a later optimisation can keep them in their own append-only parts.
 - **Retention** (`storage.history.snapshot-keep`, default 2): see D7's deletion rule. Write records preserve "nothing
   lost"; snapshots only shorten rebuilds, except the **base** of a covered interval that does not start at genesis,
-  which is pinned.
+  which is pinned. The pin is computed from coverage (the oldest usable snapshot whose height is not reconstructible
+  from the empty trie and present segments), not read from a manifest, because an imported snapshot has a fold base
+  of its own. Besides the newest `snapshot-keep`, the newest verified snapshot and the one it was folded from are
+  kept; `bad` snapshots do not count toward `snapshot-keep` and folded ones are deleted.
 
 ### D6. Asynchronous, bounded, isolated
 
@@ -388,7 +400,9 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 ### D8. Historical proofs are rebuilt by `appchain history`, not by the validator
 
 - Commands (a separate process, never inside the validator):
-  - `appchain history prove --height H --key K --trust <node-url | anchor>`: the ADR-071 Q-A proof package;
+  - `appchain history prove --height H --key K --trust <node-url | anchor>`: the ADR-071 Q-A proof package (M2
+    returns the key, height, trusted root and proof bytes; the certified header for H comes from a node; the full
+    package and anchor trust come in M4);
   - `appchain history state --height H --key K --trust …`;
   - `appchain history verify [--from --to] --trust …`: every height's root checked against the trusted header root of
     that height, every snapshot (writes the verified markers, D5);
@@ -398,13 +412,19 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 - **Rebuild.** A disk-backed MPF (CCL `MpfTrie` over a temporary RocksDB node store), not `PrehashedTrie`. For height
   H the tool picks the newest snapshot `S ≤ H` (the empty trie at genesis if none), materializes it into a disk trie
   (kept in an LRU cache of materialized bases, rebuilt from the snapshot rather than advanced, so replaced nodes never
-  accumulate), takes a hard-link checkpoint, folds the net delta `S+1..H` in DuckDB (the last write per key), applies
+  accumulate), takes a hard-link checkpoint, folds the net delta `S+1..H` (the last write per key, in a temporary RocksDB fed by
+  DuckDB's Parquet reads), applies
   it once, checks the root against the trusted `stateRoot(H)`, answers, and discards the checkpoint. Cost grows with
   the distinct keys touched since S, not with the number of blocks.
-- **Trusted roots** (§3): from the operator's node (`--trust <url>`: certified headers) or from an anchor. For
+- **Trusted roots** (§3): from the operator's node (`--trust <url>`: its committed headers; M2) or from an anchor
+  (M4). For
   `prove --anchor A` with `A > H`, the proof of `entry(H+1)` under `stateRoot(A)` comes from the node (version A is
   pinned by I14 when A is at or after the latest L1-stable anchor) or from a second rebuild at A.
-- **Concurrency.** `serve` answers each request from its own checkpoint, fixed at one height.
+- **Concurrency.** `serve` answers one rebuild at a time, each from its own checkpoint fixed at one height, so its
+  memory is one rebuild's; while busy it answers 503 with `Retry-After`. A public `serve` belongs behind a proxy or
+  rate limit.
+- **Packaging.** The tool runs with the Yano host's jar on its classpath (DuckDB, RocksDB, the MPF RocksDB store), so
+  the distribution carries one copy of each native library; it needs a glibc Linux or macOS, like the archiver.
 - Proofs are byte-identical to a trie-version archive's (H4); T5 pins it on the disk path.
 - The node's history routes keep answering `STATE_PRUNED` below the window and add `storage.history.public-url`, if
   configured, so a client knows where to ask (Q8).
@@ -456,7 +476,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy or a needed base. | D4, D5, D7 |
-| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one part (`min(64 MB, memory_limit / 8)`); the sealer keeps only a small summary per segment in memory, never per-height digests. | D3, D4, D6 |
+| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one part (`min(64 MB, memory_limit / 8)` for segments, `min(512 MB, memory_limit / 8)` for snapshots; a fold's reader and writer share one `memory_limit`) and a fold's temporary RocksDB caches (about 48 MB native); the sealer and the folder keep only a small summary per segment in memory, never per-height digests. | D3, D4, D5, D6 |
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments. | D2, D5, D9 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
@@ -519,7 +539,7 @@ of **history** stay local cheaply as block data and write records.
 | T1 | Commit-path cost of the capture: bytes and ms added per committed block, and retained bytes per attempted block (view change, retry, shadow recheck), at 96, 480 and 960 payments per block. | M1 |
 | T2 | Sizes on real payment state (done in M0); repeated at ≥1 M accounts for M4's budget figure. | M0, M4 |
 | T3 | DuckDB loads and writes Parquet with no extension download on Linux x86-64 and arm64 (macOS arm64 done in M0). Done: RESULTS §7 (glibc passes; musl refused, D4). | M0 |
-| T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load; the snapshot interval is set from it. | M2 |
+| T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load. M2 measured 1 M accounts on a laptop and extrapolates 10 M (`adr/benchmarks/076-m2/T4.md`); the default snapshot interval is set from M4's benchmark-vm run (T10). | M2, M4 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder rows, swap a snapshot part, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
 | T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold, mid-upload; restart yields identical rows (Parquet bytes and seal ranges may differ) and no uncovered height; a seal at the maximum segment size under the default memory limit. H2, H5, H8 | M1, M3 |
@@ -544,9 +564,9 @@ design reviews have no open P0 or P1.
 |---|---|---|---|
 | M0 | Measurements (done: `adr/benchmarks/076-m0/RESULTS.md`, T3 and T11 in §7–8) | — | numbers recorded with commands and commits |
 | M1 | Tier change and startup rule (D1), capture and queue with bound, skip notes and computed coverage (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
-| M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path (D8), archive hint on `STATE_PRUNED` | M1 | T4, T5, T6, T16; H3, H4 |
+| M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path with node trust (D8), archive hint on `STATE_PRUNED` | M1 | T4 (1 M measured, 10 M extrapolated), T5, T6, T16; H3, H4 |
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
-| M4 | `appchain history import` and the replay archive node procedure (D9); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
+| M4 | `appchain history import` and the replay archive node procedure (D9); anchor trust and the full Q-A package for `prove` (D8); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
 
 Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`; M1 and M4 also run
 `integrationTest`.
@@ -715,3 +735,13 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     with levers 2–3; 1.5 TB needs lever 5 (Q5) together with levers 2–4.
   - Fable's r9 notes: lever 5 necessary but not sufficient (§7); lever 3 at about 71 B under D10; latency platform
     stated; musl is detected from the running process's mappings, so a glibc host with musl installed is not refused.
+- **r10** (2026-12-17; aligns the text with the M2 implementation review, Fable with Codex triaged):
+  - D5: the fold applies rows into a temporary RocksDB and merges with the base in key order; DuckDB only reads and
+    writes Parquet; snapshot parts at most `min(512 MB, memory_limit / 8)`; a fold respects `min-free-mb`; `bad`
+    snapshots are not folded from, a later match clears the marker, and a missing trusted root marks nothing.
+  - D5, D7 rule 3: the pinned base is computed from coverage, not from the manifest; the verified snapshot's base is
+    kept; `bad` snapshots do not count toward `snapshot-keep`.
+  - D4: marker layout. §3, D8: node trust uses the node's committed headers; anchor trust and the full Q-A package
+    move to M4; `serve` is one rebuild at a time with 503 when busy; the tool reuses the host's jar.
+  - H6: snapshot part bound, shared `memory_limit` of a fold, temporary RocksDB caches; no per-height digests in the
+    folder either. T4: M2 exits on 1 M measured plus a 10 M extrapolation; the default interval comes from M4.
