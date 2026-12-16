@@ -95,29 +95,35 @@ nesting).
 
 | Tier | What it keeps | Disk |
 |---|---|---|
-| `archive` (default) | Everything | Grows with every update: each trie version is kept |
-| `prune-proofs` | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 10,000 heights) plus anchored versions; every block, message id and outcome record | Old trie versions are removed; block history still grows |
+| `archive` (default) | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 2,000 heights) plus anchored versions; every block, message id and outcome record; a write record of each block's state changes, queued for the state history archive (ADR-076) | Old trie versions are removed; block history still grows; the write-record queue is bounded |
+| `prune-proofs` | As `archive`, with a default window of 10,000 heights and no write records | Old trie versions are removed; block history still grows |
 | `prune-history` | As `prune-proofs`, and block bodies, message ids and outcome records only for `retention.keep-blocks` (default 10,000) below the last anchored height | Old trie versions and old history are removed |
 
-- Run an `archive` node for each chain. Without one, block bodies and old trie versions outside every node's window
-  are gone. Old proofs, history below a `prune-history` window and an
-  [archive replay](../site/reference-rest-api.md#archive-replay) all come from an archive. L1 epoch observers require
+- Run an `archive` node for each chain. Without one, block bodies, message ids and outcome records outside every
+  node's window are gone. History below a `prune-history` window and an
+  [archive replay](../site/reference-rest-api.md#archive-replay) come from an archive. L1 epoch observers require
   `archive`.
 - A `prune-history` node serves catching-up peers only above its history window. Name the archive in
   `storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
   from an `archive` or `prune-proofs` peer, or from a snapshot.
 - Pruned history is never restored in place. A node that pruned it does not restart in a tier that keeps more;
   restore it from an archive.
-- Keep `retain-heights` above the blocks the chain finalizes while an anchor confirms. The default covers this at
-  one-second blocks.
+- `retain-heights` sets how far back a node serves proofs of heights that no anchor references (default 10,000
+  heights in the prune tiers, 2,000 in `archive`). Anchored versions do not depend on it: the anchor targets in
+  flight and the anchored heights from the latest L1-stable anchor on are pinned and recorded in ledger meta, so
+  they survive a restart.
+- An `archive` node queues write records on the ledger volume. The queue is bounded by
+  `storage.history.queue-max-mb` (default 16,384 MiB), and capture keeps `storage.history.min-free-mb` (default
+  4,096 MiB) free. A height that cannot be captured becomes a gap with a skip note under `storage.history` in the
+  status; the chain does not stop. These settings are node-local and need a restart.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.
-- A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old proofs at an
-  archive node.
+- A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
+  an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
 
-In a scaled-down run of 300,000 payments, trie-version pruning held the trie flat while `archive` grew linearly. See
-[sizing and performance](deployment/sizing.md#storage) for the measured figures and their conditions.
+In a scaled-down run of 300,000 payments, trie-version pruning held the trie flat, while keeping every trie version grew it
+linearly. See [sizing and performance](deployment/sizing.md#storage) for the measured figures and their conditions.
 
 ## 3. Keys and signing
 

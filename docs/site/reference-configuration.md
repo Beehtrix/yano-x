@@ -143,35 +143,44 @@ the next start.
 |---|---|---|
 | `yano.app-chain.storage.tier` | `archive` | `archive`, `prune-proofs` or `prune-history`. Any other value is refused at startup. |
 | `yano.app-chain.storage.archive-peers` | — | Comma-separated archive nodes for this chain, such as `http://archive-1:7070`. The node does not fetch from them; the list tells operators where the full history is. Without one, a `prune-history` node logs a warning at start and reports it in its status under `storage.warnings`. |
-| `yano.app-chain.state.proof-pruning.retain-heights` | `10000` | Heights, a positive integer. The trie-version window behind the tip in the `prune-proofs` and `prune-history` tiers. MPF state only. |
+| `yano.app-chain.state.proof-pruning.retain-heights` | `2000` in `archive`, `10000` in the other tiers | Heights, a positive integer. The trie-version window behind the tip, in every tier. MPF state only. |
 | `yano.app-chain.state.proof-pruning.interval-seconds` | `3600` | Seconds, a positive integer. The delay between trie-version prune passes. |
 | `yano.app-chain.state.proof-pruning.mark-threads` | `2` | Workers, 1 to 16. How many workers read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. |
 | `yano.app-chain.retention.keep-blocks` | `10000` | Blocks. In `prune-history`, block bodies, message ids and outcome records are kept for this many blocks below the last anchored height. A negative value counts as `0`. The history pass runs every 30 seconds. |
+| `yano.app-chain.storage.history.queue-max-mb` | `16384` | MiB, a positive integer. In `archive`, the bound of the queue of state write records. A height whose record would take the queued bytes above it is not captured: it becomes a gap with a skip note in the status. |
+| `yano.app-chain.storage.history.min-free-mb` | `4096` | MiB, `0` or more. In `archive`, a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. |
+| `yano.app-chain.storage.history.max-record-mb` | `64` | MiB, a positive integer. In `archive`, a block's write record larger than this is not captured. |
+| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Nothing is written there yet. |
 
 What each tier keeps:
 
 | Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
 |---|---|---|---|---|
-| `archive` | all | all | all | all |
+| `archive` | window plus anchored versions | all | all | all |
 | `prune-proofs` | window plus anchored versions | all | all | all |
 | `prune-history` | window plus anchored versions | window | window | window |
 
-- `archive` is the default: a node keeps all history unless its operator opts
-  into pruning.
-- `prune-proofs` keeps every block, so it still serves catching-up peers from
-  genesis.
+- `archive` is the default. It keeps every block, so it serves catching-up
+  peers from genesis, and it records each committed block's state writes (its
+  write record) in a bounded queue for the state history archive (ADR-076).
+  Capture is skipped for a height, which the status reports as a gap, when the
+  queue or the disk is near its limit; it resumes once the queue is below half
+  its bound and free space is above `min-free-mb` plus 25 %.
+- `prune-proofs` also keeps every block and serves catching-up peers from
+  genesis, with a wider default trie window and no write records.
 - `prune-history` serves catch-up only above its history window. Name an
   archive in `storage.archive-peers`.
 - Every tier keeps the trie version of every anchored height from the latest
   L1-stable anchor on.
-- A `classic-jmt` chain keeps every trie version in every tier.
+- A `classic-jmt` chain keeps every trie version in every tier, and records
+  no write records; its status says so.
 - A chain without anchors prunes no block history; trie versions are still
   pruned.
 - L1 epoch observers require `archive`.
 
-The tier is checked against the store at startup. A node that pruned anything
-does not restart as `archive`. A node that stripped bodies or dropped message
-ids or outcome records does not restart as `prune-proofs`. `prune-history`
+The tier is checked against the store at startup. A node that stripped bodies
+or dropped message ids or outcome records does not restart as `archive` or
+`prune-proofs`; pruned trie versions alone do not block either. `prune-history`
 accepts any store. Pruned history is never restored in place: it comes back
 only from an archive.
 

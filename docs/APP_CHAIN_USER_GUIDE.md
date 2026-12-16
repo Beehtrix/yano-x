@@ -1039,11 +1039,15 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `membership.anchor-handoff` | `false` | Governed changes wait for an L1-stable anchor handoff (§5.3); consensus profile; requires `membership.mode: governed`, a script anchor with L1 access and `membership.anchor-handoff-gate` |
 | `membership.anchor-handoff-gate` | — | Id of the registered `membership-handoff-gate` contribution that finalizes handoffs; required with `membership.anchor-handoff: true`, rejected without it; consensus profile. Keys starting `membership.anchor` / `membership.handoff` must be one of these two exactly |
 | `block-time.max-backward-skew-ms` | `0` (off) | Opt-in: voters refuse a fresh proposal more than this many ms behind their clock (consensus profile); 0 or 1000..600000 |
-| `storage.tier` | `archive` | Node-local storage tier (ADR-071 D9, §13): `archive` keeps everything; `prune-proofs` prunes trie versions below `state.proof-pruning.retain-heights` and keeps every block, so it still serves catch-up from genesis; `prune-history` also drops block bodies, message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
+| `storage.tier` | `archive` | Node-local storage tier (ADR-071 D9, ADR-076, §13): `archive` prunes trie versions below `state.proof-pruning.retain-heights`, keeps every block, so it serves catch-up from genesis, and records each committed block's state writes for the state history archive; `prune-proofs` prunes trie versions the same way and keeps every block, without write records; `prune-history` also drops block bodies, message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
 | `storage.archive-peers` | — | Comma-separated archive nodes for this chain. Without one, a `prune-history` node reports a status warning (`storage.warnings`) |
-| `state.proof-pruning.retain-heights` | `10000` | Trie-version window of the `prune-proofs` and `prune-history` tiers (MPF state only) |
+| `state.proof-pruning.retain-heights` | `2000` in `archive`, `10000` in the other tiers | Trie-version window behind the tip, in every tier (MPF state only) |
 | `state.proof-pruning.interval-seconds` | `3600` | How often the trie-version prune runs |
 | `state.proof-pruning.mark-threads` | `2` | Node-local, 1 to 16: workers that read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share |
+| `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
+| `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
+| `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured. Restart required |
+| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive; nothing is written there yet. Restart required |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
 | `observation.l1-network-genesis-id` | — | Required when any block or epoch observer is configured: 32-byte L1 network genesis identity as 64 lowercase hex characters. Use the SHA-256 of the exact Shelley genesis file and configure the same value on every member (§5.5) |
@@ -1623,28 +1627,43 @@ chain identity:
 yano.app-chain.storage.tier: prune-proofs  # archive (default) | prune-proofs | prune-history
 yano.app-chain.storage.archive-peers: http://archive-1:7070
 yano.app-chain.retention.keep-blocks: 10000
-yano.app-chain.state.proof-pruning.retain-heights: 10000
+yano.app-chain.state.proof-pruning.retain-heights: 10000  # default 2000 in archive
 ```
 
 | Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
 |---|---|---|---|---|
-| `archive` | all | all | all | all |
+| `archive` | window plus anchored versions | all | all | all |
 | `prune-proofs` | window plus anchored versions | all | all | all |
 | `prune-history` | window plus anchored versions | window | window | window |
 
-`archive` is the default: a node keeps all history unless its operator opts
-into pruning. `prune-proofs` bounds only the trie history: it keeps every block,
-so it still answers for any message or outcome and serves catching-up peers from
-genesis. `prune-history` also bounds the block history; it serves catch-up only
-above its history window, so name an archive in `storage.archive-peers` on such a
-node (without one it reports a status warning). Keep `archive` on the nodes that
-must serve old trie versions, epoch observers (which require it) and replay
-sources.
+`archive` is the default. It bounds the trie history like `prune-proofs`
+(default window 2,000 heights) and keeps every block, so it answers for any
+message or outcome and serves catching-up peers from genesis. In place of the
+older trie versions it records each committed block's application state writes
+(its write record) into a durable, bounded queue for the state history archive
+(ADR-076). `prune-proofs` keeps the same blocks with a 10,000-height default
+window and no write records. `prune-history` also bounds the block history; it
+serves catch-up only above its history window, so name an archive in
+`storage.archive-peers` on such a node (without one it reports a status
+warning). Keep `archive` on the nodes that run epoch observers (which require
+it), serve as replay sources or must keep the full block history.
 
-The tier is checked against the store at startup: a node that pruned anything
-does not restart as `archive`, and one that stripped bodies or dropped message
-ids or outcome records does not restart as `prune-proofs` ("restore from an
-archive or keep the lower tier"). `prune-history` accepts any store. A tier is
+Write-record capture never stops the chain: a height it cannot capture becomes
+a gap, with a skip note, in the status. A height is skipped when its record is
+larger than `storage.history.max-record-mb` (default 64), when the queued bytes
+would exceed `storage.history.queue-max-mb` (default 16,384), or when the ledger
+volume's free space, sampled once a second, is below
+`storage.history.min-free-mb` (default 4,096) plus the record's size, or the
+sample is stale. Capture resumes once the queue is below half its bound and
+free space is above the threshold plus 25 %. The settings are node-local and
+need a restart. On a `classic-jmt` chain, `archive` keeps every trie version and
+captures nothing; the status says so.
+
+The tier is checked against the store at startup: a node that stripped bodies
+or dropped message ids or outcome records does not restart as `archive` or
+`prune-proofs` ("restore from an archive or keep the lower tier"); pruned trie
+versions alone do not block either, so a `prune-proofs` node can switch to
+`archive`. `prune-history` accepts any store. A tier is
 never raised in place.
 
 The trie-version window is `state.proof-pruning.retain-heights` behind the tip
@@ -1655,20 +1674,22 @@ references stay servable however far the anchor lags, and an L1 rollback finds
 the previous anchor's root. While no stable anchor is known, no anchored version
 already kept is released. A node also keeps the version of the anchor it has in
 flight (being submitted, pending or observed on L1) until the confirmation is
-recorded. A co-signing member keeps the targets of the advances it signed (at
-most 16, released once an L1-stable anchor passes them). A follower that
-co-signs more than 16 overlapping rounds before any of them becomes stable
-releases the lowest target height. Two kinds of pin live in
-memory only: the co-signed targets, and a submitted script anchor that L1 has
-not yet shown. A restart releases them, and the version then stays only while it
-is inside the window.
+recorded. On a script anchor, the leader and each co-signing member register the
+target before they sign, and a node signs an advance to a new height only while
+that height's version is still stored; otherwise it does not sign, and a leader
+does not start the round. A heartbeat anchors no new height and is signed either
+way. A member keeps the targets of the advances it signed (at most 16, released
+once an L1-stable anchor passes them); one that co-signs more than 16 overlapping
+rounds before any of them becomes stable releases the lowest target height.
 
-So `retain-heights` must exceed the blocks the chain finalizes while an anchor
-confirms (L1 inclusion plus the stability depth, and a restart in between). The
-window is the guarantee and the pins are a second line. A pass running while an
-anchor picks its target can still miss the new pin, so a window of only a few
-heights can lose a target. The default 10,000 heights covers this at one-second
-blocks. The node also records
+These pins are recorded in ledger meta: the pending metadata anchor, the
+co-signed targets, a submit observed on L1, and anchored heights that left the
+confirmation journal. A restart keeps them. A prune pass reads them under the
+state lock, so a target registered while a pass runs is either kept by that pass
+or seen as already gone by the signing check. The window therefore does not
+protect anchored versions; it sets how far back the node serves proofs of
+heights that no anchor references. The default is 10,000 heights in the prune
+tiers and 2,000 in `archive`. The node also records
 at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
 window, so the journal still holds the latest stable anchor; at the default
 cadence the chain makes a few. The history window ends `keep-blocks` below the
@@ -1709,7 +1730,10 @@ catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
 snapshot. Pruned trie versions never limit catch-up, since a catching-up peer
 re-executes blocks. The chain status reports the tier, the windows and the
 pinned anchored heights under `storage`, with a warning when a `prune-history`
-node has no archive peer configured.
+node has no archive peer configured. On an `archive` node, `storage.history`
+reports the capture: its state (such as `OK`, `DEGRADED` or `OFF`), the height
+capture started from, the queued bytes and heights, whether capture is
+suspended, the gaps with their skip notes, and the last error.
 
 To rebuild older history, restore a snapshot (§14) and replay an archive's
 blocks over it: `POST /app-chain[/chains/{id}]/replay` with
