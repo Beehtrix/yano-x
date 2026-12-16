@@ -232,33 +232,54 @@ class StateHistorySealerTest {
         assertRoundTrip(chain, sealer.segmentDirectories().values().iterator().next());
     }
 
-    /** D4: the archive directory and {@code segments/} are created durably, before the first rename. */
+    /**
+     * D4: with two missing levels above {@code segments/}, a failed fsync of the topmost existing directory fails the
+     * seal; the retry fsyncs every level, up to that directory, before its rename. The fsync of that directory's parent,
+     * which held it before the archive existed, may fail without stopping the seal.
+     */
     @Test
-    void createdArchiveDirectoriesAreFsyncedInTheirParentsBeforeTheFirstRename() throws Exception {
-        Path archive = directory.resolve("nested").resolve("history");
+    void everyCreatedLevelIsFsyncedBeforeTheRenameAfterAFailureAtTheTop() throws Exception {
+        Path anchor = directory.toAbsolutePath();
+        Path nested = anchor.resolve("nested");
+        Path archive = nested.resolve("history");
+        Path segments = archive.resolve(StateHistorySegment.SEGMENTS);
         StateHistorySettings settings = new StateHistorySettings(StateHistorySettings.DEFAULTS.queueMaxBytes(), 0,
                 StateHistorySettings.DEFAULTS.maxRecordBytes(), java.util.Optional.of(archive.toString()))
                 .withSealing(3, 1L << 30, 900);
         StateHistoryTestChain chain = chain(settings);
         chain.commitPayments(3, 2, new Random(7));
-        StateHistorySealer sealer = chain.sealer();
-        List<Path> fsynced = new ArrayList<>();
+        assertThat(nested).doesNotExist();
+        List<String> events = new ArrayList<>();
+        StateHistorySealer sealer = chain.sealer("state-history", step -> events.add("step " + step));
+        boolean[] failAnchor = {true};
         sealer.fsyncForTesting(path -> {
-            fsynced.add(path.toAbsolutePath());
+            Path absolute = path.toAbsolutePath();
+            events.add(absolute.toString());
+            if (absolute.equals(anchor) && failAnchor[0]) {
+                failAnchor[0] = false;
+                throw new java.io.IOException("fsync of the anchor failed");
+            }
+            if (absolute.equals(anchor.getParent())) {
+                throw new java.io.IOException("fsync of the anchor's parent failed");
+            }
             StateHistorySegment.fsync(path);
         });
 
+        org.assertj.core.api.Assertions.assertThatThrownBy(sealer::runOnce)
+                .hasMessageContaining("fsync of the anchor failed");
+        assertThat(segments).isDirectory();
+        assertThat(sealer.segmentDirectories()).isEmpty();
+        events.clear();
         sealer.runOnce();
 
+        assertThat(sealer.sealFailure()).isNull();
         assertThat(sealer.manifests()).hasSize(1);
-        Path root = directory.toAbsolutePath();
-        assertThat(fsynced.subList(0, 3)).containsExactly(root, root.resolve("nested"),
-                root.resolve("nested").resolve("history"));
-        int firstTemporary = 0;
-        while (!fsynced.get(firstTemporary).getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX)) {
-            firstTemporary++;
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+        int renamed = events.indexOf("step " + StateHistorySealer.Step.RENAMED);
+        assertThat(renamed).isPositive();
+        for (Path level : List.of(segments, archive, nested, anchor, anchor.getParent())) {
+            assertThat(events.indexOf(level.toString())).as("%s", level).isNotNegative().isLessThan(renamed);
         }
-        assertThat(firstTemporary).isGreaterThan(2);
     }
 
     /**

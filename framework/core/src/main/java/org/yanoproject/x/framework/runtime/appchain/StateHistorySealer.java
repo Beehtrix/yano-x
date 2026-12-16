@@ -135,6 +135,9 @@ final class StateHistorySealer implements AutoCloseable {
     /** Summaries of readable manifests by directory name; a manifest that could not be read is read again. */
     private final Map<String, Known> summaries = new HashMap<>();
     private volatile Fsync fsync = Fsync.DEFAULT;
+    /** The first existing ancestor of the archive directory when the sealer was made; directories below it are ours. */
+    private final Path anchor;
+    private boolean anchorParentWarned;
     private volatile boolean started;
     private volatile long nextCheckMs;
     private volatile String checkFailure;
@@ -159,6 +162,7 @@ final class StateHistorySealer implements AutoCloseable {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.directory = Objects.requireNonNull(directory, "directory");
         this.segmentsDir = directory.resolve(StateHistorySegment.SEGMENTS);
+        this.anchor = firstExistingAncestor(directory.toAbsolutePath());
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.faults = Objects.requireNonNull(faults, "faults");
         this.log = Objects.requireNonNull(log, "log");
@@ -445,40 +449,46 @@ final class StateHistorySealer implements AutoCloseable {
         }
     }
 
-    /**
-     * Creates the archive directory and {@code segments/} when missing, fsyncing the parent of each directory it
-     * creates. {@link #syncArchiveDirectories()} makes them durable again before each rename and recovery
-     * {@code DeleteRange}, so a failure here is not remembered.
-     */
+    /** Creates the archive directory and {@code segments/} when missing; {@link #syncArchiveDirectories()} makes them durable. */
     private void createSegmentsDirectory() throws IOException {
-        java.util.ArrayDeque<Path> missing = new java.util.ArrayDeque<>();
-        for (Path path = segmentsDir.toAbsolutePath(); path != null && !Files.isDirectory(path);
-             path = path.getParent()) {
-            missing.push(path);
-        }
-        while (!missing.isEmpty()) {
-            Path created = missing.pop();
-            try {
-                Files.createDirectory(created);
-            } catch (java.nio.file.FileAlreadyExistsException raced) {
-                // Created meanwhile; its parent is still fsynced below.
-            }
-            fsync.fsync(created.getParent());
-        }
+        Files.createDirectories(segmentsDir);
     }
 
     /**
-     * Fsyncs the archive directory's parent, the archive directory and {@code segments/}, unconditionally: called
-     * before each segment's rename and before each recovery {@code DeleteRange}, so their entries are durable even
-     * when an earlier pass created them and failed before its fsync.
+     * Fsyncs every directory from {@code segments/} up to and including the anchor (the first ancestor of the archive
+     * directory that existed when the sealer was made), then the anchor's parent: called before each segment's rename
+     * and before each recovery {@code DeleteRange}, so every directory entry the archive needs is durable, even when an
+     * earlier pass created a directory and failed before its fsync. A failure at or below the anchor propagates; the
+     * anchor's parent held the anchor before the archive existed, so a failure there is logged once and ignored.
      */
     private void syncArchiveDirectories() throws IOException {
-        Path parent = directory.toAbsolutePath().getParent();
-        if (parent != null) {
-            fsync.fsync(parent);
+        for (Path path = segmentsDir.toAbsolutePath(); path != null; path = path.getParent()) {
+            fsync.fsync(path);
+            if (path.equals(anchor)) {
+                break;
+            }
         }
-        fsync.fsync(directory);
-        fsync.fsync(segmentsDir);
+        Path above = anchor == null ? null : anchor.getParent();
+        if (above == null) {
+            return;
+        }
+        try {
+            fsync.fsync(above);
+        } catch (IOException | RuntimeException failure) {
+            if (!anchorParentWarned) {
+                anchorParentWarned = true;
+                log.warn("State history: fsync of {} failed and is ignored; it held {} before the archive did: {}",
+                        above, anchor, describe(failure));
+            }
+        }
+    }
+
+    private static Path firstExistingAncestor(Path directory) {
+        Path path = directory.getParent();
+        while (path != null && !Files.isDirectory(path)) {
+            path = path.getParent();
+        }
+        return path;
     }
 
     /**
