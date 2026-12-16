@@ -437,6 +437,15 @@ public final class AppLedgerStore implements AutoCloseable {
     synchronized StateHistoryFolder stateHistoryFolder(StateHistorySettings settings, String chainId,
                                                        java.util.function.LongSupplier clockMs,
                                                        StateHistoryFolder.Faults faults) {
+        java.nio.file.Path archive = settings.directory(path);
+        return stateHistoryFolder(settings, chainId, clockMs, () -> StateHistoryFolder.usableSpace(archive), faults);
+    }
+
+    /** As above, with the archive volume's free space given (tests). */
+    synchronized StateHistoryFolder stateHistoryFolder(StateHistorySettings settings, String chainId,
+                                                       java.util.function.LongSupplier clockMs,
+                                                       java.util.function.LongSupplier freeSpace,
+                                                       StateHistoryFolder.Faults faults) {
         StateHistoryQueue queue = stateHistory;
         if (queue == null) {
             throw new IllegalStateException("state history capture is off");
@@ -446,7 +455,7 @@ public final class AppLedgerStore implements AutoCloseable {
         }
         StateHistoryFolder folder = new StateHistoryFolder(queue, this,
                 StateHistorySegment.ChainIdentity.of(chainId, stateCommitmentIdentity), settings,
-                settings.directory(path), clockMs, faults, log);
+                settings.directory(path), clockMs, freeSpace, faults, log);
         this.stateHistoryFolder = folder;
         return folder;
     }

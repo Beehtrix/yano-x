@@ -77,6 +77,7 @@ final class StateHistoryFolder implements AutoCloseable {
     private final Path snapshotsDir;
     private final LocalStateHistorySource source;
     private final LongSupplier clockMs;
+    private final LongSupplier freeSpace;
     private final Faults faults;
     private final Logger log;
     private final Object wakeup = new Object();
@@ -90,6 +91,8 @@ final class StateHistoryFolder implements AutoCloseable {
 
     // Written by the folder thread only; read by status.
     private volatile String waiting;
+    /** Why the fold in progress stopped for want of free space; set by the stop checks. */
+    private volatile String spaceShortage;
     private volatile String foldFailure;
     private volatile long backoffMs;
     private volatile long folds;
@@ -103,8 +106,8 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile int snapshotCount;
 
     StateHistoryFolder(StateHistoryQueue queue, AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain,
-                       StateHistorySettings settings, Path directory, LongSupplier clockMs, Faults faults,
-                       Logger log) {
+                       StateHistorySettings settings, Path directory, LongSupplier clockMs, LongSupplier freeSpace,
+                       Faults faults, Logger log) {
         this.queue = Objects.requireNonNull(queue, "queue");
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.chain = Objects.requireNonNull(chain, "chain");
@@ -114,6 +117,7 @@ final class StateHistoryFolder implements AutoCloseable {
         this.source = new LocalStateHistorySource(directory);
         this.anchor = firstExistingAncestor(directory.toAbsolutePath());
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.freeSpace = Objects.requireNonNull(freeSpace, "freeSpace");
         this.faults = Objects.requireNonNull(faults, "faults");
         this.log = Objects.requireNonNull(log, "log");
     }
@@ -192,6 +196,10 @@ final class StateHistoryFolder implements AutoCloseable {
 
     private void fold(StateHistoryArchiveView view, FoldPlan plan) throws Exception {
         long startedAt = System.nanoTime();
+        spaceShortage = null;
+        if (lowOnSpace()) {
+            throw new IOException(spaceShortage);
+        }
         AppBlock block = ledger.block(plan.target()).orElseThrow(() ->
                 new IllegalStateException("the ledger has no block at height " + plan.target()));
         Files.createDirectories(snapshotsDir);
@@ -212,7 +220,7 @@ final class StateHistoryFolder implements AutoCloseable {
                 StateHistoryParquet writer = openParquet(temporary, writerLimit,
                         StateHistorySnapshot.partMaxBytes(settings.memoryLimitBytes()));
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
-                        settings.maxRecordBytes(), work.resolve("delta"), () -> stopping)) {
+                        settings.maxRecordBytes(), work.resolve("delta"), () -> stopping || lowOnSpace())) {
                     faults.at(Step.DELTA_BUILT);
                     deltaRows = delta.rows();
                     rows = merge(view, plan, reader, writer, delta);
@@ -220,6 +228,12 @@ final class StateHistoryFolder implements AutoCloseable {
                 } finally {
                     closeParquet(writer);
                 }
+            } catch (Exception stopped) {
+                String shortage = spaceShortage;
+                if (shortage != null && !stopping) {
+                    throw new IOException(shortage, stopped);
+                }
+                throw stopped;
             } finally {
                 closeParquet(reader);
                 StateHistorySegment.deleteTree(work);
@@ -247,10 +261,15 @@ final class StateHistoryFolder implements AutoCloseable {
             fsync.fsync(temporary);
             syncArchiveDirectories();
             Path target = snapshotsDir.resolve(StateHistorySnapshot.directoryName(plan.target(), manifestBytes));
-            if (Files.isDirectory(target)) {
-                // The same content was folded before (a redo after a stop past the rename).
-                log.info("State history: snapshot {} already exists", target.getFileName());
-                return;
+            if (Files.exists(target)) {
+                // A directory under the final name that the scan did not count (incomplete or unreadable):
+                // replaced, or every pass would fold this height again.
+                Path damaged = snapshotsDir.resolve(StateHistorySnapshot.TEMP_PREFIX + "deleted-"
+                        + target.getFileName() + "-" + System.nanoTime());
+                Files.move(target, damaged, StandardCopyOption.ATOMIC_MOVE);
+                fsync.fsync(snapshotsDir);
+                StateHistorySegment.deleteTree(damaged);
+                log.warn("State history: snapshot {} was damaged and is replaced", target.getFileName());
             }
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
             renamed = true;
@@ -306,7 +325,7 @@ final class StateHistoryFolder implements AutoCloseable {
                             writer.appendEntry(key, value);
                             written[0]++;
                         }
-                        if ((written[0] & 0xFFF) == 0 && stopping) {
+                        if ((written[0] & 0xFFF) == 0 && (stopping || lowOnSpace())) {
                             throw new InterruptedException("stopping");
                         }
                     });
@@ -314,7 +333,7 @@ final class StateHistoryFolder implements AutoCloseable {
             }
             for (; changes.isValid(); changes.next()) {
                 written[0] += emitChange(writer, changes);
-                if ((written[0] & 0xFFF) == 0 && stopping) {
+                if ((written[0] & 0xFFF) == 0 && (stopping || lowOnSpace())) {
                     throw new InterruptedException("stopping");
                 }
             }
@@ -335,31 +354,32 @@ final class StateHistoryFolder implements AutoCloseable {
     // ---- retention (D5, D7) -------------------------------------------------------------------------------------
 
     /**
-     * Deletes folded snapshots beyond {@code snapshot-keep}, never the newest verified snapshot or the one below it,
-     * never a pinned base (a snapshot not folded here).
+     * Retention (D5, D7). Kept: the newest {@code snapshot-keep} snapshots not marked bad; the newest verified one and
+     * its predecessor (the base its manifest names, else the newest good snapshot strictly below it); and the pinned
+     * base, the oldest good snapshot when the segments do not reach from height 1 up to it, so the archive's covered
+     * interval still has a start. Everything else is deleted, including folded snapshots marked bad; a bad snapshot
+     * not folded here is left for the operator.
      */
     private void retain(StateHistoryArchiveView view) throws IOException {
         List<StateHistoryArchiveView.Snapshot> snapshots = view.snapshots();
+        List<StateHistoryArchiveView.Snapshot> good = snapshots.stream().filter(snapshot -> !snapshot.bad()).toList();
         Set<String> keep = new HashSet<>();
-        for (int index = Math.max(0, snapshots.size() - settings.snapshotKeep()); index < snapshots.size(); index++) {
-            keep.add(snapshots.get(index).name());
+        String pinned = null;
+        if (!good.isEmpty() && !view.cover(0, good.getFirst().height()).complete()) {
+            pinned = good.getFirst().name();
+            keep.add(pinned);
         }
-        for (int index = snapshots.size() - 1; index >= 0; index--) {
-            StateHistoryArchiveView.Snapshot snapshot = snapshots.get(index);
-            if (snapshot.verified() && !snapshot.bad()) {
-                keep.add(snapshot.name());
-                for (int below = index - 1; below >= 0; below--) {
-                    if (!snapshots.get(below).bad()) {
-                        keep.add(snapshots.get(below).name());
-                        break;
-                    }
-                }
-                break;
-            }
+        for (int index = Math.max(0, good.size() - settings.snapshotKeep()); index < good.size(); index++) {
+            keep.add(good.get(index).name());
         }
+        good.stream().filter(StateHistoryArchiveView.Snapshot::verified).reduce((older, newer) -> newer)
+                .ifPresent(verified -> {
+                    keep.add(verified.name());
+                    predecessor(good, verified).ifPresent(below -> keep.add(below.name()));
+                });
         boolean changed = false;
         for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
-            if (keep.contains(snapshot.name()) || !snapshot.manifest().folded() || stopping) {
+            if (keep.contains(snapshot.name()) || (snapshot.bad() && !snapshot.manifest().folded()) || stopping) {
                 continue;
             }
             Path path = source.object(StateHistorySource.Kind.SNAPSHOT, snapshot.name());
@@ -372,11 +392,29 @@ final class StateHistoryFolder implements AutoCloseable {
             source.unmark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
             deleted++;
             changed = true;
-            log.info("State history: snapshot {} is beyond snapshot-keep and was deleted", snapshot.name());
+            log.info("State history: snapshot {} {} and was deleted", snapshot.name(),
+                    snapshot.bad() ? "is marked bad" : "is beyond snapshot-keep");
         }
         if (changed) {
             observe(StateHistoryArchiveView.scan(source, chain));
         }
+    }
+
+    /** The snapshot {@code verified} was folded from, else the newest good snapshot strictly below it. */
+    private static Optional<StateHistoryArchiveView.Snapshot> predecessor(
+            List<StateHistoryArchiveView.Snapshot> good, StateHistoryArchiveView.Snapshot verified) {
+        StateHistorySnapshot.Base base = verified.manifest().base();
+        if (base != null && base.height() > 0) {
+            Optional<StateHistoryArchiveView.Snapshot> named = good.stream()
+                    .filter(snapshot -> snapshot.height() == base.height()
+                            && StateHistorySnapshot.idOf(snapshot.name()).equals(base.id()))
+                    .findFirst();
+            if (named.isPresent()) {
+                return named;
+            }
+        }
+        return good.stream().filter(snapshot -> snapshot.height() < verified.height())
+                .reduce((older, newer) -> newer);
     }
 
     // ---- status and lifecycle (D6) ------------------------------------------------------------------------------
@@ -491,6 +529,33 @@ final class StateHistoryFolder implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Whether the archive volume's usable space is below {@code min-free-mb} (the threshold capture keeps on the
+     * ledger volume); records why in {@link #spaceShortage}. A fold writes a scratch delta and a whole snapshot.
+     */
+    private boolean lowOnSpace() {
+        long free = freeSpace.getAsLong();
+        if (free >= settings.minFreeBytes()) {
+            return false;
+        }
+        spaceShortage = "the archive volume has " + free + " bytes usable, below storage.history.min-free-mb ("
+                + settings.minFreeBytes() + " bytes); the fold is abandoned and retried";
+        return true;
+    }
+
+    /** The usable space of the volume holding {@code directory} (or its first existing ancestor). */
+    static long usableSpace(Path directory) {
+        Path existing = directory.toAbsolutePath();
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        try {
+            return existing == null ? 0 : Files.getFileStore(existing).getUsableSpace();
+        } catch (IOException unknown) {
+            return 0;
         }
     }
 

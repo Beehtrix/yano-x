@@ -103,11 +103,11 @@ class StateHistoryFolderTest {
     }
 
     /**
-     * D5, D7: beyond {@code snapshot-keep} a folded snapshot is deleted, but never the newest verified snapshot or
-     * the one below it, and never a snapshot not folded here.
+     * D5, D7: beyond {@code snapshot-keep} a snapshot is deleted, folded here or not, but never the newest verified
+     * snapshot or its predecessor, which is the base its manifest names even when another snapshot has its height.
      */
     @Test
-    void retentionKeepsTheNewestTheVerifiedPairAndPinnedBases() throws Exception {
+    void retentionKeepsTheNewestAndTheVerifiedSnapshotWithItsBase() throws Exception {
         StateHistorySettings settings = SETTINGS.withSnapshots(5, 2);
         StateHistoryTestChain chain = chain("retention", settings);
         chain.commitPayments(40, 2, new Random(7));
@@ -117,29 +117,184 @@ class StateHistoryFolderTest {
         folder.runOnce(); // 10
         folder.runOnce(); // 15
         assertThat(heights(chain)).containsExactly(10L, 15L);
-        // 10 is verified; 15's fold made it from 10.
-        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
         String ten = name(chain, 10);
-        source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, ten,
+        String fifteen = name(chain, 15);
+        // 15 is verified; it was folded from 10. A copy of 10 under another manifest sits beside it.
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, fifteen,
                 "{}".getBytes(StandardCharsets.UTF_8));
-        // 15 is replaced by a copy not folded here: a pinned base, as an imported snapshot is.
-        pin(chain, 15);
+        String copy = copyWithoutBase(chain, 10);
         for (int pass = 0; pass < 5; pass++) {
             folder.runOnce(); // 20, 25, 30, 35, 40
         }
-        // Newest two (35, 40), the newest verified (10), the snapshot below it (none left: 5 is gone), the pin (15).
-        assertThat(heights(chain)).containsExactly(10L, 15L, 35L, 40L);
+        // Newest two (35, 40), the newest verified (15) and the base it names (10, not its copy).
+        assertThat(names(chain)).containsExactly(ten, fifteen, name(chain, 35), name(chain, 40));
+        assertThat(names(chain)).doesNotContain(copy);
         Map<String, Object> status = new LinkedHashMap<>();
         folder.addStatus(status);
-        assertThat(status).containsEntry("newestSnapshotHeight", 40L).containsEntry("snapshots", 4)
-                .containsEntry("deletedSnapshots", 4L);
+        assertThat(status).containsEntry("newestSnapshotHeight", 40L).containsEntry("snapshots", 4);
 
-        // Once 35 is verified, 10 goes; 15 stays pinned; 35's predecessor 15 is kept anyway.
-        source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name(chain, 35),
+        // Once 40 is verified, 10 and 15 go; 35 is 40's base.
+        source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name(chain, 40),
                 "{}".getBytes(StandardCharsets.UTF_8));
         folder.runOnce();
-        assertThat(heights(chain)).containsExactly(15L, 35L, 40L);
-        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, ten)).isFalse();
+        assertThat(heights(chain)).containsExactly(35L, 40L);
+        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, fifteen)).isFalse();
+    }
+
+    /**
+     * D5, D7: an archive that does not start at height 1 keeps its oldest good snapshot, the base its covered
+     * interval starts from, whoever folded it; here a snapshot folded on another node and copied in.
+     */
+    @Test
+    void anArchiveNotStartingAtGenesisKeepsItsBase() throws Exception {
+        StateHistorySettings settings = SETTINGS.withSnapshots(5, 2);
+        StateHistoryTestChain chain = chain("pinned", settings);
+        chain.commitPayments(40, 2, new Random(12));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, settings, StateHistoryFolder.Faults.NONE);
+        folder.runOnce(); // 5
+        folder.runOnce(); // 10
+        // As on a node whose archive starts at 11: the segments below are gone, and 10 is a folded snapshot that
+        // came with it.
+        Path base = archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS).resolve(name(chain, 10));
+        Path copied = Files.createDirectories(directory.resolve("from-another-node"));
+        try (Stream<Path> files = Files.list(base)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                Files.copy(file, copied.resolve(file.getFileName()));
+            }
+        }
+        for (Path snapshot : snapshots(chain)) {
+            StateHistorySegment.deleteTree(snapshot);
+        }
+        try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+            for (Path segment : listed.toList()) {
+                if (StateHistorySegment.parseName(segment.getFileName().toString())
+                        .map(range -> range[1] <= 10).orElse(false)) {
+                    StateHistorySegment.deleteTree(segment);
+                }
+            }
+        }
+        Files.move(copied, base);
+        assertThat(manifest(base).folded()).isTrue();
+
+        for (int pass = 0; pass < 7; pass++) {
+            folder.runOnce(); // 15 .. 40
+        }
+        assertThat(heights(chain)).as("the base 10 stays; the newest two").containsExactly(10L, 35L, 40L);
+        assertThat(manifest(snapshots(chain).getLast()).height()).isEqualTo(40);
+        assertThat(entries(snapshots(chain).getLast())).isEqualTo(hex(chain.stateAt(40)));
+    }
+
+    /** D7: bad snapshots do not count towards snapshot-keep and a bad folded one is deleted. */
+    @Test
+    void badSnapshotsAreNotKeptAndTheFoldedOnesAreDeleted() throws Exception {
+        StateHistorySettings settings = SETTINGS.withSnapshots(5, 2);
+        StateHistoryTestChain chain = chain("bad", settings);
+        chain.commitPayments(25, 2, new Random(13));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, settings, StateHistoryFolder.Faults.NONE);
+        for (int pass = 0; pass < 5; pass++) {
+            folder.runOnce(); // 5 .. 25
+        }
+        assertThat(heights(chain)).containsExactly(20L, 25L);
+        String bad = name(chain, 25);
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        source.mark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, bad,
+                "{}".getBytes(StandardCharsets.UTF_8));
+
+        String twenty = name(chain, 20);
+        folder.runOnce();
+
+        assertThat(names(chain)).as("the bad 25 is deleted; it did not count towards the two kept")
+                .containsExactly(twenty);
+        assertThat(source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, bad)).isFalse();
+        folder.runOnce();
+        assertThat(heights(chain)).as("25 is folded again from 20").containsExactly(20L, 25L);
+    }
+
+    /**
+     * D5: a directory under the fold's final name that the scan does not count (here a part is missing) is
+     * replaced by the fresh snapshot; otherwise every pass would fold the same height again.
+     */
+    @Test
+    void aDamagedSnapshotUnderTheFinalNameIsReplaced() throws Exception {
+        StateHistoryTestChain chain = chain("damaged", SETTINGS);
+        chain.commitPayments(12, 2, new Random(14));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE);
+        folder.runOnce();
+        Path snapshot = snapshots(chain).get(0);
+        String name = snapshot.getFileName().toString();
+        Files.delete(snapshot.resolve(manifest(snapshot).parts().get(0).name()));
+        assertThat(StateHistoryArchiveView.scan(new LocalStateHistorySource(archive(chain)),
+                StateHistorySegment.ChainIdentity.of("state-history", chain.store.stateCommitmentIdentity()))
+                .snapshots()).isEmpty();
+
+        folder.runOnce();
+
+        assertThat(snapshots(chain)).hasSize(1);
+        assertThat(snapshots(chain).get(0).getFileName().toString()).isEqualTo(name);
+        assertThat(entries(snapshots(chain).get(0))).isEqualTo(hex(chain.stateAt(10)));
+        try (Stream<Path> listed = Files.list(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS))) {
+            assertThat(listed.map(path -> path.getFileName().toString()))
+                    .noneMatch(entry -> entry.startsWith(StateHistorySnapshot.TEMP_PREFIX));
+        }
+    }
+
+    /**
+     * D6: below {@code min-free-mb} on the archive volume a fold is not started, and one in progress is abandoned
+     * at its next stop check with its files deleted; the folder reports it and retries.
+     */
+    @Test
+    void aFoldNeedsFreeSpaceOnTheArchiveVolume() throws Exception {
+        StateHistorySettings settings = SETTINGS.withSnapshots(10, 2);
+        StateHistoryTestChain chain = chain("space", settings);
+        Map<byte[], byte[]> accounts = new TreeMap<>(Arrays::compareUnsigned);
+        for (int account = 0; account < 6_000; account++) {
+            accounts.put(("account/" + account).getBytes(StandardCharsets.UTF_8), new byte[16]);
+        }
+        chain.commit(accounts);
+        chain.commitPayments(11, 2, new Random(15));
+        chain.sealer().runOnce();
+        long plenty = Long.MAX_VALUE;
+        java.util.concurrent.atomic.AtomicLong free = new java.util.concurrent.atomic.AtomicLong(0);
+        StateHistoryFolder low = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
+                free::get, StateHistoryFolder.Faults.NONE);
+
+        assertThatThrownBy(low::runOnce).isInstanceOf(IOException.class).hasMessageContaining("min-free-mb");
+        assertThat(snapshots(chain)).isEmpty();
+        chain.store.stopStateHistoryFolderForTesting();
+
+        // Enough space when the fold starts, too little at the first stop check.
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        StateHistoryFolder midway = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
+                () -> checks.incrementAndGet() == 1 ? plenty : 0, StateHistoryFolder.Faults.NONE);
+        assertThatThrownBy(midway::runOnce).isInstanceOf(IOException.class).hasMessageContaining("min-free-mb");
+        assertThat(checks.get()).isGreaterThan(1);
+        assertThat(snapshots(chain)).isEmpty();
+        try (Stream<Path> listed = Files.list(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS))) {
+            assertThat(listed.toList()).as("the fold's temporary snapshot is deleted").isEmpty();
+        }
+        assertThat(archive(chain).resolve(StateHistoryFolder.WORK)).doesNotExist();
+        chain.store.stopStateHistoryFolderForTesting();
+
+        // The thread reports it as a fold failure and folds once there is space.
+        StateHistoryFolder threaded = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
+                free::get, StateHistoryFolder.Faults.NONE);
+        threaded.start("state-history");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (threaded.foldFailure() == null && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(threaded.foldFailure()).contains("min-free-mb");
+        free.set(plenty);
+        threaded.wake();
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (snapshots(chain).isEmpty() && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(heights(chain)).containsExactly(10L);
     }
 
     /**
@@ -241,7 +396,8 @@ class StateHistoryFolderTest {
 
     private static StateHistoryFolder folder(StateHistoryTestChain chain, StateHistorySettings settings,
                                              StateHistoryFolder.Faults faults) {
-        return chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get, faults);
+        return chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get, () -> Long.MAX_VALUE,
+                faults);
     }
 
     static Path archive(StateHistoryTestChain chain) {
@@ -266,6 +422,25 @@ class StateHistoryFolderTest {
 
     private static long height(Path snapshot) {
         return Long.parseLong(snapshot.getFileName().toString().split("-")[0]);
+    }
+
+    private static List<String> names(StateHistoryTestChain chain) throws IOException {
+        return snapshots(chain).stream().map(path -> path.getFileName().toString()).toList();
+    }
+
+    /** A copy of the snapshot of {@code height} under a manifest with no base; returns its name. */
+    private static String copyWithoutBase(StateHistoryTestChain chain, long height) throws IOException {
+        Path snapshot = snapshots(chain).stream().filter(path -> height(path) == height).findFirst().orElseThrow();
+        StateHistorySnapshot.Manifest folded = manifest(snapshot);
+        byte[] bytes = new StateHistorySnapshot.Manifest(folded.chain(), folded.height(), folded.stateRoot(), null,
+                folded.rows(), folded.parts()).encode();
+        Path copy = snapshot.resolveSibling(StateHistorySnapshot.directoryName(height, bytes));
+        Files.createDirectory(copy);
+        for (StateHistorySnapshot.Part part : folded.parts()) {
+            Files.copy(snapshot.resolve(part.name()), copy.resolve(part.name()));
+        }
+        Files.write(copy.resolve(StateHistorySnapshot.MANIFEST), bytes);
+        return copy.getFileName().toString();
     }
 
     private static String name(StateHistoryTestChain chain, long height) throws IOException {
@@ -296,17 +471,5 @@ class StateHistoryFolderTest {
         state.forEach((key, value) -> entries.put(java.util.HexFormat.of().formatHex(key),
                 java.util.HexFormat.of().formatHex(value)));
         return entries;
-    }
-
-    /** Replaces the snapshot of {@code height} by the same entries under a manifest with no base: a pinned base. */
-    static void pin(StateHistoryTestChain chain, long height) throws IOException {
-        Path snapshot = snapshots(chain).stream().filter(path -> height(path) == height).findFirst().orElseThrow();
-        StateHistorySnapshot.Manifest folded = manifest(snapshot);
-        StateHistorySnapshot.Manifest pinned = new StateHistorySnapshot.Manifest(folded.chain(), folded.height(),
-                folded.stateRoot(), null, folded.rows(), folded.parts());
-        byte[] bytes = pinned.encode();
-        Files.write(snapshot.resolve(StateHistorySnapshot.MANIFEST), bytes);
-        Files.move(snapshot, snapshot.resolveSibling(StateHistorySnapshot.directoryName(height, bytes)));
-        assertThat(Arrays.equals(bytes, folded.encode())).isFalse();
     }
 }
