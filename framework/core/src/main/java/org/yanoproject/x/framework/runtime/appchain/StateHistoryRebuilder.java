@@ -60,10 +60,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         /** The trust source's tip height. */
         long tipHeight() throws IOException;
 
-        /** A hint that roots {@code from..to} are about to be asked for one by one. */
-        default void prefetch(long from, long to) throws IOException {
-        }
-
         /** What this trust source is, for markers and answers. */
         String describe();
     }
@@ -443,8 +439,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             }
         }
         StateHistoryArchiveView.Cover cover = view.cover(start.height(), last);
-        long checkedTo = cover.complete() ? last : cover.gapAt() - 1;
-        trust.prefetch(start.height() + 1, checkedTo);
         long id = sequence.incrementAndGet();
         Path checkpoint = workDir.resolve("verify-" + id);
         long[] verified = {0};

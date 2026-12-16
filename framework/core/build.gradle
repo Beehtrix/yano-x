@@ -112,6 +112,8 @@ dependencies {
     testFixturesApi libs.jackson.databind
     testFixturesApi(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     testFixturesApi libs.slf4j.api
+    // The state history archive fixture computes real MPF roots for the archive it writes.
+    testFixturesImplementation(libs.cardano.client.mpf) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
 }
 
 // ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
