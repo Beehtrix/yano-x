@@ -1,10 +1,10 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r6). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-16, r7). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
-  (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); see the
-  revision history.
+  (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
+  (`a26d20727`, Fable approved r6); see the revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -272,8 +272,8 @@ sealer and needed its own accounting; skipping capture of new heights gives the 
 `<id>` is the first 16 hex digits of the manifest's digest, so two archives (a node and a replay node, D9) never
 produce the same name for different content.
 
-- **Archive start** is recorded durably in `app_meta` (`history/start`), once, by the first commit that ever
-  captures; it never moves. Coverage from the start is computed (D3, H2).
+- **Archive start** is recorded durably in `app_meta` (`history/start`), once, in the batch of the first block
+  committed in tier `archive`, whether or not that block's record is captured; it never moves. Coverage from the start is computed (D3, H2).
 - **Sealing.** The archiver seals the oldest queued range when it reaches `storage.history.segment-heights` (default
   10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900). It reads the range under
   one RocksDB snapshot and checks that every height of the range has a record; a segment never spans a gap. It streams rows to Parquet parts of at
@@ -339,7 +339,10 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   2. **On the sealer thread**, without blocking capture: every manifest's chain identity is this chain's and the
      newest manifest's last root equals the ledger's header root at its height, which is at most the tip (otherwise
      `FAILED`; capture continues into the bounded queue, nothing is sealed, H10). Then the coverage of
-     `[history/start, tip]` is computed from the queue and the present segments: a segment is present if its files are
+     `[history/start, tip]` is computed from the queued height ranges and the present segments. The queued ranges are
+     kept in memory, updated at commit and at seal, and rebuilt once at start with one seek per height; the queue's
+     values are never scanned for coverage. Coverage means presence, not validity: a file of the right size with
+     wrong content counts as covered until `verify` rejects it. a segment is present if its files are
      local with their manifest sizes, or if every part is listed at its manifest size in a configured store (an upload
      marker alone is not presence). The store is listed in full at start and afterwards only for segments missing
      locally. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
@@ -671,3 +674,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - F26 → D3: `DeleteFilesInRange` plus a non-exclusive `CompactRange` limited to the deleted range.
   - F27 → D3: an exact counter, uncharged if the commit's write fails; no periodic correction.
   - F28 → D6: the store is listed in full at start, then only for segments missing locally.
+- **r7** (2026-12-16; Fable approved r6 `a26d20727` with a P3 note; Codex reviewed r6):
+  - Codex r6 P1 → D4: `history/start` is written in the batch of the first block committed in tier `archive`, even
+    when that block's record is not captured, so a skipped first height is reported as a gap.
+  - F29 → D6: coverage uses in-memory queued height ranges (rebuilt once at start), never a scan of queued values;
+    coverage means presence, not validity.
