@@ -1,0 +1,293 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.TestFactory;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * ADR-076 D4, H2, H5, H8: a stop at every step of a seal or of its recovery leaves every committed height in the queue
+ * or in a complete segment, and resuming produces the same rows and digests (T6, T7).
+ */
+class StateHistorySealerRecoveryTest {
+    private static final StateHistorySettings SETTINGS = StateHistorySettings.DEFAULTS.withSealing(6, 1L << 30, 900);
+    private static final int BLOCKS = 14;
+
+    @TempDir
+    Path directory;
+
+    private final List<StateHistoryTestChain> chains = new ArrayList<>();
+
+    @AfterEach
+    void close() {
+        chains.forEach(StateHistoryTestChain::close);
+    }
+
+    @TestFactory
+    java.util.stream.Stream<DynamicTest> aStopAtAnySealStepResumesWithTheSameRows() {
+        return java.util.stream.Stream.of(StateHistorySealer.Step.FILES_WRITTEN, StateHistorySealer.Step.FILES_FSYNCED,
+                        StateHistorySealer.Step.DIRECTORY_FSYNCED, StateHistorySealer.Step.RENAMED,
+                        StateHistorySealer.Step.SEGMENTS_FSYNCED, StateHistorySealer.Step.RANGE_DELETED)
+                .map(step -> DynamicTest.dynamicTest(step.name(), () -> stopAtSealStep(step)));
+    }
+
+    private void stopAtSealStep(StateHistorySealer.Step step) throws Exception {
+        StateHistoryTestChain chain = chain(step.name());
+        chain.commitPayments(BLOCKS, 10, new Random(7));
+        Map<Long, byte[]> digests = digests(chain);
+        StateHistorySealer failing = chain.sealer("state-history", failAt(step));
+
+        assertThatThrownBy(failing::runOnce).hasMessageContaining("stop at " + step);
+        assertEveryHeightHeld(chain, BLOCKS);
+
+        StateHistoryTestChain restarted = restart(chain);
+        StateHistorySealer sealer = restarted.sealer();
+        sealer.runOnce();
+
+        assertThat(tempDirectories(sealer)).isEmpty();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::from).containsExactly(1L, 7L);
+        assertThat(restarted.queue.queuedRanges()).containsExactly(new long[]{13, 14});
+        assertThat(restarted.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(restarted));
+        assertEveryHeightHeld(restarted, BLOCKS);
+        for (Path segment : sealer.segmentDirectories().values()) {
+            StateHistorySealerTest.assertRoundTrip(restarted, segment);
+        }
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 12));
+        boolean renamedBeforeTheStop = step.compareTo(StateHistorySealer.Step.RENAMED) >= 0;
+        Map<String, Object> status = status(restarted, sealer);
+        assertThat(status.get("recoveredSegments")).isEqualTo(renamedBeforeTheStop
+                && step != StateHistorySealer.Step.RANGE_DELETED ? 1L : 0L);
+        assertThat(status).containsEntry("gapCount", 0).containsEntry("state", "OK");
+    }
+
+    @TestFactory
+    java.util.stream.Stream<DynamicTest> aStopDuringRecoveryResumesWithTheSameRows() {
+        return java.util.stream.Stream.of(StateHistorySealer.Step.RECOVERY_VERIFIED,
+                        StateHistorySealer.Step.RECOVERY_RANGE_DELETED)
+                .map(step -> DynamicTest.dynamicTest(step.name(), () -> stopDuringRecovery(step)));
+    }
+
+    private void stopDuringRecovery(StateHistorySealer.Step step) throws Exception {
+        StateHistoryTestChain chain = chain(step.name());
+        chain.commitPayments(BLOCKS, 10, new Random(8));
+        Map<Long, byte[]> digests = digests(chain);
+        assertThatThrownBy(chain.sealer("state-history", failAt(StateHistorySealer.Step.SEGMENTS_FSYNCED))::runOnce)
+                .hasMessageContaining("stop at");
+
+        StateHistoryTestChain second = restart(chain);
+        assertThatThrownBy(second.sealer("state-history", failAt(step))::runOnce).hasMessageContaining("stop at");
+        assertEveryHeightHeld(second, BLOCKS);
+
+        StateHistoryTestChain third = restart(second);
+        StateHistorySealer sealer = third.sealer();
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::to).containsExactly(6L, 12L);
+        assertThat(third.queue.queuedRanges()).containsExactly(new long[]{13, 14});
+        assertThat(third.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(third));
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 12));
+        for (Path segment : sealer.segmentDirectories().values()) {
+            StateHistorySealerTest.assertRoundTrip(third, segment);
+        }
+    }
+
+    @Test
+    void aSealFailingAfterTheRenameIsRecoveredByTheNextPassNotSealedTwice() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(BLOCKS, 10, new Random(9));
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new java.io.IOException("stop at " + step);
+            }
+        });
+
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::from).containsExactly(1L, 7L);
+        assertThat(sealer.segmentDirectories()).hasSize(2);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{13, 14});
+        assertThat(status(chain, sealer).get("recoveredSegments")).isEqualTo(1L);
+    }
+
+    @Test
+    void temporaryDirectoriesAreDeletedAtStart() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(3, 2, new Random(10));
+        Path segments = SETTINGS.directory(chain.ledgerPath.toString()).resolve(StateHistorySegment.SEGMENTS);
+        Path leftover = Files.createDirectories(segments.resolve(".tmp-1-123"));
+        Files.write(leftover.resolve("changes-0.parquet"), new byte[]{1, 2, 3});
+        StateHistorySealer sealer = chain.sealer();
+
+        sealer.runOnce();
+
+        assertThat(leftover).doesNotExist();
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 3});
+    }
+
+    @Test
+    void aForgedSegmentOfQueuedHeightsIsDiscardedAndTheRangeSealedAnew() throws Exception {
+        // Another ledger of the same chain with other writes at heights 1..6 provides a well-formed but wrong segment.
+        StateHistoryTestChain other = StateHistoryTestChain.open(directory.resolve("other"), SETTINGS);
+        chains.add(other);
+        other.commitPayments(6, 10, new Random(99));
+        StateHistorySealer otherSealer = other.sealer();
+        otherSealer.runOnce();
+        Path forged = otherSealer.segmentDirectories().values().iterator().next();
+
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(BLOCKS, 10, new Random(11));
+        Map<Long, byte[]> digests = digests(chain);
+        Path segments = SETTINGS.directory(chain.ledgerPath.toString()).resolve(StateHistorySegment.SEGMENTS);
+        Files.createDirectories(segments);
+        copyTree(forged, segments.resolve(forged.getFileName()));
+        StateHistorySealer sealer = chain.sealer();
+
+        sealer.runOnce();
+
+        assertThat(segments.resolve(forged.getFileName())).doesNotExist();
+        Map<String, Object> status = status(chain, sealer);
+        assertThat(status).containsEntry("discardedSegments", 1L);
+        // The status names the segment and its first mismatching height.
+        assertThat(status.get("lastError").toString()).contains(forged.getFileName().toString())
+                .contains("at height 1 (its rows differ from its queued record)");
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 12));
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{13, 14});
+    }
+
+    @Test
+    void stoppingTheRuntimeDuringASealAbandonsItAndTheNextStartRedoesIt() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(BLOCKS, 10, new Random(12));
+        Map<Long, byte[]> digests = digests(chain);
+        CountDownLatch inSeal = new CountDownLatch(1);
+        StateHistorySealer sealer = chain.store.stateHistorySealer(SETTINGS, "state-history", chain.clock::get,
+                step -> {
+                    if (step == StateHistorySealer.Step.FILES_WRITTEN) {
+                        inSeal.countDown();
+                        Thread.sleep(60_000);
+                    }
+                });
+        sealer.start("stop-test");
+        assertThat(inSeal.await(30, TimeUnit.SECONDS)).isTrue();
+
+        // Closing the ledger stops and joins the sealer first.
+        StateHistoryTestChain restarted = restart(chain);
+        assertEveryHeightHeld(restarted, BLOCKS);
+        StateHistorySealer next = restarted.sealer();
+        next.runOnce();
+
+        assertThat(tempDirectories(next)).isEmpty();
+        assertThat(manifestDigests(next)).isEqualTo(subMap(digests, 1, 12));
+    }
+
+    private static StateHistorySealer.Faults failAt(StateHistorySealer.Step target) {
+        return step -> {
+            if (step == target) {
+                throw new IllegalStateException("stop at " + step);
+            }
+        };
+    }
+
+    /** Every committed height is queued or in a complete, present segment that holds its record. */
+    private static void assertEveryHeightHeld(StateHistoryTestChain chain, long tip) throws Exception {
+        Path segments = chain.settings.directory(chain.ledgerPath.toString()).resolve(StateHistorySegment.SEGMENTS);
+        Map<Long, byte[]> sealed = new TreeMap<>();
+        for (StateHistorySegment.Located located : StateHistorySegment.list(segments)) {
+            StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(located);
+            if (StateHistorySegment.verifyFiles(located.directory(), manifest) == null) {
+                for (StateHistorySegment.HeightDigest height : manifest.heights()) {
+                    sealed.put(height.height(), height.digest());
+                }
+            }
+        }
+        for (long height = 1; height <= tip; height++) {
+            boolean queued = !chain.store.stateChangeRecordParts(height).isEmpty();
+            assertThat(queued || sealed.containsKey(height)).as("height %d held", height).isTrue();
+            if (sealed.containsKey(height)) {
+                assertThat(sealed.get(height)).isEqualTo(StateChangeRecordCodec.digest(chain.records.get(height)));
+            }
+        }
+    }
+
+    private static Map<Long, byte[]> digests(StateHistoryTestChain chain) {
+        Map<Long, byte[]> digests = new TreeMap<>();
+        chain.records.forEach((height, entries) -> digests.put(height, StateChangeRecordCodec.digest(entries)));
+        return digests;
+    }
+
+    private static Map<Long, String> manifestDigests(StateHistorySealer sealer) {
+        Map<Long, String> digests = new TreeMap<>();
+        for (StateHistorySegment.Manifest manifest : sealer.manifests()) {
+            for (StateHistorySegment.HeightDigest height : manifest.heights()) {
+                digests.put(height.height(), java.util.HexFormat.of().formatHex(height.digest()));
+            }
+        }
+        return digests;
+    }
+
+    private static Map<Long, String> subMap(Map<Long, byte[]> digests, long from, long to) {
+        Map<Long, String> hex = new TreeMap<>();
+        digests.forEach((height, digest) -> {
+            if (height >= from && height <= to) {
+                hex.put(height, java.util.HexFormat.of().formatHex(digest));
+            }
+        });
+        return hex;
+    }
+
+    private static List<Path> tempDirectories(StateHistorySealer sealer) throws Exception {
+        try (var entries = Files.list(sealer.segmentsDirectory())) {
+            return entries.filter(path -> path.getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX))
+                    .toList();
+        }
+    }
+
+    static Map<String, Object> status(StateHistoryTestChain chain, StateHistorySealer sealer) {
+        Map<String, Object> status = new java.util.LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
+        sealer.addStatus(status, chain.store.tipHeight());
+        return status;
+    }
+
+    static void copyTree(Path from, Path to) throws Exception {
+        Files.createDirectories(to);
+        try (var files = Files.list(from)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                Files.copy(file, to.resolve(file.getFileName()));
+            }
+        }
+    }
+
+    private StateHistoryTestChain restart(StateHistoryTestChain chain) {
+        chains.remove(chain);
+        StateHistoryTestChain restarted = chain.reopen();
+        chains.add(restarted);
+        return restarted;
+    }
+
+    private StateHistoryTestChain chain() {
+        return chain("ledger");
+    }
+
+    private StateHistoryTestChain chain(String name) {
+        StateHistoryTestChain chain = StateHistoryTestChain.open(directory.resolve(name), SETTINGS);
+        chains.add(chain);
+        return chain;
+    }
+}

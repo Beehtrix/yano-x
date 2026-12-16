@@ -183,6 +183,45 @@ class StateHistoryRuntimeTest {
         }
     }
 
+    /**
+     * ADR-076 D4, D6: the runtime's sealer thread seals queued ranges into segments, the queue drains, the status
+     * reports the newest sealed height, and a restart finds the same segments with no gap.
+     */
+    @Test
+    void theRuntimeSealsQueuedRangesIntoSegmentsAcrossARestart() throws Exception {
+        Path base = directory.resolve("sealing");
+        Map<String, String> sealing = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "4");
+        AppLedgerRuntime runtime = runtime(base, "archive", sealing);
+        long sealed;
+        try {
+            submit(runtime, 0, 14, 1);
+            await(() -> ((Number) history(runtime).get("seals")).longValue() >= 3, 30);
+            Map<?, ?> history = history(runtime);
+            // Segments of four heights each, from height 1; a seal counts once its range has left the queue.
+            sealed = 4 * ((Number) history.get("seals")).longValue();
+            assertThat(((Number) history.get("newestSealedHeight")).longValue()).isGreaterThanOrEqualTo(sealed);
+            assertThat(history.get("state")).isEqualTo("OK");
+            assertThat(history.get("gapCount")).isEqualTo(0);
+            assertThat(((Number) history.get("lastSealBytes")).longValue()).isPositive();
+            for (long height = 1; height <= sealed; height++) {
+                assertThat(runtime.ledger.stateChangeRecordParts(height)).as("height %d left the queue", height)
+                        .isEmpty();
+            }
+        } finally {
+            runtime.close();
+        }
+        AppLedgerRuntime restarted = runtime(base, "archive", sealing);
+        try {
+            await(() -> ((Number) history(restarted).get("newestSealedHeight")).longValue() >= sealed, 30);
+            Map<?, ?> history = history(restarted);
+            assertThat(history.get("gapCount")).isEqualTo(0);
+            assertThat(history.get("state")).isIn("OK", "LAGGING");
+            assertThat(((Number) history.get("segments")).intValue()).isGreaterThanOrEqualTo((int) (sealed / 4));
+        } finally {
+            restarted.close();
+        }
+    }
+
     private static byte[] digest(AppLedgerStore store, long height) {
         List<byte[]> parts = store.stateChangeRecordParts(height);
         assertThat(parts).as("record of height %d", height).isNotEmpty();
@@ -211,7 +250,11 @@ class StateHistoryRuntimeTest {
     }
 
     private AppLedgerRuntime runtime(Path base, String tier) {
-        Map<String, String> settings = new HashMap<>();
+        return runtime(base, tier, Map.of());
+    }
+
+    private AppLedgerRuntime runtime(Path base, String tier, Map<String, String> extra) {
+        Map<String, String> settings = new HashMap<>(extra);
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         settings.put(StorageTierSettings.TIER, tier);
         AppChainConfig config = AppChainConfig.builder(CHAIN)
