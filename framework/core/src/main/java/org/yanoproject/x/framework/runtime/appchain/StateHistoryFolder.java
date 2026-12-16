@@ -229,6 +229,10 @@ final class StateHistoryFolder implements AutoCloseable {
                     deltaRows = delta.rows();
                     rows = merge(view, plan, reader, writer, delta);
                     parts = writer.finishEntries();
+                    // The last part is written now: the snapshot is renamed in only with min-free still free.
+                    if (lowOnSpace()) {
+                        throw new IOException(spaceShortage);
+                    }
                 } finally {
                     closeParquet(writer);
                 }
@@ -362,6 +366,7 @@ final class StateHistoryFolder implements AutoCloseable {
             throws Exception {
         byte[] value = StateHistoryDelta.value(change.value());
         if (value == null) {
+            checks.appended(0);
             return 0;
         }
         byte[] key = change.key();

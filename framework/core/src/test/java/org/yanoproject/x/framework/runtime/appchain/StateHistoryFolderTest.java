@@ -379,6 +379,61 @@ class StateHistoryFolderTest {
         assertThat(manifests.parses()).as("2 first, then the repaired one again").isEqualTo(3);
     }
 
+    /**
+     * D6: free space is checked again once the snapshot's last part is written, before the rename: a fold whose
+     * files took the volume below {@code min-free-mb} is abandoned and its files deleted.
+     */
+    @Test
+    void freeSpaceIsCheckedAgainBeforeTheRename() throws Exception {
+        StateHistoryTestChain chain = chain("before-rename", SETTINGS);
+        chain.commitPayments(12, 2, new Random(22));
+        chain.sealer().runOnce();
+        java.util.concurrent.atomic.AtomicBoolean low = new java.util.concurrent.atomic.AtomicBoolean();
+        List<StateHistoryFolder.Step> steps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StateHistoryFolder folder = chain.store.stateHistoryFolder(SETTINGS, "state-history", chain.clock::get,
+                () -> low.get() ? 0 : Long.MAX_VALUE, step -> {
+                    steps.add(step);
+                    if (step == StateHistoryFolder.Step.DELTA_BUILT) {
+                        low.set(true); // the merge and the parts use up the space
+                    }
+                });
+
+        assertThatThrownBy(folder::runOnce).isInstanceOf(IOException.class).hasMessageContaining("min-free-mb");
+
+        assertThat(steps).containsExactly(StateHistoryFolder.Step.DELTA_BUILT);
+        assertThat(snapshots(chain)).isEmpty();
+        try (Stream<Path> listed = Files.list(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS))) {
+            assertThat(listed.toList()).as("the written parts are deleted").isEmpty();
+        }
+        chain.store.stopStateHistoryFolderForTesting();
+        folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE).runOnce();
+        assertThat(heights(chain)).containsExactly(10L);
+    }
+
+    /**
+     * D6: the stop and free-space check runs before each segment is read, so a fold over many segments that wrote
+     * no rows stops before its delta is built.
+     */
+    @Test
+    void aFoldOverEmptySegmentsStopsBeforeReadingThem() throws Exception {
+        StateHistorySettings settings = SETTINGS.withSnapshots(40, 2);
+        StateHistoryTestChain chain = chain("empty-segments", settings);
+        for (int height = 1; height <= 40; height++) {
+            chain.commit(new TreeMap<>(Arrays::compareUnsigned));
+        }
+        chain.sealer().runOnce();
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        List<StateHistoryFolder.Step> steps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        StateHistoryFolder folder = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
+                () -> checks.incrementAndGet() == 1 ? Long.MAX_VALUE : 0, steps::add);
+
+        assertThatThrownBy(folder::runOnce).isInstanceOf(IOException.class).hasMessageContaining("min-free-mb");
+
+        assertThat(steps).as("stopped while reading the segments").isEmpty();
+        assertThat(checks.get()).isEqualTo(2);
+        assertThat(snapshots(chain)).isEmpty();
+    }
+
     /** D7: bad snapshots do not count towards snapshot-keep and a bad folded one is deleted. */
     @Test
     void badSnapshotsAreNotKeptAndTheFoldedOnesAreDeleted() throws Exception {

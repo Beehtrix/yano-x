@@ -252,6 +252,10 @@ final class StateHistoryArchiveView {
     void readHeights(List<Piece> pieces, StateHistoryParquet parquet, long maxHeightBytes, BooleanSupplier stopping,
                      HeightSink sink) throws Exception {
         for (Piece piece : pieces) {
+            // Before each piece too: a range of segments that wrote few or no rows checks no row count.
+            if (stopping.getAsBoolean()) {
+                throw new InterruptedException("stopping");
+            }
             HeightReader reader = new HeightReader(piece, sink, maxHeightBytes, stopping);
             for (StateHistorySegment.FileEntry file : piece.segment().files()) {
                 if (file.name().equals(StateHistorySegment.BLOCKS)) {

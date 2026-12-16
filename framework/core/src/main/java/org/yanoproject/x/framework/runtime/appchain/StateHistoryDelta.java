@@ -49,12 +49,12 @@ final class StateHistoryDelta implements AutoCloseable {
                     }
                     batch.put(entry.key(), tagged);
                     delta.rows++;
-                }
-                if (batch.getDataSize() >= StateHistoryScratch.BATCH_BYTES) {
-                    delta.store.write(batch);
-                    // Checked by bytes as well as by rows: a few large values make few rows.
-                    if (stopping.getAsBoolean()) {
-                        throw new InterruptedException("stopping");
+                    if (batch.getDataSize() >= StateHistoryScratch.BATCH_BYTES) {
+                        delta.store.write(batch);
+                        // Checked by bytes as well as by rows: a few large values make few rows.
+                        if (stopping.getAsBoolean()) {
+                            throw new InterruptedException("stopping");
+                        }
                     }
                 }
             });
