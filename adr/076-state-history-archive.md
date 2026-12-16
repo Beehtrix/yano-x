@@ -220,8 +220,9 @@ set that cannot express "all keys").
   lease, no gate, no watermark in the pruner.
 - **Bound: when the queue is full, new heights are not captured.** The node keeps a byte counter of queued
   records: rebuilt from the column family at start, increased after a commit's durable write, decreased at seal, and
-  recounted from the column family by the sealer every minute, so a commit that fails after its write cannot skew it
-  for long. It is an admission bound, not a correctness input. A record of size `r` is admitted only if
+  corrected every minute from RocksDB's approximate size of the column family's key range (`GetApproximateSizes`, no
+  value reads), so a commit that fails after its write cannot skew it for long. It is an admission bound, not a
+  correctness input. A record of size `r` is admitted only if
   `counter + r ≤ storage.history.queue-max-mb` (default 16,384) and the ledger volume's free space is at least
   `storage.history.min-free-mb` (default 4,096) plus `r`, from a sample no older than five seconds; a stale or
   unavailable sample counts as low space. Otherwise the commit batch writes no record and instead opens or extends a
@@ -638,3 +639,4 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - Codex r3-6 → D3, T7: a record is fully encoded before any part enters the batch.
   - Codex r3-7 → D6: uploaded segments count as covered; `history/start` is written once.
   - Codex r3-8 → D7: deleting a sole copy needs every configured store to hold it.
+  - F24 → D3: the periodic counter correction uses `GetApproximateSizes`, not a scan of the queue.
