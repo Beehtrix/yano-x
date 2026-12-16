@@ -4,9 +4,12 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -63,59 +66,111 @@ final class StateHistoryArchiveView {
         this.problems = List.copyOf(problems);
     }
 
-    /** Reads every manifest of {@code source} once and keeps what is present and of {@code chain}. */
+    /**
+     * The parsed manifests of earlier scans, by directory name, so a scan parses only what is new. Only immutable
+     * parsed data of this chain is kept: a manifest that cannot be read or names another chain is read again on the
+     * next scan, an entry whose directory is gone is dropped, and presence, file sizes and snapshot markers are read
+     * fresh on every scan.
+     */
+    static final class Manifests {
+        private Map<String, Segment> segments = new HashMap<>();
+        private Map<String, StateHistorySnapshot.Manifest> snapshots = new HashMap<>();
+        private final AtomicLong parses = new AtomicLong();
+
+        /** Manifests parsed so far (tests). */
+        long parses() {
+            return parses.get();
+        }
+    }
+
+    /** Reads every manifest of {@code source} and keeps what is present and of {@code chain}. */
     static StateHistoryArchiveView scan(StateHistorySource source, StateHistorySegment.ChainIdentity chain)
             throws IOException {
+        return scan(source, chain, new Manifests());
+    }
+
+    /** As {@link #scan(StateHistorySource, StateHistorySegment.ChainIdentity)}, parsing only what {@code known} lacks. */
+    static StateHistoryArchiveView scan(StateHistorySource source, StateHistorySegment.ChainIdentity chain,
+                                        Manifests known) throws IOException {
         List<Segment> segments = new ArrayList<>();
         List<Snapshot> snapshots = new ArrayList<>();
         List<String> problems = new ArrayList<>();
-        for (String name : source.names(StateHistorySource.Kind.SEGMENT)) {
-            if (StateHistorySegment.parseName(name).isEmpty()) {
-                continue;
-            }
-            try {
-                StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name,
-                        source.manifest(StateHistorySource.Kind.SEGMENT, name));
-                if (!manifest.chain().equals(chain)) {
-                    problems.add("segment " + name + " belongs to chain " + manifest.chain().chainId());
-                } else if (present(source, StateHistorySource.Kind.SEGMENT, name,
-                        manifest.files().stream().map(StateHistorySegment.FileEntry::name).toList(),
-                        manifest.files().stream().map(StateHistorySegment.FileEntry::bytes).toList())) {
-                    segments.add(new Segment(name, manifest.from(), manifest.to(), manifest.rows(),
-                            manifest.files()));
-                } else {
-                    problems.add("segment " + name + " is incomplete");
+        synchronized (known) {
+            Map<String, Segment> segmentsSeen = new HashMap<>();
+            for (String name : source.names(StateHistorySource.Kind.SEGMENT)) {
+                if (StateHistorySegment.parseName(name).isEmpty()) {
+                    continue;
                 }
-            } catch (IOException | RuntimeException unreadable) {
-                problems.add("segment " + name + " is unreadable: " + unreadable.getMessage());
-            }
-        }
-        for (String name : source.names(StateHistorySource.Kind.SNAPSHOT)) {
-            if (StateHistorySnapshot.parseName(name).isEmpty()) {
-                continue;
-            }
-            try {
-                StateHistorySnapshot.Manifest manifest = StateHistorySnapshot.readManifest(name,
-                        source.manifest(StateHistorySource.Kind.SNAPSHOT, name));
-                if (!manifest.chain().equals(chain)) {
-                    problems.add("snapshot " + name + " belongs to chain " + manifest.chain().chainId());
-                } else if (present(source, StateHistorySource.Kind.SNAPSHOT, name,
-                        manifest.parts().stream().map(StateHistorySnapshot.Part::name).toList(),
-                        manifest.parts().stream().map(StateHistorySnapshot.Part::bytes).toList())) {
-                    snapshots.add(new Snapshot(name, manifest,
-                            source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, name),
-                            source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name)));
-                } else {
-                    problems.add("snapshot " + name + " is incomplete");
+                try {
+                    Segment segment = known.segments.get(name);
+                    if (segment == null) {
+                        known.parses.incrementAndGet();
+                        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name,
+                                source.manifest(StateHistorySource.Kind.SEGMENT, name));
+                        if (!manifest.chain().equals(chain)) {
+                            problems.add("segment " + name + " belongs to chain " + manifest.chain().chainId());
+                            continue;
+                        }
+                        segment = new Segment(name, manifest.from(), manifest.to(), manifest.rows(),
+                                manifest.files());
+                    }
+                    segmentsSeen.put(name, segment);
+                    if (present(source, StateHistorySource.Kind.SEGMENT, name,
+                            segment.files().stream().map(StateHistorySegment.FileEntry::name).toList(),
+                            segment.files().stream().map(StateHistorySegment.FileEntry::bytes).toList())) {
+                        segments.add(segment);
+                    } else {
+                        problems.add("segment " + name + " is incomplete");
+                    }
+                } catch (IOException | RuntimeException unreadable) {
+                    problems.add("segment " + name + " is unreadable: " + unreadable.getMessage());
                 }
-            } catch (IOException | RuntimeException unreadable) {
-                problems.add("snapshot " + name + " is unreadable: " + unreadable.getMessage());
             }
+            Map<String, StateHistorySnapshot.Manifest> snapshotsSeen = new HashMap<>();
+            for (String name : source.names(StateHistorySource.Kind.SNAPSHOT)) {
+                if (StateHistorySnapshot.parseName(name).isEmpty()) {
+                    continue;
+                }
+                try {
+                    StateHistorySnapshot.Manifest manifest = known.snapshots.get(name);
+                    if (manifest == null) {
+                        known.parses.incrementAndGet();
+                        manifest = StateHistorySnapshot.readManifest(name,
+                                source.manifest(StateHistorySource.Kind.SNAPSHOT, name));
+                        if (!manifest.chain().equals(chain)) {
+                            problems.add("snapshot " + name + " belongs to chain " + manifest.chain().chainId());
+                            continue;
+                        }
+                    }
+                    snapshotsSeen.put(name, manifest);
+                    if (present(source, StateHistorySource.Kind.SNAPSHOT, name,
+                            manifest.parts().stream().map(StateHistorySnapshot.Part::name).toList(),
+                            manifest.parts().stream().map(StateHistorySnapshot.Part::bytes).toList())) {
+                        snapshots.add(new Snapshot(name, manifest,
+                                source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, name),
+                                source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name)));
+                    } else {
+                        problems.add("snapshot " + name + " is incomplete");
+                    }
+                } catch (IOException | RuntimeException unreadable) {
+                    problems.add("snapshot " + name + " is unreadable: " + unreadable.getMessage());
+                }
+            }
+            known.segments = segmentsSeen;
+            known.snapshots = snapshotsSeen;
         }
         segments.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
                 .thenComparing(Segment::name));
         snapshots.sort(Comparator.comparingLong(Snapshot::height).thenComparing(Snapshot::name));
         return new StateHistoryArchiveView(source, segments, snapshots, problems);
+    }
+
+    /** A view of these segments alone, sorted as a scan sorts them (tests). */
+    static StateHistoryArchiveView ofSegments(StateHistorySource source, List<Segment> segments) {
+        List<Segment> sorted = new ArrayList<>(segments);
+        sorted.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
+                .thenComparing(Segment::name));
+        return new StateHistoryArchiveView(source, sorted, List.of(), List.of());
     }
 
     private static boolean present(StateHistorySource source, StateHistorySource.Kind kind, String name,
@@ -162,16 +217,18 @@ final class StateHistoryArchiveView {
 
     /**
      * Which segment each height {@code after+1..to} is read from: at each height, the segment holding it that reaches
-     * furthest. Stops at the first height no segment holds.
+     * furthest. Stops at the first height no segment holds. One sweep over the segments, sorted by {@code from}: a
+     * segment passed over at one height ends at or before the piece taken there, so it cannot hold a later height.
      */
     Cover cover(long after, long to) {
         List<Piece> pieces = new ArrayList<>();
         long height = after + 1;
+        int next = 0;
         while (height <= to) {
             Segment best = null;
-            for (Segment segment : segments) {
-                if (segment.from() <= height && segment.to() >= height
-                        && (best == null || segment.to() > best.to())) {
+            while (next < segments.size() && segments.get(next).from() <= height) {
+                Segment segment = segments.get(next++);
+                if (segment.to() >= height && (best == null || segment.to() > best.to())) {
                     best = segment;
                 }
             }

@@ -105,6 +105,8 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile long lastFoldDeltaRows;
     private volatile long lastFoldBytes;
     private final AtomicReference<StateHistoryArchiveView.Snapshot> newest = new AtomicReference<>();
+    /** Manifests parsed on earlier passes: a pass every 30 seconds parses only new ones. */
+    private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
     private volatile int snapshotCount;
 
     StateHistoryFolder(StateHistoryQueue queue, AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain,
@@ -145,7 +147,7 @@ final class StateHistoryFolder implements AutoCloseable {
             deleteTemporaryFiles();
             started = true;
         }
-        StateHistoryArchiveView view = StateHistoryArchiveView.scan(source, chain);
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(source, chain, manifests);
         observe(view);
         OptionalLong start = queue.start();
         if (start.isEmpty()) {
@@ -155,7 +157,7 @@ final class StateHistoryFolder implements AutoCloseable {
         Optional<FoldPlan> plan = plan(view, start.getAsLong());
         if (plan.isPresent() && !stopping) {
             fold(view, plan.get());
-            view = StateHistoryArchiveView.scan(source, chain);
+            view = StateHistoryArchiveView.scan(source, chain, manifests);
             observe(view);
         }
         retain(view);
@@ -417,7 +419,7 @@ final class StateHistoryFolder implements AutoCloseable {
                     snapshot.bad() ? "is marked bad" : "is beyond snapshot-keep");
         }
         if (changed) {
-            observe(StateHistoryArchiveView.scan(source, chain));
+            observe(StateHistoryArchiveView.scan(source, chain, manifests));
         }
     }
 

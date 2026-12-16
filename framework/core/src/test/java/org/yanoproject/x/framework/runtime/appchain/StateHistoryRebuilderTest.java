@@ -69,9 +69,11 @@ class StateHistoryRebuilderTest {
                     .isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
             assertThat(answer.baseHeight()).isEqualTo(height / 10 * 10);
         }
-        // A base already materialized is not materialized again.
+        // A base already materialized is not materialized again, and no manifest is parsed again.
+        long parses = rebuilder.manifestParses();
         rebuilder.state(12, keys.get(0));
         assertThat(rebuilder.state(13, keys.get(0)).timings().materializeMs()).isZero();
+        assertThat(rebuilder.manifestParses()).isEqualTo(parses);
     }
 
     /** D4, D8: a committed height not yet sealed is PENDING; above the trusted tip is NOT_ARCHIVED. */

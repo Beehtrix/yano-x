@@ -137,6 +137,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private final int cachedBases;
     private final LinkedHashMap<String, Base> bases = new LinkedHashMap<>(16, 0.75f, true);
     private final Set<String> failedBases = ConcurrentHashMap.newKeySet();
+    /** Manifests parsed by earlier queries: each query parses only new ones. */
+    private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
     private final AtomicLong sequence = new AtomicLong();
     private final Object basesLock = new Object();
 
@@ -168,6 +170,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         Files.createDirectories(workParent);
         this.workDir = Files.createDirectory(workParent.resolve("yano-history-" + ProcessHandle.current().pid()
                 + "-" + System.nanoTime()));
+    }
+
+    /** Manifests parsed so far (tests). */
+    long manifestParses() {
+        return manifests.parses();
     }
 
     /** This instance's own scratch directory. */
@@ -616,7 +623,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private StateHistoryArchiveView view() throws IOException {
-        return StateHistoryArchiveView.scan(source, chain);
+        return StateHistoryArchiveView.scan(source, chain, manifests);
     }
 
     private byte[] trustedRoot(long height) throws IOException {

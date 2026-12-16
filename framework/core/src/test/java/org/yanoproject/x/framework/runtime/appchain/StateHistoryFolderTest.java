@@ -252,6 +252,133 @@ class StateHistoryFolderTest {
         }
     }
 
+    /**
+     * Scans parse each manifest once: a second scan parses nothing, a new segment is parsed once, while presence and
+     * markers are read fresh every time.
+     */
+    @Test
+    void aSecondScanParsesNoManifestAgain() throws Exception {
+        StateHistoryTestChain chain = chain("cached", SETTINGS);
+        chain.commitPayments(22, 2, new Random(18));
+        StateHistorySealer sealer = chain.sealer();
+        sealer.runOnce();
+        folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE).runOnce();
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        StateHistorySegment.ChainIdentity identity = StateHistorySegment.ChainIdentity.of("state-history",
+                chain.store.stateCommitmentIdentity());
+        StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
+
+        StateHistoryArchiveView first = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(first.segments()).hasSize(4);
+        assertThat(first.snapshots()).hasSize(1);
+        assertThat(manifests.parses()).isEqualTo(5);
+        String snapshot = first.snapshots().get(0).name();
+        assertThat(first.snapshots().get(0).verified()).isFalse();
+
+        source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot,
+                "{}".getBytes(StandardCharsets.UTF_8));
+        StateHistoryArchiveView second = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(manifests.parses()).as("nothing parsed again").isEqualTo(5);
+        assertThat(second.snapshots().get(0).verified()).as("markers are read fresh").isTrue();
+        assertThat(second.cover(0, 20).pieces()).hasSize(4);
+
+        chain.commitPayments(5, 2, new Random(19));
+        sealer.runOnce();
+        StateHistoryArchiveView third = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(third.segments()).hasSize(5);
+        assertThat(manifests.parses()).as("only the new segment").isEqualTo(6);
+
+        // A part that goes missing is seen at once, though its manifest is not parsed again.
+        Path segment = archive(chain).resolve("segments").resolve(third.segments().get(0).name());
+        Path part = segment.resolve(third.segments().get(0).files().get(0).name());
+        byte[] bytes = Files.readAllBytes(part);
+        Files.delete(part);
+        StateHistoryArchiveView fourth = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(fourth.segments()).hasSize(4);
+        assertThat(fourth.problems()).anyMatch(problem -> problem.contains("is incomplete"));
+        Files.write(part, bytes);
+        assertThat(StateHistoryArchiveView.scan(source, identity, manifests).segments()).hasSize(5);
+        assertThat(manifests.parses()).isEqualTo(6);
+    }
+
+    /**
+     * cover() in one sweep picks the same pieces as choosing, at each height, the segment holding it that reaches
+     * furthest: overlapping, nested and duplicate segments, gaps, and ranges starting anywhere.
+     */
+    @Test
+    void coverPicksTheFurthestReachingSegmentAtEachHeight() {
+        Random random = new Random(21);
+        for (int trial = 0; trial < 500; trial++) {
+            List<StateHistoryArchiveView.Segment> segments = new ArrayList<>();
+            int count = 1 + random.nextInt(12);
+            for (int index = 0; index < count; index++) {
+                long from = 1 + random.nextInt(60);
+                long to = from + random.nextInt(15);
+                segments.add(new StateHistoryArchiveView.Segment(from + "-" + to + "-" + index, from, to, 0,
+                        List.of()));
+            }
+            StateHistoryArchiveView view = StateHistoryArchiveView.ofSegments(
+                    new LocalStateHistorySource(directory), segments);
+            long after = random.nextInt(40);
+            long to = after + 1 + random.nextInt(50);
+            StateHistoryArchiveView.Cover cover = view.cover(after, to);
+            // The reference: at each height, scan every segment.
+            List<String> expected = new ArrayList<>();
+            long gap = -1;
+            long height = after + 1;
+            while (height <= to) {
+                StateHistoryArchiveView.Segment best = null;
+                for (StateHistoryArchiveView.Segment segment : view.segments()) {
+                    if (segment.from() <= height && segment.to() >= height
+                            && (best == null || segment.to() > best.to())) {
+                        best = segment;
+                    }
+                }
+                if (best == null) {
+                    gap = height;
+                    break;
+                }
+                long end = Math.min(best.to(), to);
+                expected.add(best.name() + ":" + height + ".." + end);
+                height = end + 1;
+            }
+            assertThat(cover.pieces().stream().map(piece -> piece.segment().name() + ":" + piece.from() + ".."
+                    + piece.to()).toList()).as("trial %d", trial).isEqualTo(expected);
+            assertThat(cover.gapAt()).as("trial %d", trial).isEqualTo(gap);
+        }
+    }
+
+    /** A manifest that could not be read is not remembered as such: once repaired, the next scan reads it. */
+    @Test
+    void aRepairedManifestIsReadOnTheNextScan() throws Exception {
+        StateHistoryTestChain chain = chain("repaired", SETTINGS);
+        chain.commitPayments(12, 2, new Random(20));
+        chain.sealer().runOnce();
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        StateHistorySegment.ChainIdentity identity = StateHistorySegment.ChainIdentity.of("state-history",
+                chain.store.stateCommitmentIdentity());
+        StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
+        Path manifest;
+        try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+            manifest = listed.filter(path -> path.getFileName().toString().startsWith("6-10-")).findFirst()
+                    .orElseThrow().resolve(StateHistorySegment.MANIFEST);
+        }
+        byte[] original = Files.readAllBytes(manifest);
+        Files.writeString(manifest, "{ not a manifest");
+
+        StateHistoryArchiveView broken = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(broken.segments()).hasSize(1);
+        assertThat(broken.problems()).anyMatch(problem -> problem.contains("is unreadable"));
+        assertThat(broken.cover(0, 10).gapAt()).isEqualTo(6);
+
+        Files.write(manifest, original);
+        StateHistoryArchiveView repaired = StateHistoryArchiveView.scan(source, identity, manifests);
+        assertThat(repaired.segments()).hasSize(2);
+        assertThat(repaired.problems()).isEmpty();
+        assertThat(repaired.cover(0, 10).complete()).isTrue();
+        assertThat(manifests.parses()).as("2 first, then the repaired one again").isEqualTo(3);
+    }
+
     /** D7: bad snapshots do not count towards snapshot-keep and a bad folded one is deleted. */
     @Test
     void badSnapshotsAreNotKeptAndTheFoldedOnesAreDeleted() throws Exception {
