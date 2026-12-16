@@ -1103,11 +1103,21 @@ public class AppChainResource {
 
         /** ADR-071 D9: state at a height outside this node's trie-version window and not an anchored version it keeps. */
         private Response statePruned(long height) {
-            return Response.status(Response.Status.GONE)
-                    .entity(Map.of("code", "STATE_PRUNED", "height", height,
-                            "oldestProvableHeight", safeOldestProvableHeight(gateway),
-                            "error", "State at height " + height + " was pruned on this node"))
-                    .build();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", "STATE_PRUNED");
+            body.put("height", height);
+            body.put("oldestProvableHeight", safeOldestProvableHeight(gateway));
+            body.put("error", "State at height " + height + " was pruned on this node");
+            withArchiveUrl(body);
+            return Response.status(Response.Status.GONE).entity(body).build();
+        }
+
+        /**
+         * ADR-076 D8: {@code archiveUrl}, where an {@code appchain history serve} for this chain answers historical
+         * state, when the node advertises one ({@code storage.history.public-url}).
+         */
+        private void withArchiveUrl(Map<String, Object> body) {
+            gateway.stateHistoryPublicUrl().ifPresent(url -> body.put("archiveUrl", url));
         }
 
         /**
@@ -1371,9 +1381,12 @@ public class AppChainResource {
                             "rootHeight", root, "error", "The requested root precedes the record")).build();
                 }
                 case STATE_PRUNED -> {
-                    return Response.status(Response.Status.GONE).entity(Map.of("code", "STATE_PRUNED",
-                            "rootHeight", root, "error", "State proofs at that root were pruned on this node"))
-                            .build();
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("code", "STATE_PRUNED");
+                    body.put("rootHeight", root);
+                    body.put("error", "State proofs at that root were pruned on this node");
+                    withArchiveUrl(body);
+                    return Response.status(Response.Status.GONE).entity(body).build();
                 }
                 case PRUNED -> {
                     return historyPruned("Outcome records before height " + gateway.historyRetainedFrom()

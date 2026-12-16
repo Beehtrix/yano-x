@@ -268,6 +268,14 @@ public interface AppChainGateway {
     }
 
     /**
+     * Where an {@code appchain history serve} for this chain answers (ADR-076 D8, Q8: the node-local
+     * {@code storage.history.public-url}); a history route adds it to {@code STATE_PRUNED}. Empty when none is set.
+     */
+    default java.util.Optional<String> stateHistoryPublicUrl() {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * The first height whose block still carries its message bodies on this node (ADR-071 D9): above both the body
      * and the history prune cursors; {@code 1} unless the node is in the {@code prune-history} tier. Below it a
      * finalized message's content is gone. The {@code prune-history} pass strips bodies just before it drops ids,

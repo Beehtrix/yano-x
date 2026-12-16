@@ -3432,6 +3432,12 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         });
     }
 
+    /** ADR-076 D8, Q8: {@code storage.history.public-url}, advertised with {@code STATE_PRUNED}. */
+    @Override
+    public Optional<String> stateHistoryPublicUrl() {
+        return storageTier.history().publicUrl();
+    }
+
     @Override
     public long bodiesRetainedFrom() {
         return generationUseOr(1L, () -> {
