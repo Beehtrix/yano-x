@@ -215,8 +215,12 @@ that is not an anchored version it keeps.
 ```
 
 `archiveUrl` is present when the node sets `storage.history.public-url`: an
-`appchain history serve` for this chain answers the same proof route there,
-checked against the node's roots.
+`appchain history serve` for this chain answers
+`GET /state/proof/{keyHex}?height=` there with the state proof fields (`key`,
+`committedHeight`, `presence`, `valueHex`, `stateRoot`, `proofWireHex`), each
+rebuilt and checked against the node's root for the height. It does not return
+the height's certified header (block and finality certificate); take that from
+a node.
 
 | Route | When |
 |---|---|

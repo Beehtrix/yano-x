@@ -1700,19 +1700,33 @@ that does not start at height 1 folds nothing until a snapshot at or below its
 start is imported; the status says so (`foldWaiting`). The folder runs below
 normal priority within `memory-limit-mb`, never delays a commit, reports a
 failure as `DEGRADED` (`foldFailure`) and retries; a fold the runtime stops is
-redone after the restart. It keeps the newest `snapshot-keep` snapshots
-(default 2), the newest verified snapshot and the one below it, and every
-snapshot it did not fold. `storage.history` reports `newestSnapshotHeight`,
+redone after the restart. A fold writes a scratch delta and a whole snapshot on
+the archive volume: it starts only with `min-free-mb` free there, and one in
+progress is abandoned, its files deleted, when the free space falls below it.
+It keeps the newest `snapshot-keep` snapshots not marked bad (default 2), the
+newest verified snapshot and the base it was folded from, and, when the
+segments do not reach back to height 1, the oldest good snapshot, from which
+the archive's history starts. Other snapshots are deleted, including folded
+ones marked bad. `storage.history` reports `newestSnapshotHeight`,
 `newestSnapshotVerified`, `snapshots`, `folds` and the last fold's time,
 entries and bytes.
 
+A historical query replays up to `snapshot-every-heights` heights above its
+base snapshot. With a large live state (millions of keys) an operator may lower
+it, for example to 10,000, to shorten that part of a cold query, at the cost of
+more folds and snapshots; building the base snapshot into a trie takes time in
+proportion to the live state either way. The measurements are in
+`adr/benchmarks/076-m2/T4.md`.
+
 `yano.sh appchain history` answers historical state from such an archive, in a
-process of its own, for any height the archive holds:
+process of its own, for any height the archive holds. It runs from the Yano X
+JVM distribution, whose `yano.jar` carries DuckDB and RocksDB:
 
 ```bash
 ./yano.sh appchain history prove  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
     --height 120 --key-text acct/42          # or --key <hex>; state prints the value only
-./yano.sh appchain history verify --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port>
+./yano.sh appchain history verify --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
+    --from 200001                            # one above the newest verified snapshot
 ./yano.sh appchain history serve  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> --port 7690
 ```
 
@@ -1724,17 +1738,37 @@ the net change of the heights above it, and answers only when the rebuilt
 root equals the trusted root of `H`; the proof is the MPF proof a node keeping
 that trie version serves, byte for byte. Otherwise it refuses and names the
 height (exit 1); a committed height not yet sealed exits 3. A snapshot that
-does not rebuild its height's root is passed over for an older one. `verify`
-checks every height and every snapshot in range (`--from`, `--to`), writes
-`markers/verified/` for the segments and snapshots that passed and
-`markers/bad/` for snapshots that did not; the folder never folds from a bad
-snapshot. `serve` answers
+does not rebuild its height's root is passed over for an older one. When the
+node serves no root for a height it needs (while it restarts, or after a
+restore without that block), the command stops (exit 1) and concludes nothing:
+no snapshot is passed over or marked. A height whose rows hold more than
+`--max-record-mb` (default 64, the node's `storage.history.max-record-mb`) is
+refused.
+
+`verify` checks every height and every snapshot in range (`--from`, `--to`),
+writes `markers/verified/` for the segments and snapshots that passed (removing
+an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
+folder never folds from a bad snapshot. It stops at the first height that
+fails. By default it replays from height 1, which takes longer as the chain
+grows: for scheduled runs pass `--from` one above the newest verified
+snapshot's height, so each run replays from that snapshot and checks what is
+new. It exits 1 when nothing was checked, or less than an explicit `--to`
+asked for. An archive that does not start at height 1 cannot be verified until
+it holds a snapshot at or below its start.
+
+`serve` answers
 `GET /api/v1/app-chain/chains/<chain-id>/state/proof/<keyHex>?height=<h>` with
-the node's proof fields, one query at a time (`409 REFUSED`, `503 PENDING`,
-`404 NOT_ARCHIVED`), bound to `127.0.0.1` unless `--bind` says otherwise. Set
-`storage.history.public-url` on the node to point clients at it. DuckDB uses
-at most `--memory-mb` (default 256) per query; scratch space goes to `--work`
-(default a temporary directory) and is deleted on exit.
+the state proof fields of the node's route for that height (`key`,
+`committedHeight`, `presence`, `valueHex` when present, `stateRoot`,
+`proofWireHex`), each checked against the node's root. It does not return the
+height's certified header (its block and finality certificate): take that from
+a node. One rebuild runs at a time; others get `503 BUSY` with `Retry-After`
+(`409 REFUSED`, `503 PENDING`, `404 NOT_ARCHIVED` as above). It binds to
+`127.0.0.1` unless `--bind` says otherwise; put a proxy or rate limit in front
+of a public one. Set `storage.history.public-url` on the node to point clients
+at it. DuckDB uses at most `--memory-mb` (default 256) per query; scratch space
+goes to a directory of the tool's own under `--work` (default the system
+temporary directory), deleted on exit.
 
 The tier is checked against the store at startup: a node that stripped bodies
 or dropped message ids or outcome records does not restart as `archive` or

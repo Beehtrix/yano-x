@@ -23,7 +23,7 @@ one-machine rehearsal:
 | One operator | `anchor [<app>]` | Optional: anchor a chain to Cardano from this node |
 | Every existing operator | `topics approve <plan>` | Vote on a namespace change of a chain sealed with `topics:`, through this node |
 | Namespace owners | `topics init\|plan\|sign\|submit\|resolve\|delegate\|doctor\|public-key` | Manage a namespace's owners, writers and schema from this node directory; `--json` for scripts |
-| Archive operators | `history prove\|state\|verify\|serve --archive <dir> --chain <id> --trust <node-url>` | Historical state from a state history archive (ADR-076), each answer rebuilt and checked against the state root your node serves for its height; `verify` marks what passed, `serve` answers the node's proof route read-only |
+| Archive operators | `history prove\|state\|verify\|serve --archive <dir> --chain <id> --trust <node-url>` | Historical state from a state history archive (ADR-076), each answer rebuilt and checked against the state root your node serves for its height; `verify` marks what passed, `serve` answers the state proof route read-only; runs from the JVM distribution (`./yano.sh appchain history`), whose `yano.jar` carries DuckDB and RocksDB |
 | Anyone | `inspect <file>` | Show and check a draft, card, or sealed file; `--map-genesis <chain>` prints an authenticated map's genesis CBOR hex |
 
 Every command prints a `Next:` line. Add `--help` to a command for its options.

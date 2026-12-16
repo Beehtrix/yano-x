@@ -83,7 +83,8 @@ decides how much history it keeps:
   bounded by `storage.history.queue-max-mb` (default 16,384 MiB). The archive
   directory also holds folded snapshots of the whole state, each about the live
   state's size in Parquet, `snapshot-keep` (default 2) of them plus the newest
-  verified one and the one below it. `appchain history` needs scratch disk for
+  verified one and its base, and the oldest one when the archive does not
+  start at height 1. `appchain history` needs scratch disk for
   the snapshots it materializes as tries (about the live state's size each,
   `--bases`, default 2) and DuckDB memory of `--memory-mb` (default 256 MiB).
 - `prune-proofs` keeps the same, with a 10,000-height default window and no
