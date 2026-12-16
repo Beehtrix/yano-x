@@ -121,8 +121,11 @@ nesting).
   status; the chain does not stop. These settings are node-local and need a restart.
 - A sealer thread moves queued records into Parquet segments under `storage.history.dir` (default
   `<ledger path>-history`), every 10,000 heights, 512 MiB of records or 900 seconds by default, with DuckDB limited to
-  `storage.history.memory-limit-mb` (default 256 MiB) per seal. Put the directory on a volume with room for the
-  segments; while sealing fails (`FAILED` in the status) the queue grows up to its bound.
+  `storage.history.memory-limit-mb` (default 256 MiB) per seal. That limit must be at least 4 times
+  `storage.history.max-record-mb`, and a Parquet part holds at most an eighth of it (at most 64 MiB). Put the
+  directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
+  to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
+  volume holds the stop, with a warning in the log every 10 seconds.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.

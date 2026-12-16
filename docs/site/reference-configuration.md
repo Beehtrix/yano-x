@@ -154,7 +154,7 @@ the next start.
 | `yano.app-chain.storage.history.segment-heights` | `10000` | Heights, a positive integer. In `archive`, the oldest queued range is sealed into a Parquet segment once it holds this many heights. |
 | `yano.app-chain.storage.history.segment-max-mb` | `512` | MiB, a positive integer. In `archive`, the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. |
 | `yano.app-chain.storage.history.segment-max-seconds` | `900` | Seconds, a positive integer. In `archive`, the oldest queued range is also sealed once its oldest height has been queued this many seconds. |
-| `yano.app-chain.storage.history.memory-limit-mb` | `256` | MiB, at least `64`. In `archive`, DuckDB's memory limit for each seal. |
+| `yano.app-chain.storage.history.memory-limit-mb` | `256` | MiB, at least `64` and at least 4 times `max-record-mb`. In `archive`, DuckDB's memory limit for each seal; a Parquet part holds at most an eighth of it, and at most 64 MiB. |
 
 What each tier keeps:
 

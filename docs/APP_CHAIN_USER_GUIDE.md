@@ -1051,7 +1051,7 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a Parquet segment once it holds this many heights. Restart required |
 | `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
 | `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
-| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal (at least 64). Restart required |
+| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal; at least 64 and at least 4 times `max-record-mb`. A Parquet part holds at most an eighth of it (and at most 64 MiB). Restart required |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
 | `observation.l1-network-genesis-id` | — | Required when any block or epoch observer is configured: 32-byte L1 network genesis identity as 64 lowercase hex characters. Use the SHA-256 of the exact Shelley genesis file and configure the same value on every member (§5.5) |
@@ -1668,13 +1668,18 @@ A sealer thread moves the queue into the archive directory
 queued range holds `segment-heights` heights (default 10,000), `segment-max-mb`
 of records (default 512) or has waited `segment-max-seconds` (default 900), it
 is written as an immutable segment, `segments/<from>-<to>-<id>/`: the change
-rows in Parquet parts of at most 64 MiB (ZSTD), the block rows, and a
+rows in Parquet parts (ZSTD) of at most 64 MiB or an eighth of
+`memory-limit-mb`, whichever is smaller, the block rows, and a
 `manifest.json` with the chain identity, the range, the state roots before and
 after it, each height's digest and each file's size and SHA-256. The range
 leaves the queue only after the segment is durable under its final name. A
 segment never spans a gap. Sealing runs on its own thread with a bounded DuckDB
 instance and never delays a commit; if it fails, the status reports it and it
-retries. Before sealing, every segment must belong to this chain and the newest
+retries. `memory-limit-mb` must be at least 4 times `max-record-mb`, so the
+largest record fits a seal. Stopping the runtime cancels a seal in progress and
+waits for the sealer thread to end before the ledger closes; a sealer blocked in
+I/O, for example on a hung archive volume, holds the stop and logs a warning
+every 10 seconds until it returns. Before sealing, every segment must belong to this chain and the newest
 segment's state root must equal this ledger's header root at its height, at or
 below the tip; otherwise the archive is `FAILED`, nothing is sealed, and capture
 continues into the bounded queue. A height that is neither queued nor in a
