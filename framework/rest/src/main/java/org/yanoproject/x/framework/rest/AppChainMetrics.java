@@ -632,6 +632,37 @@ public class AppChainMetrics {
                 .tag("chain", chain)
                 .description("Commit-path time spent admitting and encoding write records, in nanoseconds")
                 .register(registry);
+        Gauge.builder("yano.appchain.storage.history.sealed.newest", history, h -> h.number("newestSealedHeight"))
+                .tag("chain", chain)
+                .description("Newest height held in a present sealed segment; 0 when none")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.lag.heights", history, h -> h.number("sealLagHeights"))
+                .tag("chain", chain)
+                .description("Heights from the archive start to the tip above the newest sealed height")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.lagging", history, h -> h.flag("lagging"))
+                .tag("chain", chain)
+                .description("1 while the oldest queued range is past twice a sealing threshold")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.failed", history,
+                        h -> "FAILED".equals(h.text("state")) ? 1d : 0d)
+                .tag("chain", chain)
+                .description("1 while the state history archive is FAILED (start check or seal)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.last.millis", history, h -> h.number("lastSealMillis"))
+                .tag("chain", chain)
+                .baseUnit("milliseconds")
+                .description("Duration of the last seal")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.last.bytes", history, h -> h.number("lastSealBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Parquet bytes written by the last seal")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.seals", history, h -> h.number("seals"))
+                .tag("chain", chain)
+                .description("Segments sealed by this runtime generation")
+                .register(registry);
     }
 
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {
@@ -860,6 +891,10 @@ public class AppChainMetrics {
 
         double flag(String key) {
             return Boolean.TRUE.equals(section().get(key)) ? 1d : 0d;
+        }
+
+        String text(String key) {
+            return section().get(key) instanceof String value ? value : "";
         }
 
         private Map<?, ?> section() {

@@ -24,6 +24,12 @@ dependencies {
     implementation libs.cardano.client.jmt
     implementation libs.cardano.client.crypto
     implementation libs.rocksdb
+    // ADR-076 D4: sealed state history segments are written as Parquet through short-lived in-memory DuckDB
+    // instances; Parquet is built into the driver, so no extension is loaded. The Yano host ships the driver on the
+    // application class path (yano-app-core), so it is compiled against here and never bundled: one copy, one
+    // native library, in one class loader. Without it the sealer reports a seal failure and capture goes on.
+    compileOnly libs.duckdb.jdbc
+    testImplementation libs.duckdb.jdbc
     implementation libs.jackson.databind
     compileOnly libs.netty
     testImplementation libs.netty

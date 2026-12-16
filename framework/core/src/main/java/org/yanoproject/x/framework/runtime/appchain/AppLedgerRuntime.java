@@ -5128,7 +5128,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         Optional<StateHistoryQueue> queue = currentLedger == null ? Optional.empty() : currentLedger.stateHistory();
         Map<String, Object> history = new LinkedHashMap<>();
         if (queue.isPresent()) {
-            history.putAll(queue.get().status(currentLedger.tipHeight()));
+            long tip = currentLedger.tipHeight();
+            history.putAll(queue.get().status(tip));
+            currentLedger.stateHistorySealer().ifPresent(sealer -> sealer.addStatus(history, tip));
             history.put("dir", storageTier.history().directory(ledgerPath).toString());
             return history;
         }
@@ -5625,6 +5627,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (storageTier.capturesStateHistory()) {
                 // ADR-076 D3: this ledger's winning commits capture their write records from now on.
                 ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
+                // ADR-076 D4, D6: one sealer thread per runtime generation, joined when the ledger closes.
+                ledgerStore.startStateHistorySealer(storageTier.history(), config.chainId());
             }
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {

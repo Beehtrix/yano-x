@@ -187,6 +187,7 @@ public final class AppLedgerStore implements AutoCloseable {
     private final ColumnFamilyHandle stateChangesCf;
     /** ADR-076 D3: the state history queue while capture is on for this ledger; {@code null} otherwise. */
     private volatile StateHistoryQueue stateHistory;
+    private volatile StateHistorySealer stateHistorySealer;
     private final String path;
     private final RocksDbNodeStore mpfNodeStore;
     private final SharedRocksDbJmtStore jmtStore;
@@ -369,6 +370,49 @@ public final class AppLedgerStore implements AutoCloseable {
     /** The state history queue while capture is on for this ledger (ADR-076 D3). */
     Optional<StateHistoryQueue> stateHistory() {
         return Optional.ofNullable(stateHistory);
+    }
+
+    /**
+     * Starts the state history sealer of this ledger's queue (ADR-076 D4, D6) on its own thread, writing segments to
+     * {@code settings}' directory. It is stopped and joined before the ledger closes.
+     */
+    synchronized StateHistorySealer startStateHistorySealer(StateHistorySettings settings, String chainId) {
+        StateHistorySealer sealer = stateHistorySealer(settings, chainId, System::currentTimeMillis,
+                StateHistorySealer.Faults.NONE);
+        sealer.start(chainId);
+        return sealer;
+    }
+
+    /** As {@link #startStateHistorySealer}, without starting its thread: the caller runs its passes (tests). */
+    synchronized StateHistorySealer stateHistorySealer(StateHistorySettings settings, String chainId,
+                                                       java.util.function.LongSupplier clockMs,
+                                                       StateHistorySealer.Faults faults) {
+        StateHistoryQueue queue = stateHistory;
+        if (queue == null) {
+            throw new IllegalStateException("state history capture is off");
+        }
+        if (stateHistorySealer != null) {
+            throw new IllegalStateException("the state history sealer already exists");
+        }
+        StateHistorySealer sealer = new StateHistorySealer(queue, this,
+                StateHistorySegment.ChainIdentity.of(chainId, stateCommitmentIdentity), settings,
+                settings.directory(path), clockMs, faults, log);
+        this.stateHistorySealer = sealer;
+        return sealer;
+    }
+
+    /** The state history sealer, once started. */
+    Optional<StateHistorySealer> stateHistorySealer() {
+        return Optional.ofNullable(stateHistorySealer);
+    }
+
+    /** Stops and forgets the sealer, so another can be made over the same queue (tests). */
+    synchronized void stopStateHistorySealerForTesting() {
+        StateHistorySealer sealer = stateHistorySealer;
+        stateHistorySealer = null;
+        if (sealer != null) {
+            sealer.close();
+        }
     }
 
     /** The parts of height {@code height}'s queued write record, in part order; empty when it is not queued. */
@@ -4199,6 +4243,15 @@ public final class AppLedgerStore implements AutoCloseable {
     @Override
     public void close() {
         Throwable closeFailure = null;
+        StateHistorySealer sealer = stateHistorySealer;
+        if (sealer != null) {
+            try {
+                // The sealer is joined before the queue and the ledger close (ADR-076 D6, H6).
+                sealer.close();
+            } catch (Throwable failure) {
+                closeFailure = mergeCloseFailure(closeFailure, failure);
+            }
+        }
         StateHistoryQueue history = stateHistory;
         if (history != null) {
             try {

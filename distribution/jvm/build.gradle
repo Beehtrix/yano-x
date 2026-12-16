@@ -232,6 +232,9 @@ tasks.register('verifyYanoInputs') {
     description = 'Resolves and verifies matching Yano Maven and JVM ZIP build identities.'
     inputs.property('yanoVersion', yanoVersion).optional(true)
     inputs.property('yanoJvmDistSource', yanoJvmDistSource)
+    // framework/core compiles against DuckDB, which the host provides: the pin must be the host's version.
+    def duckdbCompileVersion = libs.duckdb.jdbc.get().version
+    inputs.property('duckdbCompileVersion', duckdbCompileVersion)
     inputs.files(yanoJvmDist).withPropertyName('yanoJvmDist').optional()
     def report = layout.buildDirectory.file('reports/yano-inputs.json')
     outputs.file(report)
@@ -328,6 +331,11 @@ tasks.register('verifyYanoInputs') {
                 configurations.runtimeClasspath.incoming.resolutionResult.allComponents.findAll {
                     it.id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
                 }.collect { [group: it.id.group, module: it.id.module, version: it.id.version] })
+        def hostDuckdb = hostLibraries.find { it.group == 'org.duckdb' && it.module == 'duckdb_jdbc' }
+        if (hostDuckdb?.version != duckdbCompileVersion) {
+            throw new GradleException("duckdb-jdbc ${duckdbCompileVersion} in libs.versions.toml differs from the "
+                    + "Yano host's ${hostDuckdb?.version ?: 'none'}")
+        }
         if (implementationVersion != expectedVersion) {
             throw new GradleException(
                     "yano.jar Implementation-Version ${implementationVersion} "

@@ -125,9 +125,19 @@ final class StateHistoryQueue implements AutoCloseable {
     private volatile FreeSpace freeSpace;
     private volatile SealedCoverage sealed = SealedCoverage.NONE;
 
+    /**
+     * A run of consecutive queued heights with its record bytes and the time its oldest height joined memory (at
+     * commit, or at start for heights queued before it); the sealer's thresholds read them (ADR-076 D4).
+     */
+    record QueuedRange(long from, long to, long bytes, long firstQueuedMs) {
+        long heights() {
+            return to - from + 1;
+        }
+    }
+
     // Guarded by this.
     private long queuedBytes;
-    private final TreeMap<Long, Long> queued = new TreeMap<>();
+    private final TreeMap<Long, QueuedRange> queued = new TreeMap<>();
     /** The height of a commit staged and not yet settled, else 0; coverage is not judged at or above it. */
     private long unsettled;
     private long start;
@@ -266,7 +276,7 @@ final class StateHistoryQueue implements AutoCloseable {
             start = ticket.height;
         }
         if (ticket.captured()) {
-            addQueued(ticket.height);
+            addQueued(ticket.height, ticket.recordBytes, clockMs.getAsLong());
             captured++;
         } else {
             skipped++;
@@ -312,7 +322,122 @@ final class StateHistoryQueue implements AutoCloseable {
             throw new IllegalArgumentException("sealed range [" + from + ", " + to + "] of " + bytes + " bytes");
         }
         queuedBytes = Math.max(0, queuedBytes - bytes);
-        removeQueued(from, to);
+        removeQueued(from, to, bytes);
+    }
+
+    /** The oldest run of queued heights, if any. */
+    synchronized java.util.Optional<QueuedRange> oldestQueuedRange() {
+        Map.Entry<Long, QueuedRange> first = queued.firstEntry();
+        return first == null ? java.util.Optional.empty() : java.util.Optional.of(first.getValue());
+    }
+
+    /** Whether every height of {@code [from, to]} is queued. */
+    synchronized boolean allQueued(long from, long to) {
+        Map.Entry<Long, QueuedRange> range = queued.floorEntry(from);
+        return range != null && range.getValue().to() >= to;
+    }
+
+    /**
+     * Opens a consistent read of the queue (one RocksDB snapshot) for the sealer; the caller closes it. Reads only,
+     * off the commit path.
+     */
+    QueueSnapshot snapshot() {
+        return new QueueSnapshot();
+    }
+
+    /**
+     * Deletes the sealed range {@code [from, to]} from the queue with one synced {@code DeleteRange} (ADR-076 D4); the
+     * caller then lowers the counter with {@link #sealed}. Called only after the segment holding the range is durable
+     * under its final name (H2).
+     */
+    void deleteRange(long from, long to) throws RocksDBException {
+        try (org.rocksdb.WriteOptions options = new org.rocksdb.WriteOptions().setSync(true)) {
+            db.deleteRange(queueCf, options, StateChangeRecordCodec.key(from, 0), StateChangeRecordCodec.key(to + 1, 0));
+        }
+    }
+
+    /**
+     * Reclaims the space of a deleted range (ADR-076 D3): {@code DeleteFilesInRange} and a non-exclusive
+     * {@code CompactRange} limited to it. On the sealer's thread, after {@link #deleteRange}.
+     */
+    void compactSealedRange(long from, long to) throws RocksDBException {
+        byte[] begin = StateChangeRecordCodec.key(from, 0);
+        byte[] end = StateChangeRecordCodec.key(to + 1, 0);
+        db.deleteFilesInRanges(queueCf, List.of(begin, end), false);
+        try (org.rocksdb.CompactRangeOptions options = new org.rocksdb.CompactRangeOptions()
+                .setExclusiveManualCompaction(false)) {
+            db.compactRange(queueCf, begin, end, options);
+        }
+    }
+
+    /** One queued height's record, read under a {@link QueueSnapshot}. */
+    record QueuedRecord(long height, List<byte[]> parts, long bytes) {
+    }
+
+    /**
+     * A read of the queue under one RocksDB snapshot: records are returned height by height, ascending, from a
+     * starting height; reading stops at the first height that is not queued in the snapshot.
+     */
+    final class QueueSnapshot implements AutoCloseable {
+        private final org.rocksdb.Snapshot snapshot;
+        private final ReadOptions options;
+        private RocksIterator iterator;
+
+        private QueueSnapshot() {
+            this.snapshot = db.getSnapshot();
+            this.options = new ReadOptions().setSnapshot(snapshot);
+        }
+
+        /** Positions the read at height {@code height}. */
+        void seek(long height) {
+            if (iterator == null) {
+                iterator = db.newIterator(queueCf, options);
+            }
+            iterator.seek(StateChangeRecordCodec.key(height, 0));
+        }
+
+        /** The record of {@code height} if it is the next one queued in the snapshot; otherwise empty. */
+        java.util.Optional<QueuedRecord> next(long height) throws RocksDBException {
+            List<byte[]> parts = new ArrayList<>();
+            long bytes = 0;
+            while (iterator.isValid()) {
+                byte[] key = iterator.key();
+                if (StateChangeRecordCodec.height(key) != height) {
+                    break;
+                }
+                if (StateChangeRecordCodec.part(key) != parts.size()) {
+                    throw new IllegalStateException("the write record of height " + height + " lacks part "
+                            + parts.size());
+                }
+                byte[] value = iterator.value();
+                parts.add(value);
+                bytes += value.length;
+                iterator.next();
+            }
+            iterator.status();
+            return parts.isEmpty() ? java.util.Optional.empty()
+                    : java.util.Optional.of(new QueuedRecord(height, parts, bytes));
+        }
+
+        /** The record of {@code height} in the snapshot, wherever the read is positioned. */
+        java.util.Optional<QueuedRecord> read(long height) throws RocksDBException {
+            seek(height);
+            return next(height);
+        }
+
+        @Override
+        public void close() {
+            if (iterator != null) {
+                iterator.close();
+            }
+            options.close();
+            db.releaseSnapshot(snapshot);
+        }
+    }
+
+    /** Records an archive error for the status's {@code lastError} (the sealer's, ADR-076 D4). */
+    synchronized void recordError(String message) {
+        lastError = Objects.requireNonNull(message, "message");
     }
 
     synchronized long queuedBytes() {
@@ -330,7 +455,7 @@ final class StateHistoryQueue implements AutoCloseable {
     /** The queued heights as inclusive {@code [from, to]} ranges, ascending. */
     synchronized List<long[]> queuedRanges() {
         List<long[]> ranges = new ArrayList<>(queued.size());
-        queued.forEach((from, to) -> ranges.add(new long[]{from, to}));
+        queued.values().forEach(range -> ranges.add(new long[]{range.from(), range.to()}));
         return ranges;
     }
 
@@ -413,12 +538,12 @@ final class StateHistoryQueue implements AutoCloseable {
             status.put("queueBytes", queuedBytes);
             status.put("queueMaxBytes", settings.queueMaxBytes());
             long heights = 0;
-            for (Map.Entry<Long, Long> range : queued.entrySet()) {
-                heights += range.getValue() - range.getKey() + 1;
+            for (QueuedRange range : queued.values()) {
+                heights += range.heights();
             }
             status.put("queueHeights", heights);
             status.put("queueFrom", queued.isEmpty() ? 0 : queued.firstKey());
-            status.put("queueTo", queued.isEmpty() ? 0 : queued.lastEntry().getValue());
+            status.put("queueTo", queued.isEmpty() ? 0 : queued.lastEntry().getValue().to());
             status.put("captureSuspended", suspended != null);
             if (suspended != null) {
                 status.put("suspendedReason", suspended.wire);
@@ -612,18 +737,31 @@ final class StateHistoryQueue implements AutoCloseable {
     private void rebuild() {
         long bytes = 0;
         byte[] noCopy = new byte[0];
+        long now = clockMs.getAsLong();
         try (RocksIterator iterator = db.newIterator(queueCf)) {
+            long height = -1;
+            long heightBytes = 0;
             for (iterator.seekToFirst(); iterator.isValid(); iterator.next()) {
                 byte[] key = iterator.key();
                 if (key.length != 12) {
                     throw new IllegalStateException("app_state_changes holds a key of " + key.length + " bytes");
                 }
-                bytes += iterator.value(noCopy);
-                if (StateChangeRecordCodec.part(key) == 0) {
-                    addQueued(StateChangeRecordCodec.height(key));
+                long size = iterator.value(noCopy);
+                bytes += size;
+                long keyHeight = StateChangeRecordCodec.height(key);
+                if (keyHeight != height) {
+                    if (height >= 0) {
+                        addQueued(height, heightBytes, now);
+                    }
+                    height = keyHeight;
+                    heightBytes = 0;
                 }
+                heightBytes += size;
             }
             iterator.status();
+            if (height >= 0) {
+                addQueued(height, heightBytes, now);
+            }
             byte[] startBytes = db.get(metaCf, KEY_START);
             start = startBytes == null ? 0 : ByteBuffer.wrap(startBytes).getLong();
             openNote = newestNote();
@@ -645,37 +783,59 @@ final class StateHistoryQueue implements AutoCloseable {
         }
     }
 
-    private void addQueued(long height) {
-        Map.Entry<Long, Long> below = queued.floorEntry(height);
-        if (below != null && below.getValue() >= height) {
+    private void addQueued(long height, long bytes, long nowMs) {
+        Map.Entry<Long, QueuedRange> below = queued.floorEntry(height);
+        if (below != null && below.getValue().to() >= height) {
             return;
         }
         long from = height;
         long to = height;
-        if (below != null && below.getValue() == height - 1) {
+        long total = bytes;
+        long first = nowMs;
+        if (below != null && below.getValue().to() == height - 1) {
             from = below.getKey();
+            total += below.getValue().bytes();
+            first = Math.min(first, below.getValue().firstQueuedMs());
         }
-        Long next = queued.higherKey(height);
-        if (next != null && next == height + 1) {
-            to = queued.remove(next);
+        QueuedRange next = queued.get(height + 1);
+        if (next != null) {
+            queued.remove(height + 1);
+            to = next.to();
+            total += next.bytes();
+            first = Math.min(first, next.firstQueuedMs());
         }
-        queued.put(from, to);
+        queued.put(from, new QueuedRange(from, to, total, first));
     }
 
-    private void removeQueued(long from, long to) {
-        Map.Entry<Long, Long> first = queued.floorEntry(from);
-        List<long[]> keep = new ArrayList<>();
-        for (Map.Entry<Long, Long> range : new ArrayList<>(queued.subMap(
-                first != null ? first.getKey() : from, true, to, true).entrySet())) {
-            queued.remove(range.getKey());
-            if (range.getKey() < from) {
-                keep.add(new long[]{range.getKey(), Math.min(range.getValue(), from - 1)});
+    /**
+     * Removes {@code [from, to]} holding {@code bytes} from the queued ranges. A range cut in two keeps its remaining
+     * bytes split by height count; the per-range bytes only drive the sealer's size threshold.
+     */
+    private void removeQueued(long from, long to, long bytes) {
+        Map.Entry<Long, QueuedRange> first = queued.floorEntry(from);
+        List<QueuedRange> overlapping = new ArrayList<>(queued.subMap(
+                first != null ? first.getKey() : from, true, to, true).values());
+        long remainingBytes = bytes;
+        for (QueuedRange range : overlapping) {
+            if (range.to() < from) {
+                continue;
             }
-            if (range.getValue() > to) {
-                keep.add(new long[]{to + 1, range.getValue()});
+            queued.remove(range.from());
+            long cutFrom = Math.max(from, range.from());
+            long cutTo = Math.min(to, range.to());
+            long kept = range.heights() - (cutTo - cutFrom + 1);
+            long keptBytes = Math.max(0, range.bytes() - Math.min(range.bytes(), remainingBytes));
+            remainingBytes = Math.max(0, remainingBytes - range.bytes());
+            long below = cutFrom - range.from();
+            if (below > 0) {
+                long share = kept == 0 ? 0 : keptBytes * below / kept;
+                queued.put(range.from(), new QueuedRange(range.from(), cutFrom - 1, share, range.firstQueuedMs()));
+                keptBytes -= share;
+            }
+            if (range.to() > cutTo) {
+                queued.put(cutTo + 1, new QueuedRange(cutTo + 1, range.to(), keptBytes, range.firstQueuedMs()));
             }
         }
-        keep.forEach(range -> queued.put(range[0], range[1]));
     }
 
     static byte[] skipKey(long from) {
