@@ -68,12 +68,22 @@ final class StateChangeRecordCodec {
     record Size(long bytes, long entries) {
     }
 
+    /** The encoded size of a record with no entries: its header. */
+    static long headerBytes() {
+        return HEADER_BYTES;
+    }
+
+    /** The encoded size of one entry, its framing included. */
+    static long entryBytes(byte[] key, byte[] valueOrNull) {
+        return 4L + key.length + 1 + (valueOrNull == null ? 0 : 4L + valueOrNull.length);
+    }
+
     /** Measures {@code writes} in one pass: the exact encoded size and the entry count. */
     static Size measure(Writes writes) {
         long[] size = {HEADER_BYTES};
         long[] count = {0};
         writes.forEach((key, value) -> {
-            size[0] += 4L + key.length + 1 + (value == null ? 0 : 4L + value.length);
+            size[0] += entryBytes(key, value);
             count[0]++;
         });
         if (count[0] > 0xFFFF_FFFFL) {

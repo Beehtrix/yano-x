@@ -186,6 +186,72 @@ class StateHistoryFolderTest {
         assertThat(entries(snapshots(chain).getLast())).isEqualTo(hex(chain.stateAt(40)));
     }
 
+    /**
+     * D5, D7: the first good snapshot after every gap in the segments is kept, not only the oldest: here segments
+     * 6..10 are lost, so snapshot 10 starts the covered interval 11..40.
+     */
+    @Test
+    void theFirstSnapshotAfterEveryGapIsKept() throws Exception {
+        StateHistorySettings folding = SETTINGS.withSnapshots(5, 10);
+        StateHistoryTestChain chain = chain("gaps", folding);
+        chain.commitPayments(40, 2, new Random(16));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, folding, StateHistoryFolder.Faults.NONE);
+        for (int pass = 0; pass < 8; pass++) {
+            folder.runOnce(); // 5 .. 40
+        }
+        chain.store.stopStateHistoryFolderForTesting();
+        for (long height : new long[]{15, 20, 25, 35}) {
+            StateHistorySegment.deleteTree(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS)
+                    .resolve(name(chain, height)));
+        }
+        try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+            for (Path segment : listed.toList()) {
+                if (segment.getFileName().toString().startsWith("6-10-")) {
+                    StateHistorySegment.deleteTree(segment);
+                }
+            }
+        }
+        assertThat(heights(chain)).containsExactly(5L, 10L, 30L, 40L);
+
+        StateHistorySettings keepTwo = SETTINGS.withSnapshots(5, 2);
+        folder(chain, keepTwo, StateHistoryFolder.Faults.NONE).runOnce();
+
+        assertThat(heights(chain)).as("10 follows the gap 6..10; 30 and 40 are the newest two")
+                .containsExactly(10L, 30L, 40L);
+    }
+
+    /**
+     * D6: the free-space check runs by bytes as well as by rows: a few large values in small segments are far fewer
+     * than 4096 rows, and the fold is still abandoned when the space runs out.
+     */
+    @Test
+    void largeValuesInSmallSegmentsAreCheckedForSpace() throws Exception {
+        StateHistorySettings settings = SETTINGS.withSnapshots(10, 2);
+        StateHistoryTestChain chain = chain("large-space", settings);
+        Random random = new Random(17);
+        for (int height = 1; height <= 12; height++) {
+            Map<byte[], byte[]> writes = new TreeMap<>(Arrays::compareUnsigned);
+            byte[] value = new byte[2 << 20];
+            random.nextBytes(value);
+            writes.put(("big/" + height).getBytes(StandardCharsets.UTF_8), value);
+            writes.put(("small/" + height).getBytes(StandardCharsets.UTF_8), new byte[]{(byte) height});
+            chain.commit(writes);
+        }
+        chain.sealer().runOnce();
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        StateHistoryFolder folder = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
+                () -> checks.incrementAndGet() == 1 ? Long.MAX_VALUE : 0, StateHistoryFolder.Faults.NONE);
+
+        assertThatThrownBy(folder::runOnce).isInstanceOf(IOException.class).hasMessageContaining("min-free-mb");
+
+        assertThat(checks.get()).isGreaterThan(1);
+        assertThat(snapshots(chain)).isEmpty();
+        try (Stream<Path> listed = Files.list(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS))) {
+            assertThat(listed.toList()).isEmpty();
+        }
+    }
+
     /** D7: bad snapshots do not count towards snapshot-keep and a bad folded one is deleted. */
     @Test
     void badSnapshotsAreNotKeptAndTheFoldedOnesAreDeleted() throws Exception {

@@ -30,7 +30,10 @@ final class StateHistoryDelta implements AutoCloseable {
         this.store = store;
     }
 
-    /** Folds the rows of {@code pieces} into a new scratch store at {@code directory}. */
+    /**
+     * Folds the rows of {@code pieces} into a new scratch store at {@code directory}. {@code stopping} is checked every
+     * 4096 rows of a piece and after each scratch batch (about 4 MiB) is written.
+     */
     static StateHistoryDelta build(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces,
                                    StateHistoryParquet parquet, long maxHeightBytes, Path directory,
                                    BooleanSupplier stopping) throws Exception {
@@ -49,6 +52,10 @@ final class StateHistoryDelta implements AutoCloseable {
                 }
                 if (batch.getDataSize() >= StateHistoryScratch.BATCH_BYTES) {
                     delta.store.write(batch);
+                    // Checked by bytes as well as by rows: a few large values make few rows.
+                    if (stopping.getAsBoolean()) {
+                        throw new InterruptedException("stopping");
+                    }
                 }
             });
             delta.store.write(batch);

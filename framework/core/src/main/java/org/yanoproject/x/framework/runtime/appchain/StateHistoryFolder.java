@@ -51,6 +51,8 @@ final class StateHistoryFolder implements AutoCloseable {
     static final long MAX_BACKOFF_MS = 300_000;
     static final String DUCKDB_TEMP = ".duckdb-fold-tmp";
     static final String WORK = ".fold-work";
+    /** Bytes the merge appends between stop and free-space checks. */
+    static final long CHECK_BYTES = 8L * 1024 * 1024;
 
     /** The steps of a fold, for fault injection (tests). */
     enum Step {
@@ -302,6 +304,7 @@ final class StateHistoryFolder implements AutoCloseable {
     private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryParquet reader,
                        StateHistoryParquet writer, StateHistoryDelta delta) throws Exception {
         long[] written = {0};
+        MergeChecks checks = new MergeChecks();
         try (RocksIterator changes = delta.iterator()) {
             changes.seekToFirst();
             if (plan.base() != null) {
@@ -315,39 +318,53 @@ final class StateHistoryFolder implements AutoCloseable {
                         }
                         previous[0] = key;
                         while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
-                            written[0] += emitChange(writer, changes);
+                            written[0] += emitChange(writer, changes, checks);
                             changes.next();
                         }
                         if (changes.isValid() && Arrays.equals(changes.key(), key)) {
-                            written[0] += emitChange(writer, changes);
+                            written[0] += emitChange(writer, changes, checks);
                             changes.next();
                         } else {
                             writer.appendEntry(key, value);
                             written[0]++;
-                        }
-                        if ((written[0] & 0xFFF) == 0 && (stopping || lowOnSpace())) {
-                            throw new InterruptedException("stopping");
+                            checks.appended(key.length + value.length);
                         }
                     });
                 }
             }
             for (; changes.isValid(); changes.next()) {
-                written[0] += emitChange(writer, changes);
-                if ((written[0] & 0xFFF) == 0 && (stopping || lowOnSpace())) {
-                    throw new InterruptedException("stopping");
-                }
+                written[0] += emitChange(writer, changes, checks);
             }
             changes.status();
         }
         return written[0];
     }
 
-    private static int emitChange(StateHistoryParquet writer, RocksIterator change) throws Exception {
+    /** The merge's stop and free-space check: every 4096 entries and every {@link #CHECK_BYTES} appended. */
+    private final class MergeChecks {
+        private long entries;
+        private long bytes;
+
+        void appended(long entryBytes) throws InterruptedException {
+            bytes += entryBytes;
+            if ((++entries & 0xFFF) == 0 || bytes >= CHECK_BYTES) {
+                bytes = 0;
+                if (stopping || lowOnSpace()) {
+                    throw new InterruptedException("stopping");
+                }
+            }
+        }
+    }
+
+    private static int emitChange(StateHistoryParquet writer, RocksIterator change, MergeChecks checks)
+            throws Exception {
         byte[] value = StateHistoryDelta.value(change.value());
         if (value == null) {
             return 0;
         }
-        writer.appendEntry(change.key(), value);
+        byte[] key = change.key();
+        writer.appendEntry(key, value);
+        checks.appended(key.length + value.length);
         return 1;
     }
 
@@ -355,19 +372,23 @@ final class StateHistoryFolder implements AutoCloseable {
 
     /**
      * Retention (D5, D7). Kept: the newest {@code snapshot-keep} snapshots not marked bad; the newest verified one and
-     * its predecessor (the base its manifest names, else the newest good snapshot strictly below it); and the pinned
-     * base, the oldest good snapshot when the segments do not reach from height 1 up to it, so the archive's covered
-     * interval still has a start. Everything else is deleted, including folded snapshots marked bad; a bad snapshot
-     * not folded here is left for the operator.
+     * its predecessor (the base its manifest names, else the newest good snapshot strictly below it); and every pinned
+     * base, a good snapshot the segments do not reach from the good snapshot below it (or from height 0), so each
+     * covered interval of the archive keeps its start. Everything else is deleted, including folded snapshots marked
+     * bad; a bad snapshot not folded here is left for the operator.
      */
     private void retain(StateHistoryArchiveView view) throws IOException {
         List<StateHistoryArchiveView.Snapshot> snapshots = view.snapshots();
         List<StateHistoryArchiveView.Snapshot> good = snapshots.stream().filter(snapshot -> !snapshot.bad()).toList();
         Set<String> keep = new HashSet<>();
-        String pinned = null;
-        if (!good.isEmpty() && !view.cover(0, good.getFirst().height()).complete()) {
-            pinned = good.getFirst().name();
-            keep.add(pinned);
+        // The first good snapshot after each gap: the segments do not reach it from the good snapshot below (or from
+        // height 0), so it is where the covered interval above the gap starts.
+        long previousHeight = 0;
+        for (StateHistoryArchiveView.Snapshot snapshot : good) {
+            if (!view.cover(previousHeight, snapshot.height()).complete()) {
+                keep.add(snapshot.name());
+            }
+            previousHeight = snapshot.height();
         }
         for (int index = Math.max(0, good.size() - settings.snapshotKeep()); index < good.size(); index++) {
             keep.add(good.get(index).name());

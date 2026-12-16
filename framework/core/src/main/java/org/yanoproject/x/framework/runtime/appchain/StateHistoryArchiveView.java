@@ -188,9 +188,9 @@ final class StateHistoryArchiveView {
     /**
      * Streams the rows of {@code pieces} one height at a time, in height order, holding one height's rows. The rows
      * must be in their recorded order (heights ascending within the piece, ordinals consecutive from 0, keys strictly
-     * ascending); otherwise the read is refused at that height. A height whose rows hold more than
-     * {@code maxHeightBytes} of keys and values is refused too: no write record the node captures is that large, and
-     * one height's rows are held at once.
+     * ascending); otherwise the read is refused at that height. A height whose rows encode to a write record of more
+     * than {@code maxHeightBytes} (counted as capture counts it, header and framing included) is refused too: capture
+     * never admits such a record, and one height's rows are held at once.
      */
     void readHeights(List<Piece> pieces, StateHistoryParquet parquet, long maxHeightBytes, BooleanSupplier stopping,
                      HeightSink sink) throws Exception {
@@ -224,6 +224,7 @@ final class StateHistoryArchiveView {
             this.maxHeightBytes = maxHeightBytes;
             this.stopping = stopping;
             this.height = piece.from();
+            this.bytes = StateChangeRecordCodec.headerBytes();
         }
 
         void accept(StateHistoryParquet.ChangeRow row) throws Exception {
@@ -246,10 +247,11 @@ final class StateHistoryArchiveView {
                 throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
                         + " holds this height's keys out of order");
             }
-            bytes += row.key().length + (row.value() == null ? 0 : row.value().length);
+            bytes += StateChangeRecordCodec.entryBytes(row.key(), row.value());
             if (bytes > maxHeightBytes) {
-                throw new StateHistoryRefusal(height, "segment " + piece.segment().name() + " holds more than "
-                        + maxHeightBytes + " bytes of rows for this height, above the largest write record");
+                throw new StateHistoryRefusal(height, "segment " + piece.segment().name() + " holds rows for this "
+                        + "height that encode to more than " + maxHeightBytes + " bytes, above the largest write "
+                        + "record capture admits");
             }
             rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
         }
@@ -263,7 +265,7 @@ final class StateHistoryArchiveView {
         private void emit() throws Exception {
             sink.accept(height, List.copyOf(rows));
             rows.clear();
-            bytes = 0;
+            bytes = StateChangeRecordCodec.headerBytes();
             height++;
         }
     }
