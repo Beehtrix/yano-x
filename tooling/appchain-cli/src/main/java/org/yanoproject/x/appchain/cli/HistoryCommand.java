@@ -22,8 +22,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -44,14 +42,21 @@ final class HistoryCommand {
                                        writes markers/verified for what passed and markers/bad for bad snapshots
               serve  [--bind 127.0.0.1] [--port 7690]
                                        answer GET /api/v1/app-chain/chains/<id>/state/proof/<keyHex>?height=<h>
+                                       (put a proxy or rate limit in front of a public one)
+            Needs the Yano X JVM distribution: run it as ./yano.sh appchain history ...
             Options:
               --trust <node-url>       the operator's own node: header roots and the chain identity come from it
               --api-key <key>          API key of the trusted node, if it requires one
               --memory-mb <n>          DuckDB memory limit per query (default 256, at least 64)
               --bases <n>              materialized snapshots kept for reuse (default 2)
-              --work <dir>             scratch space, deleted on exit (default: a temporary directory)""";
+              --max-record-mb <n>      the node's storage.history.max-record-mb: a height holding more is refused
+                                       (default 64)
+              --work <dir>             where a scratch directory of its own is made and deleted on exit
+                                       (default: the system temporary directory)""";
 
     static final int DEFAULT_PORT = 7690;
+    /** Rebuilds at once in {@code serve}; further requests are answered 503 with Retry-After. */
+    static final int SERVE_THREADS = 4;
     private static final String PROOF_PATH = "/api/v1/app-chain/chains/";
     private static final Pattern PROOF = Pattern.compile("/api/v1/app-chain/chains/([^/]+)/state/proof/([0-9a-fA-F]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -67,18 +72,35 @@ final class HistoryCommand {
 
     int run(String[] arguments) throws IOException {
         Args args = new Args(arguments, Set.of("archive", "chain", "trust", "api-key", "height", "key", "key-text",
-                "from", "to", "bind", "port", "memory-mb", "bases", "work"), Set.of());
+                "from", "to", "bind", "port", "memory-mb", "bases", "work", "max-record-mb"), Set.of());
         args.maxPositionals(1, USAGE);
         String action = args.positional(0);
         if (action == null) {
             throw CliException.usage("Usage: " + USAGE);
         }
+        requireRuntime();
         return switch (action) {
             case "prove", "state" -> query(args, "prove".equals(action));
             case "verify" -> verify(args);
             case "serve" -> serve(args);
             default -> throw CliException.usage("'" + action + "' is not a history command. Usage: " + USAGE);
         };
+    }
+
+    /**
+     * DuckDB and RocksDB come from the JVM distribution's {@code yano.jar}, which the launcher puts on the classpath
+     * for {@code history}; the standalone tooling archive does not carry them.
+     */
+    static void requireRuntime() {
+        for (String type : new String[]{"org.duckdb.DuckDBDriver", "org.rocksdb.RocksDB",
+                "com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore"}) {
+            try {
+                Class.forName(type, false, HistoryCommand.class.getClassLoader());
+            } catch (ClassNotFoundException | LinkageError missing) {
+                throw CliException.failure("appchain history needs the Yano X JVM distribution, whose yano.jar carries"
+                        + " DuckDB and RocksDB: run it there as ./yano.sh appchain history ...");
+            }
+        }
     }
 
     // ---- prove / state ------------------------------------------------------------------------------------------
@@ -104,6 +126,8 @@ final class HistoryCommand {
             answer = session.rebuilder.state(height, key);
         } catch (StateHistoryRefusal refused) {
             throw CliException.failure("Refused: " + refused.getMessage());
+        } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+            throw trustUnavailable(unavailable);
         }
         return switch (answer.status()) {
             case ANSWERED -> answer;
@@ -112,14 +136,27 @@ final class HistoryCommand {
         };
     }
 
+    private static CliException trustUnavailable(StateHistoryRebuilder.TrustUnavailable unavailable) {
+        return CliException.failure("Stopped: the trusted node gave no state root to check against: "
+                + unavailable.getMessage() + ". Nothing was concluded about the archive; try again.");
+    }
+
+    /**
+     * The answer's fields. The key, value, presence, committed height and proof wire are the node's own proof
+     * fields for that height; the certified header of the height (its block and finality certificate) is not
+     * included and comes from a node.
+     */
     private static Map<String, Object> view(Session session, StateHistoryRebuilder.Answer answer) {
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("chainId", session.chainId);
         view.put("height", answer.height());
+        view.put("committedHeight", answer.height());
         view.put("stateRoot", HEX.formatHex(answer.stateRoot()));
-        view.put("keyHex", HEX.formatHex(answer.key()));
+        view.put("key", HEX.formatHex(answer.key()));
         view.put("presence", answer.present() ? "PRESENT" : "ABSENT");
-        view.put("valueHex", answer.present() ? HEX.formatHex(answer.value()) : null);
+        if (answer.present()) {
+            view.put("valueHex", HEX.formatHex(answer.value()));
+        }
         view.put("proofEncodingId", session.proofEncodingId);
         view.put("proofWireHex", HEX.formatHex(answer.proofWire()));
         view.put("baseHeight", answer.baseHeight());
@@ -147,8 +184,18 @@ final class HistoryCommand {
         }
         try (Session session = Session.open(args)) {
             session.rebuilder.problems().forEach(problem -> err.println("Ignored: " + problem));
-            StateHistoryRebuilder.VerifyReport report = session.rebuilder.verify(from, to,
-                    message -> err.println(message));
+            StateHistoryRebuilder.VerifyReport report;
+            try {
+                report = session.rebuilder.verify(from, to, message -> err.println(message));
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                throw trustUnavailable(unavailable);
+            }
+            if (report.heightsVerified() == 0 && report.failedHeight() < 0) {
+                throw CliException.failure("Nothing checked: " + (report.failure() == null
+                        ? "no sealed height in " + from + ".." + (to == Long.MAX_VALUE ? "the tip" : to)
+                        : report.failure()) + ". An archive that does not start at height 1 cannot be verified "
+                        + "until it holds a snapshot base");
+            }
             terminal.say("Checked heights " + report.from() + ".." + report.to() + " against "
                     + session.trust.describe() + ": " + report.heightsVerified() + " heights verified");
             terminal.say("Segments verified: " + report.segmentsVerified().size() + "; snapshots verified: "
@@ -161,6 +208,11 @@ final class HistoryCommand {
             }
             if (report.gapAt() >= 0) {
                 throw CliException.failure("Height " + report.gapAt() + " is in no present segment of the archive");
+            }
+            if (to != Long.MAX_VALUE && report.to() < to) {
+                throw CliException.failure("Incomplete: checked " + report.from() + ".." + report.to()
+                        + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
+                        + "served by the trusted node yet");
             }
             if (!report.snapshotsBad().isEmpty()) {
                 return CliException.FAILURE;
@@ -206,10 +258,11 @@ final class HistoryCommand {
      */
     static final class Server implements AutoCloseable {
         private final HttpServer http;
-        private final ExecutorService executor;
+        private final java.util.concurrent.ThreadPoolExecutor executor;
+        private final java.util.concurrent.Semaphore rebuilding = new java.util.concurrent.Semaphore(1);
         private final Session session;
 
-        private Server(HttpServer http, ExecutorService executor, Session session) {
+        private Server(HttpServer http, java.util.concurrent.ThreadPoolExecutor executor, Session session) {
             this.http = http;
             this.executor = executor;
             this.session = session;
@@ -217,11 +270,14 @@ final class HistoryCommand {
 
         static Server start(Session session, String bind, int port) throws IOException {
             HttpServer http = HttpServer.create(new InetSocketAddress(bind, port), 16);
-            ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "appchain-history-serve");
-                thread.setDaemon(true);
-                return thread;
-            });
+            // A few threads, so a busy rebuild still lets others be told to come back; a bounded queue.
+            java.util.concurrent.ThreadPoolExecutor executor = new java.util.concurrent.ThreadPoolExecutor(
+                    SERVE_THREADS, SERVE_THREADS, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(64), runnable -> {
+                        Thread thread = new Thread(runnable, "appchain-history-serve");
+                        thread.setDaemon(true);
+                        return thread;
+                    }, new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
             Server server = new Server(http, executor, session);
             http.createContext("/", server::handle);
             http.setExecutor(executor);
@@ -269,9 +325,18 @@ final class HistoryCommand {
         }
 
         private void answer(HttpExchange exchange, long height, byte[] key) throws IOException {
+            // One rebuild at a time: its memory is one query's. Others are told to come back.
+            if (!rebuilding.tryAcquire()) {
+                exchange.getResponseHeaders().add("Retry-After", "5");
+                reply(exchange, 503, Map.of("code", "BUSY", "error", "A rebuild is in progress; retry shortly"));
+                return;
+            }
             StateHistoryRebuilder.Answer answer;
             try {
                 answer = session.rebuilder.state(height, key);
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unavailable.getMessage()));
+                return;
             } catch (StateHistoryRefusal refused) {
                 reply(exchange, 409, Map.of("code", "REFUSED", "height", refused.height(), "error",
                         refused.getMessage()));
@@ -282,6 +347,8 @@ final class HistoryCommand {
             } catch (IOException | RuntimeException failure) {
                 reply(exchange, 500, Map.of("code", "REBUILD_FAILED", "error", String.valueOf(failure.getMessage())));
                 return;
+            } finally {
+                rebuilding.release();
             }
             switch (answer.status()) {
                 case ANSWERED -> reply(exchange, 200, view(session, answer));
@@ -322,11 +389,28 @@ final class HistoryCommand {
             }
         }
 
+        /** Stops admission, interrupts a rebuild in progress and waits for it, then closes the session. */
         @Override
         public void close() {
             http.stop(0);
             executor.shutdownNow();
+            try {
+                if (!executor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                    System.err.println("appchain history: a rebuild did not stop within 30 seconds");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
             session.close();
+        }
+
+        /** Holds the rebuild permit, as a rebuild in progress does (tests). */
+        boolean holdRebuildForTesting() {
+            return rebuilding.tryAcquire();
+        }
+
+        void releaseRebuildForTesting() {
+            rebuilding.release();
         }
     }
 
@@ -338,17 +422,12 @@ final class HistoryCommand {
         final NodeTrust trust;
         final String proofEncodingId;
         final StateHistoryRebuilder rebuilder;
-        private final Path work;
-        private final boolean ownWork;
 
-        private Session(String chainId, NodeTrust trust, String proofEncodingId, StateHistoryRebuilder rebuilder,
-                        Path work, boolean ownWork) {
+        private Session(String chainId, NodeTrust trust, String proofEncodingId, StateHistoryRebuilder rebuilder) {
             this.chainId = chainId;
             this.trust = trust;
             this.proofEncodingId = proofEncodingId;
             this.rebuilder = rebuilder;
-            this.work = work;
-            this.ownWork = ownWork;
         }
 
         static Session open(Args args) throws IOException {
@@ -370,23 +449,23 @@ final class HistoryCommand {
                 throw CliException.usage("--memory-mb must be at least 64");
             }
             int bases = args.value("bases") == null ? 2 : (int) positiveLong(args, "bases");
-            boolean ownWork = args.value("work") == null;
-            Path work = ownWork ? Files.createTempDirectory("yano-history-") : Path.of(args.value("work"));
+            long maxRecordBytes = args.value("max-record-mb") == null
+                    ? StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES
+                    : positiveLong(args, "max-record-mb") * 1024 * 1024;
+            // The rebuilder makes, and deletes, a directory of its own under this one.
+            Path work = args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir"))
+                    : Path.of(args.value("work"));
             StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(StateHistorySource.local(archive), chainId,
-                    genesis, profile, trust, work, memoryMb * 1024 * 1024, bases);
-            return new Session(chainId, trust, identity.path("proofEncodingId").asText(null), rebuilder, work,
-                    ownWork);
+                    genesis, profile, trust, work, memoryMb * 1024 * 1024, bases, maxRecordBytes);
+            return new Session(chainId, trust, identity.path("proofEncodingId").asText(null), rebuilder);
         }
 
         @Override
         public void close() {
             try {
                 rebuilder.close();
-                if (ownWork) {
-                    Files.deleteIfExists(work);
-                }
             } catch (IOException ignored) {
-                // Scratch space under the temporary directory; nothing to keep.
+                // Scratch space of this process only; nothing to keep.
             }
         }
     }

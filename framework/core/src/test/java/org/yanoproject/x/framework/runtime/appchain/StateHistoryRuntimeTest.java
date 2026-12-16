@@ -265,7 +265,8 @@ class StateHistoryRuntimeTest {
             try (StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(
                     StateHistorySource.local(Path.of(base.resolve(CHAIN) + "-history")), CHAIN,
                     HexFormat.of().formatHex(identity.genesisId()), identity.profile().id(), trust,
-                    directory.resolve("tool-work"), 64L * 1024 * 1024, 2)) {
+                    directory.resolve("tool-work"), 64L * 1024 * 1024, 2,
+                    StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES)) {
                 for (int query = 0; query < 25; query++) {
                     long height = 1 + random.nextInt((int) sealed);
                     String name = random.nextInt(5) == 0 ? "counter" : "acct/" + random.nextInt(60);

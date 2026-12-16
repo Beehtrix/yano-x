@@ -243,6 +243,12 @@ class StateHistoryRebuilderTest {
         assertThat(report.passed()).isFalse();
         LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
         assertThat(source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, swapped)).isTrue();
+        // The forged segment's marker records the trusted root its last height passed with, not its manifest's.
+        Path forgedMarker = markers(chain, StateHistorySource.VERIFIED).stream()
+                .filter(path -> path.getParent().getFileName().toString().equals("segments")
+                        && path.getFileName().toString().startsWith("16-20-"))
+                .findFirst().orElseThrow();
+        assertThat(Files.readString(forgedMarker)).contains(java.util.HexFormat.of().formatHex(chain.root(20)));
 
         // The folder's next fold (40) would start from 30; with 30 removed it must not start from bad 20.
         StateHistorySegment.deleteTree(snapshots.get(2));
@@ -301,6 +307,125 @@ class StateHistoryRebuilderTest {
             }
         }
     }
+
+    // ---- the trust source, the work directory and budgets ------------------------------------------------------
+
+    /**
+     * A trust source without a root for a height (a node restarting, or restored without that block) stops the
+     * query and verify with TrustUnavailable: no snapshot is marked bad or passed over, and once the root is served
+     * again the same snapshot is the base.
+     */
+    @Test
+    void aMissingTrustedRootStopsWithoutMarkingAnything() throws Exception {
+        StateHistoryTestChain chain = chain("trust-gap");
+        chain.commitPayments(22, 4, new Random(31));
+        chain.sealer().runOnce();
+        fold(chain, 2);
+        java.util.Set<Long> missing = new java.util.HashSet<>(List.of(10L));
+        StateHistoryRebuilder rebuilder = rebuilder(chain, 1, trustMissing(chain, missing),
+                StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+        byte[] key = chain.records.get(1L).get(0).key();
+
+        assertThatThrownBy(() -> rebuilder.state(15, key)).isInstanceOf(StateHistoryRebuilder.TrustUnavailable.class)
+                .hasMessageContaining("has no block at height 10");
+        assertThatThrownBy(() -> rebuilder.verify(1, 20, message -> { }))
+                .isInstanceOf(StateHistoryRebuilder.TrustUnavailable.class);
+        assertThat(markers(chain, StateHistorySource.BAD)).isEmpty();
+
+        missing.clear();
+        StateHistoryRebuilder.Answer answer = rebuilder.state(15, key);
+        assertThat(answer.baseHeight()).as("snapshot 10 was not passed over").isEqualTo(10);
+        assertThat(answer.proofWire()).isEqualTo(chain.trieAt(15).getProofWire(key).orElseThrow());
+    }
+
+    /** A bad marker left on a snapshot that now rebuilds its trusted root is removed by verify. */
+    @Test
+    void verifyRemovesAStaleBadMarker() throws Exception {
+        StateHistoryTestChain chain = chain("stale-bad");
+        chain.commitPayments(12, 4, new Random(32));
+        chain.sealer().runOnce();
+        fold(chain, 1);
+        String snapshot = StateHistoryFolderTest.snapshots(chain).get(0).getFileName().toString();
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        source.mark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot,
+                "{}".getBytes(StandardCharsets.UTF_8));
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(chain, 1).verify(1, 10, message -> { });
+
+        assertThat(report.passed()).isTrue();
+        assertThat(report.snapshotsVerified()).containsExactly(snapshot);
+        assertThat(source.marked(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot)).isFalse();
+    }
+
+    /** The rebuilder writes only in a directory of its own under the one it is given, and deletes only that. */
+    @Test
+    void theWorkDirectoryIsOwnedAndOnlyItIsDeleted() throws Exception {
+        StateHistoryTestChain chain = chain("work");
+        chain.commitPayments(6, 2, new Random(33));
+        chain.sealer().runOnce();
+        Path parent = Files.createDirectories(directory.resolve("shared-work"));
+        Path unrelated = Files.writeString(parent.resolve("keep.txt"), "not the tool's");
+        StateHistoryRebuilder first = rebuilder(chain, 1);
+        StateHistoryRebuilder second = new StateHistoryRebuilder(StateHistorySource.local(archive(chain)),
+                "state-history", java.util.HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
+                chain.store.stateCommitmentIdentity().profile().id(), trust(chain), parent, MEMORY, 1,
+                StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+        Path own = second.workDirectory();
+        assertThat(own.getParent()).isEqualTo(parent);
+        assertThat(own.getFileName().toString()).startsWith("yano-history-" + ProcessHandle.current().pid() + "-");
+        assertThat(own).isNotEqualTo(first.workDirectory());
+        byte[] key = chain.records.get(1L).get(0).key();
+        assertThat(second.state(5, key).status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+        try (Stream<Path> left = Files.list(own)) {
+            assertThat(left.map(path -> path.getFileName().toString()))
+                    .as("each query's scratch and DuckDB temporary directories are gone")
+                    .noneMatch(name -> name.startsWith("query-") || name.startsWith(".duckdb-tmp-query-"));
+        }
+
+        second.close();
+
+        assertThat(own).doesNotExist();
+        assertThat(unrelated).hasContent("not the tool's");
+        assertThat(first.workDirectory()).isDirectory();
+    }
+
+    /** A height whose rows hold more than the record budget is refused with the budget named. */
+    @Test
+    void aHeightAboveTheRecordBudgetIsRefused() throws Exception {
+        StateHistoryTestChain chain = chain("budget");
+        Map<byte[], byte[]> writes = new java.util.TreeMap<>(Arrays::compareUnsigned);
+        for (int index = 0; index < 8; index++) {
+            writes.put(account(index), new byte[1_000]);
+        }
+        chain.commit(writes);
+        chain.commitPayments(5, 2, new Random(34));
+        chain.sealer().runOnce();
+        StateHistoryRebuilder rebuilder = rebuilder(chain, 1, trust(chain), 4_096);
+
+        assertThatThrownBy(() -> rebuilder.state(3, account(0))).isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("refused at height 1").hasMessageContaining("more than 4096 bytes");
+        assertThat(rebuilder(chain, 1).state(3, account(0)).status())
+                .isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+    }
+
+    /** The trie writer flushes a batch once its keys and values reach the byte budget, not only on count. */
+    @Test
+    void theTrieWriterFlushesOnBytes() throws Exception {
+        try (StateHistoryScratch store = StateHistoryScratch.create(directory.resolve("trie-writer"))) {
+            StateHistoryRebuilder.TrieWriter writer = new StateHistoryRebuilder.TrieWriter(store, new byte[32]);
+            byte[] value = new byte[12 * 1024 * 1024];
+            writer.add(account(1), value);
+            writer.add(account(2), value);
+            assertThat(writer.flushes()).isZero();
+            writer.add(account(3), value);
+            assertThat(writer.flushes()).as("36 MiB pending is above 32 MiB").isEqualTo(1);
+            writer.add(account(4), value);
+            writer.flush();
+            assertThat(writer.trie().get(account(4))).hasSize(value.length);
+        }
+    }
+
+
 
     /**
      * T4 at CI size: rebuild phases timed for a chain of 20,000 accounts with a snapshot 1,000 heights below the
@@ -382,13 +507,49 @@ class StateHistoryRebuilderTest {
     }
 
     private StateHistoryRebuilder rebuilder(StateHistoryTestChain chain, int bases) throws IOException {
+        return rebuilder(chain, bases, trust(chain), StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+    }
+
+    private StateHistoryRebuilder rebuilder(StateHistoryTestChain chain, int bases, StateHistoryRebuilder.Trust trust,
+                                            long maxHeightBytes) throws IOException {
         StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(
                 StateHistorySource.local(archive(chain)), "state-history",
                 java.util.HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
-                chain.store.stateCommitmentIdentity().profile().id(), trust(chain),
-                directory.resolve("work-" + System.nanoTime()), MEMORY, bases);
+                chain.store.stateCommitmentIdentity().profile().id(), trust, directory.resolve("work"), MEMORY,
+                bases, maxHeightBytes);
         closing.add(rebuilder);
         return rebuilder;
+    }
+
+    /** The test chain's roots, except the heights in {@code missing}, which it has no block for. */
+    private static StateHistoryRebuilder.Trust trustMissing(StateHistoryTestChain chain, java.util.Set<Long> missing) {
+        StateHistoryRebuilder.Trust all = trust(chain);
+        return new StateHistoryRebuilder.Trust() {
+            @Override
+            public Optional<byte[]> stateRoot(long height) throws IOException {
+                return missing.contains(height) ? Optional.empty() : all.stateRoot(height);
+            }
+
+            @Override
+            public long tipHeight() throws IOException {
+                return all.tipHeight();
+            }
+
+            @Override
+            public String describe() {
+                return "a restarting node";
+            }
+        };
+    }
+
+    private static List<Path> markers(StateHistoryTestChain chain, String marker) throws IOException {
+        Path folder = archive(chain).resolve("markers").resolve(marker);
+        if (!Files.isDirectory(folder)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.walk(folder)) {
+            return files.filter(Files::isRegularFile).toList();
+        }
     }
 
     static StateHistoryRebuilder.Trust trust(StateHistoryTestChain chain) {

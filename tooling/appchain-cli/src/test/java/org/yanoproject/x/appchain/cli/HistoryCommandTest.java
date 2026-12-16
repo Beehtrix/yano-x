@@ -45,6 +45,8 @@ class HistoryCommandTest {
     private StateHistoryArchiveFixture.Archive archive;
     private HttpServer node;
     private final Map<Long, byte[]> forgedRoots = new ConcurrentHashMap<>();
+    /** The node serves empty block pages, as while it restarts. */
+    private volatile boolean noBlocks;
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
 
@@ -64,7 +66,8 @@ class HistoryCommandTest {
             } else if (path.equals(chain + "/blocks")) {
                 long from = Long.parseLong(exchange.getRequestURI().getQuery().replaceAll(".*from=(\\d+).*", "$1"));
                 List<Map<String, Object>> blocks = new ArrayList<>();
-                for (long height = from; height < from + 200 && height <= archive.tipHeight(); height++) {
+                for (long height = from; !noBlocks && height < from + 200 && height <= archive.tipHeight();
+                     height++) {
                     byte[] root = forgedRoots.getOrDefault(height, archive.roots().get(height));
                     blocks.add(Map.of("height", height, "stateRoot", HEX.formatHex(root)));
                 }
@@ -105,6 +108,11 @@ class HistoryCommandTest {
                             .isEqualTo(HEX.formatHex(expected.getBytes(StandardCharsets.UTF_8)));
                 }
                 assertThat(answer.path("proofWireHex").asText()).isNotEmpty();
+                assertThat(answer.path("key").asText())
+                        .isEqualTo(HEX.formatHex(key.getBytes(StandardCharsets.UTF_8)));
+                assertThat(answer.path("committedHeight").asLong()).isEqualTo(height);
+                assertThat(answer.has("keyHex")).isFalse();
+                assertThat(answer.has("valueHex")).isEqualTo(expected != null);
                 assertThat(answer.path("baseHeight").asLong()).isEqualTo(height / 10 * 10);
             }
         }
@@ -147,6 +155,45 @@ class HistoryCommandTest {
         }
     }
 
+    /** Nothing checked, or less than the range asked for, is a failure, never a pass. */
+    @Test
+    void verifyFailsWhenNothingOrLessThanAskedIsChecked() {
+        assertThat(run("verify", "--from", "30")).isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("Nothing checked");
+        err.reset();
+        assertThat(run("verify", "--from", "11", "--to", "22")).isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("Incomplete: checked 11..20 of the requested 11..22");
+        err.reset();
+        assertThat(run("verify", "--from", "11", "--to", "20")).as(err.toString()).isZero();
+    }
+
+    /** A node that serves no root for a height stops the command; nothing is marked bad. */
+    @Test
+    void aNodeWithoutTheRootStopsTheCommandAndMarksNothing() throws Exception {
+        noBlocks = true;
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1")).isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("Stopped: the trusted node gave no state root");
+        assertThat(run("verify")).isEqualTo(CliException.FAILURE);
+        assertThat(archive.directory().resolve("markers/bad")).doesNotExist();
+        noBlocks = false;
+        out.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1")).as(err.toString()).isZero();
+        assertThat(JSON.readTree(out.toString(StandardCharsets.UTF_8)).path("baseHeight").asLong()).isEqualTo(10);
+    }
+
+    /** --work names a parent: the tool makes and deletes a directory of its own there and touches nothing else. */
+    @Test
+    void theWorkOptionIsAParentTheToolOnlyAddsTo() throws Exception {
+        Path work = Files.createDirectories(directory.resolve("shared"));
+        Path other = Files.writeString(work.resolve("notes.txt"), "keep");
+        assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
+                .as(err.toString()).isZero();
+        try (var left = Files.list(work)) {
+            assertThat(left.toList()).containsExactly(other);
+        }
+        assertThat(other).hasContent("keep");
+    }
+
     @Test
     void serveAnswersTheProofRoute() throws Exception {
         Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
@@ -167,6 +214,26 @@ class HistoryCommandTest {
             HttpResponse<String> refused = get(base + "?height=9");
             assertThat(refused.statusCode()).isEqualTo(409);
             assertThat(JSON.readTree(refused.body()).path("height").asLong()).isEqualTo(9);
+        }
+    }
+
+    /** One rebuild at a time: while one runs, others are told to come back, and nothing queues behind it. */
+    @Test
+    void serveAnswersBusyWhileARebuildRuns() throws Exception {
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort(), "--memory-mb", "64"},
+                Set.of("archive", "chain", "trust", "memory-mb"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String url = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/state/proof/" + HEX.formatHex("acct/2".getBytes(StandardCharsets.UTF_8)) + "?height=12";
+            assertThat(server.holdRebuildForTesting()).isTrue();
+            HttpResponse<String> busy = get(url);
+            assertThat(busy.statusCode()).isEqualTo(503);
+            assertThat(busy.headers().firstValue("Retry-After")).contains("5");
+            assertThat(JSON.readTree(busy.body()).path("code").asText()).isEqualTo("BUSY");
+            server.releaseRebuildForTesting();
+            assertThat(get(url).statusCode()).isEqualTo(200);
         }
     }
 

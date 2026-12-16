@@ -51,6 +51,9 @@ public interface StateHistorySource {
     /** Writes the local marker {@code marker} for an object (durably, replacing an older one). */
     void mark(String marker, Kind kind, String name, byte[] content) throws IOException;
 
+    /** Removes a marker of an object, if there is one. */
+    void unmark(String marker, Kind kind, String name) throws IOException;
+
     /** The archive directory {@code directory}, as the node writes it. */
     static StateHistorySource local(Path directory) {
         return new LocalStateHistorySource(directory);

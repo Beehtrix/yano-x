@@ -16,14 +16,13 @@ import java.util.function.BooleanSupplier;
  * ignored. Overlapping segments are allowed; each height is read from one of them.
  */
 final class StateHistoryArchiveView {
-    /** A present segment of this chain. */
-    record Segment(String name, StateHistorySegment.Manifest manifest) {
-        long from() {
-            return manifest.from();
-        }
-
-        long to() {
-            return manifest.to();
+    /**
+     * A present segment of this chain: only what reading it needs. The manifest's per-height digests are dropped at
+     * scan, so a view's size does not grow with the heights an archive holds (H6).
+     */
+    record Segment(String name, long from, long to, long rows, List<StateHistorySegment.FileEntry> files) {
+        Segment {
+            files = List.copyOf(files);
         }
     }
 
@@ -82,7 +81,8 @@ final class StateHistoryArchiveView {
                 } else if (present(source, StateHistorySource.Kind.SEGMENT, name,
                         manifest.files().stream().map(StateHistorySegment.FileEntry::name).toList(),
                         manifest.files().stream().map(StateHistorySegment.FileEntry::bytes).toList())) {
-                    segments.add(new Segment(name, manifest));
+                    segments.add(new Segment(name, manifest.from(), manifest.to(), manifest.rows(),
+                            manifest.files()));
                 } else {
                     problems.add("segment " + name + " is incomplete");
                 }
@@ -188,13 +188,15 @@ final class StateHistoryArchiveView {
     /**
      * Streams the rows of {@code pieces} one height at a time, in height order, holding one height's rows. The rows
      * must be in their recorded order (heights ascending within the piece, ordinals consecutive from 0, keys strictly
-     * ascending); otherwise the read is refused at that height.
+     * ascending); otherwise the read is refused at that height. A height whose rows hold more than
+     * {@code maxHeightBytes} of keys and values is refused too: no write record the node captures is that large, and
+     * one height's rows are held at once.
      */
-    void readHeights(List<Piece> pieces, StateHistoryParquet parquet, BooleanSupplier stopping, HeightSink sink)
-            throws Exception {
+    void readHeights(List<Piece> pieces, StateHistoryParquet parquet, long maxHeightBytes, BooleanSupplier stopping,
+                     HeightSink sink) throws Exception {
         for (Piece piece : pieces) {
-            HeightReader reader = new HeightReader(piece, sink, stopping);
-            for (StateHistorySegment.FileEntry file : piece.segment().manifest().files()) {
+            HeightReader reader = new HeightReader(piece, sink, maxHeightBytes, stopping);
+            for (StateHistorySegment.FileEntry file : piece.segment().files()) {
                 if (file.name().equals(StateHistorySegment.BLOCKS)) {
                     continue;
                 }
@@ -210,13 +212,16 @@ final class StateHistoryArchiveView {
         private final Piece piece;
         private final HeightSink sink;
         private final BooleanSupplier stopping;
+        private final long maxHeightBytes;
         private final List<StateChangeRecordCodec.Entry> rows = new ArrayList<>();
         private long height;
         private long seen;
+        private long bytes;
 
-        HeightReader(Piece piece, HeightSink sink, BooleanSupplier stopping) {
+        HeightReader(Piece piece, HeightSink sink, long maxHeightBytes, BooleanSupplier stopping) {
             this.piece = piece;
             this.sink = sink;
+            this.maxHeightBytes = maxHeightBytes;
             this.stopping = stopping;
             this.height = piece.from();
         }
@@ -241,6 +246,11 @@ final class StateHistoryArchiveView {
                 throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
                         + " holds this height's keys out of order");
             }
+            bytes += row.key().length + (row.value() == null ? 0 : row.value().length);
+            if (bytes > maxHeightBytes) {
+                throw new StateHistoryRefusal(height, "segment " + piece.segment().name() + " holds more than "
+                        + maxHeightBytes + " bytes of rows for this height, above the largest write record");
+            }
             rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
         }
 
@@ -253,6 +263,7 @@ final class StateHistoryArchiveView {
         private void emit() throws Exception {
             sink.accept(height, List.copyOf(rows));
             rows.clear();
+            bytes = 0;
             height++;
         }
     }

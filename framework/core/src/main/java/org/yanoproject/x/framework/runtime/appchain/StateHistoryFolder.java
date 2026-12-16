@@ -212,7 +212,7 @@ final class StateHistoryFolder implements AutoCloseable {
                 StateHistoryParquet writer = openParquet(temporary, writerLimit,
                         StateHistorySnapshot.partMaxBytes(settings.memoryLimitBytes()));
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
-                        work.resolve("delta"), () -> stopping)) {
+                        settings.maxRecordBytes(), work.resolve("delta"), () -> stopping)) {
                     faults.at(Step.DELTA_BUILT);
                     deltaRows = delta.rows();
                     rows = merge(view, plan, reader, writer, delta);

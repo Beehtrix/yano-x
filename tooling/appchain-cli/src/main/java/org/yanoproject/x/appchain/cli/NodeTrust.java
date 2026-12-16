@@ -37,23 +37,39 @@ final class NodeTrust implements StateHistoryRebuilder.Trust {
         return client.require(chainPath + "/state/identity");
     }
 
+    /**
+     * The root of {@code height}, read with the page of blocks from it. Empty when the node serves no block at that
+     * height; the rebuilder then stops with {@link StateHistoryRebuilder.TrustUnavailable}, concluding nothing about
+     * the archive. A node that cannot be read throws it here.
+     */
     @Override
-    public synchronized Optional<byte[]> stateRoot(long height) {
+    public synchronized Optional<byte[]> stateRoot(long height) throws StateHistoryRebuilder.TrustUnavailable {
         byte[] cached = roots.get(height);
         if (cached != null) {
             return Optional.of(cached.clone());
         }
-        JsonNode page = client.require(chainPath + "/blocks?from=" + height + "&limit=" + PAGE);
+        JsonNode page = read(chainPath + "/blocks?from=" + height + "&limit=" + PAGE);
         for (JsonNode block : page.path("blocks")) {
-            roots.put(block.path("height").asLong(), HexFormat.of().parseHex(block.path("stateRoot").asText()));
+            String root = block.path("stateRoot").asText("");
+            if (root.length() == 64) {
+                roots.put(block.path("height").asLong(), HexFormat.of().parseHex(root));
+            }
         }
         byte[] root = roots.get(height);
         return root == null ? Optional.empty() : Optional.of(root.clone());
     }
 
     @Override
-    public long tipHeight() {
-        return client.require(chainPath + "/tip").path("height").asLong();
+    public long tipHeight() throws StateHistoryRebuilder.TrustUnavailable {
+        return read(chainPath + "/tip").path("height").asLong();
+    }
+
+    private JsonNode read(String path) throws StateHistoryRebuilder.TrustUnavailable {
+        try {
+            return client.require(path);
+        } catch (CliException unreachable) {
+            throw new StateHistoryRebuilder.TrustUnavailable(unreachable.getMessage(), unreachable);
+        }
     }
 
     @Override

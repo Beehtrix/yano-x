@@ -45,16 +45,37 @@ import java.util.function.Consumer;
  * caches and a fixed batch of trie mutations.</p>
  */
 public final class StateHistoryRebuilder implements AutoCloseable {
-    /** Trie mutations applied per batch: bounds the heap a batch takes. */
+    /** Trie mutations applied per batch: bounds the heap a batch takes, with {@link #APPLY_BATCH_BYTES}. */
     static final int APPLY_BATCH = 16_384;
+    /** Keys and values applied per batch, at most. */
+    static final long APPLY_BATCH_BYTES = 32L * 1024 * 1024;
+    /** The rows of one height the tool reads at most, unless told otherwise: the node's default largest record. */
+    public static final long DEFAULT_MAX_HEIGHT_BYTES = 64L * 1024 * 1024;
     /** Verify writes the overlay's reachable nodes to disk once it holds this many bytes. */
     static final long OVERLAY_FLUSH_BYTES = 64L * 1024 * 1024;
     private static final byte[] EMPTY_ROOT = new byte[32];
     private static final HexFormat HEX = HexFormat.of();
 
+    /**
+     * The trust source gave no root for a height it should hold (a node restarting, or restored from a snapshot
+     * without that block): the command cannot go on, and nothing about the archive is concluded from it.
+     */
+    public static final class TrustUnavailable extends IOException {
+        public TrustUnavailable(String message) {
+            super(message);
+        }
+
+        public TrustUnavailable(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     /** Where trusted state roots come from (ADR-076 §3): never the archive's own files. */
     public interface Trust {
-        /** The trusted state root of {@code height}; empty when the trust source has no block at that height. */
+        /**
+         * The trusted state root of {@code height}; empty when the trust source has no block at that height. A
+         * source that cannot answer throws {@link TrustUnavailable}.
+         */
         Optional<byte[]> stateRoot(long height) throws IOException;
 
         /** The trust source's tip height. */
@@ -112,6 +133,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private final Trust trust;
     private final Path workDir;
     private final long memoryLimitBytes;
+    private final long maxHeightBytes;
     private final int cachedBases;
     private final LinkedHashMap<String, Base> bases = new LinkedHashMap<>(16, 0.75f, true);
     private final Set<String> failedBases = ConcurrentHashMap.newKeySet();
@@ -122,25 +144,35 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      * @param chainId          the chain whose archive this is
      * @param genesisIdHex     its genesis id, from the trust source
      * @param stateProfile     its state commitment profile id, from the trust source
-     * @param workDir          a directory for scratch stores, deleted when this closes
+     * @param workParent       where this instance makes its own scratch directory, {@code yano-history-<pid>-<n>};
+     *                         only that directory is written and deleted (on close)
      * @param memoryLimitBytes DuckDB's {@code memory_limit} for each query
      * @param cachedBases      materialized bases kept at once (at least 1)
+     * @param maxHeightBytes   the most bytes of rows one height may hold (the node's {@code max-record-mb})
      */
     public StateHistoryRebuilder(StateHistorySource source, String chainId, String genesisIdHex, String stateProfile,
-                                 Trust trust, Path workDir, long memoryLimitBytes, int cachedBases)
-            throws IOException {
+                                 Trust trust, Path workParent, long memoryLimitBytes, int cachedBases,
+                                 long maxHeightBytes) throws IOException {
         this.source = Objects.requireNonNull(source, "source");
         this.chain = new StateHistorySegment.ChainIdentity(chainId, genesisIdHex, stateProfile);
         this.trust = Objects.requireNonNull(trust, "trust");
-        this.workDir = Objects.requireNonNull(workDir, "workDir");
-        if (memoryLimitBytes < StateHistorySettings.MIN_MEMORY_LIMIT_MB * 1024 * 1024 || cachedBases < 1) {
+        if (memoryLimitBytes < StateHistorySettings.MIN_MEMORY_LIMIT_MB * 1024 * 1024 || cachedBases < 1
+                || maxHeightBytes < 1) {
             throw new IllegalArgumentException("the memory limit must be at least "
-                    + StateHistorySettings.MIN_MEMORY_LIMIT_MB + " MiB and at least one base cached");
+                    + StateHistorySettings.MIN_MEMORY_LIMIT_MB + " MiB, at least one base cached and the height "
+                    + "budget positive");
         }
         this.memoryLimitBytes = memoryLimitBytes;
         this.cachedBases = cachedBases;
-        StateHistorySegment.deleteTree(workDir);
-        Files.createDirectories(workDir);
+        this.maxHeightBytes = maxHeightBytes;
+        Files.createDirectories(workParent);
+        this.workDir = Files.createDirectory(workParent.resolve("yano-history-" + ProcessHandle.current().pid()
+                + "-" + System.nanoTime()));
+    }
+
+    /** This instance's own scratch directory. */
+    public Path workDirectory() {
+        return workDir;
     }
 
     /** What the last reading of the archive ignored: unreadable, incomplete or other-chain objects. */
@@ -280,7 +312,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     /** Builds a base's trie from its snapshot (or the empty trie) and checks its root against the trusted one. */
     private Base materialize(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot snapshot)
             throws StateHistoryRefusal, IOException {
-        Path directory = workDir.resolve("base-" + sequence.incrementAndGet());
+        long id = sequence.incrementAndGet();
+        Path directory = workDir.resolve("base-" + id);
         StateHistoryScratch store = scratch(directory);
         try {
             if (snapshot == null) {
@@ -288,7 +321,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             }
             byte[] root;
             long entries;
-            try (StateHistoryParquet parquet = parquet("materialize")) {
+            try (StateHistoryParquet parquet = parquet("materialize-" + id)) {
                 MaterializeSink sink = new MaterializeSink(store, snapshot);
                 for (StateHistorySnapshot.Part part : snapshot.manifest().parts()) {
                     parquet.readEntries(view.source().file(StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
@@ -309,6 +342,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } catch (Exception failure) {
             store.close();
             throw new IOException("materializing " + snapshot.name() + " failed: " + failure.getMessage(), failure);
+        } finally {
+            StateHistorySegment.deleteTree(duckTemp("materialize-" + id));
         }
     }
 
@@ -359,7 +394,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 long deltaKeys;
                 long applyNanos;
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, candidate.pieces(), parquet,
-                        workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
+                        maxHeightBytes, workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
                     deltaRows = delta.rows();
                     long applyStarted = System.nanoTime();
                     deltaKeys = delta.forEach(writer::add);
@@ -390,6 +425,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             release(base);
             StateHistorySegment.deleteTree(checkpoint);
+            StateHistorySegment.deleteTree(duckTemp("query-" + id));
         }
     }
 
@@ -398,8 +434,10 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     /**
      * Checks every height {@code from..to} against its trusted root, replaying the archive height by height from a
      * base at or below {@code from - 1}, and every snapshot in range by materializing it. Writes a {@code verified}
-     * marker for each segment whose every height passed and each snapshot that matched, and a {@code bad} marker for
-     * each snapshot that did not. Stops at the first height whose root differs.
+     * marker for each segment whose every height passed and each snapshot that matched (removing a stale {@code bad}
+     * marker), and a {@code bad} marker for each snapshot that did not. Stops at the first height whose root differs
+     * or whose rows are refused. A trust source that cannot give a root throws {@link TrustUnavailable}: nothing is
+     * marked for it.
      */
     public VerifyReport verify(long from, long to, Consumer<String> progress) throws IOException {
         StateHistoryArchiveView view = view();
@@ -439,6 +477,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             }
         }
         StateHistoryArchiveView.Cover cover = view.cover(start.height(), last);
+        java.util.Set<Long> segmentEnds = new java.util.HashSet<>();
+        view.segments().forEach(segment -> segmentEnds.add(segment.to()));
+        Map<Long, byte[]> trustedAtEnds = new HashMap<>();
         long id = sequence.incrementAndGet();
         Path checkpoint = workDir.resolve("verify-" + id);
         long[] verified = {0};
@@ -453,12 +494,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 RocksDbNodeStore durable = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
                 OverlayNodes overlay = new OverlayNodes(durable, store);
                 MpfTrie trie = trie(overlay, base.root);
-                Map<String, long[]> passedBySegment = new HashMap<>();
                 long startHeight = start.height();
-                view.readHeights(cover.pieces(), parquet, () -> false, (height, rows) -> {
-                    if (failed[0] >= 0) {
-                        return;
-                    }
+                view.readHeights(cover.pieces(), parquet, maxHeightBytes, () -> false, (height, rows) -> {
                     List<MpfTrie.Mutation> mutations = new ArrayList<>(rows.size());
                     for (StateChangeRecordCodec.Entry row : rows) {
                         mutations.add(row.value() == null ? MpfTrie.Mutation.delete(row.key())
@@ -468,11 +505,13 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                         trie.applyBatch(mutations);
                     }
                     byte[] root = rootOf(trie);
-                    if (!Arrays.equals(root, trustedRoot(height))) {
-                        failed[0] = height;
-                        failure[0] = "the state root rebuilt at height " + height
-                                + " differs from the trusted state root";
-                        return;
+                    byte[] trusted = trustedRoot(height);
+                    if (!Arrays.equals(root, trusted)) {
+                        throw new StateHistoryRefusal(height, "the state root rebuilt at height " + height
+                                + " differs from the trusted state root");
+                    }
+                    if (segmentEnds.contains(height)) {
+                        trustedAtEnds.put(height, trusted);
                     }
                     verified[0]++;
                     if (overlay.bytes() >= OVERLAY_FLUSH_BYTES) {
@@ -482,26 +521,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                         progress.accept("verified through height " + height);
                     }
                 });
-                for (StateHistoryArchiveView.Piece piece : cover.pieces()) {
-                    StateHistoryArchiveView.Segment segment = piece.segment();
-                    long[] range = passedBySegment.computeIfAbsent(segment.name(), name -> new long[]{
-                            Long.MAX_VALUE, Long.MIN_VALUE});
-                    long passedTo = failed[0] >= 0 ? Math.min(piece.to(), failed[0] - 1) : piece.to();
-                    if (passedTo >= piece.from()) {
-                        range[0] = Math.min(range[0], piece.from());
-                        range[1] = Math.max(range[1], passedTo);
-                    }
-                }
-                for (StateHistoryArchiveView.Segment segment : view.segments()) {
-                    long[] range = passedBySegment.get(segment.name());
-                    if (range != null && range[0] <= segment.from() && range[1] >= segment.to()) {
-                        mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(),
-                                segment.to(), segment.manifest().stateRoot());
-                        segmentsVerified.add(segment.name());
-                    }
-                }
             }
         } catch (StateHistoryRefusal refused) {
+            // The first refusal stops the replay; nothing later is read, so nothing overwrites it.
             failed[0] = refused.height();
             failure[0] = refused.getMessage();
         } catch (IOException | RuntimeException error) {
@@ -511,6 +533,27 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             release(base);
             StateHistorySegment.deleteTree(checkpoint);
+            StateHistorySegment.deleteTree(duckTemp("verify-" + id));
+        }
+        Map<String, long[]> passedBySegment = new HashMap<>();
+        for (StateHistoryArchiveView.Piece piece : cover.pieces()) {
+            long[] range = passedBySegment.computeIfAbsent(piece.segment().name(), name -> new long[]{
+                    Long.MAX_VALUE, Long.MIN_VALUE});
+            long passedTo = failed[0] >= 0 ? Math.min(piece.to(), failed[0] - 1) : piece.to();
+            if (passedTo >= piece.from()) {
+                range[0] = Math.min(range[0], piece.from());
+                range[1] = Math.max(range[1], passedTo);
+            }
+        }
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            long[] range = passedBySegment.get(segment.name());
+            byte[] trusted = trustedAtEnds.get(segment.to());
+            if (range != null && range[0] <= segment.from() && range[1] >= segment.to() && trusted != null) {
+                // The root recorded is the trusted root the segment's last height was compared with.
+                mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
+                        trusted);
+                segmentsVerified.add(segment.name());
+            }
         }
         long gapAt = cover.complete() ? -1 : cover.gapAt();
         if (failure[0] == null && gapAt >= 0) {
@@ -533,6 +576,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         try {
             mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), snapshot.height(),
                     base.root);
+            if (snapshot.bad()) {
+                // A bad marker left from an earlier check (for example against another trust source) goes.
+                source.unmark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
+            }
+            failedBases.remove(snapshot.name());
             verified.add(snapshot.name());
         } finally {
             base.store.close();
@@ -564,9 +612,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         return StateHistoryArchiveView.scan(source, chain);
     }
 
-    private byte[] trustedRoot(long height) throws IOException, StateHistoryRefusal {
-        return trust.stateRoot(height).orElseThrow(() ->
-                new StateHistoryRefusal(height, "the trust source has no block at this height"));
+    private byte[] trustedRoot(long height) throws IOException {
+        return trust.stateRoot(height).orElseThrow(() -> new TrustUnavailable(trust.describe()
+                + " has no block at height " + height + "; try again once it serves that height"));
     }
 
     private StateHistoryScratch scratch(Path directory) throws IOException {
@@ -580,10 +628,14 @@ public final class StateHistoryRebuilder implements AutoCloseable {
 
     private StateHistoryParquet parquet(String name) throws IOException {
         try {
-            return StateHistoryParquet.open(workDir, memoryLimitBytes, workDir.resolve(".duckdb-tmp-" + name));
+            return StateHistoryParquet.open(workDir, memoryLimitBytes, duckTemp(name));
         } catch (java.sql.SQLException failure) {
             throw new IOException("DuckDB is unavailable: " + failure.getMessage(), failure);
         }
+    }
+
+    private Path duckTemp(String name) {
+        return workDir.resolve(".duckdb-tmp-" + name);
     }
 
     private static Answer notAnswered(Status status, long height, byte[] key, String detail) {
@@ -616,6 +668,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         private final RocksDbNodeStore nodes;
         private final MpfTrie trie;
         private final List<MpfTrie.Mutation> pending = new ArrayList<>(APPLY_BATCH);
+        private long pendingBytes;
+        private int flushes;
 
         TrieWriter(StateHistoryScratch store, byte[] root) {
             this.store = store;
@@ -625,7 +679,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
 
         void add(byte[] key, byte[] value) throws Exception {
             pending.add(value == null ? MpfTrie.Mutation.delete(key) : MpfTrie.Mutation.put(key, value));
-            if (pending.size() >= APPLY_BATCH) {
+            pendingBytes += key.length + (value == null ? 0 : value.length);
+            if (pending.size() >= APPLY_BATCH || pendingBytes >= APPLY_BATCH_BYTES) {
                 flush();
             }
         }
@@ -642,6 +697,13 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 store.write(batch);
             }
             pending.clear();
+            pendingBytes = 0;
+            flushes++;
+        }
+
+        /** Batches applied so far (tests). */
+        int flushes() {
+            return flushes;
         }
 
         byte[] finish() throws Exception {
