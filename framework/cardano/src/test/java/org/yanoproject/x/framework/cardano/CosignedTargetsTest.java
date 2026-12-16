@@ -97,6 +97,26 @@ class CosignedTargetsTest {
         assertThat(targets.heights(4)).containsExactly(7L);
     }
 
+    /** The set is stored only when it changed; a target the stable anchor passed leaves it with the next write. */
+    @Test
+    void anUnchangedSetIsNotStoredAgain() {
+        java.util.List<long[]> writes = new java.util.ArrayList<>();
+        ScriptAnchorService.CosignedTargets targets =
+                new ScriptAnchorService.CosignedTargets(new long[]{5}, writes::add);
+
+        targets.add(5);
+        assertThat(writes).isEmpty();
+        targets.add(7);
+        targets.add(7);
+        assertThat(writes).hasSize(1);
+        assertThat(writes.getLast()).containsExactly(5, 7);
+
+        targets.heights(6);
+        targets.add(7);
+        assertThat(writes).hasSize(2);
+        assertThat(writes.getLast()).containsExactly(7);
+    }
+
     @Test
     void atMostSixteenAreKeptTheLowestDroppedFirst() {
         ScriptAnchorService.CosignedTargets targets = new ScriptAnchorService.CosignedTargets();

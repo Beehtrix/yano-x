@@ -43,14 +43,26 @@ class CosignedTargetRetentionTest {
     }
 
     @Test
-    void aTargetWhoseVersionIsNoLongerStoredIsNotSigned() {
+    void anAdvanceWhoseVersionIsNoLongerStoredIsNotSigned() {
         try (PublishedStateChain chain = chain("pruned")) {
             chain.pruneBefore(5);
             ScriptAnchorService service = service(chain.store());
 
-            assertThat(service.holdCosignedTarget(3)).isFalse();
-            assertThat(service.holdCosignedTarget(5)).isTrue();
-            assertThat(service.holdCosignedTarget(6)).isTrue();
+            assertThat(service.holdTargetForSigning(3, false)).isFalse();
+            assertThat(service.holdTargetForSigning(5, false)).isTrue();
+            assertThat(service.holdTargetForSigning(6, false)).isTrue();
+        }
+    }
+
+    /** A heartbeat anchors no new height: it is signed without its version, and its target is still registered. */
+    @Test
+    void aHeartbeatIsSignedWhenItsVersionIsNotStored() {
+        try (PublishedStateChain chain = chain("heartbeat")) {
+            chain.pruneBefore(5);
+            ScriptAnchorService service = service(chain.store());
+
+            assertThat(service.holdTargetForSigning(3, true)).isTrue();
+            assertThat(service.inFlightTargetHeights(0)).containsExactly(3);
         }
     }
 

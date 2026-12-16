@@ -73,6 +73,29 @@ class AnchorJournalEvictionPruningTest {
         }
     }
 
+    /**
+     * A recorded height below the store's oldest provable height leaves the record with the next append, also while
+     * no L1-stable anchor is known; one at or above it stays.
+     */
+    @Test
+    void recordedHeightsBelowTheProvableWindowAreTrimmed() {
+        try (org.yanoproject.x.framework.runtime.appchain.PublishedStateChain chain =
+                     new org.yanoproject.x.framework.runtime.appchain.PublishedStateChain(
+                             "trim", directory.resolve("trim"), new byte[32])) {
+            for (int height = 1; height <= 6; height++) {
+                chain.block(List.of("p:k" + height + "=" + height));
+            }
+            AppLedgerStore store = chain.store();
+            store.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_EARLIER_HEIGHTS,
+                    AnchorService.encodeHeights(new long[]{2, 4, 5})));
+            chain.pruneBefore(5);
+
+            AnchorService.appendToHistory(store, List.of(), confirmation(6, 100), 0);
+
+            assertThat(AnchorService.earlierAnchoredHeights(store)).containsExactly(5);
+        }
+    }
+
     private interface StoreWork {
         void run(AppLedgerStore store) throws Exception;
     }

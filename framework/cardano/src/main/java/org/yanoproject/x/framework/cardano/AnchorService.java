@@ -710,7 +710,9 @@ final class AnchorService {
      * {@code history} with {@code next} appended, oldest first, at most {@link ConfirmationHistory#MAX_ENTRIES}
      * entries; an entry with the same L1 slot and transaction is replaced. Before an entry leaves the journal its
      * anchored height is recorded durably in {@link #META_ANCHOR_EARLIER_HEIGHTS} (ADR-071 I14), so proof pruning
-     * still keeps its version; heights below {@code stableAnchoredHeight} are dropped from that record.
+     * still keeps its version. Heights below {@code stableAnchoredHeight} leave that record, and so do heights below
+     * the store's oldest provable height: the prune that moved past such a height read it from the journal or the
+     * record, so its version is a held pin by now, or was not needed.
      */
     static List<Confirmation> appendToHistory(AppLedgerStore ledger, List<Confirmation> history, Confirmation next,
                                               long stableAnchoredHeight) {
@@ -725,9 +727,10 @@ final class AnchorService {
             appended = new ArrayList<>(appended.subList(split, appended.size()));
         }
         long[] recorded = earlierAnchoredHeights(ledger);
+        long keepFrom = Math.max(stableAnchoredHeight, ledger.oldestProvableStateHeight());
         long[] updated = java.util.stream.LongStream.concat(Arrays.stream(recorded),
                         leaving.stream().mapToLong(Confirmation::toHeight))
-                .filter(height -> height > 0 && height >= stableAnchoredHeight)
+                .filter(height -> height > 0 && height >= keepFrom)
                 .sorted().distinct().toArray();
         if (!Arrays.equals(recorded, updated)) {
             ledger.metaPutAll(Map.of(), Map.of(META_ANCHOR_EARLIER_HEIGHTS, encodeHeights(updated)));
@@ -742,11 +745,13 @@ final class AnchorService {
 
     /**
      * Every anchored height this node has recorded as confirmed on L1 (ADR-071 I14): the confirmation journal's, and
-     * those recorded when they left it. An unreadable journal names none of its entries.
+     * those recorded when they left it. An unreadable journal names none of its entries. The journal is read first:
+     * {@link #appendToHistory} writes the record before the journal, so a height leaving the journal between the two
+     * reads is in the record.
      */
     static long[] recordedAnchoredHeights(AppLedgerStore ledger) {
-        java.util.stream.LongStream heights = Arrays.stream(earlierAnchoredHeights(ledger));
         byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        java.util.stream.LongStream heights = Arrays.stream(earlierAnchoredHeights(ledger));
         if (encoded != null && encoded.length > 0) {
             try {
                 heights = java.util.stream.LongStream.concat(heights,

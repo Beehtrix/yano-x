@@ -1585,7 +1585,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
      * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
      * version survives until it confirms, and the anchored heights recorded when they left the bounded journal.
      * Proof pruning keeps the versions of those from the latest L1-stable anchor on. An unreadable journal names none
-     * of its entries. A prune pass reads this under the state backend's write lock: memory and ledger meta only.
+     * of its entries. A prune pass reads this under the state backend's write lock: it reads memory, ledger meta and
+     * the L1 chain store, never the state backend.
      */
     @Override
     protected long[] anchoredHeights() {

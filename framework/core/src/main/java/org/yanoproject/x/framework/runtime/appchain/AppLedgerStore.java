@@ -713,6 +713,14 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
+     * The oldest height whose trie version is stored in the window (ADR-071 D9): the prune watermark; earlier versions
+     * are stored only as pins. {@code 0} before the first block.
+     */
+    public long oldestProvableStateHeight() {
+        return stateBackend.oldestProvableHeight();
+    }
+
+    /**
      * {@link #stateRetained(long)} for a caller that has just registered {@code height} as an anchored height to keep
      * (ADR-071 I14): read under the MPF backend's state lock, so {@code true} means the version is stored and every
      * later prune pass reads the registration with its pins.

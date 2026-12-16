@@ -1140,6 +1140,13 @@ final class ScriptAnchorService {
                 return;
             }
 
+            // ADR-071 I14: the leader's own target is registered before it signs, as a member's is.
+            if (!holdTargetForSigning(built.next().height(), built.next().height() == built.prev().height())) {
+                lastError = "Script-anchor target " + built.next().height()
+                        + " has no stored state version on this node — round not started";
+                log.info("Script-anchor: {}", lastError);
+                return;
+            }
             AnchorPublicationGate bindGate = publication;
             if (bindGate != null && built.next().height() != built.prev().height()) {
                 // P4-1: an attestation counts only if the transaction carrying field 7 is the one that confirms.
@@ -1764,7 +1771,9 @@ final class ScriptAnchorService {
             }
         }
         // ADR-071 I14: the target this member signs stays pinned while a transaction for it can still confirm.
-        if (!holdCosignedTarget(target.height())) {
+        if (!holdTargetForSigning(target.height(), heartbeat)) {
+            log.info("Script-anchor: state version at height {} is not stored on this node — not signing",
+                    target.height());
             return;
         }
         byte[] witnessSig = memberSigner.sign(bodyHash);
@@ -1776,15 +1785,20 @@ final class ScriptAnchorService {
     /**
      * ADR-071 I14: registers {@code height} as a co-signed target, then confirms, under the state lock, that its trie
      * version is still stored. Registration comes first: a prune pass that reads its pins later keeps the version, and
-     * one already under way is visible to the check. {@code false} means this member does not sign for the target.
+     * one already under way is visible to the check.
      */
     boolean holdCosignedTarget(long height) {
         cosignedTargets.add(height);
-        if (ledger.stateRetainedNow(height)) {
-            return true;
-        }
-        log.info("Script-anchor: state version at height {} is not stored on this node — not signing", height);
-        return false;
+        return ledger.stateRetainedNow(height);
+    }
+
+    /**
+     * Whether this node signs an advance to {@code height}: the target is always registered
+     * ({@link #holdCosignedTarget}); an advance to a new height is signed only while its version is stored, and a
+     * heartbeat, which anchors no new height, is signed either way.
+     */
+    boolean holdTargetForSigning(long height, boolean heartbeat) {
+        return holdCosignedTarget(height) || heartbeat;
     }
 
     /**
@@ -3150,6 +3164,8 @@ final class ScriptAnchorService {
         static final int MAX = 16;
         private final java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
         private final Consumer<long[]> store;
+        /** The set as last handed to {@code store}. */
+        private long[] stored;
 
         CosignedTargets() {
             this(new long[0], heights -> { });
@@ -3165,6 +3181,7 @@ final class ScriptAnchorService {
             while (targets.size() > MAX) {
                 targets.pollFirst();
             }
+            this.stored = snapshot();
         }
 
         synchronized void add(long height) {
@@ -3176,7 +3193,15 @@ final class ScriptAnchorService {
             while (targets.size() > MAX) {
                 targets.pollFirst();
             }
-            store.accept(targets.stream().mapToLong(Long::longValue).toArray());
+            long[] current = snapshot();
+            if (!Arrays.equals(current, stored)) {
+                store.accept(current);
+                stored = current;
+            }
+        }
+
+        private long[] snapshot() {
+            return targets.stream().mapToLong(Long::longValue).toArray();
         }
 
         synchronized List<Long> heights(long stableAnchoredHeight) {

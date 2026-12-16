@@ -3387,7 +3387,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     /**
      * The anchored heights whose trie versions every prune keeps (ADR-071 D9, I14): those from the latest L1-stable
      * anchor on, and the pins already held from it on. Recorded for the status. The caller holds a generation lease;
-     * a prune pass calls it under the MPF backend's write lock, so it reads only memory and ledger meta.
+     * a prune pass calls it under the MPF backend's write lock, so it reads memory, ledger meta and the L1 chain
+     * store, never the state backend.
      */
     private long[] pinsForPruning() {
         long stable = stableAnchoredHeight();
