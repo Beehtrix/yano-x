@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r10). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r10). Implementation in progress: M1 is PR #232, M2 is stacked on it. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
@@ -324,8 +324,9 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   temporary-directory, fsync and rename steps as a segment. DuckDB only reads and writes Parquet (r10: its `ORDER BY`
   and `GROUP BY` over large values did not stay within `memory_limit`). Folds never delay seals (their own thread).
   A fold checks the archive volume's free space against `storage.history.min-free-mb` before it starts and while it
-  writes, and is abandoned below it, so a fold never takes the ledger volume's reserve. A `bad` snapshot is not
-  folded from and not re-folded.
+  writes (by bytes written, not only rows), and is abandoned below it, so a fold never takes the ledger volume's
+  reserve. A `bad` snapshot is not folded from; retention deletes a folded `bad` snapshot, and if it was the newest the
+  folder folds that height again from an older good base, which repairs a snapshot damaged after it was written.
 - **Verification has one owner: `appchain history verify`** (D8), run by the operator or a scheduler next to the node,
   with the node as its trust source. It loads a snapshot, checks its root against the trusted `stateRoot(S)`, and
   writes `markers/verified/…`. A fold from an unverified predecessor is allowed and is itself unverified until
@@ -336,8 +337,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   rewrites the per-block entries; a later optimisation can keep them in their own append-only parts.
 - **Retention** (`storage.history.snapshot-keep`, default 2): see D7's deletion rule. Write records preserve "nothing
   lost"; snapshots only shorten rebuilds, except the **base** of a covered interval that does not start at genesis,
-  which is pinned. The pin is computed from coverage (the oldest usable snapshot whose height is not reconstructible
-  from the empty trie and present segments), not read from a manifest, because an imported snapshot has a fold base
+  which is pinned. The pin is computed from coverage (every usable snapshot that present segments do not reach from
+  the previous usable snapshot, or from the empty trie for the first), not read from a manifest, because an imported snapshot has a fold base
   of its own. Besides the newest `snapshot-keep`, the newest verified snapshot and the one it was folded from are
   kept; `bad` snapshots do not count toward `snapshot-keep` and folded ones are deleted.
 
@@ -745,3 +746,5 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     move to M4; `serve` is one rebuild at a time with 503 when busy; the tool reuses the host's jar.
   - H6: snapshot part bound, shared `memory_limit` of a fold, temporary RocksDB caches; no per-height digests in the
     folder either. T4: M2 exits on 1 M measured plus a 10 M extrapolation; the default interval comes from M4.
+  - Round 3: the pinned base is every snapshot after a gap (not only the oldest); a fold checks free space by bytes;
+    a `bad` snapshot is refolded from an older good base after retention deletes it.
