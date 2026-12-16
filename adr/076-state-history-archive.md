@@ -1,10 +1,10 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r8). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r9). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
-  (`a26d20727`, Fable approved r6); see the revision history.
+  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); see the revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -297,7 +297,10 @@ produce the same name for different content.
 - **DuckDB** is a Parquet writer and fold engine only: short-lived instances, `threads=1`, `memory_limit`
   (`storage.history.memory-limit-mb`, default 256, per chain), `temp_directory` inside the archive directory with
   `max_temp_directory_size`, `autoinstall_known_extensions=false`, `autoload_known_extensions=false`. M0 confirmed
-  offline Parquet on macOS arm64; T3 repeats it on Linux x86-64 and arm64 (glibc; the jar has no musl build).
+  offline Parquet on macOS arm64, and T3 on Linux x86-64 and arm64 (glibc) through `StateHistoryParquet` with JDBC
+  1.5.5.0 (RESULTS §7). The jar has no musl build: on Alpine x86-64 the load fails cleanly, and on Alpine arm64 the
+  library loads and crashes the JVM, so the archiver never loads DuckDB on a musl Linux and sets `FAILED` instead
+  (D6).
 - **Unsealed heights** are in the queue. A height that is unsealed **and** already below the trie window is not
   provable until its seal; the tool reports it as `PENDING`. While the archiver is healthy that is at most
   `segment-max-seconds`; Q3's window default is chosen to exceed it.
@@ -419,15 +422,19 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 - A Parquet snapshot never seeds a replay: replay needs ledger metadata (membership, sender floors) that a state
   snapshot does not carry.
 
-### D10. Block data stays in RocksDB, with dictionary compression
+### D10. Block data stays in RocksDB, compressed with ZSTD in 16 KiB blocks (dictionary dropped by T11)
 
 - Block bodies, outcome records and indexes stay in their column families (non-goal; Q5).
-- The block-data column families (`app_blocks`, `app_outcomes`, `app_msgs`, `app_query_index`) move from Snappy to
-  ZSTD with a trained dictionary (`max_dict_bytes`, `zstd_max_train_bytes`) and larger blocks on the bottommost level.
-  M0 showed plain per-block ZSTD gains only about 10 % over Snappy on bodies (1.93× against 1.75×) while a whole
-  segment compresses 3.1×; the dictionary is what recovers part of that. This is a node-local storage option, not a
-  format; old files change as compaction rewrites them. `mpf_nodes` is unchanged (hashes do not compress).
-- T11 measures it in RocksDB on benchmark data; if the gain is under 15 %, D10 is dropped.
+- r2 proposed ZSTD with a trained dictionary for `app_blocks`, `app_outcomes`, `app_msgs` and `app_query_index`, with
+  a 15 % gate. T11 (RESULTS §8, 252,000 steady-state payments at 100k accounts) measured the best dictionary set
+  (64 KiB dictionary, 16 KiB blocks) at 11.8 % fewer bytes than Snappy with 4 KiB blocks (12.6 % with ZSTD-9 at the
+  bottom). That is below the gate, so **the dictionary is dropped**: it adds only 0.6 to 2.3 points over plain ZSTD,
+  for about twice the compaction CPU and twice the small-entry read time. Block bodies (about 57 KB values, mostly
+  signatures and hashes, each its own compression unit) gain 9.2 % with plain ZSTD and 9.7 % with the dictionary.
+- **Instead, the four families use plain ZSTD (level 3) with 16 KiB blocks**: 11.2 % fewer bytes, 31 % less
+  compaction CPU than Snappy, and faster block reads (13 µs against 37 µs median; small entries about 5 → 6 µs).
+  It is a node-local storage option, not a format: old files are read as they are and rewritten by compaction.
+  `mpf_nodes` is unchanged (hashes do not compress).
 
 ## 5. Queries after this change
 
@@ -462,27 +469,32 @@ with `local-retention: all`, everything is local and counts.
 
 **Per payment, at 250 M payments a month (3 B a year):**
 
-| Item | Today | r2 estimate | With every lever |
+| Item | Today | r9 (measured, D10) | With levers 2–3 |
 |---|---:|---:|---:|
 | Trie history | 8,399 B (measured) | 0 (window only) | 0 |
 | Write records, Parquet ZSTD-3 | — | 225 B (M0, at 100k–1M accounts) | 205–225 B (M0 at 1M: 204 B sorted, 221 B ZSTD-19; no gain expected at 10 M) |
-| Block bodies | 343 B (Snappy) | ~290 B (plain ZSTD, estimate) | 180–290 B (dictionary; the 3.1× segment ratio is an upper bound measured with recurring accounts, T11) |
-| Outcome records and lookup | 138 B | ~115 B (estimate) | ~115 B |
-| Indexes | 128 B | ~110 B (estimate) | ~44 B (query index off, lever 3: 128 B less its 84 B) |
-| **Total per payment** | **~9.0 KB** | **~740 B** | **~545–675 B** (levers 1–3) |
-| **Per year** | **~27 TB** | **~2.2 TB** | **~1.6–2.0 TB** |
+| Block bodies | 343 B (Snappy) | ~312 B (ZSTD, 16 KiB blocks; T11) | ~312 B |
+| Outcome records and lookup | 138 B | ~118 B (T11) | ~118 B |
+| Indexes | 128 B | ~111 B (T11) | ~40 B (query index off, lever 3) |
+| **Total per payment** | **~9.0 KB** | **~765 B** | **~675–695 B** |
+| **Per year** | **~27 TB** | **~2.3 TB** | **~2.0–2.1 TB** (about 1.8–1.9 TB with lever 4) |
+
+The r2 estimate (~740 B, ~2.2 TB) assumed ZSTD gains on block data that T11 measured lower (11 %, not 15–30 %).
 
 Fixed costs on top: the live trie and its window (about 8 GB for 1,000 heights at 960 payments per block, estimate),
 two local snapshots (about 2.3 GB each at 10 M accounts plus per-block entries), the queue (up to its bound).
 
-**Honest position.** D1–D9 take the archive from about 27 TB to about 2.2 TB a year, a 12× reduction. Levers 1–3
-bring it to about 1.6–2.0 TB; the 1.5 TB goal most likely also needs lever 4 (about 75 B per payment). The 1 TB
-stretch (333 B per payment) is below the block bodies alone and is not reachable while bodies stay in RocksDB (Q5).
+**Honest position.** D1–D10 take the archive from about 27 TB to about 2.3 TB a year, a 12× reduction. Levers 2–3
+bring it to about 2.0–2.1 TB and lever 4 to about 1.8–1.9 TB. **The 1.5 TB goal (500 B per payment) is not reachable
+while block data stays in RocksDB**: block data alone is about 470 B per payment with lever 3, before any write
+record. The goal needs lever 5 (Q5), which the maintainer has ruled out for now; the 1 TB stretch (333 B per payment)
+is further below.
 M4 reports the measured figure and the levers applied; whether that is enough is the maintainer's decision (T18).
 
 **Levers, in order** (each keeps every guarantee):
 
-1. D10 dictionary compression for block data (this ADR; T11).
+1. ~~D10 dictionary compression for block data~~: dropped by T11 (11.8 % < 15 %); plain ZSTD with 16 KiB blocks is
+   in D10 and already counted above.
 2. Write records sorted by key within a segment, ZSTD-19 (this ADR, M0 shows 147–221 B; the archiver's CPU, not the
    validator's).
 3. A per-chain option to turn off the topic/sender query index (84 B per payment); needs a maintainer decision because
@@ -502,7 +514,7 @@ of **history** stay local cheaply as block data and write records.
 |---|---|---|
 | T1 | Commit-path cost of the capture: bytes and ms added per committed block, and retained bytes per attempted block (view change, retry, shadow recheck), at 96, 480 and 960 payments per block. | M1 |
 | T2 | Sizes on real payment state (done in M0); repeated at ≥1 M accounts for M4's budget figure. | M0, M4 |
-| T3 | DuckDB loads and writes Parquet with no extension download on Linux x86-64 and arm64 (macOS arm64 done in M0). | M0 |
+| T3 | DuckDB loads and writes Parquet with no extension download on Linux x86-64 and arm64 (macOS arm64 done in M0). Done: RESULTS §7 (glibc passes; musl refused, D4). | M0 |
 | T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load; the snapshot interval is set from it. | M2 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder rows, swap a snapshot part, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
@@ -510,14 +522,14 @@ of **history** stay local cheaply as block data and write records.
 | T8 | Queue bound and low space: archiver stopped; capture is suspended with a skip note in each commit batch; the gap is reported; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
 | T9 | Failure isolation: native-load failure, DuckDB error, archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
-| T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. | M0 |
+| T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. Done: RESULTS §8 (dictionary dropped; plain ZSTD 16 KiB adopted). | M0 |
 | T12 | Upload and retention: idempotent re-upload, interrupted upload, checksum mismatch, retention never deletes a fold input; local directory deleted, then `verify` and `prove` from a private bucket only. H5, H7 | M3 |
 | T13 | Determinism: equal digests on two nodes, for blocks finalized and applied by certified catch-up, serial and parallel, including an L1-observation-cursor block and an authenticated-snapshot-session block. H9 | M1 |
 | T14 | Long run: 24 h at 960/s with upload to a local MinIO, then `verify` over the archive and proofs at random old heights against the anchors. | M4 |
 | T15 | Oracle: for N blocks, the write record with no-ops removed equals `MpfTrieWalker.diff` of the two roots. | M1 |
 | T16 | Limits: the largest key the MPF backend accepts, a 1 MiB value, and a block whose write record spans several 4 MiB parts round-trip through queue, Parquet, fold and proof. | M1, M2 |
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
-| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, after D10 and each lever applied, reported against goal 6 for the maintainer's decision. | M4 |
+| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, after each lever applied, reported against goal 6 for the maintainer's decision. | M4 |
 
 ## 9. Milestones
 
@@ -526,8 +538,8 @@ design reviews have no open P0 or P1.
 
 | ID | Scope | Entry gate | Exit criteria |
 |---|---|---|---|
-| M0 | Measurements (done: `adr/benchmarks/076-m0/RESULTS.md`); remaining T3 on Linux, T11 | — | numbers recorded with commands and commits |
-| M1 | Tier change and startup rule (D1), capture and queue with bound, skip notes and computed coverage (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 if T11 keeps it | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
+| M0 | Measurements (done: `adr/benchmarks/076-m0/RESULTS.md`, T3 and T11 in §7–8) | — | numbers recorded with commands and commits |
+| M1 | Tier change and startup rule (D1), capture and queue with bound, skip notes and computed coverage (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
 | M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path (D8), archive hint on `STATE_PRUNED` | M1 | T4, T5, T6, T16; H3, H4 |
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
 | M4 | `appchain history import` and the replay archive node procedure (D9); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
@@ -541,12 +553,13 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   clone, ownership of the map instead of a copy; the queue cannot stall writes (D3); T1, T9 and T10.
 - **Native library.** DuckDB runs only on the archiver thread, in short-lived in-memory instances; a load failure
   leaves the node running with the archive `FAILED`. A native fault could still take down the JVM; if T9 or T14 show
-  one, sealing and folding move to a separate process reading the same queue (Q4).
+  one, sealing and folding move to a separate process reading the same queue (Q4). On a musl Linux the archiver does not load DuckDB at all and sets `FAILED` (T3: on Alpine arm64 the library
+  loads and crashes the JVM instead of failing).
 - **Unnoticed broken archive.** Status and metrics; gaps are always recoverable by a replay archive node because
   blocks are kept (H7).
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
-- **Budget.** About 2.2 TB a year without levers, 1.6–2.0 TB with levers 1–3; 1.5 TB likely needs lever 4. §7 states
-  the levers and which need a maintainer decision.
+- **Budget.** About 2.3 TB a year without levers, 2.0–2.1 TB with levers 2–3, 1.8–1.9 TB with lever 4; the 1.5 TB
+  goal needs block data out of RocksDB (lever 5, Q5). §7 states the levers and which need a maintainer decision.
 
 ## 11. Related findings (out of scope)
 
@@ -577,7 +590,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 
 ## 13. Pinned references
 
-- DuckDB JDBC `org.duckdb:duckdb_jdbc:1.5.1.0` (`gradle/libs.versions.toml:118`); offline Parquet confirmed in M0.
+- DuckDB JDBC `org.duckdb:duckdb_jdbc:1.5.5.0`, the Yano host's version (M1 pins it, `compileOnly`); offline Parquet
+  confirmed in M0 (macOS, with 1.5.1.0) and T3 (Linux glibc, 1.5.5.0).
 - Benchmark evidence: 250 M/month benchmark, December 2026, build `248ba30f3`, column-family breakdown of node `c`
   (`yano-x-drill-evidence/bench250/analysis/storage-breakdown.md`).
 - M0: `adr/benchmarks/076-m0/RESULTS.md` at `3f1f45827`.
@@ -689,3 +703,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - D4, H6: Parquet parts are at most `min(64 MB, memory_limit / 8)`; `memory-limit-mb` ≥ 4 × `max-record-mb`; the
     sealer holds per-segment summaries only.
   - D3: the conformance harness captures into its own stores to compare digests (T13).
+- **r9** (2026-12-17; records the remaining M0 measurements, RESULTS §7–8):
+  - T3: DuckDB 1.5.5.0 writes Parquet offline on Linux x86-64 and arm64 (glibc); on musl it is never loaded (D4, §10),
+    because on Alpine arm64 it crashes the JVM.
+  - T11 → D10: the trained dictionary gains 11.8 % (< 15 %) and is dropped; the block-data families use plain ZSTD with
+    16 KiB blocks (11.2 %, less compaction CPU). §7 updated with measured figures: ~765 B / ~2.3 TB a year, 2.0–2.1 TB
+    with levers 2–3; 1.5 TB needs lever 5 (Q5).

@@ -304,3 +304,63 @@ Raw reports (scratchpad, not durable): `runA-w10k/{report,rebuild-report,blockda
 `runB-w100k/{report,rebuild-report}.json`, `runB2-w100k-steady/report.json`, `runC-w1m/{report,rebuild-report}.json`,
 `runC2-w1m-steady/{report,rebuild-report}.json`, `runA-w10k/blockdata-cf-report.json` (column-family bytes) under
 `<scratch>/`.
+
+## 7. DuckDB offline on Linux (T3)
+
+Measured 2026-12-17 with DuckDB JDBC **1.5.5.0** (`version()` `v1.5.5`, source `d8cdaa33fd`; jar sha256
+`de664e5f…e6e8e`) and the real `StateHistoryParquet` from the M1b core jar (`feat/adr076-m1b-seal` at `1070e2434`).
+The probe writes 40,000 change rows and 1,000 block rows (three change parts and `blocks.parquet`, ZSTD level 3)
+through `StateHistoryParquet`, reads them back through the same class and compares row by row. Every container ran
+with `--network none`; the x86-64 runs were emulated on Apple silicon.
+
+| Image (platform digest) | Platform, C library | Result |
+|---|---|---|
+| `eclipse-temurin:25-jdk` (`5eefc99c…dce`) | linux/arm64, glibc 2.43 | pass |
+| `eclipse-temurin:25-jdk` (`9732b1c9…b6f`) | linux/amd64, glibc 2.43 | pass |
+| `eclipse-temurin:25.0.5.1_2-jre-noble` (scaffold pin; `c23ceded…a97`) | linux/arm64, glibc 2.39 | pass |
+| `eclipse-temurin:25.0.5.1_2-jre-noble` (`5136db48…c66`) | linux/amd64, glibc 2.39 | pass |
+| `eclipse-temurin:25-jdk-alpine` (`292d8403…478`) | linux/arm64, musl | **JVM crash** (SIGSEGV in DuckDB's jemalloc `malloc_init_hard`, exit 134) |
+| `eclipse-temurin:25-jdk-alpine` (`4fd06d9b…17a`) | linux/amd64, musl | clean failure: `UnsatisfiedLinkError` (needs `ld-linux-x86-64.so.2`), reported as `SQLException` |
+
+- On every glibc run the instance had `autoinstall_known_extensions=false`, `autoload_known_extensions=false`,
+  `threads=1`, `memory_limit` and `temp_directory` set by the class. Loaded and installed were exactly
+  `core_functions`, `icu`, `json` and `parquet`, all `STATICALLY_LINKED`. No extension directory was created and
+  nothing was downloaded. Every column chunk is ZSTD.
+- Read back: 40,000 of 40,000 change rows (NULL values included) and 1,000 of 1,000 block rows equal. The four files
+  are byte-identical on Linux arm64, Linux x86-64 and macOS arm64.
+- The jar has no musl library. On Alpine arm64 the library loads and then crashes the process, so the node does not
+  survive the way D6 expects for a load failure. The shipped images are glibc (Ubuntu noble and jammy).
+
+## 8. Block-data compression in RocksDB (T11, D10)
+
+A fresh store was built with the M0 harness at `3f1f45827`: 100,000 wallets, heights 1 to 4,221. It was generated with
+`adr076Measure -Padr076Props=wallets=100000,warm=4000,blocks=20,rebuildK=10,segmentSmall=20,keepStore=true` and measured by a scratch program `T11.java` (not committed)
+that copies the families into one fresh database per option set. The steady-state range 1,702 to 4,221 (2,520 blocks, 252,000 payments) of
+`app_blocks`, `app_outcomes`, `app_msgs` and `app_query_index` was copied into fresh RocksDB 9.11.2 databases, one per
+option set, with the envelope auth proofs replaced by random bytes. Each family was fully compacted
+(`kForce` bottommost) and point-read at random with an 8 MiB block cache, files in the OS cache. Sizes are identical
+across two runs; CPU and latency are medians of two runs on a shared host.
+
+| Option set | blocks | outcomes | msgs | query index | 4 CFs, B/payment | vs Snappy | compaction CPU | block get p50 | small get p50 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Snappy, 4 KiB (today) | 323.7 | 128.3 | 40.2 | 81.8 | 574.1 | — | 1.39 s | 37 µs | 5 µs |
+| ZSTD-3, 4 KiB | 294.0 | 116.3 | 37.5 | 75.5 | 523.4 | −8.8 % | 1.09 s | 13 µs | 3 µs |
+| ZSTD-3, dict 32 KiB (train 3.2 MB), 4 KiB | 292.1 | 113.6 | 37.2 | 68.0 | 510.9 | −11.0 % | 2.09 s | 16 µs | 7 µs |
+| ZSTD-3, dict 64 KiB (train 6.4 MB), 4 KiB | 292.2 | 113.0 | 37.2 | 67.8 | 510.3 | −11.1 % | 2.58 s | 16 µs | 7 µs |
+| ZSTD-3, 16 KiB | 294.0 | 109.9 | 36.4 | 69.6 | 509.9 | −11.2 % | 0.96 s | 13 µs | 6 µs |
+| ZSTD-3, dict 64 KiB, 16 KiB | 292.2 | 110.4 | 36.7 | 66.8 | 506.2 | −11.8 % | 2.44 s | 17 µs | 10 µs |
+| same, bottommost ZSTD-9 | 293.4 | 106.7 | 34.9 | 66.7 | 501.7 | −12.6 % | 3.17 s | 18 µs | 10 µs |
+
+- **The dictionary's best gain over Snappy is 11.0 to 11.8 % (12.6 % with ZSTD-9 at the bottom), below D10's 15 %
+  gate: D10 is dropped.** Over plain ZSTD at the same block size the dictionary adds 0.6 to 2.3 points, for 1.9 to
+  2.6 times the compaction CPU and twice the small-entry get time.
+- `app_blocks` (57 KB values, one compression unit each) gains 9.2 % with plain ZSTD and 9.7 % with a 32 or 64 KiB dictionary.
+  M0's 3.1× whole-segment ratio does not carry over to per-value compression.
+- Plain ZSTD-3 with 16 KiB blocks reaches 11.2 % at 31 % less compaction CPU than Snappy; it is not D10.
+- Applied to the benchmark node's figures (343 / 138 / 128 B), plain ZSTD-3 16 KiB would give about 312 / 118 / 111 B
+  per payment and the best dictionary about 310 / 119 / 109 B.
+
+- **Adopted (ADR-076 r9, D10):** plain ZSTD level 3 with 16 KiB blocks on the four families. On a musl Linux the
+  archiver no longer loads DuckDB (it sets `FAILED`); rerunning the T3 probe on Alpine arm64 and x86-64 gives a refusal
+  with that message instead of a crash, and the glibc images still pass.
+
