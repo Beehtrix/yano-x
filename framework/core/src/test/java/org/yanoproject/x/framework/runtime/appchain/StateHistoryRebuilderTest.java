@@ -408,6 +408,67 @@ class StateHistoryRebuilderTest {
                 .isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
     }
 
+    /**
+     * The height budget counts a height's rows as capture encodes them, header and framing included: thousands of
+     * tiny deletes above the budget are refused; a record exactly at the capture limit is captured and read.
+     */
+    @Test
+    void theHeightBudgetCountsEncodedBytes() throws Exception {
+        StateHistoryTestChain deletes = chain("tiny-deletes");
+        Map<byte[], byte[]> gone = new java.util.TreeMap<>(Arrays::compareUnsigned);
+        for (int index = 0; index < 3_000; index++) {
+            gone.put(String.format("gone/%04d", index).getBytes(StandardCharsets.UTF_8), null);
+        }
+        deletes.commit(gone);
+        deletes.commitPayments(4, 2, new Random(35));
+        deletes.sealer().runOnce();
+        // 3,000 keys of 9 bytes: 27,000 key bytes, 42,005 bytes encoded.
+        StateHistoryRebuilder strict = rebuilder(deletes, 1, trust(deletes), 40_000);
+        byte[] key = account(1);
+        assertThatThrownBy(() -> strict.state(3, key)).isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("refused at height 1").hasMessageContaining("encode to more than 40000");
+
+        Map<byte[], byte[]> puts = new java.util.TreeMap<>(Arrays::compareUnsigned);
+        for (int index = 0; index < 1_000; index++) {
+            puts.put(String.format("kept/%04d", index).getBytes(StandardCharsets.UTF_8), new byte[20]);
+        }
+        long limit = StateChangeRecordCodec.headerBytes();
+        for (Map.Entry<byte[], byte[]> entry : puts.entrySet()) {
+            limit += StateChangeRecordCodec.entryBytes(entry.getKey(), entry.getValue());
+        }
+        StateHistorySettings capped = new StateHistorySettings(SETTINGS.queueMaxBytes(), SETTINGS.minFreeBytes(),
+                limit, java.util.Optional.empty(), SETTINGS.segmentHeights(), SETTINGS.segmentMaxBytes(),
+                SETTINGS.segmentMaxSeconds(), SETTINGS.memoryLimitBytes(), SETTINGS.snapshotEveryHeights(),
+                SETTINGS.snapshotKeep(), java.util.Optional.empty());
+        StateHistoryTestChain exact = StateHistoryTestChain.withTrieRoots(directory.resolve("exact"), capped);
+        closing.add(exact);
+        exact.commit(puts);
+        exact.commitPayments(4, 2, new Random(36));
+        assertThat(exact.records).as("capture admits a record of exactly max-record bytes").containsKey(1L);
+        exact.sealer().runOnce();
+        byte[] kept = "kept/0007".getBytes(StandardCharsets.UTF_8);
+        StateHistoryRebuilder.Answer answer = rebuilder(exact, 1, trust(exact), limit).state(3, kept);
+        assertThat(answer.value()).hasSize(20);
+        StateHistoryRebuilder belowLimit = rebuilder(exact, 1, trust(exact), limit - 1);
+        assertThatThrownBy(() -> belowLimit.state(3, kept))
+                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("refused at height 1");
+    }
+
+    /** A rebuild stops when its thread is interrupted (serve shutdown). */
+    @Test
+    void theTrieWriterStopsWhenInterrupted() throws Exception {
+        try (StateHistoryScratch store = StateHistoryScratch.create(directory.resolve("interrupted"))) {
+            StateHistoryRebuilder.TrieWriter writer = new StateHistoryRebuilder.TrieWriter(store, new byte[32]);
+            Thread.currentThread().interrupt();
+            try {
+                assertThatThrownBy(() -> writer.add(account(1), new byte[1]))
+                        .isInstanceOf(InterruptedException.class);
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
     /** The trie writer flushes a batch once its keys and values reach the byte budget, not only on count. */
     @Test
     void theTrieWriterFlushesOnBytes() throws Exception {

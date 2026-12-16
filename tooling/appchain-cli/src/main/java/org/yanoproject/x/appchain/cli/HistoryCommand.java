@@ -389,19 +389,27 @@ final class HistoryCommand {
             }
         }
 
-        /** Stops admission, interrupts a rebuild in progress and waits for it, then closes the session. */
+        /**
+         * Stops admission, interrupts a rebuild in progress and waits for it, then closes the session. A rebuild that
+         * has not stopped by then still uses the session's stores, so they are left for the process exit to release.
+         */
         @Override
         public void close() {
             http.stop(0);
             executor.shutdownNow();
+            boolean stopped;
             try {
-                if (!executor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS)) {
-                    System.err.println("appchain history: a rebuild did not stop within 30 seconds");
-                }
+                stopped = executor.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
+                stopped = false;
             }
-            session.close();
+            if (stopped) {
+                session.close();
+            } else {
+                System.err.println("appchain history: a rebuild did not stop within 30 seconds; its scratch "
+                        + "directory " + session.rebuilder.workDirectory() + " is left to delete");
+            }
         }
 
         /** Holds the rebuild permit, as a rebuild in progress does (tests). */

@@ -63,7 +63,7 @@ appchain_cutover() {
         exit 1
     fi
     cd "$CALLER_DIR"
-    exec java ${JAVA_OPTS:-} -cp "$YANO_ROOT/yano.jar" \
+    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:-} -cp "$YANO_ROOT/yano.jar" \
         org.yanoproject.x.framework.runtime.appchain.AppChainCutover "$@"
 }
 
@@ -76,7 +76,7 @@ appchain_history() {
         exit 1
     fi
     cd "$CALLER_DIR"
-    exec java ${JAVA_OPTS:--Xmx4g} -cp "$lib/*:$YANO_ROOT/yano.jar" \
+    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:--Xmx4g} -cp "$lib/*:$YANO_ROOT/yano.jar" \
         org.yanoproject.x.appchain.cli.AppChainCli "$@"
 }
 

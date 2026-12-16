@@ -79,7 +79,10 @@ final class LocalStateHistorySource implements StateHistorySource {
     /** Removes a marker, if present (a deleted snapshot's markers go with it). */
     @Override
     public void unmark(String marker, Kind kind, String name) throws IOException {
-        Files.deleteIfExists(markerPath(marker, kind, name));
+        Path target = markerPath(marker, kind, name);
+        if (Files.deleteIfExists(target)) {
+            StateHistorySegment.fsync(target.getParent());
+        }
     }
 
     Path object(Kind kind, String name) {

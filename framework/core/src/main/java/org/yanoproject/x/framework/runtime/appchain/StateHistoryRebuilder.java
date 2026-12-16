@@ -365,6 +365,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                         + " holds keys out of order");
             }
             previous = key;
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("stopping");
+            }
             writer.add(key, value);
             entries++;
         }
@@ -495,7 +498,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 OverlayNodes overlay = new OverlayNodes(durable, store);
                 MpfTrie trie = trie(overlay, base.root);
                 long startHeight = start.height();
-                view.readHeights(cover.pieces(), parquet, maxHeightBytes, () -> false, (height, rows) -> {
+                view.readHeights(cover.pieces(), parquet, maxHeightBytes,
+                        () -> Thread.currentThread().isInterrupted(), (height, rows) -> {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedException("stopping");
+                    }
                     List<MpfTrie.Mutation> mutations = new ArrayList<>(rows.size());
                     for (StateChangeRecordCodec.Entry row : rows) {
                         mutations.add(row.value() == null ? MpfTrie.Mutation.delete(row.key())
@@ -678,6 +685,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
 
         void add(byte[] key, byte[] value) throws Exception {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("stopping");
+            }
             pending.add(value == null ? MpfTrie.Mutation.delete(key) : MpfTrie.Mutation.put(key, value));
             pendingBytes += key.length + (value == null ? 0 : value.length);
             if (pending.size() >= APPLY_BATCH || pendingBytes >= APPLY_BATCH_BYTES) {
