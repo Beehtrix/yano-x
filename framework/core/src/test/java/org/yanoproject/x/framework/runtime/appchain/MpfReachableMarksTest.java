@@ -266,6 +266,7 @@ class MpfReachableMarksTest {
                     flagAfter.set(Thread.currentThread().isInterrupted());
                 }, "mark-caller");
                 caller.start();
+                try {
                 assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
                 caller.interrupt();
                 // The caller keeps waiting for the held workers; release them only once it waits again.
@@ -284,6 +285,11 @@ class MpfReachableMarksTest {
                         .hasMessageContaining("interrupted");
                 assertThat(flagAfter.get()).as("interrupt flag restored").isTrue();
                 assertThat(liveWorkers()).isEmpty();
+                } finally {
+                    // A failed assertion must not leave held workers or the caller running on closed resources.
+                    release.countDown();
+                    caller.join(30_000);
+                }
             } finally {
                 db.releaseSnapshot(snapshot);
             }

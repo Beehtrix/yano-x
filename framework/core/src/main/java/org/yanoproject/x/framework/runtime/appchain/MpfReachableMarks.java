@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -160,7 +161,7 @@ final class MpfReachableMarks implements AutoCloseable {
             boolean interrupted = false;
             try {
                 for (int index = 0; index < threads; index++) {
-                    Thread worker = workerFactory.newThread(walk.new Worker());
+                    Thread worker = Objects.requireNonNull(workerFactory.newThread(walk.new Worker()), "worker");
                     workers.add(worker);
                     worker.start();
                 }
@@ -186,8 +187,9 @@ final class MpfReachableMarks implements AutoCloseable {
                 walk.fail(abnormal);
                 throw abnormal;
             } finally {
-                for (Thread worker : workers) {
-                    interrupted |= joinUninterruptibly(worker);
+                // Indexed: entering cleanup allocates nothing, so it joins every started worker even after an OOM.
+                for (int index = 0; index < workers.size(); index++) {
+                    interrupted |= joinUninterruptibly(workers.get(index));
                 }
                 if (interrupted) {
                     Thread.currentThread().interrupt();
