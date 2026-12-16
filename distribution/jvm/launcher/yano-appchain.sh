@@ -67,6 +67,19 @@ appchain_cutover() {
         org.yanoproject.x.framework.runtime.appchain.AppChainCutover "$@"
 }
 
+# ADR-076 D8: appchain history runs the app-chain tooling with the node's own yano.jar after it on the classpath:
+# DuckDB, RocksDB and the MPF RocksDB store ship once, in yano.jar.
+appchain_history() {
+    local lib="$YANO_ROOT/tools/lib"
+    if [ ! -f "$YANO_ROOT/yano.jar" ] || [ ! -d "$lib" ]; then
+        echo "Error: appchain history needs the Yano X JVM distribution (yano.jar and tools/lib under $YANO_ROOT)." >&2
+        exit 1
+    fi
+    cd "$CALLER_DIR"
+    exec java ${JAVA_OPTS:--Xmx4g} -cp "$lib/*:$YANO_ROOT/yano.jar" \
+        org.yanoproject.x.appchain.cli.AppChainCli "$@"
+}
+
 dispatch_appchain() {
     shift
     if [ "$#" -eq 0 ]; then
@@ -78,6 +91,9 @@ dispatch_appchain() {
             ;;
         cutover)
             appchain_cutover "$@"
+            ;;
+        history)
+            appchain_history "$@"
             ;;
     esac
     local cli
