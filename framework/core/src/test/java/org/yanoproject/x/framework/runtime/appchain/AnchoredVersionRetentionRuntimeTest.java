@@ -291,8 +291,12 @@ class AnchoredVersionRetentionRuntimeTest {
     }
 
     /** D9: a store that pruned does not restart as an archive: the tier would promise versions it no longer holds. */
+    /**
+     * ADR-076 D1: a store whose trie versions were pruned restarts as an archive (a trie watermark is allowed); one
+     * whose block bodies were pruned (a former {@code prune-history} store) does not.
+     */
     @Test
-    void aStoreThatPrunedDoesNotRestartAsAnArchive() throws Exception {
+    void anArchiveAcceptsATrieWatermarkButNotPrunedBodies() throws Exception {
         AtomicLong stable = new AtomicLong(3);
         AtomicReference<long[]> anchored = new AtomicReference<>(new long[]{3});
         SimpleEventBus events = new SimpleEventBus();
@@ -309,11 +313,24 @@ class AnchoredVersionRetentionRuntimeTest {
         AppLedgerRuntime archive = runtime("promote", stable, anchored, archiveEvents,
                 Map.of(StorageTierSettings.TIER, "archive"));
         try {
-            assertThatThrownBy(archive::start)
-                    .hasStackTraceContaining("restore from an archive or keep the lower tier");
+            archive.start();
+            assertThat(archive.oldestProvableHeight()).isEqualTo(11);
+            assertThat(storageStatus(archive).get("tier")).isEqualTo("archive");
+            AppLedgerTestFixtures.pruneBodiesBelow(archive.ledger, 5);
         } finally {
             archive.close();
             archiveEvents.close();
+        }
+
+        SimpleEventBus refusedEvents = new SimpleEventBus();
+        AppLedgerRuntime refused = runtime("promote", stable, anchored, refusedEvents,
+                Map.of(StorageTierSettings.TIER, "archive"));
+        try {
+            assertThatThrownBy(refused::start)
+                    .hasStackTraceContaining("restore from an archive or keep the lower tier");
+        } finally {
+            refused.close();
+            refusedEvents.close();
         }
     }
 
@@ -339,23 +356,54 @@ class AnchoredVersionRetentionRuntimeTest {
         }
     }
 
-    /** The archive tier keeps every version and refuses an operator prune. */
+    /**
+     * ADR-076 D1: the archive tier prunes trie versions like {@code prune-proofs}, by the operator and on its schedule,
+     * keeping the window and the anchored versions from the latest L1-stable anchor on.
+     */
     @Test
-    void theArchiveTierKeepsEveryVersion() throws Exception {
+    void theArchiveTierPrunesTrieVersionsLikePruneProofs() throws Exception {
         SimpleEventBus events = new SimpleEventBus();
         AppLedgerRuntime runtime = runtime("archive", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
-                events, Map.of(StorageTierSettings.TIER, "archive", StorageTierSettings.RETAIN_HEIGHTS, "1",
-                        StorageTierSettings.INTERVAL_SECONDS, "1"));
+                events, Map.of(StorageTierSettings.TIER, "archive", StorageTierSettings.RETAIN_HEIGHTS, "2"));
         try {
             fill(runtime);
-            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("archive");
+            assertThat(runtime.pruneStateProofsBefore(11)).isPositive();
+            assertRetained(runtime, 3, 11, 12);
+            assertThat(storageStatus(runtime).get("tier")).isEqualTo("archive");
+            assertThat(storageStatus(runtime).get("trieVersions"))
+                    .isEqualTo("window and anchored versions from the latest L1-stable anchor");
+            assertThat(pruningStatus(runtime).get("enabled")).isEqualTo(true);
+            assertThat((List<?>) storageStatus(runtime).get("warnings")).isEmpty();
+
+            // The scheduled pass runs in the archive tier too.
+            for (int index = 0; index < 2; index++) {
+                runtime.submit("history", ("more-" + index).getBytes(StandardCharsets.UTF_8));
+                int expected = BLOCKS + index + 1;
+                await(() -> runtime.tipHeight() >= expected);
+            }
+            runtime.proofPruningTickForTesting();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(BLOCKS + 1);
+            assertThat(runtime.stateRetained(3)).isTrue();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /** ADR-076 D1: on a classic JMT chain the archive tier keeps every version and has no state history archive. */
+    @Test
+    void aJmtArchiveKeepsEveryVersionWithoutAHistoryArchive() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = new AppLedgerRuntime(config(Map.of(StorageTierSettings.TIER, "archive"),
+                StateCommitmentIdentity.explicit(StateCommitmentProfiles.CLASSIC_JMT, new byte[32])), 424242,
+                events, null, directory.resolve("classic-archive").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+        try {
+            fill(runtime);
+            assertThat(storageStatus(runtime).get("trieVersions")).isEqualTo("all (the state backend does not prune)");
             for (long height = 1; height <= BLOCKS; height++) {
                 assertThat(runtime.stateRetained(height)).isTrue();
             }
-            assertThat(storageStatus(runtime).get("tier")).isEqualTo("archive");
-            assertThat((List<?>) storageStatus(runtime).get("warnings")).isEmpty();
         } finally {
             runtime.close();
             events.close();

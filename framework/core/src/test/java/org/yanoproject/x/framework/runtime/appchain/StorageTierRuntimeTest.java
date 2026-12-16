@@ -41,9 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * ADR-071 T13 (D9, I10, I13) through the runtime: a {@code prune-history} node answers typed {@code STATE_PRUNED}/
- * {@code PRUNED} below its windows, {@code prune-proofs} answers Q-B and Q-C for any height and serves catch-up
- * from genesis, {@code archive} answers
- * everything, and a node restored from a snapshot replays an archive's blocks and regenerates the same roots,
+ * {@code PRUNED} below its windows, {@code prune-proofs} and {@code archive} (ADR-076 D1) answer Q-B and Q-C for any
+ * height and serve catch-up from genesis, and a node restored from a snapshot replays an archive's blocks and regenerates the same roots,
  * entries and outcome records.
  */
 @Timeout(120)
@@ -149,24 +148,29 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * ADR-076 D1: an archive node prunes trie versions like {@code prune-proofs} and keeps every block body, message id
+     * and outcome record; the retention tick drops no block data.
+     */
     @Test
-    void anArchiveNodeAnswersEverything() throws Exception {
+    void anArchiveNodeKeepsAllBlockDataAndPrunesTrieVersions() throws Exception {
         AppLedgerRuntime runtime = runtime(directory.resolve("archive"), "archive");
         try {
             List<byte[]> ids = oneMessagePerBlock(runtime, BLOCKS);
-            runtime.ledger.metaPutLong("anchor_last_height", 10);
-            runtime.retentionTickForTesting();
-            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11)).hasMessageContaining("archive");
+            prune(runtime, 10, 11);
 
             for (int height = 1; height <= BLOCKS; height++) {
                 assertThat(runtime.messageHeight(ids.get(height - 1))).hasValue((long) height);
                 assertThat(runtime.block(height).orElseThrow().messages().get(0).getBody()).isNotEmpty();
-                assertThat(runtime.stateRetained(height)).isTrue();
                 assertThat(outcome(runtime, height, OptionalLong.of(height)))
                         .isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
             }
+            assertThat(runtime.stateRetained(3)).as("trie versions below the window are pruned").isFalse();
+            assertThat(runtime.stateRetained(11)).isTrue();
+            assertThat(runtime.ledger.blockBytesRange(1, BLOCKS)).as("catch-up from height 1").hasSize(BLOCKS);
             Map<?, ?> storage = (Map<?, ?>) runtime.status().get("storage");
             assertThat(((Number) storage.get("bodiesPrunedThrough")).longValue()).isZero();
+            assertThat(((Number) storage.get("historyPrunedThrough")).longValue()).isZero();
             assertThat((List<?>) storage.get("warnings")).isEmpty();
         } finally {
             runtime.close();

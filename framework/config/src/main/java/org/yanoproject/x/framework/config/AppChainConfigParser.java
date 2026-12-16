@@ -100,7 +100,9 @@ public final class AppChainConfigParser {
                     "state.proof-pruning.interval-seconds",
                     "state.proof-pruning.mark-threads",
                     "state.mpf-node-cache.max-bytes"),
-            "storage.", Set.of("storage.path", "storage.tier", "storage.archive-peers"));
+            "storage.", Set.of("storage.path", "storage.tier", "storage.archive-peers",
+                    "storage.history.queue-max-mb", "storage.history.min-free-mb", "storage.history.max-record-mb",
+                    "storage.history.dir"));
 
     /*
      * Runtime-owned exact keys inside OPEN namespaces. The namespace stays open for plugin

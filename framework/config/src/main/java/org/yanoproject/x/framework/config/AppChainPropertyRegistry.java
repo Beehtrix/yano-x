@@ -324,10 +324,24 @@ public final class AppChainPropertyRegistry {
         definitions.add(plain(AppChainPropertyKeys.STORAGE_ARCHIVE_PEERS, PropertyType.STRING_LIST, null,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
                 "Archive nodes holding this chain's full history"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_QUEUE_MAX_MB, PropertyType.LONG, "16384", 1L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Bound in MiB of the state history archive's queued write records (archive tier, MPF); past it new "
+                        + "heights are not captured"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MIN_FREE_MB, PropertyType.LONG, "4096", 0L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Free space in MiB the ledger volume keeps besides an admitted state history write record"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MAX_RECORD_MB, PropertyType.LONG, "64", 1L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Largest state history write record in MiB that is captured; a larger one is not"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_DIR, PropertyType.STRING, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Directory of the sealed state history archive; unset, <ledger path>-history"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
-                PropertyType.LONG, "10000", 1L, null, PropertyScope.NODE_LOCAL,
+                PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
-                "Contiguous finalized-height horizon retained for proof generation"));
+                "Contiguous finalized-height horizon retained for proof generation; unset, 2000 in the archive tier "
+                        + "and 10000 in the prune tiers"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_INTERVAL_SECONDS,
                 PropertyType.LONG, "3600", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

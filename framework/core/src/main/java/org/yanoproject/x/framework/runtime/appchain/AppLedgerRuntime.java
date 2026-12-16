@@ -3348,8 +3348,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     /**
-     * Operator pruning through the gateway: the same rule as the scheduled pass. Below the requested height it keeps
-     * the trie version of every anchored height from the latest L1-stable anchor on (ADR-071 D9, I14), and it never
+     * Operator pruning through the gateway: the same rule as the scheduled pass, in every tier (ADR-076 D1). Below the
+     * requested height it keeps the trie version of every anchored height from the latest L1-stable anchor on (ADR-071
+     * D9, I14), and it never
      * passes the state machine's retention floor. A request that lands at or below the already pruned height prunes
      * nothing ({@code 0}), never a failure.
      */
@@ -3359,9 +3360,6 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppLedgerStore currentLedger = ledger;
             if (currentLedger == null) {
                 throw new IllegalStateException("App-chain ledger is unavailable");
-            }
-            if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE) {
-                throw new IllegalStateException("this node's storage tier is archive: it keeps every trie version");
             }
             if (!storageTier.trieVersionsPrunable()) {
                 throw new IllegalStateException("this chain's state backend keeps every trie version: it cannot "
@@ -5100,8 +5098,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private Map<String, Object> storageStatus() {
         Map<String, Object> storage = new LinkedHashMap<>();
         storage.put("tier", storageTier.tier().wire());
-        storage.put("trieVersions", storageTier.tier() == StorageTierSettings.Tier.ARCHIVE ? "all"
-                : storageTier.trieVersionsPrunable() ? "window and anchored versions from the latest L1-stable anchor"
+        storage.put("trieVersions", storageTier.trieVersionsPrunable()
+                ? "window and anchored versions from the latest L1-stable anchor"
                 : "all (the state backend does not prune)");
         storage.put("retainHeights", storageTier.retainHeights());
         storage.put("keepBlocks", config.retentionKeepBlocks());
@@ -5598,7 +5596,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.ledger = ledgerStore;
             verifyOperatingProfile(ledgerStore, existingStore);
             storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),
-                    ledgerStore.historyPruneCursor(), ledgerStore.stateBackend().oldestProvableHeight());
+                    ledgerStore.historyPruneCursor());
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {
                 throw new IllegalStateException("App-chain ledger integrity check failed for '"
