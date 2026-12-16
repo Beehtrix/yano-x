@@ -1,7 +1,8 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r2). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
-  (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; see the revision history.
+- **Status:** Proposed (2026-12-16, r3). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+  (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
+  (`e553364e2`); see the revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -180,16 +181,17 @@ removes); a history flag on every tier (`prune-history` plus a history archive i
 
 ### D2. The history record: per-block write records, block rows, snapshots
 
-- **Write record H**: every application state write of block H, as the candidate holds it at `prepare()`: for each
-  key, its final value or a delete. It includes the kernel's per-block entry write. It may include no-ops (a put of an
-  unchanged value, a delete of an absent key); the loader tolerates them (D8).
-- **Rows** in the archive: `(height, ordinal, path, key, value)`, where `path = blake2b-256(key)` is the trie path, the
-  full key is stored with no limit narrower than state's (keys up to `TransitionPlan`'s 4,096 B), and `value` is the
-  bytes or NULL for a delete. Rows of one height are sorted by path; `ordinal` is the position in that order.
+- **Write record H**: every application state write of block H, as the winning candidate holds it at `prepare()`: for
+  each key, its final value or a delete. It includes the kernel's per-block entry write. It may include no-ops (a put
+  of an unchanged value, a delete of an absent key); the loader tolerates them (D8).
+- **Rows** in the archive: `(height, ordinal, key, value)`, with `value` NULL for a delete. Keys of any length the MPF
+  backend accepts are stored as is. The trie path is `blake2b-256(key)` and is **derived, not stored** (r3: a stored
+  path would add about 129 B per payment of incompressible bytes). Rows of one height are ordered by path; `ordinal`
+  is the position in that order.
 - **Block row H**: height, block hash, timestamp, `stateRoot(H)` and `stateRoot(H−1)` as hints, the row count, and a
-  **digest**: blake2b-256 over the canonical CBOR array of `[path, key, value / null]` in path order. Two archives of
-  the same chain can be compared by digest (H9). The digest is a comparison aid, not a trust root and not consensus.
-- **Snapshot S**: every live entry at height S as `(path, key, value)` sorted by path, in parts (D5).
+  **digest**: blake2b-256 over the canonical CBOR array of `[key, value / null]` in path order. The digest is a
+  comparison aid between archives, not a trust root and not consensus (H9).
+- **Snapshot S**: every live entry at height S as `(key, value)` ordered by path, in parts (D5).
 - Nothing else: messages are in `app_blocks`, outcomes in `app_outcomes`, both kept by `archive`.
 
 The state at height H is `snapshot(S) + write records S+1..H` for the newest snapshot `S ≤ H`.
@@ -201,92 +203,126 @@ set that cannot express "all keys").
 
 ### D3. Write records are captured at commit, into a durable queue
 
-- **Capture.** When the archive is on, the MPF candidate copies its write set in `prepare()` after the root is
-  computed (`:977`) and before `releaseReads()` clears it (`:980`), sharing the frozen value arrays (no clone, no
-  sort). `MpfPreparedCommit.stage(batch)` serializes it as one value into a new column family, `app_state_changes`,
-  key `u64be(H)`, in the **same synced batch** as the block. The record is durable exactly when the block is.
-- **One commit point.** All block commits already go through `commitBlock(…, StagedStateCommit, …)`; the root-only
-  overloads at `AppLedgerStore.java:1975` and `:1984` are deleted (or moved to test fixtures) in M1, so no future
-  caller can commit a block without its record.
+- **Capture without copying.** When capture is on, `prepare()` takes ownership of the candidate's `flushed` map after
+  the root is computed (`:977`) and before `releaseReads()` (`:980`), giving the candidate a fresh empty map: no copy,
+  no clone, no sort. Discarded proposals and shadow or serial rechecks drop it with their prepared commit.
+- **Staging.** Only `MpfPreparedCommit.stage(batch)`, i.e. only the winning commit, serializes the map into the column
+  family `app_state_changes`, keys `u64be(H) ‖ u32be(part)` with parts of at most 4 MiB, in the **same synced batch**
+  as the block. The record is durable exactly when the block is. A failure to serialize (it has no expected cause)
+  never fails the commit: the batch gets a gap record for H instead.
+- **Where capture is on.** Only the runtime's own ledger on an `archive` MPF node, in the engine's commit paths
+  (`AppChainEngine.java:1173` certified catch-up, `:4380` finalization). Offline tools that commit into their own
+  destination stores (`FxBlockApplier`, `ObservationLedgerRebuilder`) do not capture.
+- **One commit point.** The root-only `commitBlock` overloads at `AppLedgerStore.java:1975` and `:1984` are deleted
+  (or moved to test fixtures) in M1, so no future caller commits a block without passing the capture point.
 - **The queue is the durable buffer**, not trie versions. Trie-version pruning is independent of the archive: no
   lease, no gate, no watermark in the pruner.
-- **Queue bound.** `storage.history.queue-max-mb` (default 16,384) and the ledger volume's free space
-  (`storage.history.min-free-mb`, default 4,096). When either is crossed, the node trims the oldest unsealed heights
-  with one batch holding a `DeleteRange` on `app_state_changes` **and** a durable gap record in `app_meta`
-  (`history/gap/<from>` → `to`). Trimming never waits on the archiver. The queue is about 425 B per payment, so 16 GiB
-  holds about 5 days at 96/s and 11 hours at 960/s.
-- **Column family options.** Its own options: large write buffer, no bloom filter, compaction tuned for range
-  deletes, ZSTD; the sealed range is removed with `DeleteRange`.
-- Commit-path cost: one serialization of the write set (about 425 B per payment, about 5 % of the bytes the MPF
-  already writes per payment) and no reads. T1 and T10 measure it.
+- **Bound: when the queue is full, new heights are not captured.** The node keeps an exact byte counter of queued
+  records (rebuilt from the column family at start, increased at commit, decreased at seal). When the counter exceeds
+  `storage.history.queue-max-mb` (default 16,384), or the ledger volume's free space is below
+  `storage.history.min-free-mb` (default 4,096), the commit batch writes no record and instead opens or extends a
+  gap record (`app_meta` `history/gap/<from>` → `to`) for that height. Capture resumes when both are back under their
+  thresholds. Nothing is ever trimmed, so the sealer never races a deletion, and the decision costs the commit thread
+  one counter read and one free-space value refreshed by the archiver once a second.
+- **No write stalls from the queue.** `app_state_changes` has its own options: its write-stall triggers
+  (`level0_slowdown/stop_writes_trigger`, `soft/hard_pending_compaction_bytes_limit`) are disabled, because its size
+  is already bounded by the counter; a large write buffer, ZSTD, no bloom filter. Sealed ranges are removed with
+  `DeleteRange`. T9 runs the queue full for hours and checks commit latency.
+- Commit-path cost: one serialization of the winning write set (about 425 B raw per payment, about 5 % of the bytes
+  the MPF already writes per payment) and no reads. T1 measures it per committed and per attempted block.
 
 Rejected (r1's D3): an exporter that diffs trie versions behind the tip. M0 measured it at 40–60 % of apply time when
 hot and 2–6× when cold, so a lagging exporter cannot recover; it also needed a pruning gate whose durability and
-release rules were the r1 reviews' main P1s.
+release rules were the r1 reviews' main P1s. Rejected (r2): trimming the oldest queued heights when full (it raced the
+sealer and needed its own accounting; skipping capture of new heights gives the same recoverability more simply).
 
-### D4. Local format: sealed Parquet segments with a manifest chain
+### D4. Local format: sealed Parquet segments, identified by height range
 
 ```
 <ledger>-history/
-  segments/<from>-<to>/changes-<n>.parquet  # rows (D2), ZSTD
-  segments/<from>-<to>/blocks.parquet       # block rows (D2)
-  segments/<from>-<to>/manifest.json        # chain identity, range, first/last state roots, previous manifest's
-                                            #   digest, file names, sizes, SHA-256
-  snapshots/<height>/part-<n>.parquet
-  snapshots/<height>/manifest.json
-  uploaded/<store-alias>/<object-name>      # empty marker per verified upload (D7)
+  segments/<from>-<to>-<id>/changes-<n>.parquet  # rows (D2), ZSTD, parts of bounded size
+  segments/<from>-<to>-<id>/blocks.parquet       # block rows (D2)
+  segments/<from>-<to>-<id>/manifest.json        # chain identity, range, first/last state roots, gaps known at
+                                                 #   seal time, file names, sizes, SHA-256
+  snapshots/<height>-<id>/part-<n>.parquet
+  snapshots/<height>-<id>/manifest.json
+  markers/verified/<object>                      # written by `appchain history verify` (D5)
+  markers/uploaded/<store-alias>/<object>        # one per verified upload (D7)
 ```
 
-- **Sealing.** The archiver seals when the oldest unsealed range reaches `storage.history.segment-heights` (default
-  10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900), whichever comes first.
-  It reads the range from `app_state_changes`, writes Parquet through a throwaway in-memory DuckDB, and then, in
-  order: fsync each file, rename into place, fsync the directory, write and fsync the manifest, rename, fsync the
-  directory, and only then `DeleteRange` the queue. A crash at any step redoes the seal from the queue (H8).
-- **The manifest chain is the catalog.** Each manifest names its predecessor's digest; a gap is a break in the chain,
-  and the node's gap records say why. The archive's **watermark** W is the end of the newest manifest. There is no
-  database file to keep consistent.
-- **DuckDB** is a Parquet writer and fold engine only: an in-memory instance per seal or fold, `threads=1`,
-  `memory_limit` (`storage.history.memory-limit-mb`, default 256, per chain), `temp_directory` inside the archive
-  directory, `autoinstall_known_extensions=false`, `autoload_known_extensions=false`. M0 confirmed offline Parquet on
-  macOS arm64; T3 repeats it on Linux x86-64 and arm64 (glibc; the jar has no musl build).
-- **Unsealed heights** are in the queue, not yet in Parquet. A height that is unsealed **and** already below the trie
-  window is not provable until its seal (at most `segment-max-seconds` later). The tool reports it as `PENDING`.
+`<id>` is the first 16 hex digits of the manifest's digest, so two archives (a node and a replay node, D9) never
+produce the same name for different content.
 
-Rejected: an active DuckDB database file per segment or a catalog database (r1; a second durable store to keep in
-step with the queue, with no benefit once the queue is in RocksDB); sealed `.duckdb` files (a mutable format tied to
-the library's storage version; Parquet is a stable interchange format for object storage and readable by DuckDB as is,
-with `read_parquet`); DuckLake (needs a downloaded extension, bloxbean/yano#137).
+- **Archive start** is recorded durably in `app_meta` (`history/start`) by the first commit that captures. Every
+  height from the start is in the queue, in a sealed segment, or in a gap record (H2).
+- **Sealing.** The archiver seals the oldest queued range when it reaches `storage.history.segment-heights` (default
+  10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900). It reads the range under
+  one RocksDB snapshot and checks that every height of the range has a record. It streams rows to Parquet parts of at
+  most 64 MB each through a throwaway DuckDB instance, so a seal fits the memory limit at any segment size. Then, in
+  order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync that directory, rename it to its final
+  name, fsync `segments/`, and only then `DeleteRange` the queue range and lower the byte counter.
+- **Recovery at start.** Temporary directories are deleted. A complete segment whose heights are still queued (a crash
+  after the rename, before the `DeleteRange`) has its files checked against its manifest, and exactly its range is
+  removed from the queue.
+- **Continuity is by height range and roots.** The reader assembles history from manifests by height: a manifest
+  covers `[from, to]` with `stateRoot(from−1)` and `stateRoot(to)`; overlapping segments are allowed (a replay
+  node's, D9) and the reader takes each height from one verified segment. There is no predecessor digest, so a
+  repair joins without rewriting anything (H5).
+- **DuckDB** is a Parquet writer and fold engine only: short-lived instances, `threads=1`, `memory_limit`
+  (`storage.history.memory-limit-mb`, default 256, per chain), `temp_directory` inside the archive directory with
+  `max_temp_directory_size`, `autoinstall_known_extensions=false`, `autoload_known_extensions=false`. M0 confirmed
+  offline Parquet on macOS arm64; T3 repeats it on Linux x86-64 and arm64 (glibc; the jar has no musl build).
+- **Unsealed heights** are in the queue. A height that is unsealed **and** already below the trie window is not
+  provable until its seal; the tool reports it as `PENDING`. While the archiver is healthy that is at most
+  `segment-max-seconds`; Q3's window default is chosen to exceed it.
+
+Rejected: an active DuckDB database file or a catalog database (r1; a second durable store to keep in step with the
+queue); a manifest chain by predecessor digest (r2; a repair could not join without rewriting an immutable manifest);
+sealed `.duckdb` files (a mutable format tied to the library's storage version; Parquet is a stable interchange format
+and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded extension, bloxbean/yano#137).
 
 ### D5. Snapshots: folded from write records, in parts, with their own retention
 
-- **Base.** The empty trie at height 0 for a chain archived from genesis; otherwise an imported snapshot (D9). The
-  node never walks its trie for the archive.
-- **Folding.** Every `storage.history.snapshot-every-heights` (default 100,000, Q6), the archiver builds
-  `snapshot(S₂)` from `snapshot(S₁)` plus write records `S₁+1..S₂` in DuckDB: the last write per path wins, deletes
-  remove the path, sorted by path, written in parts of at most 512 MB with a manifest.
-- A snapshot is **not trusted** until a rebuild loads it and its root equals the trusted `stateRoot(S₂)` (D8, H3). A
-  failed snapshot is marked bad in its own marker file and the previous one is used.
+- **Base.** The empty trie at height 0 for a chain archived from genesis; otherwise an imported snapshot or segments
+  from a replay archive node (D9). The node never walks its trie for the archive.
+- **Folding.** Every `storage.history.snapshot-every-heights` (default 100,000, Q6), a second archiver thread builds
+  `snapshot(S₂)` from `snapshot(S₁)` plus write records `S₁+1..S₂` in DuckDB: the last write per key wins, deletes
+  remove the key, ordered by path, written in parts of at most 512 MB with a manifest. Folds never delay seals (their
+  own thread).
+- **Verification has one owner: `appchain history verify`** (D8), run by the operator or a scheduler next to the node,
+  with the node as its trust source. It loads a snapshot, checks its root against the trusted `stateRoot(S)`, and
+  writes `markers/verified/…`. A fold from an unverified predecessor is allowed and is itself unverified until
+  checked. A failed snapshot gets a `bad` marker and is never used.
 - Snapshots grow with blocks as well as accounts (one per-block entry per block, about 31 M a year at one block per
-  second) and are about 230 B per live account (M0): about 2.3 GB at 10 M accounts plus the entries.
-- **Retention** (`storage.history.snapshot-keep`, default 2 local): the newest verified snapshot and its predecessor
-  stay local; older snapshots are deleted locally once uploaded, or dropped when there is no store. Write records
-  alone preserve "nothing lost"; snapshots only shorten rebuilds.
+  second) and are about 230 B per live account (M0): about 2.3 GB at 10 M accounts plus the entries. Each fold
+  rewrites the per-block entries; a later optimisation can keep them in their own append-only parts.
+- **Retention** (`storage.history.snapshot-keep`, default 2): see D7's deletion rule. Write records preserve "nothing
+  lost"; snapshots only shorten rebuilds, except the **base** of a covered interval that does not start at genesis,
+  which is pinned.
 
 ### D6. Asynchronous, bounded, isolated
 
-- **Threads.** One archiver thread (seal, fold) and one uploader thread (D7), daemon, below normal priority, per
-  chain. Neither runs on, waits for, or holds a lock taken by the consensus, execution, commit, gossip or API threads.
-  They read the queue with plain RocksDB reads.
+- **Threads.** Per chain: a sealer thread, a folder thread and an uploader thread (D7), daemon, below normal priority.
+  None runs on, waits for, or holds a lock taken by the consensus, execution, commit, gossip or API threads. They read
+  the queue under RocksDB snapshots.
 - **Failures.** A DuckDB error (including a failure to load the native library), a full archive volume or an I/O error
   sets the archive to `FAILED` or `DEGRADED`, logs the error first (a process-fatal error is still rethrown, as
-  elsewhere), and retries with backoff. The node keeps running: the queue bound (D3) protects its disk.
+  elsewhere), and retries with backoff. The node keeps running: the queue bound (D3) protects its disk and its
+  commits.
 - **Lifecycle.** On runtime stop or restart, archive threads are stopped and joined **before** the ledger and any
   DuckDB instance close; a seal or fold in progress is abandoned and redone.
-- **Start checks.** At start the archiver checks that the newest manifest's chain identity is this chain's and that
-  its last root equals the ledger's header root at W; that `W ≤ tip`; and imports the node's gap records. On any
-  mismatch the archive is `FAILED` and appends nothing (H10).
-- **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), archive start,
-  W, queue bytes and heights, gaps, newest snapshot, upload backlog, last error; metrics for the same.
+- **Start checks and coverage.** Before the first capture of a runtime generation:
+  1. every manifest's chain identity is this chain's, and the newest manifest's last root equals the ledger's header
+     root at its height, which is at most the tip; otherwise `FAILED`, nothing appended (H10);
+  2. the range from `history/start` (or genesis) to the tip is reconciled against the manifests whose files are
+     present with the right sizes, the queue, and the gap records; every uncovered range (a lost or restored archive
+     directory, heights committed while the tier was not `archive`) gets a durable gap record, and status is
+     `DEGRADED`.
+  A switch from another tier to `archive` sets `history/start` at the first capturing commit; the heights below it are
+  a gap until imported.
+- **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), start, newest
+  sealed height, queue bytes and heights, capture suspended or not, gaps, newest snapshot and whether it is verified,
+  upload backlog, last error; metrics for the same.
 
 ### D7. Optional upload to S3-compatible object storage
 
@@ -295,19 +331,21 @@ with `read_parquet`); DuckLake (needs a downloaded extension, bloxbean/yano#137)
 - **SPI.** Two optional store methods are added: `list(prefix)` and an authenticated `get`. The history archive
   accepts only stores that implement both (`s3` with SigV4 GET and ListObjectsV2, `file`) and refuses others (`ipfs`)
   at start with the setting to change.
-- **Keys** follow the store contract and the publisher's namespace: `v1/<namespace>/history/segments/<from>-<to>/…`
-  and `…/snapshots/<height>/…`, with `<namespace>` from `PublicationIdentity.namespace()`, so two chains (or two
-  genesis identities) never share a prefix.
+- **Keys** follow the store contract and the publisher's namespace: `v1/<namespace>/history/segments/<from>-<to>-<id>/…`
+  and `…/snapshots/<height>-<id>/…`, with `<namespace>` from `PublicationIdentity.namespace()`. The `<id>` suffix lets a
+  node and a replay node share a bucket without a create-only conflict.
 - **Uploader.** Files first, manifest last. Each object is verified (size and SHA-256; a read-back through the
-  authenticated `get` when the store returns no checksum) before its local marker is written. An existing object with
-  the same checksum counts as uploaded. One upload at a time, backoff, and an optional rate limit applied in the
-  uploader (`storage.history.upload-max-mbps`). Objects stay below a single PutObject's limit because segments and
-  snapshot parts are capped (D4, D5).
-- **Local retention** (`storage.history.local-retention`): `all` (default), or a height or duration. A local file is
-  deleted only when every configured store holds it verified **and** it is not needed locally: never a segment newer
-  than the newest verified snapshot, never that snapshot or its predecessor, never the newest manifest (H5).
-- **Bucket-only reading.** The history tool lists manifests under the chain's prefix and follows the manifest chain,
-  so an archive can be read and rebuilt from the bucket alone (T12).
+  authenticated `get` when the store returns no checksum) before its marker is written. An existing object with the
+  same checksum counts as uploaded. One upload at a time, backoff, an optional rate limit in the uploader
+  (`storage.history.upload-max-mbps`). Objects stay below a single PutObject's limit because parts are capped (D4, D5).
+- **Local deletion** (`storage.history.local-retention`: `all` by default, or a height or duration). A local file is
+  deleted only if **all** hold:
+  1. at least one configured store holds it, verified (with no store, nothing is deleted by age);
+  2. it is not a segment newer than the newest verified snapshot, nor that snapshot or its predecessor;
+  3. it is not the base snapshot of a covered interval that does not start at genesis.
+  The newest manifest and the queue are never deleted by retention (H5).
+- **Bucket-only reading.** The history tool lists manifests under the chain's prefix and assembles history by height
+  (D4), so an archive can be read and rebuilt from the bucket alone (T12).
 
 ### D8. Historical proofs are rebuilt by `appchain history`, not by the validator
 
@@ -315,33 +353,35 @@ with `read_parquet`); DuckLake (needs a downloaded extension, bloxbean/yano#137)
   - `appchain history prove --height H --key K --trust <node-url | anchor>`: the ADR-071 Q-A proof package;
   - `appchain history state --height H --key K --trust …`;
   - `appchain history verify [--from --to] --trust …`: every height's root checked against the trusted header root of
-    that height (C8), every snapshot, the manifest chain;
-  - `appchain history serve --trust …`: the same over read-only HTTP.
+    that height, every snapshot (writes the verified markers, D5);
+  - `appchain history serve --trust …`: the same queries over read-only HTTP;
+  - `appchain history import` (D9).
   The source is a local directory or a store (plus a local cache).
-- **Rebuild.** A disk-backed MPF (CCL `MpfTrie` over a temporary RocksDB node store), not `PrehashedTrie`. The tool
-  keeps a materialized trie at the newest verified snapshot (rebuilt from the snapshot when it moves, so replaced
-  nodes never accumulate). Per query it takes a hard-link checkpoint of that trie, folds the net delta `S+1..H` in
-  DuckDB (the last write per path), applies it once, checks the root against the trusted `stateRoot(H)`, answers,
-  and discards the copy. Cost grows with the distinct keys touched since S, not with the number of blocks.
+- **Rebuild.** A disk-backed MPF (CCL `MpfTrie` over a temporary RocksDB node store), not `PrehashedTrie`. For height
+  H the tool picks the newest snapshot `S ≤ H` (the empty trie at genesis if none), materializes it into a disk trie
+  (kept in an LRU cache of materialized bases, rebuilt from the snapshot rather than advanced, so replaced nodes never
+  accumulate), takes a hard-link checkpoint, folds the net delta `S+1..H` in DuckDB (the last write per key), applies
+  it once, checks the root against the trusted `stateRoot(H)`, answers, and discards the checkpoint. Cost grows with
+  the distinct keys touched since S, not with the number of blocks.
 - **Trusted roots** (§3): from the operator's node (`--trust <url>`: certified headers) or from an anchor. For
   `prove --anchor A` with `A > H`, the proof of `entry(H+1)` under `stateRoot(A)` comes from the node (version A is
   pinned by I14 when A is at or after the latest L1-stable anchor) or from a second rebuild at A.
-- **Concurrency.** `serve` answers each request from its own checkpoint, fixed at one height; nothing is mutated while
-  a request uses it.
+- **Concurrency.** `serve` answers each request from its own checkpoint, fixed at one height.
 - Proofs are byte-identical to a trie-version archive's (H4); T5 pins it on the disk path.
 - The node's history routes keep answering `STATE_PRUNED` below the window and add `storage.history.public-url`, if
   configured, so a client knows where to ask (Q8).
 
 ### D9. Gaps and backfill: a replay archive node
 
-- A gap (a trimmed queue range, heights below the archive start, a lost local range) is filled by a **replay archive
+- A gap (capture suspended, heights below the archive start, a lost local range) is filled by a **replay archive
   node**: a node started from genesis or from a full ledger snapshot (`AppLedgerStore.createSnapshot`) at or before the
-  gap's start − 1, in tier `archive`, catching up by normal certified catch-up. Its commits write the same records
-  (D3), so its segments cover the gap.
-- `appchain history import --from <dir | store>` copies those segments and snapshots into the archive after checking
-  every height's root against the trusted header root and the manifest chain on both sides.
+  gap's start − 1, in tier `archive`, catching up by normal certified catch-up through the engine's commit path. Its
+  commits capture the same records (D3).
+- `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
+  checking every imported height's root against the trusted header root; the segments keep their own names and
+  ranges (D4), and the node's gap record for the covered range is closed.
 - A Parquet snapshot never seeds a replay: replay needs ledger metadata (membership, sender floors) that a state
-  snapshot does not carry (C13).
+  snapshot does not carry.
 
 ### D10. Block data stays in RocksDB, with dictionary compression
 
@@ -368,15 +408,15 @@ with `read_parquet`); DuckLake (needs a downloaded extension, bloxbean/yano#137)
 | ID | Invariant | Constrains |
 |---|---|---|
 | H1 | No consensus, execution, admission, validity or vote decision reads the archive or its queue. The commit path's only archive work is one read-free append of the block's write record to its batch; no archive failure blocks or delays a commit. | D3, D6 |
-| H2 | Every committed height at or after the archive start is, at every moment, in the queue, in a sealed segment, or inside a durable gap record; a queue trim and its gap record are one batch. | D3, D4 |
+| H2 | Every committed height at or after the archive start is, at every moment, in the queue, in a sealed segment whose directory entry is durable, or inside a durable gap record; a height is never removed from the queue before its segment is durable, and an uncaptured height's gap record is in its own commit batch. | D3, D4, D6 |
 | H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
-| H5 | Sealed files and manifests are immutable once their manifest is renamed into place; an upload counts only when verified; a local file is deleted only under D7's retention rule. | D4, D7 |
-| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per chain plus one segment's rows. | D4, D6 |
+| H5 | A sealed segment or snapshot is immutable once its directory has its final name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy or a needed base. | D4, D5, D7 |
+| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one 64 MB part; the queue cannot cause a write stall. | D3, D4, D6 |
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments. | D2, D5, D9 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
-| H9 | Two `archive` nodes of the same chain, on any execution path (serial, parallel, catch-up, replay), record the same digest for every height both hold. | D2 |
-| H10 | The archive appends only when its newest manifest matches this chain and this ledger's header root at W. | D6 |
+| H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
+| H10 | The archive appends only when its manifests match this chain and this ledger's header roots, and only after every uncovered range since its start has a gap record. | D6 |
 
 ## 7. Disk budget and sizing
 
@@ -389,19 +429,20 @@ with `local-retention: all`, everything is local and counts.
 | Item | Today | r2 estimate | With every lever |
 |---|---:|---:|---:|
 | Trie history | 8,399 B (measured) | 0 (window only) | 0 |
-| Write records, Parquet ZSTD-3 | — | 225 B (measured, M0) | ~180 B (sorted rows / ZSTD-19, M0: 147–221 B) |
-| Block bodies | 343 B (Snappy) | ~290 B (plain ZSTD, estimate) | ~180 B (dictionary, estimate from the 3.1× segment ratio) |
+| Write records, Parquet ZSTD-3 | — | 225 B (M0, at 100k–1M accounts) | 205–225 B (M0 at 1M: 204 B sorted, 221 B ZSTD-19; no gain expected at 10 M) |
+| Block bodies | 343 B (Snappy) | ~290 B (plain ZSTD, estimate) | 180–290 B (dictionary; the 3.1× segment ratio is an upper bound measured with recurring accounts, T11) |
 | Outcome records and lookup | 138 B | ~115 B (estimate) | ~115 B |
-| Indexes | 128 B | ~110 B (estimate) | ~26 B (optional query index off, lever 3) |
-| **Total per payment** | **~9.0 KB** | **~740 B** | **~500 B** |
-| **Per year** | **~27 TB** | **~2.2 TB** | **~1.5 TB** |
+| Indexes | 128 B | ~110 B (estimate) | ~44 B (query index off, lever 3: 128 B less its 84 B) |
+| **Total per payment** | **~9.0 KB** | **~740 B** | **~545–675 B** (levers 1–3) |
+| **Per year** | **~27 TB** | **~2.2 TB** | **~1.6–2.0 TB** |
 
 Fixed costs on top: the live trie and its window (about 8 GB for 1,000 heights at 960 payments per block, estimate),
 two local snapshots (about 2.3 GB each at 10 M accounts plus per-block entries), the queue (up to its bound).
 
-**Honest position.** D1–D9 take the archive from about 27 TB to about 2.2 TB a year. The 1.5 TB goal needs every
-lever below and is borderline. The 1 TB stretch (333 B per payment) is below the block bodies alone and is not
-reachable while bodies stay in RocksDB (Q5).
+**Honest position.** D1–D9 take the archive from about 27 TB to about 2.2 TB a year, a 12× reduction. Levers 1–3
+bring it to about 1.6–2.0 TB; the 1.5 TB goal most likely also needs lever 4 (about 75 B per payment). The 1 TB
+stretch (333 B per payment) is below the block bodies alone and is not reachable while bodies stay in RocksDB (Q5).
+M4 reports the measured figure and the levers applied; whether that is enough is the maintainer's decision (T18).
 
 **Levers, in order** (each keeps every guarantee):
 
@@ -423,24 +464,24 @@ of **history** stay local cheaply as block data and write records.
 
 | ID | Test | Milestone |
 |---|---|---|
-| T1 | Commit-path cost of the capture: bytes and ms added per block at 96, 480 and 960 payments per block. | M1 |
+| T1 | Commit-path cost of the capture: bytes and ms added per committed block, and retained bytes per attempted block (view change, retry, shadow recheck), at 96, 480 and 960 payments per block. | M1 |
 | T2 | Sizes on real payment state (done in M0); repeated at ≥1 M accounts for M4's budget figure. | M0, M4 |
 | T3 | DuckDB loads and writes Parquet with no extension download on Linux x86-64 and arm64 (macOS arm64 done in M0). | M0 |
-| T4 | Rebuild on the disk path: snapshot materialization, checkpoint, net-delta apply, prove, at 1 M and 10 M accounts (estimate allowed for 10 M from 1 M); target: an old proof within 10 minutes at the reference load, the snapshot interval set from it. | M2 |
+| T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load; the snapshot interval is set from it. | M2 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder rows, swap a snapshot part, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
-| T7 | Crash injection at every seal step (each fsync and rename, before and after `DeleteRange`), mid-fold, mid-upload; restart yields identical files and no lost height. H5, H8 | M1, M3 |
-| T8 | Queue bound and low space: archiver stopped; the queue trims with a gap record in the same batch; status `DEGRADED`; the node keeps finalizing; a replay archive node's segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
-| T9 | Failure isolation: native-load failure, DuckDB error, archive volume full, store outage, archive directory removed, runtime stop during a seal or fold; the node keeps finalizing and serving. H1, H6 | M1, M3 |
+| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`), mid-fold, mid-upload; restart yields identical rows (Parquet bytes and seal ranges may differ) and no uncovered height; a seal at the maximum segment size under the default memory limit. H2, H5, H8 | M1, M3 |
+| T8 | Queue bound and low space: archiver stopped; capture is suspended with the gap record in each commit batch; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
+| T9 | Failure isolation: native-load failure, DuckDB error, archive volume full, store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
 | T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. | M0 |
 | T12 | Upload and retention: idempotent re-upload, interrupted upload, checksum mismatch, retention never deletes a fold input; local directory deleted, then `verify` and `prove` from a private bucket only. H5, H7 | M3 |
-| T13 | Determinism: equal digests on two nodes and across serial, parallel, catch-up and replay paths. H9 | M1 |
+| T13 | Determinism: equal digests on two nodes, for blocks finalized and applied by certified catch-up, serial and parallel, including an L1-observation-cursor block and an authenticated-snapshot-session block. H9 | M1 |
 | T14 | Long run: 24 h at 960/s with upload to a local MinIO, then `verify` over the archive and proofs at random old heights against the anchors. | M4 |
 | T15 | Oracle: for N blocks, the write record with no-ops removed equals `MpfTrieWalker.diff` of the two roots. | M1 |
-| T16 | Limits: a 4,096 B key and a 1 MiB value round-trip through queue, Parquet, fold and proof. | M1, M2 |
-| T17 | Start checks: archive of another chain, W above tip, root mismatch at W; each `FAILED`, nothing appended. H10 | M1 |
-| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts after D10 and levers 1–2, against goal 6. | M4 |
+| T16 | Limits: the largest key the MPF backend accepts, a 1 MiB value, and a block whose write record spans several 4 MiB parts round-trip through queue, Parquet, fold and proof. | M1, M2 |
+| T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted; each gets a gap record and `DEGRADED`. H2, H10 | M1 |
+| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, after D10 and each lever applied, reported against goal 6 for the maintainer's decision. | M4 |
 
 ## 9. Milestones
 
@@ -450,7 +491,7 @@ design reviews have no open P0 or P1.
 | ID | Scope | Entry gate | Exit criteria |
 |---|---|---|---|
 | M0 | Measurements (done: `adr/benchmarks/076-m0/RESULTS.md`); remaining T3 on Linux, T11 | — | numbers recorded with commands and commits |
-| M1 | Tier change and startup rule (D1), capture and queue with bound and gap records (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 if T11 keeps it | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (trim), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
+| M1 | Tier change and startup rule (D1), capture and queue with bound and gap records (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 if T11 keeps it | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
 | M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path (D8), archive hint on `STATE_PRUNED` | M1 | T4, T5, T6, T16; H3, H4 |
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
 | M4 | `appchain history import` and the replay archive node procedure (D9); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
@@ -460,15 +501,16 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 
 ## 10. Risks
 
-- **Commit-path cost.** One serialization per block in the synced batch. Mitigation: no reads, no sort, no clone; T1
-  and T10.
+- **Commit-path cost.** One serialization per committed block in the synced batch. Mitigation: no reads, no sort, no
+  clone, ownership of the map instead of a copy; the queue cannot stall writes (D3); T1, T9 and T10.
 - **Native library.** DuckDB runs only on the archiver thread, in short-lived in-memory instances; a load failure
   leaves the node running with the archive `FAILED`. A native fault could still take down the JVM; if T9 or T14 show
   one, sealing and folding move to a separate process reading the same queue (Q4).
 - **Unnoticed broken archive.** Status and metrics; gaps are always recoverable by a replay archive node because
   blocks are kept (H7).
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
-- **Budget.** Borderline at 1.5 TB; §7 states the levers and what needs a maintainer decision.
+- **Budget.** About 2.2 TB a year without levers, 1.6–2.0 TB with levers 1–3; 1.5 TB likely needs lever 4. §7 states
+  the levers and which need a maintainer decision.
 
 ## 11. Related findings (out of scope)
 
@@ -484,8 +526,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 
 - **Q1. Default tier.** Lean: keep `archive` as the default; it now prunes trie versions but loses no history.
 - **Q2. Capture method.** **Resolved in r2: capture at commit** (D3), from M0's measurements.
-- **Q3. Default `retain-heights` on `archive`.** Lean: 1,000 (proofs against anchors are covered by I14; older heights
-  come from the archive). `prune-proofs` keeps 10,000.
+- **Q3. Default `retain-heights` on `archive`.** Lean: the larger of 1,000 heights and two `segment-max-seconds` of
+  blocks, so unsealed heights stay provable from the node while the archiver is healthy (proofs against anchors are
+  covered by I14; older heights come from the archive). `prune-proofs` keeps 10,000.
 - **Q4. In-process sealing and folding.** Lean: in-process with D6's limits; a separate process only if T9, T10 or T14
   show a problem.
 - **Q5. Block bodies in the archive.** Lean: not in this ADR; the maintainer keeps bodies in RocksDB.
@@ -532,3 +575,29 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - C13 → D9: gaps filled by a replay archive node, not by seeding replay from a Parquet snapshot.
   - C14 → D5, §7: snapshots include per-block entries; parts and retention.
   - Maintainer goal → goal 6, §7: disk budget with what counts, the estimate, the levers; T18.
+- **r3** (2026-12-16; responds to the Fable review and the Codex review of `e553364e2`):
+  - F14, Codex P1-2 → D4, D6, H2, H10, T17: the archive start is durable; at start every uncovered range since it (tier
+    switched away and back, lost or restored directory, deleted segment) gets a gap record and `DEGRADED`.
+  - Codex P1-1 → D4, H2, T7: seal in a temporary directory, fsync, rename, fsync `segments/`, then `DeleteRange`;
+    recovery removes exactly a complete segment's range from the queue.
+  - Codex P1-3 → D5, D7: local deletion needs a verified copy in a store, and never removes fold inputs, the newest
+    verified snapshot or its predecessor, or the base of an interval that does not start at genesis.
+  - F16, Codex P1-4 → D4, D7, D9: continuity by height range and roots, no predecessor digest; overlapping segments
+    allowed; `<id>` suffix in names; imported repairs join without rewriting anything.
+  - Codex P1-5, F15 → D3, H6, T9: when the queue is full or space is low, new heights are not captured (gap record in
+    the commit batch) instead of trimming; exact byte counter; the queue's stall triggers are disabled; records in
+    4 MiB parts; a serialization failure becomes a gap, never a failed commit.
+  - F17 → D5: `appchain history verify` owns snapshot verification; deletion waits for it.
+  - F18 → D4, T7: rows streamed to 64 MB Parquet parts.
+  - F19 → §7, T18: lever column as ranges from M0 at 1 M accounts; 1.5 TB likely needs lever 4; M4 reports, the
+    maintainer decides.
+  - F20 → D4 and Q3 (`PENDING` bound, window default), H9 (same release), T7 (identical rows), T4 (materialization
+    timed separately), D3 (record parts), D5 (fold growth).
+  - Codex P2 (path column) → D2: the path is derived from the key, not stored (about 129 B per payment saved).
+  - Codex P2 (capture cost before finality) → D3: `prepare()` takes ownership of the map, no copy; only the winning
+    commit serializes; T1.
+  - Codex P2 (offline replay, no-op digests) → D3, H9, T13: capture only in the engine's commit paths; H9 within a
+    release.
+  - Codex P2 (query ahead of its base) → D8: the base is the newest snapshot `S ≤ H`, materialized per base in an LRU.
+  - Codex P2 (seal reads) → D4: one RocksDB snapshot per seal, every height checked.
+  - C4 → D2: keys of any length the MPF backend accepts.
