@@ -169,7 +169,7 @@ final class StateHistoryTestChain implements AutoCloseable {
         for (long height = manifest.from(); height <= manifest.to(); height++) {
             rows.put(height, new ArrayList<>());
         }
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, 64L << 20,
+        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, StateHistorySettings.DEFAULTS.memoryLimitBytes(),
                 directory.getParent().resolve(".test-duckdb-tmp"))) {
             for (StateHistorySegment.FileEntry file : manifest.files()) {
                 if (!file.name().equals(StateHistorySegment.BLOCKS)) {
@@ -187,7 +187,7 @@ final class StateHistoryTestChain implements AutoCloseable {
     }
 
     static List<StateHistoryParquet.BlockRow> blockRows(Path directory) throws Exception {
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, 64L << 20,
+        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, StateHistorySettings.DEFAULTS.memoryLimitBytes(),
                 directory.getParent().resolve(".test-duckdb-tmp"))) {
             return parquet.readBlocks();
         }

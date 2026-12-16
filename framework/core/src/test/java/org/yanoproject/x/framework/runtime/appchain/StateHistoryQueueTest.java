@@ -154,7 +154,8 @@ class StateHistoryQueueTest {
         long minFree = 1_000_000;
         AppLedgerStore store = open(StateCommitFaultInjector.NONE);
         free.set(minFree + RECORD_BYTES);
-        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, minFree, GIB, Optional.empty()));
+        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, minFree, StateHistorySettings.DEFAULTS.maxRecordBytes(),
+                Optional.empty()));
         commit(store, one(1));
         assertThat(queue.queuedRanges()).containsExactly(new long[]{1, 1});
 
@@ -179,7 +180,8 @@ class StateHistoryQueueTest {
     @Test
     void aStaleFreeSpaceSampleCountsAsLowSpace() {
         AppLedgerStore store = open(StateCommitFaultInjector.NONE);
-        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, 0, GIB, Optional.empty()));
+        StateHistoryQueue queue = enable(store, new StateHistorySettings(GIB, 0, StateHistorySettings.DEFAULTS.maxRecordBytes(),
+                Optional.empty()));
         clock.addAndGet(StateHistoryQueue.SAMPLE_MAX_AGE_MS);
         commit(store, one(1));
         assertThat(queue.queuedRanges()).as("a five-second-old sample is fresh").containsExactly(new long[]{1, 1});

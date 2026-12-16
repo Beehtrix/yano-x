@@ -44,10 +44,39 @@ class StateHistoryArchiveChecksTest {
 
         assertThat(other.checkFailure()).contains("belongs to chain state-history");
         Map<String, Object> status = StateHistorySealerRecoveryTest.status(chain, other);
-        assertThat(status).containsEntry("state", "FAILED").containsEntry("newestSealedHeight", 10L);
+        // Another chain's segments do not count as this chain's coverage.
+        assertThat(status).containsEntry("state", "FAILED").containsEntry("newestSealedHeight", 0L);
+        assertThat(other.coverage()).isEmpty();
         assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{11, 20});
         chain.commitPayments(1, 3, new Random(3));
         assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{11, 21});
+    }
+
+    /** D6: a manifest that could not be read is read again at the next check, not remembered as unreadable. */
+    @Test
+    void anUnreadableManifestIsReadAgainAtTheNextCheck() throws Exception {
+        StateHistoryTestChain chain = chain("ledger", SETTINGS, "roots");
+        chain.commitPayments(15, 3, new Random(16));
+        StateHistorySealer sealer = chain.sealer();
+        sealer.runOnce();
+        Path middle = sealer.segmentDirectories().values().stream()
+                .filter(path -> path.getFileName().toString().startsWith("6-10-")).findFirst().orElseThrow();
+        Path manifest = middle.resolve(StateHistorySegment.MANIFEST);
+        byte[] bytes = Files.readAllBytes(manifest);
+        Path saved = directory.resolve("saved").resolve(middle.getFileName());
+        StateHistorySealerRecoveryTest.copyTree(middle, saved);
+        StateHistorySegment.deleteTree(middle);
+        sealer.checkNow();
+
+        StateHistorySealerRecoveryTest.copyTree(saved, middle);
+        Files.write(manifest, "{".getBytes());
+        sealer.checkNow();
+        assertThat(chain.queue.gaps(15)).containsExactly(new long[]{6, 10});
+
+        Files.write(manifest, bytes);
+        sealer.checkNow();
+        assertThat(chain.queue.gaps(15)).isEmpty();
+        assertThat(sealer.coverage()).hasSize(3);
     }
 
     @Test

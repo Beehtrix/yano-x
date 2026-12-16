@@ -349,7 +349,8 @@ public final class AppChainPropertyRegistry {
                 "Seconds a queued state history range waits before it is sealed"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MEMORY_LIMIT_MB, PropertyType.LONG, "256", 64L,
                 null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
-                "DuckDB memory limit in MiB for each state history seal"));
+                "DuckDB memory limit in MiB for each state history seal; at least 4 times "
+                        + "storage.history.max-record-mb"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
                 PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

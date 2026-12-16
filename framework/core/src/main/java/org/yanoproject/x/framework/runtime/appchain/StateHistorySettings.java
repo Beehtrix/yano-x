@@ -37,8 +37,13 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final long DEFAULT_SEGMENT_MAX_MB = 512;
     static final long DEFAULT_SEGMENT_MAX_SECONDS = 900;
     static final long DEFAULT_MEMORY_LIMIT_MB = 256;
-    /** The smallest DuckDB memory limit accepted for a seal. */
+    /**
+     * The smallest DuckDB memory limit accepted for a seal; it must also be at least {@link #RECORDS_PER_MEMORY_LIMIT}
+     * times {@code max-record-mb}.
+     */
     static final long MIN_MEMORY_LIMIT_MB = 64;
+    /** {@code memory-limit-mb} holds at least this many of the largest records (ADR-076 D4). */
+    static final long RECORDS_PER_MEMORY_LIMIT = 4;
     static final StateHistorySettings DEFAULTS = new StateHistorySettings(
             mib(DEFAULT_QUEUE_MAX_MB), mib(DEFAULT_MIN_FREE_MB), mib(DEFAULT_MAX_RECORD_MB), Optional.empty());
 
@@ -49,6 +54,10 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
         }
         if (queueMaxBytes < maxRecordBytes) {
             throw new IllegalArgumentException(QUEUE_MAX_MB + " must be at least " + MAX_RECORD_MB);
+        }
+        if (memoryLimitBytes / RECORDS_PER_MEMORY_LIMIT < maxRecordBytes) {
+            throw new IllegalArgumentException(MEMORY_LIMIT_MB + " must be at least " + RECORDS_PER_MEMORY_LIMIT
+                    + " times " + MAX_RECORD_MB);
         }
         dir = dir.map(String::trim).filter(value -> !value.isEmpty());
     }

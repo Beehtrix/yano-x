@@ -137,6 +137,130 @@ class StateHistorySealerTest {
                 .mapToLong(StateHistorySegment.HeightDigest::rows).sum());
     }
 
+    /**
+     * D4: heights committed while a time-triggered seal runs start a new age once the seal has taken every height its
+     * range held, so they are not sealed at once into a tiny segment.
+     */
+    @Test
+    void commitsDuringATimeTriggeredSealAreNotSealedAtOnce() throws Exception {
+        StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(10_000, 1L << 30, 900));
+        chain.commitPayments(5, 5, new Random(3));
+        boolean[] once = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.FILES_WRITTEN && once[0]) {
+                once[0] = false;
+                chain.commitPayments(2, 5, new Random(4));
+            }
+        });
+        chain.clock.addAndGet(900_000);
+        chain.queue.sampleFreeSpace();
+        long sealStart = chain.clock.get();
+
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::to).containsExactly(5L);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{6, 7});
+        assertThat(chain.queue.oldestQueuedRange().orElseThrow().firstQueuedMs()).isEqualTo(sealStart);
+        chain.clock.addAndGet(899_000);
+        sealer.runOnce();
+        assertThat(sealer.manifests()).hasSize(1);
+        chain.clock.addAndGet(1_000);
+        sealer.runOnce();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::to).containsExactly(5L, 7L);
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+    }
+
+    /** D4: a seal cut by the height cap leaves a backlog that keeps its age, so the backlog drains in one pass. */
+    @Test
+    void aBacklogCutByACapKeepsItsAgeAndDrains() throws Exception {
+        StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(3, 1L << 30, 900));
+        chain.commitPayments(2, 5, new Random(5));
+        chain.clock.addAndGet(900_000);
+        chain.queue.sampleFreeSpace();
+        chain.commitPayments(5, 5, new Random(6)); // 7 heights: the oldest queued 900 s ago
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 7});
+        StateHistorySealer sealer = chain.sealer();
+
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::to).containsExactly(3L, 6L, 7L);
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+        assertThat(chain.queue.queuedBytes()).isZero();
+    }
+
+    /**
+     * D4: parts are bounded by {@code memory_limit / 8}, so 1 MiB values seal under the default 256 MiB limit (32 MiB
+     * parts) in several parts.
+     */
+    @Test
+    void oneMebibyteValuesSealUnderTheDefaultMemoryLimit() throws Exception {
+        StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(10_000, 1L << 30, 900));
+        assertThat(StateHistoryParquet.partMaxBytes(StateHistorySettings.DEFAULTS.memoryLimitBytes()))
+                .isEqualTo(32L << 20);
+        Random random = new Random(64);
+        for (int height = 1; height <= 2; height++) {
+            Map<byte[], byte[]> writes = new LinkedHashMap<>();
+            for (int index = 0; index < 40; index++) {
+                byte[] value = new byte[1 << 20];
+                random.nextBytes(value);
+                writes.put(("value-" + height + "-" + index).getBytes(), value);
+            }
+            chain.commit(writes);
+        }
+        chain.clock.addAndGet(900_000);
+        chain.queue.sampleFreeSpace();
+        // The first pass stops after the rename, so the next one also reads the segment back in recovery.
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        org.assertj.core.api.Assertions.assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+
+        sealer.runOnce();
+
+        assertThat(sealer.sealFailure()).isNull();
+        StateHistorySegment.Manifest manifest = sealer.manifests().getFirst();
+        assertThat(manifest.to()).isEqualTo(2);
+        assertThat(manifest.files()).filteredOn(file -> file.name().startsWith("changes-")).hasSizeGreaterThan(2);
+        Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
+        sealer.addStatus(status, chain.store.tipHeight());
+        assertThat(status).containsEntry("recoveredSegments", 1L).containsEntry("discardedSegments", 0L);
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+        assertRoundTrip(chain, sealer.segmentDirectories().values().iterator().next());
+    }
+
+    /** D4: the archive directory and {@code segments/} are created durably, before the first rename. */
+    @Test
+    void createdArchiveDirectoriesAreFsyncedInTheirParentsBeforeTheFirstRename() throws Exception {
+        Path archive = directory.resolve("nested").resolve("history");
+        StateHistorySettings settings = new StateHistorySettings(StateHistorySettings.DEFAULTS.queueMaxBytes(), 0,
+                StateHistorySettings.DEFAULTS.maxRecordBytes(), java.util.Optional.of(archive.toString()))
+                .withSealing(3, 1L << 30, 900);
+        StateHistoryTestChain chain = chain(settings);
+        chain.commitPayments(3, 2, new Random(7));
+        StateHistorySealer sealer = chain.sealer();
+        List<Path> fsynced = new ArrayList<>();
+        sealer.fsyncForTesting(path -> {
+            fsynced.add(path.toAbsolutePath());
+            StateHistorySegment.fsync(path);
+        });
+
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).hasSize(1);
+        Path root = directory.toAbsolutePath();
+        assertThat(fsynced.subList(0, 3)).containsExactly(root, root.resolve("nested"),
+                root.resolve("nested").resolve("history"));
+        int firstTemporary = 0;
+        while (!fsynced.get(firstTemporary).getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX)) {
+            firstTemporary++;
+        }
+        assertThat(firstTemporary).isGreaterThan(2);
+    }
+
     static void assertRoundTrip(StateHistoryTestChain chain, Path segment) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());

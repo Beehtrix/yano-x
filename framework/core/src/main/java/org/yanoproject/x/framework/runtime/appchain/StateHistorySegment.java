@@ -18,6 +18,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -261,11 +262,11 @@ final class StateHistorySegment {
         return manifest;
     }
 
-    /** Whether every file of {@code manifest} is in {@code directory} at its manifest size (D6 presence). */
-    static boolean present(Path directory, Manifest manifest) {
-        for (FileEntry file : manifest.files()) {
+    /** Whether each named file is in {@code directory} at its size, and the manifest is there (D6 presence). */
+    static boolean present(Path directory, Map<String, Long> fileSizes) {
+        for (Map.Entry<String, Long> file : fileSizes.entrySet()) {
             try {
-                if (Files.size(directory.resolve(file.name())) != file.bytes()) {
+                if (Files.size(directory.resolve(file.getKey())) != file.getValue()) {
                     return false;
                 }
             } catch (NoSuchFileException missing) {
@@ -275,6 +276,15 @@ final class StateHistorySegment {
             }
         }
         return Files.isRegularFile(directory.resolve(MANIFEST));
+    }
+
+    /** The manifest's file names with their sizes, in manifest order. */
+    static Map<String, Long> fileSizes(Manifest manifest) {
+        Map<String, Long> sizes = new java.util.LinkedHashMap<>();
+        for (FileEntry file : manifest.files()) {
+            sizes.put(file.name(), file.bytes());
+        }
+        return java.util.Collections.unmodifiableMap(sizes);
     }
 
     /** {@code null} when every file of {@code manifest} has its manifest size and SHA-256; otherwise what differs. */

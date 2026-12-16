@@ -126,6 +126,141 @@ class StateHistorySealerRecoveryTest {
         assertThat(status(chain, sealer).get("recoveredSegments")).isEqualTo(1L);
     }
 
+    /**
+     * D4: a seal that stopped after its {@code DeleteRange} and before memory caught up, retried in the same process:
+     * the heights are no longer in the column family, so the segment is kept and memory corrected, never deleted.
+     */
+    @Test
+    void aRangeDeletedInThisProcessKeepsItsSegmentAndCorrectsMemory() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(BLOCKS, 10, new Random(13));
+        Map<Long, byte[]> digests = digests(chain);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.RANGE_DELETED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path first = sealer.segmentDirectories().values().iterator().next();
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, BLOCKS});
+
+        sealer.runOnce();
+
+        assertThat(first).exists();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::from).containsExactly(1L, 7L);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{13, 14});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 12));
+        Map<String, Object> status = status(chain, sealer);
+        assertThat(status).containsEntry("discardedSegments", 0L).containsEntry("gapCount", 0)
+                .containsEntry("state", "OK");
+        assertEveryHeightHeld(chain, BLOCKS);
+    }
+
+    /** D4: a queued record missing a part is queue-side trouble: the pass fails, the segment is kept. */
+    @Test
+    void aMissingQueuePartFailsRecoveryAndKeepsTheSegment() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(14));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 5; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: a record of two parts
+        assertThat(chain.store.stateChangeRecordParts(6)).hasSize(2);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path segment = sealer.segmentDirectories().values().iterator().next();
+        chain.queue.deletePartForTesting(6, 0);
+
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("lacks part 0");
+
+        assertThat(segment).exists();
+        assertThat(status(chain, sealer)).containsEntry("discardedSegments", 0L);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 6});
+    }
+
+    /**
+     * D4: recovery requires each height's keys strictly ascending. A segment whose rows of one height are reordered has
+     * the same digests (the digest sorts the keys) but is not canonical: it is deleted and the range sealed anew.
+     */
+    @Test
+    void aSegmentWithKeysOutOfOrderIsDiscarded() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(6, 10, new Random(15));
+        Map<Long, byte[]> digests = digests(chain);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path original = sealer.segmentDirectories().values().iterator().next();
+        Path reordered = rewriteWithHeightReversed(original, 2);
+
+        sealer.runOnce();
+
+        assertThat(reordered).doesNotExist();
+        Map<String, Object> status = status(chain, sealer);
+        assertThat(status).containsEntry("discardedSegments", 1L);
+        assertThat(status.get("lastError").toString()).contains(reordered.getFileName().toString())
+                .contains("at height 2 (its keys are not strictly ascending)");
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 6));
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+    }
+
+    /** Rewrites a segment with height {@code height}'s rows in reverse key order, under a new valid manifest. */
+    private static Path rewriteWithHeightReversed(Path segment, long height) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        Map<Long, List<StateChangeRecordCodec.Entry>> rows = StateHistoryTestChain.segmentRows(segment);
+        List<StateHistoryParquet.BlockRow> blocks = StateHistoryTestChain.blockRows(segment);
+        assertThat(rows.get(height).size()).isGreaterThan(1);
+        Path temporary = segment.resolveSibling(StateHistorySegment.TEMP_PREFIX + "forged");
+        Files.createDirectories(temporary);
+        List<String> files;
+        try (StateHistoryParquet parquet = StateHistoryParquet.open(temporary, 64L << 20,
+                segment.getParent().getParent().resolve(".test-duckdb-tmp"))) {
+            for (Map.Entry<Long, List<StateChangeRecordCodec.Entry>> entry : rows.entrySet()) {
+                List<StateChangeRecordCodec.Entry> ordered = new ArrayList<>(entry.getValue());
+                if (entry.getKey() == height) {
+                    java.util.Collections.reverse(ordered);
+                }
+                for (int ordinal = 0; ordinal < ordered.size(); ordinal++) {
+                    parquet.appendChange(new StateHistoryParquet.ChangeRow(entry.getKey(), ordinal,
+                            ordered.get(ordinal).key(), ordered.get(ordinal).value()));
+                }
+            }
+            for (StateHistoryParquet.BlockRow block : blocks) {
+                parquet.appendBlock(block);
+            }
+            files = parquet.finish();
+        }
+        List<StateHistorySegment.FileEntry> entries = new ArrayList<>();
+        for (String file : files) {
+            Path path = temporary.resolve(file);
+            entries.add(new StateHistorySegment.FileEntry(file, Files.size(path), StateHistorySegment.sha256Hex(path)));
+        }
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                entries).encode();
+        Files.write(temporary.resolve(StateHistorySegment.MANIFEST), bytes);
+        StateHistorySegment.deleteTree(segment);
+        Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        Files.move(temporary, target);
+        return target;
+    }
+
     @Test
     void temporaryDirectoriesAreDeletedAtStart() throws Exception {
         StateHistoryTestChain chain = chain();

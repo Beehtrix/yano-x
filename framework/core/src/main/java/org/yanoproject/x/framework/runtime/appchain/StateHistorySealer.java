@@ -35,10 +35,12 @@ import java.util.function.LongSupplier;
  * then is the range deleted from the queue ({@code DeleteRange}) and the byte counter lowered (H2, H8). The deleted range
  * is reclaimed with {@code DeleteFilesInRange} and a non-exclusive {@code CompactRange} on this thread.</p>
  *
- * <p>At start, temporary directories are deleted; a complete segment whose heights are all still queued (a stop after
- * the rename, before the {@code DeleteRange}) is checked against its manifest and each height's digest recomputed from
- * its rows is compared with the queued record's; if all match the range leaves the queue, otherwise the segment is
- * deleted and the range is sealed anew.</p>
+ * <p>At start, temporary directories are deleted; a complete segment whose heights are all still queued in memory (a
+ * stop after the rename, before the range left the queue) is checked: under one queue snapshot every height must have
+ * a complete, decodable record (otherwise the pass fails and the segment is kept); if none is in the column family any
+ * more, the segment is kept and memory corrected; else each height's digest recomputed from its rows is compared with
+ * the queued record's and the manifest's. If all match the range leaves the queue; if the segment differs it is
+ * deleted (reported at ERROR and in {@code lastError}) and the range is sealed anew.</p>
  *
  * <p>Before sealing, and again periodically, every manifest must name this chain and the newest manifest's state
  * root must equal the ledger's header root at its height, which must be at most the tip (H10); otherwise the archive is
@@ -81,8 +83,37 @@ final class StateHistorySealer implements AutoCloseable {
         void at(Step step) throws Exception;
     }
 
-    /** A segment found under {@code segments/}, with the manifest facts the sealer uses. */
-    private record Known(StateHistorySegment.Located located, StateHistorySegment.Manifest manifest, boolean present) {
+    /**
+     * A segment found under {@code segments/}: its name (range and id), chain identity, first and last roots and file
+     * sizes. Per-height digests are not kept; recovery reads the manifest from disk.
+     */
+    private record Known(StateHistorySegment.Located located, StateHistorySegment.ChainIdentity chain,
+                         byte[] prevStateRoot, byte[] stateRoot, Map<String, Long> fileSizes, boolean present) {
+        static Known of(StateHistorySegment.Located located, StateHistorySegment.Manifest manifest) {
+            return new Known(located, manifest.chain(), manifest.prevStateRoot(), manifest.stateRoot(),
+                    StateHistorySegment.fileSizes(manifest), false);
+        }
+
+        Known withPresence() {
+            return new Known(located, chain, prevStateRoot, stateRoot, fileSizes,
+                    StateHistorySegment.present(located.directory(), fileSizes));
+        }
+
+        long from() {
+            return located.from();
+        }
+
+        long to() {
+            return located.to();
+        }
+    }
+
+    /** Durability of a directory entry or file; tests observe it. */
+    @FunctionalInterface
+    interface Fsync {
+        Fsync DEFAULT = StateHistorySegment::fsync;
+
+        void fsync(Path path) throws IOException;
     }
 
     private final StateHistoryQueue queue;
@@ -101,7 +132,10 @@ final class StateHistorySealer implements AutoCloseable {
 
     // Written by the sealer thread only; read by status.
     private volatile List<Known> segments = List.of();
-    private final Map<String, Object> manifestCache = new HashMap<>();
+    /** Summaries of readable manifests by directory name; a manifest that could not be read is read again. */
+    private final Map<String, Known> summaries = new HashMap<>();
+    private volatile Fsync fsync = Fsync.DEFAULT;
+    private boolean directoriesDurable;
     private volatile boolean started;
     private volatile long nextCheckMs;
     private volatile String checkFailure;
@@ -183,26 +217,30 @@ final class StateHistorySealer implements AutoCloseable {
         nextCheckMs = clockMs.getAsLong() + CHECK_INTERVAL_MS;
     }
 
-    /** Heights in present segments, for coverage. */
+    /** Heights in present segments of this chain, for coverage. */
     List<long[]> coverage() {
         List<long[]> ranges = new ArrayList<>();
         for (Known known : segments) {
-            if (known.present()) {
-                ranges.add(new long[]{known.manifest().from(), known.manifest().to()});
+            if (counts(known)) {
+                ranges.add(new long[]{known.from(), known.to()});
             }
         }
         return ranges;
     }
 
-    /** The newest sealed height among present segments; 0 when there is none. */
+    /** The newest sealed height among present segments of this chain; 0 when there is none. */
     long newestSealedHeight() {
         long newest = 0;
         for (Known known : segments) {
-            if (known.present()) {
-                newest = Math.max(newest, known.manifest().to());
+            if (counts(known)) {
+                newest = Math.max(newest, known.to());
             }
         }
         return newest;
+    }
+
+    private boolean counts(Known known) {
+        return known.present() && known.chain().equals(chain);
     }
 
     /** Whether the archive is {@code FAILED}: a start check failed, or the last seal pass failed. */
@@ -337,24 +375,23 @@ final class StateHistorySealer implements AutoCloseable {
         String failure = null;
         Known newest = null;
         for (Known known : segments) {
-            if (!known.manifest().chain().equals(chain)) {
+            if (!known.chain().equals(chain)) {
                 failure = "segment " + known.located().directory().getFileName() + " belongs to chain "
-                        + known.manifest().chain().chainId() + " (genesis " + known.manifest().chain().genesisId()
-                        + "), not this chain";
+                        + known.chain().chainId() + " (genesis " + known.chain().genesisId() + "), not this chain";
                 break;
             }
-            if (known.present() && (newest == null || known.manifest().to() > newest.manifest().to())) {
+            if (known.present() && (newest == null || known.to() > newest.to())) {
                 newest = known;
             }
         }
         if (failure == null && newest != null) {
             long tip = ledger.tipHeight();
-            long height = newest.manifest().to();
+            long height = newest.to();
             if (height > tip) {
                 failure = "the newest sealed height " + height + " is above the tip " + tip;
             } else {
                 byte[] headerRoot = ledger.block(height).map(AppBlock::stateRoot).orElse(null);
-                if (headerRoot == null || !Arrays.equals(headerRoot, newest.manifest().stateRoot())) {
+                if (headerRoot == null || !Arrays.equals(headerRoot, newest.stateRoot())) {
                     failure = "the newest segment's state root at height " + height
                             + " differs from this ledger's header root";
                 }
@@ -369,36 +406,36 @@ final class StateHistorySealer implements AutoCloseable {
         checkFailure = failure;
     }
 
-    /** Lists {@code segments/}, reading each new manifest once, and checks each segment's presence. */
+    /**
+     * Lists {@code segments/}, reading each new manifest once into a summary, and checks each segment's presence. A
+     * manifest that cannot be read counts as absent and is read again next time.
+     */
     private void refreshSegments() throws IOException {
         List<Known> found = new ArrayList<>();
-        Map<String, Object> seen = new HashMap<>();
+        Map<String, Known> seen = new HashMap<>();
         for (StateHistorySegment.Located located : StateHistorySegment.list(segmentsDir)) {
             String name = located.directory().getFileName().toString();
-            Object cached = manifestCache.get(name);
-            if (cached == null) {
+            Known summary = summaries.get(name);
+            if (summary == null) {
                 try {
-                    cached = StateHistorySegment.readManifest(located);
+                    summary = Known.of(located, StateHistorySegment.readManifest(located));
                 } catch (IOException | RuntimeException unreadable) {
-                    cached = describe(unreadable);
-                    warn("segment " + name + " is unreadable and counts as absent: " + cached);
+                    warn("segment " + name + " is unreadable and counts as absent: " + describe(unreadable));
+                    continue;
                 }
             }
-            seen.put(name, cached);
-            if (cached instanceof StateHistorySegment.Manifest manifest) {
-                found.add(new Known(located, manifest,
-                        StateHistorySegment.present(located.directory(), manifest)));
-            }
+            seen.put(name, summary);
+            found.add(summary.withPresence());
         }
-        manifestCache.clear();
-        manifestCache.putAll(seen);
+        summaries.clear();
+        summaries.putAll(seen);
         segments = List.copyOf(found);
     }
 
     // ---- recovery (D4) ------------------------------------------------------------------------------------------
 
     private void deleteTemporaryDirectories() throws IOException {
-        Files.createDirectories(segmentsDir);
+        createSegmentsDirectory();
         StateHistorySegment.deleteTree(directory.resolve(DUCKDB_TEMP));
         try (var entries = Files.list(segmentsDir)) {
             for (Path entry : (Iterable<Path>) entries::iterator) {
@@ -409,6 +446,39 @@ final class StateHistorySealer implements AutoCloseable {
         }
     }
 
+    /**
+     * Creates the archive directory and {@code segments/} when missing, fsyncing the parent of each directory it
+     * creates, so their entries are durable before the first segment is renamed into place.
+     */
+    private void createSegmentsDirectory() throws IOException {
+        if (directoriesDurable && Files.isDirectory(segmentsDir)) {
+            return;
+        }
+        java.util.ArrayDeque<Path> missing = new java.util.ArrayDeque<>();
+        for (Path path = segmentsDir.toAbsolutePath(); path != null && !Files.isDirectory(path);
+             path = path.getParent()) {
+            missing.push(path);
+        }
+        while (!missing.isEmpty()) {
+            Path created = missing.pop();
+            try {
+                Files.createDirectory(created);
+            } catch (java.nio.file.FileAlreadyExistsException raced) {
+                // Created meanwhile; its parent is still fsynced below.
+            }
+            fsync.fsync(created.getParent());
+        }
+        directoriesDurable = true;
+    }
+
+    /**
+     * For each complete segment whose heights are all still queued in memory (a stop after its rename and before its
+     * range left the queue): the queue is read first, under one snapshot, and every height must have a complete,
+     * decodable record (an error there fails the pass and keeps the segment). If no height is in the column family any
+     * more, the range had already been deleted: the segment is kept and memory corrected. Otherwise the segment is
+     * compared height by height; if it matches, its files are made durable and the range leaves the queue; if it
+     * differs, it is deleted and the range sealed anew.
+     */
     private void recover() throws Exception {
         for (StateHistorySegment.Located located : StateHistorySegment.list(segmentsDir)) {
             if (stopping) {
@@ -417,44 +487,82 @@ final class StateHistorySealer implements AutoCloseable {
             if (!queue.allQueued(located.from(), located.to())) {
                 continue;
             }
-            Mismatch mismatch;
-            long bytes = 0;
-            try {
-                StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(located);
-                String files = StateHistorySegment.verifyFiles(located.directory(), manifest);
-                if (files != null) {
-                    mismatch = new Mismatch(0, files);
-                } else {
-                    long[] queuedBytes = new long[1];
-                    mismatch = compareWithQueue(located, manifest, queuedBytes);
-                    bytes = queuedBytes[0];
+            String name = located.directory().getFileName().toString();
+            try (StateHistoryQueue.QueueSnapshot snapshot = queue.snapshot()) {
+                QueuedDigests queued = readQueued(snapshot, located);
+                if (queued == null) {
+                    queue.forget(located.from(), located.to());
+                    recovered++;
+                    log.info("State history: the heights of segment {} had already left the queue; memory corrected",
+                            name);
+                    compact(located.from(), located.to());
+                    continue;
                 }
-            } catch (IOException | RuntimeException unreadable) {
-                mismatch = new Mismatch(0, describe(unreadable));
+                StateHistorySegment.Manifest[] manifest = new StateHistorySegment.Manifest[1];
+                Mismatch mismatch = compareWithQueue(located, queued, manifest);
+                if (mismatch != null) {
+                    String message = "segment " + name + " of still-queued heights " + located.from() + ".."
+                            + located.to() + " does not match the queue"
+                            + (mismatch.height() > 0 ? " at height " + mismatch.height() : "") + " ("
+                            + mismatch.reason() + "); it is deleted and the range sealed anew";
+                    log.error("State history: {}", message);
+                    queue.recordError(message);
+                    StateHistorySegment.deleteTree(located.directory());
+                    fsync.fsync(segmentsDir);
+                    discarded++;
+                    continue;
+                }
+                for (StateHistorySegment.FileEntry file : manifest[0].files()) {
+                    fsync.fsync(located.directory().resolve(file.name()));
+                }
+                fsync.fsync(located.directory().resolve(StateHistorySegment.MANIFEST));
+                fsync.fsync(located.directory());
+                fsync.fsync(segmentsDir);
+                faults.at(Step.RECOVERY_VERIFIED);
+                queue.deleteRange(located.from(), located.to());
+                faults.at(Step.RECOVERY_RANGE_DELETED);
+                queue.sealed(located.from(), located.to(), queued.bytes());
+                recovered++;
+                log.info("State history: segment {} matched the queue; its heights left the queue", name);
+                compact(located.from(), located.to());
             }
-            if (mismatch != null) {
-                String message = "segment " + located.directory().getFileName() + " of still-queued heights "
-                        + located.from() + ".." + located.to() + " does not match the queue"
-                        + (mismatch.height() > 0 ? " at height " + mismatch.height() : "") + " (" + mismatch.reason()
-                        + "); it is deleted and the range sealed anew";
-                log.error("State history: {}", message);
-                queue.recordError(message);
-                StateHistorySegment.deleteTree(located.directory());
-                StateHistorySegment.fsync(segmentsDir);
-                discarded++;
-                continue;
-            }
-            StateHistorySegment.fsync(segmentsDir);
-            faults.at(Step.RECOVERY_VERIFIED);
-            queue.deleteRange(located.from(), located.to());
-            faults.at(Step.RECOVERY_RANGE_DELETED);
-            queue.sealed(located.from(), located.to(), bytes);
-            recovered++;
-            log.info("State history: segment {} matched the queue; its heights left the queue",
-                    located.directory().getFileName());
-            compact(located.from(), located.to());
         }
         refreshSegments();
+    }
+
+    /** The queued records of a segment's range: each height's digest, and their bytes. */
+    private record QueuedDigests(List<byte[]> digests, long bytes) {
+    }
+
+    /**
+     * Reads every height of {@code located} from the queue snapshot, one record at a time: its digest and size.
+     * {@code null} when no height is in the column family; a read or decode error, or a range only partly there,
+     * throws (queue-side trouble keeps the segment).
+     */
+    private QueuedDigests readQueued(StateHistoryQueue.QueueSnapshot snapshot, StateHistorySegment.Located located)
+            throws Exception {
+        List<byte[]> digests = new ArrayList<>();
+        long bytes = 0;
+        long absent = 0;
+        snapshot.seek(located.from());
+        for (long height = located.from(); height <= located.to(); height++) {
+            Optional<StateHistoryQueue.QueuedRecord> record = snapshot.next(height);
+            if (record.isEmpty()) {
+                absent++;
+                digests.add(null);
+                continue;
+            }
+            bytes += record.get().bytes();
+            digests.add(StateChangeRecordCodec.digest(StateChangeRecordCodec.decode(record.get().parts())));
+        }
+        if (absent == digests.size()) {
+            return null;
+        }
+        if (absent > 0) {
+            throw new IllegalStateException(absent + " of the heights " + located.from() + ".." + located.to()
+                    + " of segment " + located.directory().getFileName() + " are not in the queue; it is kept");
+        }
+        return new QueuedDigests(digests, bytes);
     }
 
     /** Why a segment does not match the queue: the first mismatching height, or 0 when none is known. */
@@ -462,77 +570,111 @@ final class StateHistorySealer implements AutoCloseable {
     }
 
     /**
-     * Recomputes each height's digest from the segment's change rows and compares it with the queued record's digest
-     * and the manifest's; {@code null} when all match. Sums the queued records' bytes into {@code queuedBytes[0]}.
+     * Compares the segment with the queued records, holding one height's rows at a time: each height's digest
+     * recomputed from its rows (ordinals consecutive, keys strictly ascending) against the queued record's and the
+     * manifest's. {@code null} when all match; the manifest read goes into {@code manifest[0]}. Only a definite
+     * difference is a mismatch; an I/O or DuckDB error throws.
      */
-    private Mismatch compareWithQueue(StateHistorySegment.Located located, StateHistorySegment.Manifest manifest,
-                                    long[] queuedBytes) throws Exception {
-        if (!manifest.chain().equals(chain)) {
+    private Mismatch compareWithQueue(StateHistorySegment.Located located, QueuedDigests queued,
+                                      StateHistorySegment.Manifest[] manifest) throws Exception {
+        try {
+            manifest[0] = StateHistorySegment.readManifest(located);
+        } catch (java.nio.file.NoSuchFileException | IllegalArgumentException damaged) {
+            return new Mismatch(0, describe(damaged));
+        }
+        StateHistorySegment.Manifest read = manifest[0];
+        if (!read.chain().equals(chain)) {
             return new Mismatch(0, "it belongs to another chain");
         }
         byte[] headerRoot = located.to() <= ledger.tipHeight()
                 ? ledger.block(located.to()).map(AppBlock::stateRoot).orElse(null) : null;
-        if (headerRoot == null || !Arrays.equals(headerRoot, manifest.stateRoot())) {
+        if (headerRoot == null || !Arrays.equals(headerRoot, read.stateRoot())) {
             return new Mismatch(located.to(), "its state root differs from this ledger's header root");
         }
         long count = located.to() - located.from() + 1;
-        if (manifest.heights().size() != count) {
-            return new Mismatch(0, "the manifest lists " + manifest.heights().size() + " heights, not " + count);
+        if (read.heights().size() != count) {
+            return new Mismatch(0, "the manifest lists " + read.heights().size() + " heights, not " + count);
         }
-        List<List<StateChangeRecordCodec.Entry>> rows = new ArrayList<>();
-        for (long index = 0; index < count; index++) {
-            rows.add(new ArrayList<>());
+        String files = StateHistorySegment.verifyFiles(located.directory(), read);
+        if (files != null) {
+            return new Mismatch(0, files);
         }
-        Mismatch[] problem = new Mismatch[1];
+        HeightCheck check = new HeightCheck(located, queued, read);
         StateHistoryParquet parquet = openParquet(located.directory());
         try {
-            for (StateHistorySegment.FileEntry file : manifest.files()) {
+            for (StateHistorySegment.FileEntry file : read.files()) {
                 if (file.name().equals(StateHistorySegment.BLOCKS)) {
                     continue;
                 }
-                parquet.readChanges(file.name(), row -> {
-                    if (problem[0] != null) {
-                        return;
-                    }
-                    if (row.height() < located.from() || row.height() > located.to()) {
-                        problem[0] = new Mismatch(0, "a row of height " + row.height() + " is outside the segment");
-                        return;
-                    }
-                    List<StateChangeRecordCodec.Entry> height = rows.get((int) (row.height() - located.from()));
-                    if (row.ordinal() != height.size()) {
-                        problem[0] = new Mismatch(row.height(), "its rows are out of order");
-                        return;
-                    }
-                    height.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
-                });
+                parquet.readChanges(file.name(), check::accept);
             }
         } finally {
             closeParquet(parquet);
         }
-        if (problem[0] != null) {
-            return problem[0];
+        return check.finish();
+    }
+
+    /** Streams a segment's change rows, one height at a time, against the queued digests and the manifest. */
+    private static final class HeightCheck {
+        private final StateHistorySegment.Located located;
+        private final QueuedDigests queued;
+        private final StateHistorySegment.Manifest manifest;
+        private final List<StateChangeRecordCodec.Entry> rows = new ArrayList<>();
+        private long height;
+        private Mismatch mismatch;
+
+        HeightCheck(StateHistorySegment.Located located, QueuedDigests queued, StateHistorySegment.Manifest manifest) {
+            this.located = located;
+            this.queued = queued;
+            this.manifest = manifest;
+            this.height = located.from();
         }
-        try (StateHistoryQueue.QueueSnapshot snapshot = queue.snapshot()) {
-            snapshot.seek(located.from());
-            for (long index = 0; index < count; index++) {
-                long height = located.from() + index;
-                Optional<StateHistoryQueue.QueuedRecord> record = snapshot.next(height);
-                if (record.isEmpty()) {
-                    return new Mismatch(height, "it is no longer queued");
-                }
-                queuedBytes[0] += record.get().bytes();
-                byte[] fromRows = StateChangeRecordCodec.digest(rows.get((int) index));
-                byte[] fromQueue = StateChangeRecordCodec.digest(StateChangeRecordCodec.decode(record.get().parts()));
-                StateHistorySegment.HeightDigest listed = manifest.heights().get((int) index);
-                if (!Arrays.equals(fromRows, fromQueue)) {
-                    return new Mismatch(height, "its rows differ from its queued record");
-                }
-                if (listed.height() != height || !Arrays.equals(listed.digest(), fromQueue)) {
-                    return new Mismatch(height, "the manifest's digest differs");
-                }
+
+        void accept(StateHistoryParquet.ChangeRow row) {
+            if (mismatch != null) {
+                return;
             }
+            if (row.height() < height || row.height() > located.to()) {
+                mismatch = new Mismatch(row.height(), "a row is out of order or outside the segment");
+                return;
+            }
+            while (height < row.height() && mismatch == null) {
+                completeHeight();
+            }
+            if (mismatch != null) {
+                return;
+            }
+            if (row.ordinal() != rows.size()) {
+                mismatch = new Mismatch(height, "its rows are out of order");
+                return;
+            }
+            if (!rows.isEmpty() && Arrays.compareUnsigned(rows.getLast().key(), row.key()) >= 0) {
+                mismatch = new Mismatch(height, "its keys are not strictly ascending");
+                return;
+            }
+            rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
         }
-        return null;
+
+        Mismatch finish() {
+            while (height <= located.to() && mismatch == null) {
+                completeHeight();
+            }
+            return mismatch;
+        }
+
+        /** Compares the current height's rows, then drops them and moves to the next height. */
+        private void completeHeight() {
+            int index = (int) (height - located.from());
+            byte[] fromRows = StateChangeRecordCodec.digest(rows);
+            StateHistorySegment.HeightDigest listed = manifest.heights().get(index);
+            if (!Arrays.equals(fromRows, queued.digests().get(index))) {
+                mismatch = new Mismatch(height, "its rows differ from its queued record");
+            } else if (listed.height() != height || !Arrays.equals(listed.digest(), fromRows)) {
+                mismatch = new Mismatch(height, "the manifest's digest differs");
+            }
+            rows.clear();
+            height++;
+        }
     }
 
     // ---- sealing (D4) -------------------------------------------------------------------------------------------
@@ -541,7 +683,8 @@ final class StateHistorySealer implements AutoCloseable {
         StateHistoryQueue.QueuedRange range = queue.oldestQueuedRange().orElseThrow();
         long from = range.from();
         long startedAt = System.nanoTime();
-        Files.createDirectories(segmentsDir);
+        long startedAtMs = clockMs.getAsLong();
+        createSegmentsDirectory();
         Path temporary = segmentsDir.resolve(StateHistorySegment.TEMP_PREFIX + from + "-" + System.nanoTime());
         Files.createDirectory(temporary);
         boolean renamed = false;
@@ -610,26 +753,29 @@ final class StateHistorySealer implements AutoCloseable {
             writeFile(temporary.resolve(StateHistorySegment.MANIFEST), manifestBytes);
             faults.at(Step.FILES_WRITTEN);
             for (String file : files) {
-                StateHistorySegment.fsync(temporary.resolve(file));
+                fsync.fsync(temporary.resolve(file));
             }
-            StateHistorySegment.fsync(temporary.resolve(StateHistorySegment.MANIFEST));
+            fsync.fsync(temporary.resolve(StateHistorySegment.MANIFEST));
             faults.at(Step.FILES_FSYNCED);
-            StateHistorySegment.fsync(temporary);
+            fsync.fsync(temporary);
             faults.at(Step.DIRECTORY_FSYNCED);
             Path target = segmentsDir.resolve(StateHistorySegment.directoryName(from, to, manifestBytes));
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
             renamed = true;
             StateHistorySegment.Located located = StateHistorySegment.parseName(target).orElseThrow();
+            Known summary = Known.of(located, manifest);
             List<Known> withNew = new ArrayList<>(segments);
-            withNew.add(new Known(located, manifest, true));
+            withNew.add(summary.withPresence());
             segments = List.copyOf(withNew);
-            manifestCache.put(target.getFileName().toString(), manifest);
+            summaries.put(target.getFileName().toString(), summary);
             faults.at(Step.RENAMED);
-            StateHistorySegment.fsync(segmentsDir);
+            fsync.fsync(segmentsDir);
             faults.at(Step.SEGMENTS_FSYNCED);
             queue.deleteRange(from, to);
             faults.at(Step.RANGE_DELETED);
-            queue.sealed(from, to, recordBytes);
+            // D4: a seal that took every height its range held at its start leaves only heights committed during it,
+            // which start a new age; a seal cut by a cap leaves a backlog that keeps its age.
+            queue.sealed(from, to, recordBytes, to == range.to() ? startedAtMs : -1);
             seals++;
             lastSealMillis = (System.nanoTime() - startedAt) / 1_000_000;
             lastSealBytes = parquetBytes;
@@ -693,13 +839,22 @@ final class StateHistorySealer implements AutoCloseable {
         log.warn("State history: {}", message);
     }
 
-    /** The manifests of the segments the sealer knows, ascending by range (tests). */
+    /** The manifests of the segments the sealer knows, read from disk, ascending by range (tests). */
     List<StateHistorySegment.Manifest> manifests() {
         List<StateHistorySegment.Manifest> manifests = new ArrayList<>();
         for (Known known : segments) {
-            manifests.add(known.manifest());
+            try {
+                manifests.add(StateHistorySegment.readManifest(known.located()));
+            } catch (IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
         }
         return manifests;
+    }
+
+    /** Observes every fsync the sealer makes (tests). */
+    void fsyncForTesting(Fsync observer) {
+        this.fsync = Objects.requireNonNull(observer, "observer");
     }
 
     /** The directory of each present segment, by its name (tests). */

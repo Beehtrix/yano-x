@@ -126,7 +126,8 @@ class StorageTierSettingsTest {
     void theSealingSettingsParseWithTheirDefaults() {
         StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
                 StateHistorySettings.SEGMENT_HEIGHTS, "500", StateHistorySettings.SEGMENT_MAX_MB, "32",
-                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MEMORY_LIMIT_MB, "128")))
+                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MEMORY_LIMIT_MB, "128",
+                StateHistorySettings.MAX_RECORD_MB, "32")))
                 .history();
 
         assertThat(history.segmentHeights()).isEqualTo(500);
@@ -143,9 +144,22 @@ class StorageTierSettingsTest {
                     Map.of(key, "0")))).as(key).isInstanceOf(IllegalArgumentException.class).hasMessageContaining(key);
         }
         assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
-                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "63"))))
+                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "63", StateHistorySettings.MAX_RECORD_MB, "1"))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+        // The memory limit holds four of the largest records: 255 MiB is below 4 x 64 MiB, 64 MiB holds 4 x 16 MiB.
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "255"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB + " must be at least 4 times "
+                        + StateHistorySettings.MAX_RECORD_MB);
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MAX_RECORD_MB, "65"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+        assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.MEMORY_LIMIT_MB, "64", StateHistorySettings.MAX_RECORD_MB, "16")))
+                .history().memoryLimitBytes()).isEqualTo(64L << 20);
     }
 
     @Test

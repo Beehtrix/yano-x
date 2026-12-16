@@ -315,14 +315,46 @@ final class StateHistoryQueue implements AutoCloseable {
 
     /**
      * A sealed range left the queue (ADR-076 D4, M1b): its heights leave the queued ranges and its bytes the counter.
-     * Called after the range's {@code DeleteRange} is durable.
+     * Called after the range's {@code DeleteRange} is durable. Heights above it keep their range's age.
      */
     synchronized void sealed(long from, long to, long bytes) {
+        sealed(from, to, bytes, -1);
+    }
+
+    /**
+     * As {@link #sealed(long, long, long)}; when {@code remainderQueuedSinceMs} is not negative, the heights above the
+     * range start a new age from it. The sealer passes its seal's start when the seal took every height its range
+     * held at that start: the heights left were committed during the seal and are not yet due. A seal cut by a height or
+     * byte cap passes {@code -1}, so the backlog keeps its age and drains.
+     */
+    synchronized void sealed(long from, long to, long bytes, long remainderQueuedSinceMs) {
         if (from > to || bytes < 0) {
             throw new IllegalArgumentException("sealed range [" + from + ", " + to + "] of " + bytes + " bytes");
         }
         queuedBytes = Math.max(0, queuedBytes - bytes);
-        removeQueued(from, to, bytes);
+        removeQueued(from, to, bytes, remainderQueuedSinceMs);
+    }
+
+    /**
+     * Heights {@code [from, to]} are no longer in the column family (their segment is durable and their
+     * {@code DeleteRange} landed) but are still in memory: they leave memory with the bytes memory attributes to them.
+     */
+    synchronized void forget(long from, long to) {
+        long bytes = 0;
+        Map.Entry<Long, QueuedRange> first = queued.floorEntry(from);
+        for (QueuedRange range : queued.subMap(first != null ? first.getKey() : from, true, to, true).values()) {
+            long overlap = Math.min(to, range.to()) - Math.max(from, range.from()) + 1;
+            if (overlap > 0) {
+                bytes += range.bytes() * overlap / range.heights();
+            }
+        }
+        queuedBytes = Math.max(0, queuedBytes - bytes);
+        removeQueued(from, to, bytes, -1);
+    }
+
+    /** Deletes one part of a queued record without touching memory (tests: a damaged queue). */
+    void deletePartForTesting(long height, int part) throws RocksDBException {
+        db.delete(queueCf, StateChangeRecordCodec.key(height, part));
     }
 
     /** The oldest run of queued heights, if any. */
@@ -811,7 +843,7 @@ final class StateHistoryQueue implements AutoCloseable {
      * Removes {@code [from, to]} holding {@code bytes} from the queued ranges. A range cut in two keeps its remaining
      * bytes split by height count; the per-range bytes only drive the sealer's size threshold.
      */
-    private void removeQueued(long from, long to, long bytes) {
+    private void removeQueued(long from, long to, long bytes, long remainderQueuedSinceMs) {
         Map.Entry<Long, QueuedRange> first = queued.floorEntry(from);
         List<QueuedRange> overlapping = new ArrayList<>(queued.subMap(
                 first != null ? first.getKey() : from, true, to, true).values());
@@ -833,7 +865,8 @@ final class StateHistoryQueue implements AutoCloseable {
                 keptBytes -= share;
             }
             if (range.to() > cutTo) {
-                queued.put(cutTo + 1, new QueuedRange(cutTo + 1, range.to(), keptBytes, range.firstQueuedMs()));
+                queued.put(cutTo + 1, new QueuedRange(cutTo + 1, range.to(), keptBytes,
+                        remainderQueuedSinceMs >= 0 ? remainderQueuedSinceMs : range.firstQueuedMs()));
             }
         }
     }

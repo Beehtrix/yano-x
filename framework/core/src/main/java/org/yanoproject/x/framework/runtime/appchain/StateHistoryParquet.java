@@ -27,8 +27,10 @@ import java.util.Properties;
  * when the runtime stops.</p>
  */
 final class StateHistoryParquet implements AutoCloseable {
-    /** Largest part of change rows, in raw key and value bytes (ADR-076 D4). */
+    /** Largest part of change rows, in raw key and value bytes (ADR-076 D4), when the memory limit allows it. */
     static final long PART_MAX_BYTES = 64L * 1024 * 1024;
+    /** A part holds at most this fraction of the memory limit, so its {@code COPY} fits in it. */
+    static final long PARTS_PER_MEMORY_LIMIT = 8;
     /** Raw bytes counted per row besides its key and value. */
     static final long ROW_OVERHEAD_BYTES = 16;
     private static final String CHANGES_TABLE = "changes";
@@ -51,6 +53,7 @@ final class StateHistoryParquet implements AutoCloseable {
 
     private final DuckDBConnection connection;
     private final Path directory;
+    private final long partMaxBytes;
     private volatile Statement running;
     private DuckDBAppender changes;
     private DuckDBAppender blocks;
@@ -58,9 +61,15 @@ final class StateHistoryParquet implements AutoCloseable {
     private int partRows;
     private int parts;
 
-    private StateHistoryParquet(DuckDBConnection connection, Path directory) {
+    private StateHistoryParquet(DuckDBConnection connection, Path directory, long partMaxBytes) {
         this.connection = connection;
         this.directory = directory;
+        this.partMaxBytes = partMaxBytes;
+    }
+
+    /** The part bound under {@code memoryLimitBytes}: {@code min(64 MiB, memory_limit / 8)}. */
+    static long partMaxBytes(long memoryLimitBytes) {
+        return Math.min(PART_MAX_BYTES, memoryLimitBytes / PARTS_PER_MEMORY_LIMIT);
     }
 
     /**
@@ -100,13 +109,13 @@ final class StateHistoryParquet implements AutoCloseable {
             }
             throw failure;
         }
-        return new StateHistoryParquet(duck, directory);
+        return new StateHistoryParquet(duck, directory, partMaxBytes(memoryLimitBytes));
     }
 
     /** Appends one change row, closing the current part first when the row would take it past its bound. */
     void appendChange(ChangeRow row) throws SQLException {
         long bytes = row.key().length + (row.value() == null ? 0 : row.value().length) + ROW_OVERHEAD_BYTES;
-        if (changes != null && partRows > 0 && partBytes + bytes > PART_MAX_BYTES) {
+        if (changes != null && partRows > 0 && partBytes + bytes > partMaxBytes) {
             finishPart();
         }
         if (changes == null) {
