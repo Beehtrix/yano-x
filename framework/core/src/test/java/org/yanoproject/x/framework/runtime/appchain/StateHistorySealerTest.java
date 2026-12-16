@@ -261,6 +261,47 @@ class StateHistorySealerTest {
         assertThat(firstTemporary).isGreaterThan(2);
     }
 
+    /**
+     * D4: directories created by a pass whose fsync failed are fsynced again by the retry, before its rename and its
+     * {@code DeleteRange}.
+     */
+    @Test
+    void aRetryAfterAFailedDirectoryFsyncSyncsTheDirectoriesBeforeTheDeleteRange() throws Exception {
+        Path archive = directory.resolve("nested").resolve("history").toAbsolutePath();
+        StateHistorySettings settings = new StateHistorySettings(StateHistorySettings.DEFAULTS.queueMaxBytes(), 0,
+                StateHistorySettings.DEFAULTS.maxRecordBytes(), java.util.Optional.of(archive.toString()))
+                .withSealing(3, 1L << 30, 900);
+        StateHistoryTestChain chain = chain(settings);
+        chain.commitPayments(3, 2, new Random(8));
+        List<String> events = new ArrayList<>();
+        StateHistorySealer sealer = chain.sealer("state-history",
+                step -> events.add("step " + step));
+        boolean[] failNext = {true};
+        sealer.fsyncForTesting(path -> {
+            // segments/ was created; the fsync of its parent, the archive directory, fails once.
+            if (failNext[0] && path.toAbsolutePath().equals(archive)) {
+                failNext[0] = false;
+                throw new java.io.IOException("fsync failed");
+            }
+            events.add(path.toAbsolutePath().toString());
+            StateHistorySegment.fsync(path);
+        });
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(sealer::runOnce).hasMessageContaining("fsync failed");
+        assertThat(archive.resolve(StateHistorySegment.SEGMENTS)).isDirectory();
+        events.clear();
+        sealer.runOnce();
+
+        assertThat(sealer.manifests()).hasSize(1);
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+        int renamed = events.indexOf("step " + StateHistorySealer.Step.RENAMED);
+        int deleteRange = events.indexOf("step " + StateHistorySealer.Step.SEGMENTS_FSYNCED);
+        assertThat(renamed).isPositive().isLessThan(deleteRange);
+        for (Path synced : List.of(archive.getParent(), archive, archive.resolve(StateHistorySegment.SEGMENTS))) {
+            assertThat(events.indexOf(synced.toString())).as("%s", synced).isNotNegative().isLessThan(renamed);
+        }
+    }
+
     static void assertRoundTrip(StateHistoryTestChain chain, Path segment) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());

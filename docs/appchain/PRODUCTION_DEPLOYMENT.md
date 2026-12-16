@@ -123,6 +123,8 @@ nesting).
   directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
   to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
   volume holds the stop, with a warning in the log every 10 seconds.
+- If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
+  status shows `FAILED` with the reason. Restore the ledger from a snapshot, or accept the gap.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.

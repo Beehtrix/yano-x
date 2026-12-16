@@ -135,7 +135,6 @@ final class StateHistorySealer implements AutoCloseable {
     /** Summaries of readable manifests by directory name; a manifest that could not be read is read again. */
     private final Map<String, Known> summaries = new HashMap<>();
     private volatile Fsync fsync = Fsync.DEFAULT;
-    private boolean directoriesDurable;
     private volatile boolean started;
     private volatile long nextCheckMs;
     private volatile String checkFailure;
@@ -448,12 +447,10 @@ final class StateHistorySealer implements AutoCloseable {
 
     /**
      * Creates the archive directory and {@code segments/} when missing, fsyncing the parent of each directory it
-     * creates, so their entries are durable before the first segment is renamed into place.
+     * creates. {@link #syncArchiveDirectories()} makes them durable again before each rename and recovery
+     * {@code DeleteRange}, so a failure here is not remembered.
      */
     private void createSegmentsDirectory() throws IOException {
-        if (directoriesDurable && Files.isDirectory(segmentsDir)) {
-            return;
-        }
         java.util.ArrayDeque<Path> missing = new java.util.ArrayDeque<>();
         for (Path path = segmentsDir.toAbsolutePath(); path != null && !Files.isDirectory(path);
              path = path.getParent()) {
@@ -468,7 +465,20 @@ final class StateHistorySealer implements AutoCloseable {
             }
             fsync.fsync(created.getParent());
         }
-        directoriesDurable = true;
+    }
+
+    /**
+     * Fsyncs the archive directory's parent, the archive directory and {@code segments/}, unconditionally: called
+     * before each segment's rename and before each recovery {@code DeleteRange}, so their entries are durable even
+     * when an earlier pass created them and failed before its fsync.
+     */
+    private void syncArchiveDirectories() throws IOException {
+        Path parent = directory.toAbsolutePath().getParent();
+        if (parent != null) {
+            fsync.fsync(parent);
+        }
+        fsync.fsync(directory);
+        fsync.fsync(segmentsDir);
     }
 
     /**
@@ -517,7 +527,7 @@ final class StateHistorySealer implements AutoCloseable {
                 }
                 fsync.fsync(located.directory().resolve(StateHistorySegment.MANIFEST));
                 fsync.fsync(located.directory());
-                fsync.fsync(segmentsDir);
+                syncArchiveDirectories();
                 faults.at(Step.RECOVERY_VERIFIED);
                 queue.deleteRange(located.from(), located.to());
                 faults.at(Step.RECOVERY_RANGE_DELETED);
@@ -759,6 +769,7 @@ final class StateHistorySealer implements AutoCloseable {
             faults.at(Step.FILES_FSYNCED);
             fsync.fsync(temporary);
             faults.at(Step.DIRECTORY_FSYNCED);
+            syncArchiveDirectories();
             Path target = segmentsDir.resolve(StateHistorySegment.directoryName(from, to, manifestBytes));
             Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
             renamed = true;
