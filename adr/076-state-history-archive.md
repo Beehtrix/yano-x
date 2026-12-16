@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r7). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-16, r8). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
@@ -217,7 +217,8 @@ set that cannot express "all keys").
   coverage rule (below) reports as a gap, and the commit proceeds.
 - **Where capture is on.** Only the runtime's own ledger on an `archive` MPF node, in the engine's commit paths
   (`AppChainEngine.java:1173` certified catch-up, `:4380` finalization). Offline tools that commit into their own
-  destination stores (`FxBlockApplier`, `ObservationLedgerRebuilder`) do not capture.
+  destination stores (`FxBlockApplier`, `ObservationLedgerRebuilder`) do not capture; the state-machine conformance
+  harness captures into its own test stores only to compare digests across execution modes (T13).
 - **One commit point.** The root-only `commitBlock` overloads at `AppLedgerStore.java:1975` and `:1984` are deleted
   (or moved to test fixtures) in M1, so no future caller commits a block without passing the capture point.
 - **The queue is the durable buffer**, not trie versions. Trie-version pruning is independent of the archive: no
@@ -277,15 +278,18 @@ produce the same name for different content.
 - **Sealing.** The archiver seals the oldest queued range when it reaches `storage.history.segment-heights` (default
   10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900). It reads the range under
   one RocksDB snapshot and checks that every height of the range has a record; a segment never spans a gap. It streams rows to Parquet parts of at
-  most 64 MB each through a throwaway DuckDB instance, so a seal fits the memory limit at any segment size. Then, in
+  most `min(64 MB, memory_limit / 8)` each through a throwaway DuckDB instance (`memory-limit-mb` must be at least
+  four times `max-record-mb`, because one row is never split), so a seal fits the memory limit at any segment size. Then, in
   order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync that directory, rename it to its final
   name, fsync `segments/`, and only then `DeleteRange` the queue range and lower the byte counter.
 - **Recovery at start.** Temporary directories are deleted. For a complete segment whose heights are still queued (a
   crash after the rename, before the `DeleteRange`), the sealer checks its files against its manifest **and**
-  recomputes each height's digest from the segment's change rows and compares it with the digest of the queued record
-  for that height; only if all match does it fsync
-  `segments/` again and then remove exactly that range from the queue. A segment that does not match is ignored (and
-  reported), and the queued range is sealed anew.
+  recomputes each height's digest from the segment's change rows, one height at a time, and compares it with the
+  digest of the queued record for that height; only if all match does it fsync the segment's files, its directory and
+  `segments/` and then remove exactly that range from the queue. A segment that does not match is deleted (an error is
+  logged and reported) and the range sealed anew, but only after a full pass has shown that the queue holds a complete,
+  decodable record for every height of it; an error reading the queue keeps the segment and fails the seal for a
+  retry, and a range no longer queued keeps the segment.
 - **Continuity is by height range and roots.** The reader assembles history from manifests by height: a manifest
   covers `[from, to]` with `stateRoot(from−1)` and `stateRoot(to)`; overlapping segments are allowed (a replay
   node's, D9) and the reader takes each height from one verified segment. There is no predecessor digest, so a
@@ -444,7 +448,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy or a needed base. | D4, D5, D7 |
-| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one 64 MB part. | D3, D4, D6 |
+| H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by DuckDB's `memory_limit` per instance plus one part (`min(64 MB, memory_limit / 8)`); the sealer keeps only a small summary per segment in memory, never per-height digests. | D3, D4, D6 |
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments. | D2, D5, D9 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
@@ -679,3 +683,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     when that block's record is not captured, so a skipped first height is reported as a gap.
   - F29 → D6: coverage uses in-memory queued height ranges (rebuilt once at start), never a scan of queued values;
     coverage means presence, not validity.
+- **r8** (2026-12-16; aligns the text with the M1b implementation review):
+  - D4: recovery compares one height at a time, fsyncs the matched segment before removing the queue range, and deletes
+    a mismatching segment only after proving the queue holds a complete replacement; queue errors keep the segment.
+  - D4, H6: Parquet parts are at most `min(64 MB, memory_limit / 8)`; `memory-limit-mb` ≥ 4 × `max-record-mb`; the
+    sealer holds per-segment summaries only.
+  - D3: the conformance harness captures into its own stores to compare digests (T13).
