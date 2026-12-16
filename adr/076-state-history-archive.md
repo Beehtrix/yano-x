@@ -1,9 +1,10 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-16, r5). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-16, r6). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
-  (`3232ba745`, Fable approved r4); see the revision history.
+  (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); see the
+  revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -209,11 +210,11 @@ set that cannot express "all keys").
   no clone, no sort. Discarded proposals and shadow or serial rechecks drop it with their prepared commit.
 - **Staging.** Only `MpfPreparedCommit.stage(batch)`, i.e. only the winning commit, serializes the map into the column
   family `app_state_changes`, keys `u64be(H) ‖ u32be(part)` with parts of at most 4 MiB, in the **same synced batch**
-  as the block. The record is durable exactly when the block is. The record's size is known before encoding (the sum of
-  key and value lengths); a record above `storage.history.max-record-mb` (default 64) is not captured and H becomes a
-  gap. Otherwise the record is encoded part by part with one 4 MiB buffer, after every check that can fail has passed,
-  so no partial record and no unbounded allocation reach the batch; any failure while encoding becomes a gap record
-  for H, and the commit proceeds.
+  as the block. The record is durable exactly when the block is. The record's exact encoded size, framing included, is
+  computed before encoding; a record above `storage.history.max-record-mb` (default 64) is not captured. Otherwise the
+  record is encoded part by part with one 4 MiB buffer, after a `WriteBatch` save point; if encoding fails, the batch is
+  rolled back to the save point, so no partial record remains. In both cases H is simply not captured, which the
+  coverage rule (below) reports as a gap, and the commit proceeds.
 - **Where capture is on.** Only the runtime's own ledger on an `archive` MPF node, in the engine's commit paths
   (`AppChainEngine.java:1173` certified catch-up, `:4380` finalization). Offline tools that commit into their own
   destination stores (`FxBlockApplier`, `ObservationLedgerRebuilder`) do not capture.
@@ -221,25 +222,29 @@ set that cannot express "all keys").
   (or moved to test fixtures) in M1, so no future caller commits a block without passing the capture point.
 - **The queue is the durable buffer**, not trie versions. Trie-version pruning is independent of the archive: no
   lease, no gate, no watermark in the pruner.
-- **Bound: when the queue is full, new heights are not captured.** The node keeps a byte counter of queued
-  records: rebuilt from the column family at start, increased after a commit's durable write, decreased at seal, and
-  corrected every minute from RocksDB's approximate size of the column family's key range (`GetApproximateSizes`, no
-  value reads), so a commit that fails after its write cannot skew it for long. It is an admission bound, not a
-  correctness input. A record of size `r` is admitted only if
+- **Bound: when the queue is full, new heights are not captured.** The node keeps an exact byte counter of queued
+  record bytes: rebuilt from the column family at start, charged when a record is staged, uncharged if that commit's
+  durable write fails, and lowered at seal. It is an admission bound, not a correctness input. A record of size `r` is admitted only if
   `counter + r ≤ storage.history.queue-max-mb` (default 16,384) and the ledger volume's free space is at least
   `storage.history.min-free-mb` (default 4,096) plus `r`, from a sample no older than five seconds; a stale or
-  unavailable sample counts as low space. Otherwise the commit batch writes no record and instead opens or extends a
-  gap record (`app_meta` `history/gap/<from>` → `to`, written only by commits) for that height. Capture resumes when the counter is below half the bound and free space is
+  unavailable sample counts as low space. Otherwise the commit batch writes no record; it opens or extends a
+  **skip note** (`app_meta` `history/skipped/<from>` → `to`) for that height, which records why the height is missing. Capture resumes when the counter is below half the bound and free space is
   above the threshold plus 25 % (hysteresis, so a full queue does not flap into many small gaps). Nothing is ever
   trimmed, so the sealer never races a deletion, and the decision costs the commit thread one counter read and one
   free-space value refreshed once a second by a small timer of its own (not by the sealer, which may be busy or
   `FAILED`).
+- **Coverage is computed, not stored.** A height from `history/start` to the tip is **covered** if it is in the queue
+  or in a sealed segment that is present (D6); every other height is a **gap**. Skip notes only explain gaps, so a lost
+  segment or a lost repair becomes a gap by itself, and an import closes one by being present: no record has to be
+  written or edited for coverage to be right, and no writer can race another.
 - **Write stalls.** `app_state_changes` shares the ledger's WAL and write path. Its write volume is about 5 % of the
   bytes each block already writes. Its L0 and pending-compaction stall triggers (`level0_slowdown/stop_writes_trigger`,
   `soft/hard_pending_compaction_bytes_limit`) are disabled so that this column family alone can never stop the
   database's writes; its physical size is bounded instead by the queue bound plus the sealed ranges awaiting
-  compaction, which the sealer reclaims with a `CompactRange` over each deleted range on its own thread. The
-  memtable-count stall cannot be disabled and behaves as for every other column family. Options: ZSTD, no bloom
+  compaction, which the sealer reclaims after each seal with `DeleteFilesInRange` plus a non-exclusive `CompactRange` limited to
+  the deleted range, on its own thread. The
+  memtable-count stall cannot be disabled; it is shared by every column family and is not specific to the archive
+  (accepted; T9 measures it). Options: ZSTD, no bloom
   filter. Sealed ranges are removed with `DeleteRange`. T9 measures commit latency while the queue fills, while it is full, and while seals
   delete large ranges.
 - Commit-path cost: one serialization of the winning write set (about 425 B raw per payment, about 5 % of the bytes
@@ -267,15 +272,14 @@ sealer and needed its own accounting; skipping capture of new heights gives the 
 `<id>` is the first 16 hex digits of the manifest's digest, so two archives (a node and a replay node, D9) never
 produce the same name for different content.
 
-- **Archive start** is recorded durably in `app_meta` (`history/start`) by the first commit that captures. Every
-  height from the start is in the queue, in a sealed segment, or in a gap record (H2).
+- **Archive start** is recorded durably in `app_meta` (`history/start`), once, by the first commit that ever
+  captures; it never moves. Coverage from the start is computed (D3, H2).
 - **Sealing.** The archiver seals the oldest queued range when it reaches `storage.history.segment-heights` (default
   10,000), `segment-max-mb` (default 512 of raw rows) or `segment-max-seconds` (default 900). It reads the range under
   one RocksDB snapshot and checks that every height of the range has a record; a segment never spans a gap. It streams rows to Parquet parts of at
   most 64 MB each through a throwaway DuckDB instance, so a seal fits the memory limit at any segment size. Then, in
   order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync that directory, rename it to its final
-  name, fsync `segments/`, and only then, in one batch, `DeleteRange` the queue range and advance
-  `history/sealed-through`, and lower the byte counter.
+  name, fsync `segments/`, and only then `DeleteRange` the queue range and lower the byte counter.
 - **Recovery at start.** Temporary directories are deleted. For a complete segment whose heights are still queued (a
   crash after the rename, before the `DeleteRange`), the sealer checks its files against its manifest **and**
   recomputes each height's digest from the segment's change rows and compares it with the digest of the queued record
@@ -330,22 +334,17 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 - **Lifecycle.** On runtime stop or restart, archive threads are stopped and joined **before** the ledger and any
   DuckDB instance close; a seal or fold in progress is abandoned and redone.
 - **Start checks and coverage**, in two parts so that nothing on the archive volume sits in front of a commit:
-  1. **Before the first capture** of a runtime generation, from RocksDB alone: if the last committed height is neither
-     in the queue nor in a gap record and is above the newest sealed height recorded in `app_meta`
-     (`history/sealed-through`, written with each seal's `DeleteRange`), the heights since are written as a gap
-     record. Capture then proceeds.
+  1. **Before the first capture** of a runtime generation: nothing. Capture needs no check, because coverage is
+     computed (D3); heights committed while the tier was not `archive` are simply absent and so are gaps.
   2. **On the sealer thread**, without blocking capture: every manifest's chain identity is this chain's and the
      newest manifest's last root equals the ledger's header root at its height, which is at most the tip (otherwise
-     `FAILED`; capture continues into the bounded queue, nothing is sealed, H10); and the range from `history/start`
-     (or genesis) to the tip is reconciled against the segments that are present locally with the right sizes or
-     present in a configured store with every part listed at its manifest size (`list` returns sizes; an upload
-     marker alone is not coverage), the queue and the gap records. Every uncovered range (a lost or restored archive directory, a deleted segment) gets a
-     durable gap record, and status is `DEGRADED`. The same reconciliation runs periodically. It never edits a gap
-     record, which only commits write: when verified segments (an import, D9) cover part of a gap, it writes a
-     separate `history/gap-covered/<from>` → `to` record, and a height is in a gap only if no covered record includes
-     it. A commit extending the gap concurrently is therefore never lost.
-  `history/start` is written once, by the first capturing commit ever; it never moves. Heights below it, and heights
-  committed while the tier was not `archive`, are gaps until imported.
+     `FAILED`; capture continues into the bounded queue, nothing is sealed, H10). Then the coverage of
+     `[history/start, tip]` is computed from the queue and the present segments: a segment is present if its files are
+     local with their manifest sizes, or if every part is listed at its manifest size in a configured store (an upload
+     marker alone is not presence). The store is listed in full at start and afterwards only for segments missing
+     locally. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
+     periodically; an import (D9) closes a gap by being present.
+  Heights below `history/start` are outside the archive until imported.
 - **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), start, newest
   sealed height, queue bytes and heights, capture suspended or not, gaps, newest snapshot and whether it is verified,
   upload backlog, last error; metrics for the same.
@@ -408,8 +407,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   commits capture the same records (D3).
 - `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
   checking every imported height's root against the trusted header root; the segments keep their own names and
-  ranges (D4). The tool does not write the node's ledger: the node's own reconciliation (D6) finds the verified
-  segments and closes the gap record.
+  ranges (D4). The tool does not write the node's ledger: the imported segments are present, so the node's coverage
+  computation (D6) no longer reports the gap.
 - A Parquet snapshot never seeds a replay: replay needs ledger metadata (membership, sender floors) that a state
   snapshot does not carry.
 
@@ -438,7 +437,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | ID | Invariant | Constrains |
 |---|---|---|
 | H1 | No consensus, execution, admission, validity or vote decision reads the archive or its queue. The commit path's only archive work is one read-free append of the block's write record to its batch; no archive failure blocks or delays a commit. | D3, D6 |
-| H2 | Every committed height at or after the archive start is, at every moment, in the queue, in a sealed segment whose directory entry is durable, or inside a durable gap record; a height is never removed from the queue before its segment is durable, and an uncaptured height's gap record is in its own commit batch. | D3, D4, D6 |
+| H2 | A height is removed from the queue only after a segment holding it is durable (files, directory entry and parent fsynced) and matches it; coverage of `[start, tip]` is computed from the queue and present segments, so every committed height from the start that is in neither is reported as a gap. | D3, D4, D6 |
 | H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy or a needed base. | D4, D5, D7 |
@@ -446,7 +445,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments. | D2, D5, D9 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
-| H10 | The archive appends only when its manifests match this chain and this ledger's header roots, and only after every uncovered range since its start has a gap record. | D6 |
+| H10 | The archive seals only when its manifests match this chain and this ledger's header roots. | D6 |
 
 ## 7. Disk budget and sizing
 
@@ -501,7 +500,7 @@ of **history** stay local cheaply as block data and write records.
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder rows, swap a snapshot part, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
 | T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold, mid-upload; restart yields identical rows (Parquet bytes and seal ranges may differ) and no uncovered height; a seal at the maximum segment size under the default memory limit. H2, H5, H8 | M1, M3 |
-| T8 | Queue bound and low space: archiver stopped; capture is suspended with the gap record in each commit batch; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
+| T8 | Queue bound and low space: archiver stopped; capture is suspended with a skip note in each commit batch; the gap is reported; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
 | T9 | Failure isolation: native-load failure, DuckDB error, archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
 | T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. | M0 |
@@ -510,7 +509,7 @@ of **history** stay local cheaply as block data and write records.
 | T14 | Long run: 24 h at 960/s with upload to a local MinIO, then `verify` over the archive and proofs at random old heights against the anchors. | M4 |
 | T15 | Oracle: for N blocks, the write record with no-ops removed equals `MpfTrieWalker.diff` of the two roots. | M1 |
 | T16 | Limits: the largest key the MPF backend accepts, a 1 MiB value, and a block whose write record spans several 4 MiB parts round-trip through queue, Parquet, fold and proof. | M1, M2 |
-| T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted; each gets a gap record and `DEGRADED`. H2, H10 | M1 |
+| T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
 | T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, after D10 and each lever applied, reported against goal 6 for the maintainer's decision. | M4 |
 
 ## 9. Milestones
@@ -521,7 +520,7 @@ design reviews have no open P0 or P1.
 | ID | Scope | Entry gate | Exit criteria |
 |---|---|---|---|
 | M0 | Measurements (done: `adr/benchmarks/076-m0/RESULTS.md`); remaining T3 on Linux, T11 | — | numbers recorded with commands and commits |
-| M1 | Tier change and startup rule (D1), capture and queue with bound and gap records (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 if T11 keeps it | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
+| M1 | Tier change and startup rule (D1), capture and queue with bound, skip notes and computed coverage (D3), root-only `commitBlock` overloads removed, sealing and manifests (D4), isolation, lifecycle, start checks and status (D6), D10 if T11 keeps it | design reviews clean; stacked on PR #229 (PR #226's pruning); the anchor-pin follow-up merged (D1) | T1, T7, T8 (suspended capture), T9, T13, T15, T16, T17; H1, H2, H5, H6, H8, H9, H10 |
 | M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path (D8), archive hint on `STATE_PRUNED` | M1 | T4, T5, T6, T16; H3, H4 |
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
 | M4 | `appchain history import` and the replay archive node procedure (D9); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
@@ -660,3 +659,15 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     coverage.
   - Codex r4-4 → D3: records above `max-record-mb` become gaps; encoding uses one 4 MiB buffer after every check.
   - Codex r3-4 (residual) → D4: recovery recomputes each height's digest from the segment's change rows.
+- **r6** (2026-12-16; Fable approved r5 `c732b4937` with P3 notes; Codex reviewed r5):
+  - Codex r5 P1-1 and P1-2, F25 → D3, D6, D9, H2, H10, T17: **coverage is computed, not stored.** A height from the
+    archive start to the tip is covered if it is in the queue or in a present segment; anything else is a gap. Gap
+    records and `gap-covered` records are removed; skip notes only explain gaps. A lost segment or lost repair becomes a
+    gap by itself, and an import closes one by being present; there is no writer to race.
+  - Codex r4-4 residual, F28 → D3: the exact encoded size, framing included, is checked first; encoding runs after a
+    `WriteBatch` save point and rolls back on failure.
+  - Codex r4-1 residual → D3: the memtable-count stall is shared by every column family and accepted (Fable's triage:
+    a tuning choice, T9 decides).
+  - F26 → D3: `DeleteFilesInRange` plus a non-exclusive `CompactRange` limited to the deleted range.
+  - F27 → D3: an exact counter, uncharged if the commit's write fails; no periodic correction.
+  - F28 → D6: the store is listed in full at start, then only for segments missing locally.
