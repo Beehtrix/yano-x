@@ -126,7 +126,9 @@ replay windows), not messages. Message bodies live in `app_blocks`, outcome reco
    verify (H3).
 6. **Disk budget** (maintainer goal): total local disk of an `archive` node at 250 M payments a month of **at most
    1.5 TB a year**, stretch 1 TB, without weakening any guarantee. §7 says what is counted, gives the honest estimate,
-   and lists the levers; M4 gates on a measured figure.
+   and lists the levers; M4 gates on a measured figure. r11: with levers 3 and 4 declined, the expected figure is
+   about 1.6 TB a year with write records in object storage and 2.2–2.3 TB with everything local (§7); the goal is
+   not met by this ADR alone, and the maintainer has not ruled lever 5 back in.
 
 **Non-goals.**
 
@@ -514,7 +516,7 @@ maintainer has ruled out for now, is necessary but not sufficient on its own: wi
 segment (567 B raw at 3.1×, about 183 B, measured with recurring accounts), 183 + 118 + 40 + 130–225 B is about
 470–565 B per payment, 1.4–1.7 TB a year, so 1.5 TB is met only with levers 2–5 together and that ratio holding.
 The 1 TB stretch (333 B per payment) is further below.
-M4 reports the measured figure and the levers applied; whether that is enough is the maintainer's decision (T18).
+M4 measures the figure (T18); the lever decision is made (r11, below).
 In r11 the maintainer declined levers 3 and 4 (below). With write records in object storage the node's own disk grows
 about 1.6 TB a year, just above the 1.5 TB goal; with everything local, about 2.2–2.3 TB.
 
@@ -531,7 +533,9 @@ about 1.6 TB a year, just above the 1.5 TB goal; with everything local, about 2.
    (maintainer, r11). Its saving lands only in the write records, which can move to object storage (D7).
 5. Old block bodies to the archive and out of RocksDB: ruled out by the maintainer for now (Q5).
 
-**Decision (maintainer, r11).** Only levers 1 (done in D10) and 2 apply. Expected sizes at 3 B payments a year
+**Decision (maintainer, r11).** Levers 3 and 4 are not taken. Lever 1 is done (D10). Lever 2 remains available but is
+not implemented: M1 and M2 write ZSTD-3 in height order, the 225 B end of the range, and key-sorted segments would need
+a format and reader change. Expected sizes at 3 B payments a year
 (estimates from the measured per-payment figures above; T18 measures them):
 
 | Archive node local disk | Per payment | Year 1 | Year 2 |
@@ -539,10 +543,12 @@ about 1.6 TB a year, just above the 1.5 TB goal; with everything local, about 2.
 | Everything local (`local-retention: all`) | ~745–765 B | ~2.2–2.3 TB | ~4.5–4.6 TB |
 | Write records in object storage, short `local-retention` (D7): RocksDB block data | ~541 B | ~1.6 TB | ~3.25 TB |
 
-Both grow linearly because an `archive` node keeps every block. In the second row the write records (~205–225 B per
-payment) are in the bucket, not on the node, plus the fixed costs above and the files D7 keeps locally (the newest
-verified snapshot, its predecessor, and the segments after it). RocksDB needs compaction headroom on top. Only lever
-5 changes the slope of the second row.
+Both grow linearly because an `archive` node keeps every block. The second row leaves out the write records
+(~205–225 B per payment), which are in the bucket. Both rows leave out the fixed costs above; in the second row the
+node also still holds the files D7 keeps locally (the newest verified snapshot, its predecessor, and the segments after
+it). The second row assumes `appchain history verify` runs regularly (for example from a timer): D7 rule 2 never
+deletes a segment newer than the newest verified snapshot, so without it the node drifts to the first row. RocksDB
+needs compaction headroom on top. Only lever 5 changes the slope of the second row.
 
 **The trie window.** Keeping trie versions for two days is not needed for proofs: on-chain proofs target anchored
 roots, which I14 pins from the latest L1-stable anchor on, whatever the window. A long window is expensive: a pruning
@@ -570,7 +576,7 @@ of **history** stay local cheaply as block data and write records.
 | T15 | Oracle: for N blocks, the write record with no-ops removed equals `MpfTrieWalker.diff` of the two roots. | M1 |
 | T16 | Limits: the largest key the MPF backend accepts, a 1 MiB value, and a block whose write record spans several 4 MiB parts round-trip through queue, Parquet, fold and proof. | M1, M2 |
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
-| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, after each lever applied, reported against goal 6 for the maintainer's decision. | M4 |
+| T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, reported against goal 6 and the r11 estimates (§7), with and without write records in object storage. | M4 |
 
 ## 9. Milestones
 
@@ -777,7 +783,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     a `bad` snapshot is refolded from an older good base after retention deletes it.
 - **r11** (2026-12-17; maintainer decisions on the budget):
   - §7, Q9: levers 3 (optional query index) and 4 (replay marker outside the trie) are not taken; the query index stays.
-    §7 gives the expected sizes for year 1 and year 2, with everything local and with write records in object storage.
+    §7 gives the expected sizes for year 1 and year 2, with everything local and with write records in object storage;
+    the second needs a regular `verify` (D7 rule 2). Lever 2 is stated as not implemented. Goal 6 and T18 updated.
   - §11: DuckLake as a future read-side catalog over the archive, gated on yano#137; catch-up options if lever 5 ever
     moves block bodies out of RocksDB.
   - Status: M2 is PR #233.
