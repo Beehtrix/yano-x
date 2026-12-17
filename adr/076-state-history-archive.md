@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Accepted (2026-12-17, r15g; accepted by the maintainer after Fable and Codex approval). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
+- **Status:** Accepted (2026-12-17, r15g; accepted by the maintainer after Fable and Codex approval). Implementation in progress (M7 planned, not started): M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -28,7 +28,7 @@
   validator, and it moves old historical proofs to a rebuild path. The risk is availability of history and
   interference with throughput, not safety of funds or finality.
 
-**Notation.** D1–D11 are decisions, H1–H11 invariants, T1–T20 tests, M0–M6 milestones, Q1–Q9 open questions. `core/`
+**Notation.** D1–D11 are decisions, H1–H11 invariants, T1–T21 tests, M0–M7 milestones, Q1–Q9 open questions. `core/`
 is `framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/`, `pub/` is
 `framework/publication/src/main/java/org/yanoproject/x/framework/publication/`. "Write record H" is the set of
 application state writes of block H (D2). All settings named here are node-local, restart-required, and never part of
@@ -524,8 +524,8 @@ node-local option.
 - A gap (capture suspended, heights below the archive start, a lost local range) is filled by a **replay archive
   node**: a node started from genesis or from a full ledger snapshot (`AppLedgerStore.createSnapshot`) at or before the
   gap's start − 1, in tier `archive`, catching up by normal certified catch-up through the engine's commit path. Its
-  commits capture the same records (D3). On a chain running D11 its peers must keep every body above that start
-  (D11, Joining).
+  commits capture the same records (D3). On a chain running D11, until read-back (M7) exists, its peers must keep
+  every body above that start (D11, Joining).
 - `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
   checking every imported height's root against the trusted header root; the segments keep their own names and
   ranges (D4). The tool does not write the node's ledger: the imported segments are present, so the node's coverage
@@ -837,7 +837,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   standard ZSTD, so another implementation can replace it without a format change. Its compressor has a single level
   (3): 1.4 % more bytes than level 9 at the reference loads (§1.3a).
 - **Unnoticed broken archive.** Status and metrics; gaps are always recoverable by a replay archive node because
-  blocks are kept (H7); with D11, only while some peer keeps every body (below).
+  blocks are kept (H7); with D11, only while some peer keeps every body (below), until M7.
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
 - **Budget.** About 2.2 TB a year with everything local (r14); levers 3 and 4 are not taken (r11). With write records in
   object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs old bodies out of RocksDB
@@ -871,11 +871,10 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   one.
 - **Lever 5 and catch-up.** Lever 5 is the optional D11 (r13). Joining nodes start from a ledger checkpoint by default
   (maintainer, 2026-12-17, option C); fast sync from a verified state snapshot (above) stays a later ADR. Read-back
-  (the archive node serving old bodies from the archive to its API and to catch-up peers, option A) is an operator
-  option the maintainer approved; it is milestone M7 after M5, off by default, with archive reads kept off the
-  validator's serving paths (D11). Until then, from-genesis replay on a chain where every body holder strips needs a peer that keeps every
-  body (accepted for M5); the cheapest later path is the replay tool reading bodies from the archive, checked against
-  headers.
+  (option A: a node replaying from genesis takes the bodies of stripped heights from the archive, checked against the
+  trusted stubs) is an operator option the maintainer approved; it is milestone M7 after M5, off by default, with
+  archive reads kept off the validator's serving paths (D11). Until then, from-genesis replay on a chain where every
+  body holder strips needs a peer that keeps every body (accepted for M5).
 - The existing `LiveStateCostBenchmark` T16 fixture no longer funds its wallets on this base (gateway readiness facts
   must be applied first); M0's harness does this. Fix in M1.
 
@@ -889,8 +888,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **Q4. In-process sealing and folding.** Lean: in-process with D6's limits; a separate process only if T9, T10 or T14
   show a problem.
 - **Q5. Block bodies in the archive.** **Resolved in r13: the optional D11** (maintainer, 2026-12-17): off by
-  default, stub level first (header-only deferred until T19), joining from a checkpoint by default, read-back a later
-  operator option (§11).
+  default, stub level first (header-only deferred until T19), joining from a checkpoint by default, read-back
+  optional in M7 (D11).
 - **Q6. Defaults** for `segment-heights` (10,000), `snapshot-every-heights` (100,000), `queue-max-mb` (16,384):
   fixed by T4 and T10.
 - **Q7. Encryption.** Lean: the bucket's encryption at rest and private access; no archive-level encryption in v1.
@@ -1132,7 +1131,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **r15f** (2026-12-17; M4 implementation review, Fable with Codex): D8 writes `prove`'s flags as implemented
   (`--trust <node-url>` with an optional `--anchor`); §3 states that the anchor comes from the trusted node's
   L1-confirmed records, never a rolled-back one, and that the tool does not read L1.
-- **r15g** (2026-12-17; maintainer): read-back (option A) becomes milestone M7 after M5, optional and off by
+- **r15g** (2026-12-17; maintainer, with Fable's consistency check): read-back (option A) becomes milestone M7 after M5, optional and off by
   default, with joining from a ledger checkpoint (option C) still the default. A node replaying from genesis past a
   strip horizon takes stripped bodies from the archive, checked against the trusted stubs, so it no longer needs a
   full-body peer; no archive reads go on a validator's serving paths. T21 tests it.
