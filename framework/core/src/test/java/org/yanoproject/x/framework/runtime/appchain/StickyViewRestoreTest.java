@@ -72,6 +72,8 @@ class StickyViewRestoreTest extends StickyViewClusterSupport {
         // Any view: tip + 2 can be a hand-back height, which B wins in view 1.
         assertThat(cluster.preparedHashesInAnyView(E, tip + 2)).as("E votes for the committed block")
                 .contains(blockHashHex(tip + 2));
+        assertThat(cluster.block(B, tip + 2).view()).as("view of height %d", tip + 2)
+                .isEqualTo((tip + 2) % K == 0 ? 1 : 0);
         assertBlock(tip + 3, B, (tip + 3) % K == 0 ? 1 : 0);
     }
 
@@ -117,6 +119,8 @@ class StickyViewRestoreTest extends StickyViewClusterSupport {
         // Any view, as above.
         assertThat(cluster.preparedHashesInAnyView(D, tip + 2)).as("D votes for the committed block")
                 .contains(blockHashHex(tip + 2));
+        assertThat(cluster.block(B, tip + 2).view()).as("view of height %d", tip + 2)
+                .isEqualTo((tip + 2) % K == 0 ? 1 : 0);
         assertSameBlocks(tip + 3);
     }
 
