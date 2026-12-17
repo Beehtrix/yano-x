@@ -56,7 +56,7 @@ class S3PublicationStoreTest {
 
     /**
      * ADR-076 D7: a target with credentials lists its objects through every page of ListObjectsV2 and reads them back
-     * with a signed GET; a put reports the SHA-256 the store checked.
+     * with a signed GET; a put reports the SHA-256 the store checked only when the store echoes it.
      */
     @Test
     void listsEveryPageAndReadsBackWithItsCredentials() throws Exception {
@@ -71,7 +71,12 @@ class S3PublicationStoreTest {
                         new byte[32], 10, new byte[36]);
                 assertThat(result.sha256()).hasValueSatisfying(confirmed -> assertThat(confirmed).isEqualTo(sha256));
             }
-            store.put(KEY, source, new byte[32], 10, new byte[36]);
+            // An endpoint that does not echo the checksum confirms nothing: the caller must read the object back.
+            s3.echoChecksum = false;
+            PutResult unconfirmed = store.put(KEY, source, new byte[32], 10, new byte[36]);
+            assertThat(unconfirmed.outcome()).isEqualTo(PutResult.Outcome.CREATED);
+            assertThat(unconfirmed.sha256()).isEmpty();
+            s3.echoChecksum = true;
             // An object of the bucket outside this target's prefix is never listed.
             s3.objects.put("/pub/elsewhere/" + prefix + "x", new byte[3]);
 

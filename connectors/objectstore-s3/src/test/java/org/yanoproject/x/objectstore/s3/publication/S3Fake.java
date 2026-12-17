@@ -26,6 +26,8 @@ final class S3Fake implements AutoCloseable {
     final AtomicInteger signedGets = new AtomicInteger();
     final AtomicInteger listPages = new AtomicInteger();
     volatile int pageSize = 1000;
+    /** Echoes {@code x-amz-checksum-sha256} in a put's response, as S3 does; some compatible stores do not. */
+    volatile boolean echoChecksum = true;
     private final HttpServer server;
 
     S3Fake() throws IOException {
@@ -81,6 +83,9 @@ final class S3Fake implements AutoCloseable {
         }
         objects.put(path, body);
         exchange.getResponseHeaders().add("ETag", "\"" + sha256(body) + "\"");
+        if (echoChecksum) {
+            exchange.getResponseHeaders().add("x-amz-checksum-sha256", checksum);
+        }
         exchange.sendResponseHeaders(200, -1);
     }
 

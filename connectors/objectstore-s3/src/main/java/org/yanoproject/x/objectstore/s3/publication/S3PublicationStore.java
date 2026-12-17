@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 
@@ -134,9 +135,15 @@ final class S3PublicationStore implements StatePublicationStore {
                 .overrideConfiguration(override -> override.apiCallTimeout(timeoutFor(size)))
                 .build();
         try {
-            client.putObject(request, RequestBody.fromFile(file));
-            // The store checked the bytes against the SHA-256 sent with them; a mismatch is refused (BadDigest).
-            return PutResult.created(sha256);
+            PutObjectResponse response = client.putObject(request, RequestBody.fromFile(file));
+            // S3 checks the bytes against the SHA-256 sent with them (BadDigest on a mismatch) and echoes it. Only an
+            // echoed checksum equal to ours confirms the store; an endpoint that does not echo it may have ignored it,
+            // so the caller reads the object back.
+            String echoed = response.checksumSHA256();
+            if (echoed != null && MessageDigest.isEqual(decode(echoed), sha256)) {
+                return PutResult.created(sha256);
+            }
+            return PutResult.created();
         } catch (S3Exception failure) {
             int status = failure.statusCode();
             if (status == 412 || status == 409) {
@@ -145,6 +152,14 @@ final class S3PublicationStore implements StatePublicationStore {
             throw new IOException("the s3 store refused the write (HTTP " + status + ")");
         } catch (SdkException failure) {
             throw new IOException("the s3 store is unreachable (" + failure.getClass().getSimpleName() + ")");
+        }
+    }
+
+    private static byte[] decode(String base64) {
+        try {
+            return Base64.getDecoder().decode(base64.trim());
+        } catch (IllegalArgumentException invalid) {
+            return new byte[0];
         }
     }
 
