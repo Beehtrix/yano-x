@@ -331,7 +331,7 @@ public final class AppChainPropertyRegistry {
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MIN_FREE_MB, PropertyType.LONG, "4096", 0L, null,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Free space in MiB the ledger volume keeps besides an admitted state history write record"));
-        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MAX_RECORD_MB, PropertyType.LONG, "64", 1L, null,
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MAX_RECORD_MB, PropertyType.LONG, "64", 1L, 1024L,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Largest state history write record in MiB that is captured; a larger one is not"));
         definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_DIR, PropertyType.STRING, null,

@@ -142,7 +142,12 @@ class StorageTierSettingsTest {
         }
         // D4: a record larger than a chunk is a chunk of its own, so max-record-mb is not tied to any other setting.
         assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
-                StateHistorySettings.MAX_RECORD_MB, "65"))).history().maxRecordBytes()).isEqualTo(65L << 20);
+                StateHistorySettings.MAX_RECORD_MB, "1024"))).history().maxRecordBytes()).isEqualTo(1024L << 20);
+        // H6: a record is one chunk in memory, so max-record-mb is capped at 1024.
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.MAX_RECORD_MB, "1025"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MAX_RECORD_MB + " must be at most 1024");
     }
 
     /** ADR-076 D5, D8: the snapshot settings and the public archive URL, with their defaults and bounds. */

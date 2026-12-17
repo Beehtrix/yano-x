@@ -51,6 +51,8 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final long DEFAULT_QUEUE_MAX_MB = 16_384;
     static final long DEFAULT_MIN_FREE_MB = 4_096;
     static final long DEFAULT_MAX_RECORD_MB = 64;
+    /** The largest {@code max-record-mb}: a record is one chunk in memory, read and written whole (ADR-076 H6). */
+    static final long MAX_MAX_RECORD_MB = 1_024;
     static final long DEFAULT_SEGMENT_HEIGHTS = 10_000;
     /**
      * At most this many heights per segment: a manifest holds a digest per height, and this keeps it well under the
@@ -189,6 +191,9 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
                 || segmentMaxBytes <= 0 || segmentMaxSeconds <= 0
                 || snapshotEveryHeights <= 0 || snapshotKeep <= 0) {
             throw new IllegalArgumentException("state history bounds must be positive");
+        }
+        if (maxRecordBytes > mib(MAX_MAX_RECORD_MB)) {
+            throw new IllegalArgumentException(MAX_RECORD_MB + " must be at most " + MAX_MAX_RECORD_MB);
         }
         if (queueMaxBytes < maxRecordBytes) {
             throw new IllegalArgumentException(QUEUE_MAX_MB + " must be at least " + MAX_RECORD_MB);
