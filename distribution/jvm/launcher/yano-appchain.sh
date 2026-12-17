@@ -68,15 +68,23 @@ appchain_cutover() {
 }
 
 # ADR-076 D8: appchain history runs the app-chain tooling with the node's own yano.jar after it on the classpath:
-# DuckDB, RocksDB and the MPF RocksDB store ship once, in yano.jar.
+# DuckDB, RocksDB and the MPF RocksDB store ship once, in yano.jar. D7: the s3 store bundle, installed or optional,
+# comes last, so an archive can be read from a bucket (the file store is in yano.jar).
 appchain_history() {
     local lib="$YANO_ROOT/tools/lib"
     if [ ! -f "$YANO_ROOT/yano.jar" ] || [ ! -d "$lib" ]; then
         echo "Error: appchain history needs the Yano X JVM distribution (yano.jar and tools/lib under $YANO_ROOT)." >&2
         exit 1
     fi
+    local classpath="$lib/*:$YANO_ROOT/yano.jar" bundle
+    for bundle in "$YANO_ROOT"/plugins/yano-x-objectstore-s3*.jar "$YANO_ROOT"/optional-plugins/yano-x-objectstore-s3*.jar; do
+        if [ -f "$bundle" ]; then
+            classpath="$classpath:$bundle"
+            break
+        fi
+    done
     cd "$CALLER_DIR"
-    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:--Xmx4g} -cp "$lib/*:$YANO_ROOT/yano.jar" \
+    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:--Xmx4g} -cp "$classpath" \
         org.yanoproject.x.appchain.cli.AppChainCli "$@"
 }
 

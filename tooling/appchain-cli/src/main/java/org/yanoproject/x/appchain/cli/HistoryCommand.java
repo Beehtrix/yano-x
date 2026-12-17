@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.yanoproject.x.framework.runtime.appchain.StateHistoryRebuilder;
 import org.yanoproject.x.framework.runtime.appchain.StateHistoryRefusal;
 import org.yanoproject.x.framework.runtime.appchain.StateHistorySource;
+import org.yanoproject.x.framework.runtime.appchain.StoreStateHistorySource;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -32,7 +33,8 @@ import java.util.regex.Pattern;
  */
 final class HistoryCommand {
     static final String USAGE = """
-            yano.sh appchain history <prove|state|verify|serve> --archive <dir> --chain <id> --trust <node-url> [options]
+            yano.sh appchain history <prove|state|verify|serve> (--archive <dir> | <store>) --chain <id> --trust <node-url>
+                                     [options]
               prove  --height <h> (--key <hex> | --key-text <text>)
                                        the value and MPF proof of a key at a height, checked against the trusted root
               state  --height <h> (--key <hex> | --key-text <text>)
@@ -44,6 +46,16 @@ final class HistoryCommand {
                                        answer GET /api/v1/app-chain/chains/<id>/state/proof/<keyHex>?height=<h>
                                        (put a proxy or rate limit in front of a public one)
             Needs the Yano X JVM distribution: run it as ./yano.sh appchain history ...
+            The archive: a local directory (--archive), an object store the node uploads to, or both (the directory
+            first, the store for what it lacks; markers are kept in the directory):
+              --store-dir <dir>        a file store's directory
+              --store <type>           a store of this type (s3, file), with its fields as the node's
+              --store-setting <f>=<v>  state-publication-stores.<type>.targets.<alias>.<f> settings, repeated, such as
+                                       endpoint=https://s3.example.org bucket=archive prefix=yano
+                                       access-key-file=/etc/yano/s3-access secret-key-file=/etc/yano/s3-secret
+              --namespace <hex>        the chain's store namespace (default: storage.history.storeNamespace from
+                                       the trusted node's status)
+              --cache-mb <n>           files fetched from the store kept on --work at once (default 4096)
             Options:
               --trust <node-url>       the operator's own node: header roots and the chain identity come from it
               --api-key <key>          API key of the trusted node, if it requires one
@@ -72,7 +84,8 @@ final class HistoryCommand {
 
     int run(String[] arguments) throws IOException {
         Args args = new Args(arguments, Set.of("archive", "chain", "trust", "api-key", "height", "key", "key-text",
-                "from", "to", "bind", "port", "memory-mb", "bases", "work", "max-record-mb"), Set.of());
+                "from", "to", "bind", "port", "memory-mb", "bases", "work", "max-record-mb", "store", "store-dir",
+                "store-setting", "namespace", "cache-mb"), Set.of());
         args.maxPositionals(1, USAGE);
         String action = args.positional(0);
         if (action == null) {
@@ -430,21 +443,31 @@ final class HistoryCommand {
         final NodeTrust trust;
         final String proofEncodingId;
         final StateHistoryRebuilder rebuilder;
+        private final AutoCloseable store;
+        private final Path fetched;
 
-        private Session(String chainId, NodeTrust trust, String proofEncodingId, StateHistoryRebuilder rebuilder) {
+        private Session(String chainId, NodeTrust trust, String proofEncodingId, StateHistoryRebuilder rebuilder,
+                        AutoCloseable store, Path fetched) {
             this.chainId = chainId;
             this.trust = trust;
             this.proofEncodingId = proofEncodingId;
             this.rebuilder = rebuilder;
+            this.store = store;
+            this.fetched = fetched;
         }
 
         static Session open(Args args) throws IOException {
-            Path archive = Path.of(required(args, "archive"));
-            if (!Files.isDirectory(archive)) {
+            Path archive = args.value("archive") == null ? null : Path.of(args.value("archive"));
+            if (archive == null && !HistoryStore.named(args)) {
+                throw CliException.usage("--archive <dir> or a store (--store-dir, or --store with --store-setting) "
+                        + "is required. Usage: " + USAGE);
+            }
+            if (archive != null && !Files.isDirectory(archive)) {
                 throw CliException.usage("--archive " + archive + " is not a directory");
             }
             String chainId = required(args, "chain");
-            NodeTrust trust = new NodeTrust(new NodeClient(required(args, "trust"), args.value("api-key")), chainId);
+            NodeClient client = new NodeClient(required(args, "trust"), args.value("api-key"));
+            NodeTrust trust = new NodeTrust(client, chainId);
             JsonNode identity = trust.identity();
             String genesis = identity.path("genesisId").asText("");
             String profile = identity.path("profile").asText("");
@@ -463,9 +486,35 @@ final class HistoryCommand {
             // The rebuilder makes, and deletes, a directory of its own under this one.
             Path work = args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir"))
                     : Path.of(args.value("work"));
-            StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(StateHistorySource.local(archive), chainId,
-                    genesis, profile, trust, work, memoryMb * 1024 * 1024, bases, maxRecordBytes);
-            return new Session(chainId, trust, identity.path("proofEncodingId").asText(null), rebuilder);
+            StateHistorySource source;
+            StoreStateHistorySource store = null;
+            Path fetched = null;
+            if (HistoryStore.named(args)) {
+                Files.createDirectories(work);
+                fetched = Files.createTempDirectory(work, "yano-history-fetch-");
+                try {
+                    store = HistoryStore.open(args, chainId, client, fetched);
+                } catch (RuntimeException failure) {
+                    deleteQuietly(fetched);
+                    throw failure;
+                }
+                source = archive == null ? store : StoreStateHistorySource.layered(archive, store);
+            } else {
+                source = StateHistorySource.local(archive);
+            }
+            StateHistoryRebuilder rebuilder;
+            try {
+                rebuilder = new StateHistoryRebuilder(source, chainId, genesis, profile, trust, work,
+                        memoryMb * 1024 * 1024, bases, maxRecordBytes);
+            } catch (IOException | RuntimeException failure) {
+                if (store != null) {
+                    store.close();
+                }
+                deleteQuietly(fetched);
+                throw failure;
+            }
+            return new Session(chainId, trust, identity.path("proofEncodingId").asText(null), rebuilder, store,
+                    fetched);
         }
 
         @Override
@@ -474,6 +523,27 @@ final class HistoryCommand {
                 rebuilder.close();
             } catch (IOException ignored) {
                 // Scratch space of this process only; nothing to keep.
+            }
+            if (store != null) {
+                try {
+                    store.close();
+                } catch (Exception ignored) {
+                    // Nothing of the store is kept.
+                }
+            }
+            deleteQuietly(fetched);
+        }
+
+        private static void deleteQuietly(Path directory) {
+            if (directory == null) {
+                return;
+            }
+            try (var walk = Files.walk(directory)) {
+                for (Path path : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
+                }
+            } catch (IOException ignored) {
+                // Scratch space of this process only.
             }
         }
     }
