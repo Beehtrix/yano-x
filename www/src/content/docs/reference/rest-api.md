@@ -210,8 +210,17 @@ header and an empty `messages` list.
 that is not an anchored version it keeps.
 
 ```json
-{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "..."}
+{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "...",
+ "archiveUrl": "https://history.example.org"}
 ```
+
+`archiveUrl` is present when the node sets `storage.history.public-url`: an
+`appchain history serve` for this chain answers
+`GET /state/proof/{keyHex}?height=` there with the state proof fields (`key`,
+`committedHeight`, `presence`, `valueHex`, `stateRoot`, `proofWireHex`), each
+rebuilt and checked against the node's root for the height. It does not return
+the height's certified header (block and finality certificate); take that from
+a node.
 
 | Route | When |
 |---|---|

@@ -55,6 +55,21 @@ class AppChainStorageTierResourceTest {
         assertThat(new AppChainResource.ChainScopedResource(full).messageById(ID).getStatus()).isEqualTo(404);
     }
 
+    /** ADR-076 D8: a node that advertises a history archive names it in STATE_PRUNED; one that does not, does not. */
+    @Test
+    void statePrunedNamesTheAdvertisedHistoryArchive() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.stateRetained(4)).thenReturn(false);
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+        assertThat(((Map<?, ?>) resource.stateProof("01", "4").getEntity()).containsKey("archiveUrl")).isFalse();
+
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.of("https://history.example.org/chain"));
+        Response pruned = resource.stateProof("01", "4");
+        assertThat(pruned.getStatus()).isEqualTo(410);
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+    }
+
     @Test
     void stateAtAPrunedHeightIsStatePrunedAndAboveTheTipIsUnavailable() {
         AppChainGateway gateway = gateway(1);

@@ -112,13 +112,32 @@ dependencies {
     testFixturesApi libs.jackson.databind
     testFixturesApi(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     testFixturesApi libs.slf4j.api
+    // The state history archive fixture computes real MPF roots for the archive it writes.
+    testFixturesImplementation(libs.cardano.client.mpf) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
 }
 
 // ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
+// ADR-076 T4: the large-state rebuild benchmark likewise.
 tasks.named('test') {
     useJUnitPlatform {
-        excludeTags 'adr073-outage'
+        excludeTags 'adr073-outage', 'adr076-benchmark'
     }
+}
+
+tasks.register('adr076RebuildBenchmark', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T4 state history rebuild benchmark (-Padr076Accounts, -Padr076Heights)'
+    useJUnitPlatform {
+        includeTags 'adr076-benchmark'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = '8g'
+    systemProperty 'adr076.accounts', providers.gradleProperty('adr076Accounts').getOrElse('1000000')
+    systemProperty 'adr076.heights', providers.gradleProperty('adr076Heights').getOrElse('10000')
+    systemProperty 'adr076.writes', providers.gradleProperty('adr076Writes').getOrElse('40')
+    testLogging { showStandardStreams = true }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register('adr073OutageTest', Test) {

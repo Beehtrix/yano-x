@@ -92,6 +92,16 @@ public final class AppChainPropertyKeys {
             "yano.app-chain.storage.history.segment-max-seconds";
     /** ADR-076 D4: DuckDB's memory limit in MiB for each seal. Node-local. */
     public static final String STORAGE_HISTORY_MEMORY_LIMIT_MB = "yano.app-chain.storage.history.memory-limit-mb";
+    /** ADR-076 D5: a snapshot of the archived state is folded at every multiple of this many heights. Node-local. */
+    public static final String STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS =
+            "yano.app-chain.storage.history.snapshot-every-heights";
+    /** ADR-076 D5, D7: the newest folded snapshots kept locally. Node-local. */
+    public static final String STORAGE_HISTORY_SNAPSHOT_KEEP = "yano.app-chain.storage.history.snapshot-keep";
+    /**
+     * ADR-076 D8, Q8: where an {@code appchain history serve} for this chain answers; the history routes add it to
+     * {@code STATE_PRUNED}. Node-local.
+     */
+    public static final String STORAGE_HISTORY_PUBLIC_URL = "yano.app-chain.storage.history.public-url";
     /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.

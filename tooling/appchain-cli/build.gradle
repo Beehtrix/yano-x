@@ -8,11 +8,22 @@ dependencies {
     implementation project(':tooling:appchain-gateway')
     implementation libs.jackson.databind
     implementation libs.jackson.dataformat.yaml
+    // ADR-076 D8: appchain history rebuilds state with the framework's archive reader, a disk-backed MPF trie
+    // over RocksDB, and DuckDB for the Parquet files. DuckDB, RocksDB and the MPF RocksDB store come from the JVM
+    // distribution's yano.jar, which the launcher puts on the classpath for history; they are not shipped twice.
+    implementation(project(':framework:core')) {
+        transitive = false
+    }
     runtimeOnly libs.slf4j.nop
     // Tests encode host topic state the way a node serves it.
     testImplementation(project(':framework:api')) {
         transitive = false
     }
+    // A state history archive written by the real capture, sealer and folder, and what yano.jar provides.
+    testImplementation testFixtures(project(':framework:core'))
+    testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
+    testRuntimeOnly libs.rocksdb
+    testRuntimeOnly libs.duckdb.jdbc
 }
 
 application {

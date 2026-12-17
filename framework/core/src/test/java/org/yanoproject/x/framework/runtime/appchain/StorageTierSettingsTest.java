@@ -162,6 +162,32 @@ class StorageTierSettingsTest {
                 .history().memoryLimitBytes()).isEqualTo(64L << 20);
     }
 
+    /** ADR-076 D5, D8: the snapshot settings and the public archive URL, with their defaults and bounds. */
+    @Test
+    void theSnapshotSettingsAndPublicUrlParse() {
+        StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.SNAPSHOT_EVERY_HEIGHTS, "5000", StateHistorySettings.SNAPSHOT_KEEP, "3",
+                StateHistorySettings.PUBLIC_URL, " https://history.example.org/chain ")))
+                .history();
+        assertThat(history.snapshotEveryHeights()).isEqualTo(5_000);
+        assertThat(history.snapshotKeep()).isEqualTo(3);
+        assertThat(history.publicUrl()).contains("https://history.example.org/chain");
+        assertThat(StateHistorySettings.DEFAULTS.snapshotEveryHeights()).isEqualTo(100_000);
+        assertThat(StateHistorySettings.DEFAULTS.snapshotKeep()).isEqualTo(2);
+        assertThat(StateHistorySettings.DEFAULTS.publicUrl()).isEmpty();
+        for (String key : new String[]{StateHistorySettings.SNAPSHOT_EVERY_HEIGHTS,
+                StateHistorySettings.SNAPSHOT_KEEP}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(key, "0")))).as(key).isInstanceOf(IllegalArgumentException.class).hasMessageContaining(key);
+        }
+        for (String url : new String[]{"history.example.org", "ftp://history.example.org", "https://"}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(StateHistorySettings.PUBLIC_URL, url)))).as(url)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(StateHistorySettings.PUBLIC_URL);
+        }
+    }
+
     @Test
     void refusesUnknownTiersAndNonPositiveWindows() {
         assertThatThrownBy(() -> tier("Archive"))

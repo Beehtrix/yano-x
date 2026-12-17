@@ -132,6 +132,24 @@ nesting).
 - The block-data column families (`app_blocks`, `app_msgs`, `app_outcomes`, `app_query_index`) are compressed with
   ZSTD in 16 KiB blocks, about 11 % smaller than Snappy. Ledgers written by earlier builds are read as they are and
   shrink as RocksDB compacts them.
+- A folder thread folds a snapshot of the whole state from sealed segments every
+  `storage.history.snapshot-every-heights` (default 100,000), within the same `memory-limit-mb`, and keeps
+  `storage.history.snapshot-keep` (default 2) plus the newest verified snapshot and its base, and the archive's
+  oldest snapshot when it does not start at height 1. A snapshot holds every live key once (about the size of the
+  live state in Parquet), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
+  a fold waits for `min-free-mb` free there. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
+  commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
+  shortens historical queries at the cost of more folds.
+- Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` after each fold, for
+  example daily, with `--from` one above the newest verified snapshot's height (the default replays from height
+  1): it checks every height and snapshot against your node's roots and marks them verified (retention keeps the
+  newest verified snapshot). It exits non-zero when nothing was checked. Advance the scheduled `--from` only after
+  a run that exited 0; after a failure, run the same range again. `appchain history serve` answers
+  historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
+  `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process with
+  DuckDB limited to `--memory-mb` (default 256) per query and its scratch RocksDB on `--work`; a cold query
+  materializes its base snapshot on disk (about the live state's size), later ones reuse it. Like sealing, it
+  needs a glibc Linux or macOS for DuckDB.
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
