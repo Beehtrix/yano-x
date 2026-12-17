@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Accepted (2026-12-17, r15g; accepted by the maintainer after Fable and Codex approval). Implementation in progress (M7 planned, not started): M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
+- **Status:** Accepted (2026-12-17, r15h; accepted by the maintainer after Fable and Codex approval). Implementation in progress (M7 planned, not started): M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -760,12 +760,21 @@ payments a year (estimates from the measured per-payment figures above; T18 meas
 |---|---:|---:|---:|
 | Everything local (`local-retention: all`) | ~740 B | ~2.2 TB | ~4.4 TB |
 | Write records in object storage, short `local-retention` (D7): RocksDB block data | ~541 B | ~1.6 TB | ~3.25 TB |
-| Lever 5 (D11, r13): write records and bodies in object storage; RocksDB block data with stubs | ~330–430 B (estimate) | ~1.0–1.3 TB | ~2.0–2.6 TB |
+| Lever 5 (D11, r13): write records and bodies in object storage; RocksDB block data with stubs | 259 B (T19, measured) | ~0.78 TB | ~1.55 TB |
 
-The lever-5 row is an **estimate, not a measurement**: stub 100–200 B plus outcomes ~118 B plus indexes ~111 B.
-Header-only (D11, deferred) would be about 230 B, ~0.7 TB a year. With everything local D11 gains nothing: the stub plus
-the body part (~100–200 + ~183 B) is about today's ~312 B or more, so that row is ~710–810 B, ~2.1–2.4 TB. T19 measures
-the stub; T18 the total.
+**T19 measured the lever-5 row** (`adr/benchmarks/076-m5/T19.md`, with both runs' JSON reports): 1 M wallets, 10 M
+real owner-signed payments at 1,000 per block through the production commit path into a store with the production
+options, measured after full compaction. RocksDB growth per payment: stub 35.3 B (the r13 estimate was 100–200 B:
+chain id, topic, sender, expiry and auth scheme repeat within a block, so mainly the 32-byte id remains), outcomes
+115.3 B, indexes 108.1 B, and the live trie about 0.36 B (about 330 B per block from the per-block entry, about 3 B per
+payment at 100 per block), 259.0 B in all (260.9 B at 100 per block), inside goal 6 with about 240 B to spare. The
+state-history queue does not grow (the sealer drains it; it holds at most one segment's unsealed tail). Full blocks
+measured 312.8 B and header-only 0.11 B, so a header-only node would be about 224 B, ~0.67 TB a year (deferred). The
+body part in the segment format is 315.1 B per payment (the r13 estimate of ~183 B assumed ZSTD-19 over 10,000
+wallets; at 1 M wallets a 16 MiB chunk holds few repeats), so with everything local D11 costs slightly more than full
+blocks, about 784 B against 746 B (~2.35 TB a year). Write records measured 209.9 B per payment at 1,000 per block
+and 201.8 B at 100 per block (§1.3a's 197.4 B was at 100 per block). Under lever 5 each store grows by about 525 B per
+payment, ~1.58 TB a year (bodies 0.95 TB, write records 0.63 TB). T18 measures the total on a cluster.
 
 All rows grow linearly because an `archive` node keeps every block. The second row leaves out the write records
 (~197 B per payment), which are in the bucket. All rows leave out the fixed costs above; in the second row the
@@ -841,7 +850,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
 - **Budget.** About 2.2 TB a year with everything local (r14); levers 3 and 4 are not taken (r11). With write records in
   object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs old bodies out of RocksDB
-  (lever 5, the optional D11: about 1.0–1.3 TB a year, an estimate until T19). §7 states the levers and the decision.
+  (lever 5, the optional D11: about 0.78 TB a year, measured by T19). §7 states the levers and the decision.
 - **Bodies only in object storage (D11).** After a strip, old bodies exist only in the stores (and in local segments
   until D7 retention removes them). A single store then holds the only copy; a store that later loses objects loses
   those bodies unless another store holds them, and coverage reports the loss as a gap. Mitigation: stripping needs
@@ -1135,3 +1144,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   default, with joining from a ledger checkpoint (option C) still the default. A node replaying from genesis past a
   strip horizon takes stripped bodies from the archive, checked against the trusted stubs, so it no longer needs a
   full-body peer; no archive reads go on a validator's serving paths. T21 tests it.
+- **r15h** (2026-12-17; T19 measured, Fable reviewed): §7's lever-5 row becomes 259 B per payment, ~0.78 TB a year
+  (estimate was 330–430 B); the stub is 35 B and the body part 315 B; with everything local D11 costs about 38 B per
+  payment more than full blocks; each store grows ~1.58 TB a year under lever 5; write records measured 202–210 B. The
+  M5 gate passes.
