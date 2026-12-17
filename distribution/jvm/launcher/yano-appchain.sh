@@ -68,8 +68,9 @@ appchain_cutover() {
 }
 
 # ADR-076 D8: appchain history runs the app-chain tooling with the node's own yano.jar after it on the classpath:
-# DuckDB, RocksDB and the MPF RocksDB store ship once, in yano.jar. D7: the s3 and file store bundles, installed or
-# optional, come last, so an archive can be read from a bucket (--store s3) or a file store (--store-dir).
+# RocksDB and the MPF RocksDB store ship once, in yano.jar; the archive's pure-Java ZSTD codec is in tools/lib. D7:
+# the s3 and file store bundles, installed or optional, come last, so an archive can be read from a bucket
+# (--store s3) or a file store (--store-dir).
 appchain_history() {
     local lib="$YANO_ROOT/tools/lib"
     if [ ! -f "$YANO_ROOT/yano.jar" ] || [ ! -d "$lib" ]; then
