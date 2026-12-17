@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Accepted (2026-12-17, r15e; accepted by the maintainer after Fable and Codex approval). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
+- **Status:** Accepted (2026-12-17, r15f; accepted by the maintainer after Fable and Codex approval). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -180,7 +180,9 @@ every frame decoded back and compared). The script and outputs are not yet in th
   strips, the node checks a body part against its own blocks (D11).
 - **Trusted roots for the history tool** come from a node of the operator's own organisation (its committed
   block headers, which the tool does not re-verify; `archive` and `prune-proofs` keep every header) or from an L1
-  anchor plus the per-block entry chain (M4). The tool refuses without one (D8); a trusted root the source cannot
+  anchor plus the per-block entry chain (M4). The tool takes the anchor from the trusted node's own L1-confirmed
+  anchor records (an anchor whose L1 inclusion was rolled back is not offered) and does not read L1 itself; the
+  package carries the Cardano transaction reference so a verifier can check it on L1. The tool refuses without one (D8); a trusted root the source cannot
   supply is an error that stops the command, never evidence against the archive. Roots stored in the archive's own files are hints, never trusted.
 - **Confidentiality.** The archive holds full state values, the same data a node serves to anyone who may query it.
   On a chain whose state is not public, the bucket must be private and encrypted at rest (Q7). Store credentials are
@@ -479,9 +481,10 @@ node-local option.
 ### D8. Historical proofs are rebuilt by `appchain history`, not by the validator
 
 - Commands (a separate process, never inside the validator):
-  - `appchain history prove --height H --key K --trust <node-url | anchor>`: the ADR-071 Q-A proof package (M2
-    returns the key, height, trusted root and proof bytes; the certified header for H comes from a node; the full
-    package and anchor trust come in M4);
+  - `appchain history prove --height H --key K --trust <node-url> [--anchor <A|latest>]`: the ADR-071 Q-A proof
+    package (M2 returns the key, height, trusted root and proof bytes; M4 adds the trusted root, the certified tip
+    header by default or with `--anchor` an L1 anchor the trusted node confirmed, and the proof of `entry(H+1)` under
+    that root);
   - `appchain history state --height H --key K --trust …`;
   - `appchain history verify [--from --to] --trust …`: every height's root checked against the trusted header root of
     that height, every snapshot (writes the verified markers, D5);
@@ -1122,3 +1125,6 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   compressed size and SHA-256 before it writes a verified marker; `max-record-mb` is at most 1,024 (D3);
   `aircompressor-v3` ships once, inside `yano.jar`, which `appchain history` always loads (D8); an archive in the
   earlier format is not read and shows as gaps, so a preview node upgrading removes it or redeploys.
+- **r15f** (2026-12-17; M4 implementation review, Fable with Codex): D8 writes `prove`'s flags as implemented
+  (`--trust <node-url>` with an optional `--anchor`); §3 states that the anchor comes from the trusted node's
+  L1-confirmed records, never a rolled-back one, and that the tool does not read L1.
