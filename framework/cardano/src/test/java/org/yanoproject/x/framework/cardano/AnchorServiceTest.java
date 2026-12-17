@@ -614,6 +614,14 @@ class AnchorServiceTest {
                 assertThat(entry.toHeight()).isEqualTo(3));
     }
 
+    /** An unreadable confirmation journal confirms no anchor, by height or as the newest. */
+    @Test
+    void anUnreadableJournalConfirmsNoAnchor() {
+        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, new byte[]{1, 2, 3, 4, 5});
+        assertThat(AnchorService.confirmedAt(ledger, 3)).isEmpty();
+        assertThat(AnchorService.newestConfirmed(ledger)).isEmpty();
+    }
+
     /** ADR-038 D8a: v1 journals decode as legacy entries, which never count toward the F7 frontier. */
     @Test
     void legacyHistoryEntriesAreDecodedButExcludedFromTheFrontier() throws Exception {

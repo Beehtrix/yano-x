@@ -179,6 +179,63 @@ class AppChainEvidenceTest {
                 badAnchor, "anchor-evidence-chain", Set.of(pubA), 1).valid()).isFalse();
     }
 
+    /**
+     * ADR-076 D8: with the newest anchor orphaned by an L1 rollback (anchor_last_* still names it), the evidence
+     * bundle's anchor and the message proof package's anchorReference both name the newest canonical confirmation.
+     */
+    @Test
+    void evidence_andPackage_nameTheNewestCanonicalAnchor() throws Exception {
+        String pubA = HexUtil.encodeHexString(KeyGenUtil.getPublicKeyFromPrivateKey(KEY_A));
+        AppChainConfig config = AppChainConfig.builder("orphan-anchor-chain")
+                .signingKeyHex(HexUtil.encodeHexString(KEY_A))
+                .memberKeysHex(Set.of(pubA))
+                .proposerKeyHex(pubA)
+                .threshold(1)
+                .blockIntervalMs(300)
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .build();
+        node = new AppChainSubsystem(config, 42, null, null,
+                tempDir.resolve("ledger-orphan").toString(), null, log);
+        node.start();
+        long[] heights = new long[3];
+        String[] ids = new String[3];
+        for (int i = 0; i < 3; i++) {
+            long previous = node.tipHeight();
+            ids[i] = node.submit("t", ("m" + i).getBytes(StandardCharsets.UTF_8));
+            byte[] id = HexUtil.decodeHexString(ids[i]);
+            awaitTrue("m" + i + " finalized", () -> node.messageHeight(id).map(h -> h > previous).orElse(false));
+            heights[i] = node.messageHeight(id).orElseThrow();
+        }
+        long canonical = heights[1];
+        long orphaned = heights[2];
+        byte[] canonicalHash = AppBlockCodec.blockHash(node.block(canonical).orElseThrow());
+        byte[] orphanedHash = AppBlockCodec.blockHash(node.block(orphaned).orElseThrow());
+        byte[] l1BlockHash = new byte[32];
+        Arrays.fill(l1BlockHash, (byte) 0x22);
+        AppLedgerStore ledger = ledgerOf(node);
+        ledger.metaPutAll(Map.of("anchor_last_height", orphaned, "anchor_last_slot", 200L),
+                Map.of("anchor_last_block_hash", orphanedHash,
+                        "anchor_last_tx", "bb".repeat(32).getBytes(StandardCharsets.UTF_8)));
+        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
+                new AnchorService.Confirmation(1, canonical, "aa".repeat(32), 100L, canonicalHash, l1BlockHash),
+                new AnchorService.Confirmation(canonical + 1, orphaned, "bb".repeat(32), 200L, orphanedHash,
+                        null))));
+
+        byte[] target = HexUtil.decodeHexString(ids[0]);
+        EvidenceBundle bundle = node.evidence(target).orElseThrow();
+        assertThat(bundle.anchor()).isNotNull();
+        assertThat(bundle.anchor().anchoredHeight()).isEqualTo(canonical);
+        assertThat(bundle.anchor().txHash()).isEqualTo("aa".repeat(32));
+        assertThat(EvidenceVerifier.verify(bundle, "orphan-anchor-chain", Set.of(pubA), 1).anchoredToL1()).isTrue();
+
+        var proofPackage = node.messageProofPackage(target).orElseThrow();
+        assertThat(proofPackage.anchorReference().anchoredHeight()).isEqualTo(canonical);
+        assertThat(proofPackage.anchorReference().transactionHash()).isEqualTo("aa".repeat(32));
+        assertThat(proofPackage.evidence().anchor().anchoredHeight()).isEqualTo(canonical);
+        assertThat(proofPackage.evidence().anchor().txHash())
+                .isEqualTo(proofPackage.anchorReference().transactionHash());
+    }
+
     @Test
     void evidence_oversizedAnchoredSegment_fallsBackToSingleUnanchoredBlock() throws Exception {
         String pubA = HexUtil.encodeHexString(KeyGenUtil.getPublicKeyFromPrivateKey(KEY_A));

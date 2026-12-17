@@ -641,7 +641,7 @@ final class AnchorService {
         if (encoded == null || encoded.length == 0 || height <= 0) {
             return Optional.empty();
         }
-        return ConfirmationHistory.decode(encoded).stream()
+        return readable(encoded).stream()
                 .filter(value -> value.toHeight() == height && value.l1BlockHash() != null)
                 .findFirst();
     }
@@ -652,9 +652,18 @@ final class AnchorService {
         if (encoded == null || encoded.length == 0) {
             return Optional.empty();
         }
-        return ConfirmationHistory.decode(encoded).stream()
+        return readable(encoded).stream()
                 .filter(value -> value.l1BlockHash() != null)
                 .max(java.util.Comparator.comparingLong(Confirmation::toHeight));
+    }
+
+    /** The journal's entries, or none when it cannot be decoded: an unreadable journal confirms no anchor. */
+    private static List<Confirmation> readable(byte[] encoded) {
+        try {
+            return ConfirmationHistory.decode(encoded);
+        } catch (IllegalArgumentException unreadable) {
+            return List.of();
+        }
     }
 
     static Consumer<WriteBatch> reconcileHistory(AppLedgerStore ledger, BiPredicate<Long, byte[]> canonicalAtSlot) {

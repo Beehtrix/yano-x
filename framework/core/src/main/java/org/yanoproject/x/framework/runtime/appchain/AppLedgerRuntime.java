@@ -3208,7 +3208,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 blockRootProof = null;
             }
 
-            var evidence = evidenceWithinGeneration(id).orElse(null);
+            var evidence = evidenceWithinGeneration(id, anchor).orElse(null);
             var availability = supplied != null && supplied.getAuthProof() != null
                     && supplied.getAuthProof().length == AppChainConfig.ED25519_SIGNATURE_BYTES
                     ? ProofLabVocabulary.Availability
@@ -4697,11 +4697,17 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     @Override
     public Optional<EvidenceBundle> evidence(byte[] messageId) {
-        return generationUseOr(Optional.empty(), () -> evidenceWithinGeneration(messageId));
+        return generationUseOr(Optional.empty(), () -> evidenceWithinGeneration(messageId,
+                latestAnchorCommitmentWithinGeneration().orElse(null)));
     }
 
+    /**
+     * The evidence bundle of a message, L1-linked to {@code anchor} (the newest confirmed anchor, as
+     * {@link #latestAnchorCommitmentWithinGeneration} reports it; {@code null} for none) when it covers the message.
+     * The proof package passes the anchor it names itself, so both name the same confirmation.
+     */
     private Optional<EvidenceBundle>
-            evidenceWithinGeneration(byte[] messageId) {
+            evidenceWithinGeneration(byte[] messageId, AppAnchorCommitment anchor) {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null) {
             return Optional.empty();
@@ -4715,10 +4721,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         // Evidence verifies against the epoch in effect at the message's height
         MemberGroup.Epoch epoch = group.epochAt(messageHeight);
         List<String> members = new ArrayList<>(epoch.members());
-        long anchoredHeight = currentLedger.metaLong("anchor_last_height", 0L);
-        byte[] anchoredBlockHash = currentLedger.metaBytes("anchor_last_block_hash");
-        String anchorTx = currentLedger.metaString("anchor_last_tx");
-        long anchorSlot = currentLedger.metaLong("anchor_last_slot", 0L);
+        long anchoredHeight = anchor == null ? 0L : anchor.anchoredHeight();
+        byte[] anchoredBlockHash = anchor == null ? null : anchor.blockHash();
+        String anchorTx = anchor == null ? null : anchor.transactionHash();
+        long anchorSlot = anchor == null ? 0L : anchor.l1Slot();
 
         List<AppBlock> blocks = new ArrayList<>();
         EvidenceBundle.AnchorRef anchorRef = null;
