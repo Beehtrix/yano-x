@@ -176,6 +176,23 @@ nesting).
   cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
   `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
   `prove` with the store options and without `--archive` to read from the store alone.
+- `storage.history.archive-bodies=true` (optional, `archive` tier of an MPF chain, with at least one store) seals each
+  height's messages into the archive and strips old bodies from RocksDB, keeping ids, outcome records, indexes and
+  message stubs: the node's RocksDB grows by about 0.78 TB a year at 250 million payments a month instead of keeping
+  every body, and each store grows by about 1.58 TB a year (bodies about 0.95 TB, write records about 0.63 TB). A
+  height is stripped only when it is below the newest L1-confirmed anchor less `retention.keep-blocks`, every sink and
+  the cutover hold, and at or below `archivedThrough`: every segment from the body cursor up has a body part this node
+  checked against its own blocks in this run and every store returned with matching checksums. The retention tick
+  strips at most 1,000 blocks or about 250 ms at a time. After a strip, the bodies below the cursor exist only in the
+  stores: protect them as backups. The node then answers those messages with `410 PRUNED` (with `archiveUrl`) and
+  serves no catch-up below the cursor, so name full-body peers (plain `archive` or `prune-proofs`) in
+  `storage.archive-peers` for nodes that replay from genesis; read-back from the archive is planned. Without a store
+  the archive is `DEGRADED` and nothing is stripped; watch `stripHeldBy` and
+  `yano_appchain_storage_history_bodies_strip_held`. A stripped node does not start as plain `archive` or
+  `prune-proofs`; its ledger checkpoint starts `prune-history`, or `archive` with the setting, which strips only after
+  the donor's segments are in its archive (shared store prefix or `appchain history import`). `appchain history
+  block --height <h>` returns archived messages checked against your node's stubs. See the user guide (§13, body
+  archive).
 - A gap (capture suspended, heights below the archive's start, a range lost locally and in every store) keeps the
   archive `DEGRADED` until it is filled from a **replay archive node**: a separate, non-member node with its own key
   and node directory, configured for the chain in tier `archive`, started from an empty store or from a ledger

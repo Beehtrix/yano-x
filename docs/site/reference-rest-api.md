@@ -249,6 +249,17 @@ holds its id; it then answers with its position:
 | `GET /outcomes/{source}/{lookupKeyHex}/proof` | The record is older than the history window, or a lookup by key alone missed on a node that dropped history. |
 | `GET /stream?fromHeight=` | `fromHeight` is given and below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. An open stream that a prune overtakes is closed; reconnect from there. |
 
+An `archive` node with `storage.history.archive-bodies` strips bodies into its
+state history archive. Its `PRUNED` answers for a stripped body (the message
+routes and `GET /stream`) add `archiveUrl` when it sets
+`storage.history.public-url`; `appchain history serve` there answers
+`GET /blocks/{height}` with the height's archived messages, each checked
+against the node's stubs and then by id and signature. `GET /blocks/{height}`
+on the node reports, for every message, `messageId`, `topic`, `sender`,
+`senderSeq`, `bodyHex`, `version`, `chainId`, `expiresAt` and `authScheme`;
+below the body cursor `bodyHex` is empty and the block carries
+`"bodiesPruned": true` (with `archiveUrl` when set).
+
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
@@ -285,6 +296,13 @@ holds and `local-retention` lets go, kept only because no snapshot at or above
 them is verified yet. When these
 grow, run `appchain history verify`. A height whose only copy is in a store
 counts as covered; a part removed from a store, with no local copy, is a gap.
+With `storage.history.archive-bodies` it adds `archiveBodies`, `bodyCursor`,
+`archivedThrough` and `archivedThroughAtMs`, `bodiesArchivedFrom` (with
+`bodiesNotArchived` when bodies below it were stripped before any body part held
+them), `bodySegmentsChecked`, `bodySegmentsStoreChecked`,
+`bodySegmentsFetched`, `bodySegmentsRefused`, `bodyLastError`, `stripHeld` and
+`stripHeldBy` (what holds the strip), and `bodyArchiveDegraded` when no store
+is configured (the archive is then `DEGRADED`).
 
 ## Submission semantics
 
