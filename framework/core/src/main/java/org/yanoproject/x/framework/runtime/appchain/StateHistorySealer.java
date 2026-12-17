@@ -236,6 +236,14 @@ final class StateHistorySealer implements AutoCloseable {
         nextCheckMs = clockMs.getAsLong() + CHECK_INTERVAL_MS;
     }
 
+    /** Runs the start checks and the body archive's pass on the thread's next pass (tests; an operator's repair). */
+    void checkSoon() {
+        nextCheckMs = Long.MIN_VALUE;
+        synchronized (wakeup) {
+            wakeup.notifyAll();
+        }
+    }
+
     /**
      * D11: archived-through, recomputed from scratch on every coverage pass. Against an archive that failed its start
      * checks nothing counts; a pass that fails leaves the last value to age out, so the tick then strips nothing.

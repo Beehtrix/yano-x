@@ -110,7 +110,8 @@ final class StateHistoryBodyArchive {
 
     // Written by the sealer thread; read by the tick and status.
     private volatile Published published;
-    private volatile long bodiesArchivedFrom;
+    /** The merged ranges of known segments with a body part, as of the last pass (status). */
+    private volatile List<long[]> bodyRuns = List.of();
     private volatile int nodeChecks;
     private volatile int storeChecks;
     private volatile int fetched;
@@ -174,7 +175,7 @@ final class StateHistoryBodyArchive {
         view.segments().forEach(segment -> localSegments.put(segment.name(), segment));
         Map<String, StateHistoryArchiveView.Segment> known = new LinkedHashMap<>(localSegments);
         current.segments().forEach(segment -> known.putIfAbsent(segment.name(), segment));
-        bodiesArchivedFrom = archivedFrom(known.values(), cursor);
+        bodyRuns = runs(known.values());
         if (!current.configured()) {
             published = new Published(cursor, cursor, now, NO_STORE);
             return;
@@ -331,31 +332,34 @@ final class StateHistoryBodyArchive {
                 .orElseThrow(() -> new IOException("segment " + segment.name() + " is not complete after its fetch"));
     }
 
-    /**
-     * The lowest height from which every height up to the body cursor is in a known segment with a body part; the
-     * cursor + 1 when the cursor's height is in none; 0 before any strip.
-     */
-    private static long archivedFrom(java.util.Collection<StateHistoryArchiveView.Segment> segments, long cursor) {
-        if (cursor <= 0) {
-            return 0;
-        }
+    /** The merged ranges of {@code segments} with a body part, in height order. */
+    private static List<long[]> runs(java.util.Collection<StateHistoryArchiveView.Segment> segments) {
         List<StateHistoryArchiveView.Segment> withBodies = new ArrayList<>(segments.stream()
                 .filter(StateHistoryArchiveView.Segment::hasBodies).toList());
         withBodies.sort(Comparator.comparingLong(StateHistoryArchiveView.Segment::from));
-        long runFrom = -1;
-        long runTo = -2;
+        List<long[]> runs = new ArrayList<>();
         for (StateHistoryArchiveView.Segment segment : withBodies) {
-            if (segment.from() > runTo + 1) {
-                if (runFrom > 0 && runFrom <= cursor && runTo >= cursor) {
-                    return runFrom;
-                }
-                runFrom = segment.from();
-                runTo = segment.to();
+            long[] last = runs.isEmpty() ? null : runs.get(runs.size() - 1);
+            if (last != null && segment.from() <= last[1] + 1) {
+                last[1] = Math.max(last[1], segment.to());
             } else {
-                runTo = Math.max(runTo, segment.to());
+                runs.add(new long[]{segment.from(), segment.to()});
             }
         }
-        return runFrom > 0 && runFrom <= cursor && runTo >= cursor ? runFrom : cursor + 1;
+        return List.copyOf(runs);
+    }
+
+    /**
+     * The lowest height from which every height up to the body cursor is in a known segment with a body part; the
+     * cursor + 1 when the cursor's height is in none.
+     */
+    private static long archivedFrom(List<long[]> runs, long cursor) {
+        for (long[] run : runs) {
+            if (run[0] <= cursor && run[1] >= cursor) {
+                return run[0];
+            }
+        }
+        return cursor + 1;
     }
 
     /** The body archive's part of {@code storage.history} (D11); a store-less archive is {@code DEGRADED}. */
@@ -366,8 +370,8 @@ final class StateHistoryBodyArchive {
         Published value = published;
         status.put("archivedThrough", value == null ? cursor : Math.max(cursor, value.through()));
         status.put("archivedThroughAtMs", value == null ? 0L : value.atMs());
-        long from = bodiesArchivedFrom;
         if (cursor > 0) {
+            long from = archivedFrom(bodyRuns, cursor);
             status.put("bodiesArchivedFrom", from);
             if (from > 1) {
                 Map<String, Object> notArchived = new LinkedHashMap<>();
