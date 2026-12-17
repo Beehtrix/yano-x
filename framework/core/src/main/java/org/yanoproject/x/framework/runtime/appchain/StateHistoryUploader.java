@@ -1,0 +1,624 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import org.slf4j.Logger;
+import org.yanoproject.runtime.util.LifecycleFailures;
+import org.yanoproject.x.framework.api.appchain.publication.StatePublicationStore;
+import org.yanoproject.x.framework.publication.ObjectDigest;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
+
+/**
+ * The uploader of the state history archive (ADR-076 D6, D7): one thread per runtime that copies every sealed segment
+ * and every snapshot to each configured store, under {@code v1/<namespace>/history/<segments|snapshots>/<name>/}.
+ *
+ * <p>One object at a time, one store at a time: its files first, its manifest last. Each file's local SHA-256 must be
+ * the one its manifest records (a damaged local file is never uploaded), and each upload is verified before the next
+ * file: the store confirms the SHA-256 it holds (an S3 put carries the checksum, which S3 checks), or the object is
+ * read back through the store's authenticated read and its size and SHA-256 compared. A put is create-only, so an
+ * object already there with the same bytes counts as uploaded and one with other bytes is an error. Only when every
+ * file and the manifest are verified is {@code markers/uploaded/<alias>/<segments|snapshots>/<name>} written; a stop
+ * or crash before that leaves the object to upload again, which re-puts the same keys and creates no duplicate.</p>
+ *
+ * <p>Each store is listed in full at start ({@code ListObjectsV2}, every page) and again, at most every
+ * {@link #RELIST_INTERVAL_MS}, while some segment it holds is not on the local disk, so a part deleted from the store
+ * is noticed. A segment counts as held by a store when the listing has every file at its manifest size (an upload
+ * marker alone is not presence, D6). The sealer adds the heights of segments held by a store to coverage, and the
+ * folder's retention deletes a local sole copy only when every store holds it ({@link StoreCopies}).</p>
+ *
+ * <p>An optional rate limit ({@code storage.history.upload-max-mbps}) paces uploads on average, file by file. A store
+ * that fails is reported in the status ({@code DEGRADED} with {@code uploadFailure}) and retried with backoff; nothing
+ * here runs on, waits for, or holds a lock of the consensus, execution, commit or API paths, and it never reads the
+ * ledger (H1, H6).</p>
+ */
+final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.StoreCopies {
+    static final long POLL_INTERVAL_MS = 10_000;
+    static final long MAX_BACKOFF_MS = 300_000;
+    static final long RELIST_INTERVAL_MS = 600_000;
+    /** The marker directory of uploads: {@code markers/uploaded/<alias>/…}. */
+    static final String UPLOADED = "uploaded";
+    private static final HexFormat HEX = HexFormat.of();
+    private static final int BUFFER = 1 << 16;
+
+    /** The steps of one object's upload, for fault injection (tests). */
+    enum Step {
+        /** One file is put and verified; {@code key} names it. */
+        FILE_VERIFIED,
+        /** The manifest is put and verified; the marker is not yet written. */
+        MANIFEST_VERIFIED
+    }
+
+    @FunctionalInterface
+    interface Faults {
+        Faults NONE = (step, alias, key) -> { };
+
+        void at(Step step, String alias, String key) throws Exception;
+    }
+
+    /** Waits between files to keep the average rate; tests observe it. */
+    @FunctionalInterface
+    interface Pacer {
+        Pacer SLEEP = Thread::sleep;
+
+        void pause(long millis) throws InterruptedException;
+    }
+
+    /** One store's state: what its last listing held, plus what was uploaded since. */
+    private static final class StoreState {
+        final StateHistoryStores.Target target;
+        final StoreStateHistorySource source;
+        final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
+        /** Segments present in the store by name; {@code null} until the first listing succeeds. */
+        volatile Map<String, StateHistoryArchiveView.Segment> segments;
+        volatile Set<String> snapshots;
+        volatile long listedAtMs;
+        /** The last failure of a listing or an upload to this store; {@code null} while it works. */
+        volatile String failure;
+        volatile long uploads;
+        volatile long uploadedBytes;
+
+        StoreState(StateHistoryStores.Target target, String namespaceHex) {
+            this.target = target;
+            this.source = new StoreStateHistorySource(target.store(), namespaceHex, null, 0);
+        }
+
+        boolean listed() {
+            return segments != null;
+        }
+    }
+
+    private final StateHistoryStores stores;
+    private final StateHistorySegment.ChainIdentity chain;
+    private final StateHistorySettings settings;
+    private final LocalStateHistorySource local;
+    private final LongSupplier clockMs;
+    private final Faults faults;
+    private final Logger log;
+    private final List<StoreState> states;
+    private final StateHistoryArchiveView.Manifests localManifests = new StateHistoryArchiveView.Manifests();
+    private final Object wakeup = new Object();
+    private volatile Pacer pacer = Pacer.SLEEP;
+    private volatile Thread thread;
+    private volatile boolean stopping;
+
+    // Written by the uploader thread only; read by status.
+    private volatile String uploadFailure;
+    private volatile long backoffMs;
+    private volatile long backlogObjects;
+    private volatile long backlogBytes;
+    private volatile long uploads;
+    private volatile long uploadedBytes;
+    private volatile long lastUploadMillis;
+    private volatile long passes;
+
+    StateHistoryUploader(StateHistoryStores stores, StateHistorySegment.ChainIdentity chain,
+                         StateHistorySettings settings, Path directory, LongSupplier clockMs, Faults faults,
+                         Logger log) {
+        this.stores = Objects.requireNonNull(stores, "stores");
+        this.chain = Objects.requireNonNull(chain, "chain");
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.local = new LocalStateHistorySource(Objects.requireNonNull(directory, "directory"));
+        this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.faults = Objects.requireNonNull(faults, "faults");
+        this.log = Objects.requireNonNull(log, "log");
+        List<StoreState> created = new ArrayList<>();
+        for (StateHistoryStores.Target target : stores.targets()) {
+            created.add(new StoreState(target, stores.namespaceHex()));
+        }
+        this.states = List.copyOf(created);
+    }
+
+    /** Starts the uploader thread: daemon, below normal priority. */
+    synchronized void start(String name) {
+        if (thread != null) {
+            throw new IllegalStateException("the state history uploader is already running");
+        }
+        Thread worker = new Thread(this::loop, "app-chain-history-uploader-" + name);
+        worker.setDaemon(true);
+        worker.setPriority(Thread.NORM_PRIORITY - 1);
+        thread = worker;
+        worker.start();
+    }
+
+    /**
+     * One pass: each store is listed when due, then every local segment and snapshot not yet marked uploaded to a
+     * store that works is uploaded to it, oldest first. The thread calls it every {@link #POLL_INTERVAL_MS}; tests
+     * call it directly. Throws the first store failure of the pass, after every store had its turn.
+     */
+    void runOnce() throws Exception {
+        passes++;
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, localManifests);
+        Set<String> localSegments = ConcurrentHashMap.newKeySet();
+        view.segments().forEach(segment -> localSegments.add(segment.name()));
+        IOException first = null;
+        for (StoreState state : states) {
+            if (stopping) {
+                return;
+            }
+            try {
+                if (listingDue(state, localSegments)) {
+                    list(state);
+                }
+                uploadAll(state, view);
+                if (state.failure != null) {
+                    log.info("State history: store '{}' works again", state.target.alias());
+                }
+                state.failure = null;
+            } catch (IOException | RuntimeException failure) {
+                if (stopping) {
+                    return;
+                }
+                state.failure = StateHistoryArchiveView.describe(failure);
+                if (first == null) {
+                    first = new IOException("store '" + state.target.alias() + "': " + state.failure, failure);
+                }
+            }
+        }
+        backlog(view);
+        if (first != null) {
+            throw first;
+        }
+    }
+
+    /** Lists every store again on the next pass (tests; an operator's repair). */
+    void relistNow() {
+        for (StoreState state : states) {
+            state.listedAtMs = Long.MIN_VALUE / 2;
+        }
+    }
+
+    private boolean listingDue(StoreState state, Set<String> localSegments) {
+        if (!state.listed() || state.failure != null) {
+            return true;
+        }
+        if (clockMs.getAsLong() - state.listedAtMs < RELIST_INTERVAL_MS) {
+            return false;
+        }
+        // Again only while a segment it holds is missing locally: otherwise the local copies cover it.
+        for (String name : state.segments.keySet()) {
+            if (!localSegments.contains(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void list(StoreState state) throws IOException {
+        StateHistoryArchiveView remote = StateHistoryArchiveView.scan(state.source, chain, state.manifests);
+        Map<String, StateHistoryArchiveView.Segment> segments = new ConcurrentHashMap<>();
+        remote.segments().forEach(segment -> segments.put(segment.name(), segment));
+        Set<String> snapshots = ConcurrentHashMap.newKeySet();
+        remote.snapshots().forEach(snapshot -> snapshots.add(snapshot.name()));
+        for (String problem : remote.problems()) {
+            log.debug("State history: store '{}': {}", state.target.alias(), problem);
+        }
+        state.segments = segments;
+        state.snapshots = snapshots;
+        state.listedAtMs = clockMs.getAsLong();
+    }
+
+    // ---- uploading (D7) -----------------------------------------------------------------------------------------
+
+    /** One file of an object to upload: its name, size and SHA-256 as the manifest records them. */
+    private record LocalFile(String name, long bytes, String sha256) {
+    }
+
+    private void uploadAll(StoreState state, StateHistoryArchiveView view) throws IOException {
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            if (stopping) {
+                return;
+            }
+            List<LocalFile> files = segment.files().stream()
+                    .map(file -> new LocalFile(file.name(), file.bytes(), file.sha256())).toList();
+            if (upload(state, StateHistorySource.Kind.SEGMENT, segment.name(), files)) {
+                state.segments.put(segment.name(), segment);
+            }
+        }
+        for (StateHistoryArchiveView.Snapshot snapshot : view.snapshots()) {
+            if (stopping) {
+                return;
+            }
+            List<LocalFile> files = snapshot.manifest().parts().stream()
+                    .map(part -> new LocalFile(part.name(), part.bytes(), part.sha256())).toList();
+            if (upload(state, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files)) {
+                state.snapshots.add(snapshot.name());
+            }
+        }
+    }
+
+    /**
+     * Uploads one object to one store unless it is marked uploaded there: files first, manifest last, each verified;
+     * then the marker. True when it was uploaded now; false when it was already marked or vanished locally (a folded
+     * snapshot deleted by retention).
+     */
+    private boolean upload(StoreState state, StateHistorySource.Kind kind, String name, List<LocalFile> files)
+            throws IOException {
+        String marker = marker(state.target.alias());
+        boolean listed = kind == StateHistorySource.Kind.SEGMENT ? state.segments.containsKey(name)
+                : state.snapshots.contains(name);
+        if (listed && local.marked(marker, kind, name)) {
+            return false;
+        }
+        // Not marked, or marked but gone from the store (removed there): put again. A put of an object the store
+        // holds with the same bytes counts as uploaded once verified.
+        local.unmark(marker, kind, name);
+        long started = System.nanoTime();
+        long bytes = 0;
+        Path object = local.object(kind, name);
+        try {
+            for (LocalFile file : files) {
+                if (stopping) {
+                    return false;
+                }
+                put(state, kind, name, object.resolve(file.name()), file.name(), file.bytes(), file.sha256());
+                bytes += file.bytes();
+                faults.at(Step.FILE_VERIFIED, state.target.alias(), state.source.key(kind, name, file.name()));
+            }
+            Path manifest = object.resolve(StateHistorySegment.MANIFEST);
+            long manifestBytes = Files.size(manifest);
+            String manifestSha = StateHistorySegment.sha256Hex(manifest);
+            if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
+                throw new IOException("the local manifest of " + kind.directory() + "/" + name
+                        + " does not match its name; it is not uploaded");
+            }
+            if (stopping) {
+                return false;
+            }
+            put(state, kind, name, manifest, StateHistorySegment.MANIFEST, manifestBytes, manifestSha);
+            bytes += manifestBytes;
+            faults.at(Step.MANIFEST_VERIFIED, state.target.alias(),
+                    state.source.key(kind, name, StateHistorySegment.MANIFEST));
+        } catch (NoSuchFileException vanished) {
+            if (!Files.isDirectory(object)) {
+                return false;
+            }
+            throw vanished;
+        } catch (IOException | RuntimeException failure) {
+            throw failure;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception injected) {
+            throw new IOException(injected.getMessage(), injected);
+        }
+        local.mark(marker, kind, name, ("{\"key\":\"" + state.source.key(kind, name, "") + "\",\"bytes\":" + bytes
+                + ",\"uploadedAtMs\":" + clockMs.getAsLong() + "}").getBytes(StandardCharsets.UTF_8));
+        long millis = (System.nanoTime() - started) / 1_000_000;
+        state.uploads++;
+        state.uploadedBytes += bytes;
+        uploads++;
+        uploadedBytes += bytes;
+        lastUploadMillis = millis;
+        log.info("State history: uploaded {}/{} to store '{}' ({} bytes, verified) in {} ms", kind.directory(), name,
+                state.target.alias(), bytes, millis);
+        return true;
+    }
+
+    /**
+     * Puts one local file and verifies it. Its local SHA-256 must be {@code sha256} (the manifest's); the store must
+     * confirm that SHA-256, or the object is read back and its size and SHA-256 compared.
+     */
+    private void put(StoreState state, StateHistorySource.Kind kind, String name, Path path, String file, long size,
+                     String sha256) throws IOException, InterruptedException {
+        String key = state.source.key(kind, name, file);
+        long started = System.nanoTime();
+        ObjectDigest digest;
+        MessageDigest sha = sha256();
+        try (InputStream in = new DigestInputStream(Files.newInputStream(path), sha)) {
+            digest = ObjectDigest.of(in, Long.MAX_VALUE);
+        }
+        if (digest.size() != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
+            throw new IOException("the local file " + kind.directory() + "/" + name + "/" + file
+                    + " does not match its manifest; it is not uploaded");
+        }
+        StatePublicationStore.PutResult result = state.target.store().put(key, path, digest.contentHash(), size,
+                digest.cid());
+        if (result.sha256().isPresent()) {
+            if (!HEX.formatHex(result.sha256().get()).equals(sha256)) {
+                throw new IOException("the store holds " + key + " with another SHA-256; it is not marked uploaded");
+            }
+        } else {
+            readBack(state, key, size, sha256);
+        }
+        pace(size + (result.sha256().isPresent() ? 0 : size), started);
+    }
+
+    private void readBack(StoreState state, String key, long size, String sha256) throws IOException {
+        MessageDigest sha = sha256();
+        long read = 0;
+        try (InputStream in = state.target.store().get(key, size)
+                .orElseThrow(() -> new IOException("the store does not hold " + key + " after its put"))) {
+            byte[] buffer = new byte[BUFFER];
+            for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
+                sha.update(buffer, 0, n);
+                read += n;
+            }
+        }
+        if (read != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
+            throw new IOException("the store returns " + key + " with " + read + " bytes and another SHA-256 than "
+                    + "the local file; it is not marked uploaded");
+        }
+    }
+
+    /** Keeps the average rate within {@code upload-max-mbps}: waits until {@code bytes} took their share of time. */
+    private void pace(long bytes, long startedNanos) throws InterruptedException {
+        long rate = settings.upload().maxBytesPerSecond();
+        if (rate <= 0) {
+            return;
+        }
+        long dueMs = bytes * 1000 / rate;
+        long tookMs = (System.nanoTime() - startedNanos) / 1_000_000;
+        if (dueMs > tookMs) {
+            pacer.pause(dueMs - tookMs);
+        }
+    }
+
+    private void backlog(StateHistoryArchiveView view) {
+        long objects = 0;
+        long bytes = 0;
+        for (StoreState state : states) {
+            String marker = marker(state.target.alias());
+            for (StateHistoryArchiveView.Segment segment : view.segments()) {
+                if (!local.marked(marker, StateHistorySource.Kind.SEGMENT, segment.name())) {
+                    objects++;
+                    bytes += segment.files().stream().mapToLong(StateHistorySegment.FileEntry::bytes).sum();
+                }
+            }
+            for (StateHistoryArchiveView.Snapshot snapshot : view.snapshots()) {
+                if (!local.marked(marker, StateHistorySource.Kind.SNAPSHOT, snapshot.name())) {
+                    objects++;
+                    bytes += snapshot.manifest().parts().stream().mapToLong(StateHistorySnapshot.Part::bytes).sum();
+                }
+            }
+        }
+        backlogObjects = objects;
+        backlogBytes = bytes;
+    }
+
+    static String marker(String alias) {
+        return UPLOADED + "/" + alias;
+    }
+
+    // ---- what the stores hold (D6, D7) --------------------------------------------------------------------------
+
+    /** The heights of segments some store holds, from the last listings plus uploads since. */
+    List<long[]> coverage() {
+        List<long[]> ranges = new ArrayList<>();
+        for (StateHistoryArchiveView.Segment segment : segments()) {
+            ranges.add(new long[]{segment.from(), segment.to()});
+        }
+        return ranges;
+    }
+
+    @Override
+    public Collection<StateHistoryArchiveView.Segment> segments() {
+        Map<String, StateHistoryArchiveView.Segment> union = new LinkedHashMap<>();
+        for (StoreState state : states) {
+            Map<String, StateHistoryArchiveView.Segment> held = state.segments;
+            if (held != null) {
+                held.forEach(union::putIfAbsent);
+            }
+        }
+        return union.values();
+    }
+
+    /**
+     * Whether every configured store holds the object, verified: each store works now, its listing (or an upload
+     * since) has the object, and the object's upload marker for it exists.
+     */
+    @Override
+    public boolean everyStoreHolds(StateHistorySource.Kind kind, String name) {
+        if (states.isEmpty()) {
+            return false;
+        }
+        for (StoreState state : states) {
+            if (state.failure != null || !state.listed()) {
+                return false;
+            }
+            boolean present = kind == StateHistorySource.Kind.SEGMENT ? state.segments.containsKey(name)
+                    : state.snapshots.contains(name);
+            if (!present || !local.marked(marker(state.target.alias()), kind, name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ---- status and lifecycle (D6) ------------------------------------------------------------------------------
+
+    /**
+     * The uploader's part of {@code storage.history}: each store's state, the backlog of objects not yet uploaded to
+     * every store, totals, the rate limit, and a failure, which makes an {@code OK} or {@code LAGGING} archive
+     * {@code DEGRADED}.
+     */
+    void addStatus(Map<String, Object> status) {
+        List<Map<String, Object>> stored = new ArrayList<>();
+        for (StoreState state : states) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("alias", state.target.alias());
+            entry.put("type", state.target.type());
+            String failure = state.failure;
+            entry.put("state", failure != null ? "FAILING" : state.listed() ? "OK" : "NOT_LISTED");
+            Map<String, StateHistoryArchiveView.Segment> held = state.segments;
+            Set<String> snapshots = state.snapshots;
+            entry.put("segments", held == null ? 0 : held.size());
+            entry.put("snapshots", snapshots == null ? 0 : snapshots.size());
+            entry.put("listedAtMs", state.listed() ? state.listedAtMs : 0L);
+            entry.put("uploads", state.uploads);
+            entry.put("uploadedBytes", state.uploadedBytes);
+            if (failure != null) {
+                entry.put("lastError", failure);
+            }
+            stored.add(entry);
+        }
+        status.put("stores", stored);
+        status.put("storeKeyPrefix", stores.keyPrefix());
+        status.put("uploadBacklogObjects", backlogObjects);
+        status.put("uploadBacklogBytes", backlogBytes);
+        status.put("uploads", uploads);
+        status.put("uploadedBytes", uploadedBytes);
+        status.put("lastUploadMillis", lastUploadMillis);
+        status.put("uploadMaxBytesPerSecond", settings.upload().maxBytesPerSecond());
+        String failure = uploadFailure;
+        if (failure == null) {
+            for (StoreState state : states) {
+                if (state.failure != null) {
+                    failure = "store '" + state.target.alias() + "': " + state.failure;
+                    break;
+                }
+            }
+        }
+        if (failure != null) {
+            status.put("uploadFailure", failure);
+            Object state = status.get("state");
+            if ("OK".equals(state) || "LAGGING".equals(state)) {
+                status.put("state", "DEGRADED");
+            }
+        }
+    }
+
+    /** Runs the next pass now instead of at the next poll. */
+    void wake() {
+        synchronized (wakeup) {
+            wakeup.notifyAll();
+        }
+    }
+
+    /**
+     * Stops the thread and waits for it, then closes the stores. An upload in progress is abandoned (its object is
+     * not marked, so it is uploaded again later); a store call that does not end on interrupt is cut by closing its
+     * store after a short wait. The uploader never touches the ledger, so the ledger may close after this returns.
+     */
+    @Override
+    public void close() {
+        stopping = true;
+        Thread worker = thread;
+        synchronized (wakeup) {
+            wakeup.notifyAll();
+        }
+        boolean interrupted = false;
+        boolean storesClosed = false;
+        while (worker != null && worker.isAlive()) {
+            worker.interrupt();
+            try {
+                worker.join(storesClosed ? 10_000 : 5_000);
+            } catch (InterruptedException wait) {
+                interrupted = true;
+            }
+            if (worker.isAlive()) {
+                if (!storesClosed) {
+                    // Cuts a store call blocked in I/O.
+                    stores.close();
+                    storesClosed = true;
+                } else {
+                    log.warn("State history uploader still stopping");
+                }
+            }
+        }
+        if (!storesClosed) {
+            stores.close();
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void loop() {
+        while (!stopping) {
+            long waitMs = POLL_INTERVAL_MS;
+            try {
+                runOnce();
+                if (uploadFailure != null) {
+                    log.info("State history uploader recovered");
+                }
+                uploadFailure = null;
+                backoffMs = 0;
+            } catch (Throwable failure) {
+                LifecycleFailures.rethrowIfProcessFatal(failure);
+                if (stopping) {
+                    break;
+                }
+                backoffMs = Math.min(MAX_BACKOFF_MS, Math.max(POLL_INTERVAL_MS, backoffMs * 2));
+                waitMs = backoffMs;
+                uploadFailure = StateHistoryArchiveView.describe(failure);
+                log.warn("State history uploader failed; retrying in {} ms (errorType={}): {}", backoffMs,
+                        failure.getClass().getName(), uploadFailure);
+            }
+            synchronized (wakeup) {
+                if (stopping) {
+                    break;
+                }
+                try {
+                    wakeup.wait(waitMs);
+                } catch (InterruptedException interrupted) {
+                    if (stopping) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Records the uploader's pass failure, as the thread does (tests that call {@link #runOnce()}). */
+    void recordFailureForTesting(Throwable failure) {
+        uploadFailure = failure == null ? null : StateHistoryArchiveView.describe(failure);
+    }
+
+    /** Observes the waits of the rate limit (tests). */
+    void pacerForTesting(Pacer observer) {
+        this.pacer = Objects.requireNonNull(observer, "observer");
+    }
+
+    long passes() {
+        return passes;
+    }
+
+    String uploadFailure() {
+        return uploadFailure;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+}

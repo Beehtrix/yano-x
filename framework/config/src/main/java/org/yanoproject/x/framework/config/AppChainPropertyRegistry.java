@@ -360,6 +360,17 @@ public final class AppChainPropertyRegistry {
         definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_PUBLIC_URL, PropertyType.STRING, null,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
                 "URL of an appchain history serve for this chain, advertised with STATE_PRUNED"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_STORES, PropertyType.STRING_LIST, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Aliases of state-publication-stores targets the state history archive is uploaded to (s3 with "
+                        + "credentials or file); unset, none"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_LOCAL_RETENTION, PropertyType.STRING, "all",
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "When a local segment may be deleted once every history store holds it: all (never), a height "
+                        + "count, or a duration such as 30d"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_UPLOAD_MAX_MBPS, PropertyType.LONG, null, 1L,
+                null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Average upload rate of the state history archive in megabits per second; unset, no limit"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
                 PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

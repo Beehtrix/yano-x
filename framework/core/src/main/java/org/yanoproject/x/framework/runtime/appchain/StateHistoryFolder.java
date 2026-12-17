@@ -39,9 +39,14 @@ import java.util.function.LongSupplier;
  * is fsynced, as segments are (D4). A fold in progress when the runtime stops is abandoned and redone; its temporary
  * directory is deleted at the next start.</p>
  *
- * <p>Retention ({@code snapshot-keep}, D7): the newest {@code snapshot-keep} snapshots stay; an older one that was
- * folded here is deleted locally (derived data) unless it is the newest verified snapshot or the snapshot below it.
- * A snapshot not folded here (a pinned base) is never deleted.</p>
+ * <p>Retention (D5, D7) runs on this thread too, so it never races a fold: every deletion of the archive happens
+ * between folds. The newest {@code snapshot-keep} snapshots stay; an older one that was folded here is derived data
+ * and is deleted, with or without a store, unless it is the newest verified snapshot, the snapshot below it, or the
+ * base of a covered interval that does not start at genesis. A local sole copy (a segment, or a snapshot not folded
+ * here) is deleted only when {@code storage.history.local-retention} allows it, every configured store holds it
+ * verified ({@link StoreCopies}), it is not a segment newer than the newest verified snapshot, and it is not the
+ * newest segment. Coverage for the pinned bases counts the segments the stores hold, so a segment that left the local
+ * disk never turns the snapshot above it into a pinned base: the two rules use one view.</p>
  *
  * <p>Nothing here runs on, waits for, or holds a lock of the consensus, execution or commit paths (H1, H6): a
  * failure is logged, reported in the status ({@code DEGRADED}), and retried with backoff.</p>
@@ -71,6 +76,27 @@ final class StateHistoryFolder implements AutoCloseable {
         void at(Step step) throws Exception;
     }
 
+    /** What the configured stores hold (ADR-076 D7); the uploader provides it. */
+    interface StoreCopies {
+        StoreCopies NONE = new StoreCopies() {
+            @Override
+            public java.util.Collection<StateHistoryArchiveView.Segment> segments() {
+                return List.of();
+            }
+
+            @Override
+            public boolean everyStoreHolds(StateHistorySource.Kind kind, String name) {
+                return false;
+            }
+        };
+
+        /** The segments at least one store holds, for coverage. */
+        java.util.Collection<StateHistoryArchiveView.Segment> segments();
+
+        /** Whether at least one store is configured and every one holds the object, verified, and works now. */
+        boolean everyStoreHolds(StateHistorySource.Kind kind, String name);
+    }
+
     private final StateHistoryQueue queue;
     private final AppLedgerStore ledger;
     private final StateHistorySegment.ChainIdentity chain;
@@ -86,6 +112,7 @@ final class StateHistoryFolder implements AutoCloseable {
     private final Set<StateHistoryParquet> active = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Path anchor;
     private volatile StateHistorySealer.Fsync fsync = StateHistorySealer.Fsync.DEFAULT;
+    private volatile StoreCopies copies = StoreCopies.NONE;
     private volatile Thread thread;
     private volatile boolean stopping;
     private boolean started;
@@ -99,6 +126,10 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile long backoffMs;
     private volatile long folds;
     private volatile long deleted;
+    private volatile long deletedSegments;
+    private volatile long deletedSegmentBytes;
+    private volatile long awaitingVerifySegments;
+    private volatile long awaitingVerifyBytes;
     private volatile long lastFoldMillis;
     private volatile long lastFoldHeight;
     private volatile long lastFoldRows;
@@ -378,13 +409,22 @@ final class StateHistoryFolder implements AutoCloseable {
     // ---- retention (D5, D7) -------------------------------------------------------------------------------------
 
     /**
-     * Retention (D5, D7). Kept: the newest {@code snapshot-keep} snapshots not marked bad; the newest verified one and
-     * its predecessor (the base its manifest names, else the newest good snapshot strictly below it); and every pinned
-     * base, a good snapshot the segments do not reach from the good snapshot below it (or from height 0), so each
-     * covered interval of the archive keeps its start. Everything else is deleted, including folded snapshots marked
-     * bad; a bad snapshot not folded here is left for the operator.
+     * Retention (D5, D7), in one view of the archive: the local segments and snapshots plus the segments the stores
+     * hold, so the pinned bases (rule 3) and the deletion of sole copies (rule 1) cannot disagree.
+     *
+     * <p>Snapshots kept: the newest {@code snapshot-keep} not marked bad; the newest verified one and its predecessor
+     * (the base its manifest names, else the newest good snapshot strictly below it); and every pinned base, a good
+     * snapshot the segments do not reach from the good snapshot below it (or from height 0). Any other snapshot folded
+     * here is deleted (derived data), including one marked bad; a snapshot not folded here is a sole copy, deleted only
+     * under {@link #soleCopyMayGo}, and a bad one is left for the operator.</p>
+     *
+     * <p>Segments: a local segment is deleted only when it is not the newest, its newest height is at or below the
+     * newest verified snapshot (rule 2), and {@link #soleCopyMayGo} holds. One held back by rule 2 alone counts as
+     * awaiting {@code appchain history verify} in the status.</p>
      */
     private void retain(StateHistoryArchiveView view) throws IOException {
+        StoreCopies stores = copies;
+        StateHistoryArchiveView covering = view.withSegments(stores.segments());
         List<StateHistoryArchiveView.Snapshot> snapshots = view.snapshots();
         List<StateHistoryArchiveView.Snapshot> good = snapshots.stream().filter(snapshot -> !snapshot.bad()).toList();
         Set<String> keep = new HashSet<>();
@@ -392,7 +432,7 @@ final class StateHistoryFolder implements AutoCloseable {
         // height 0), so it is where the covered interval above the gap starts.
         long previousHeight = 0;
         for (StateHistoryArchiveView.Snapshot snapshot : good) {
-            if (!view.cover(previousHeight, snapshot.height()).complete()) {
+            if (!covering.cover(previousHeight, snapshot.height()).complete()) {
                 keep.add(snapshot.name());
             }
             previousHeight = snapshot.height();
@@ -400,32 +440,93 @@ final class StateHistoryFolder implements AutoCloseable {
         for (int index = Math.max(0, good.size() - settings.snapshotKeep()); index < good.size(); index++) {
             keep.add(good.get(index).name());
         }
-        good.stream().filter(StateHistoryArchiveView.Snapshot::verified).reduce((older, newer) -> newer)
-                .ifPresent(verified -> {
-                    keep.add(verified.name());
-                    predecessor(good, verified).ifPresent(below -> keep.add(below.name()));
-                });
+        Optional<StateHistoryArchiveView.Snapshot> newestVerified = good.stream()
+                .filter(StateHistoryArchiveView.Snapshot::verified).reduce((older, newer) -> newer);
+        newestVerified.ifPresent(verified -> {
+            keep.add(verified.name());
+            predecessor(good, verified).ifPresent(below -> keep.add(below.name()));
+        });
+        long tip = ledger.tipHeight();
+        long now = clockMs.getAsLong();
         boolean changed = false;
         for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
-            if (keep.contains(snapshot.name()) || (snapshot.bad() && !snapshot.manifest().folded()) || stopping) {
+            if (stopping) {
+                break;
+            }
+            if (keep.contains(snapshot.name())) {
                 continue;
             }
-            Path path = source.object(StateHistorySource.Kind.SNAPSHOT, snapshot.name());
-            // Renamed out of sight first, so a stop mid-delete never leaves a partial snapshot under its name.
-            Path doomed = snapshotsDir.resolve(StateHistorySnapshot.TEMP_PREFIX + "deleted-" + snapshot.name());
-            Files.move(path, doomed, StandardCopyOption.ATOMIC_MOVE);
-            fsync.fsync(snapshotsDir);
-            StateHistorySegment.deleteTree(doomed);
+            if (!snapshot.manifest().folded() && (snapshot.bad()
+                    || !soleCopyMayGo(stores, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), snapshot.height(),
+                    tip, now))) {
+                continue;
+            }
+            delete(StateHistorySource.Kind.SNAPSHOT, snapshot.name());
             source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
             source.unmark(StateHistorySource.BAD, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
             deleted++;
             changed = true;
             log.info("State history: snapshot {} {} and was deleted", snapshot.name(),
-                    snapshot.bad() ? "is marked bad" : "is beyond snapshot-keep");
+                    snapshot.bad() ? "is marked bad" : snapshot.manifest().folded() ? "is beyond snapshot-keep"
+                            : "is held by every store");
         }
+        long verifiedHeight = newestVerified.map(StateHistoryArchiveView.Snapshot::height).orElse(-1L);
+        long newestSegment = view.newestSealed();
+        long awaiting = 0;
+        long awaitingBytes = 0;
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            if (stopping) {
+                break;
+            }
+            // The newest manifest stays (H5, D7): the start checks compare it with the ledger.
+            if (segment.to() >= newestSegment
+                    || !soleCopyMayGo(stores, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(), tip,
+                    now)) {
+                continue;
+            }
+            long bytes = segment.files().stream().mapToLong(StateHistorySegment.FileEntry::bytes).sum();
+            if (segment.to() > verifiedHeight) {
+                // Rule 2: newer than the newest verified snapshot. Only appchain history verify moves it.
+                awaiting++;
+                awaitingBytes += bytes;
+                continue;
+            }
+            delete(StateHistorySource.Kind.SEGMENT, segment.name());
+            deletedSegments++;
+            deletedSegmentBytes += bytes;
+            changed = true;
+            log.info("State history: segment {} is held by every store and was deleted locally", segment.name());
+        }
+        awaitingVerifySegments = awaiting;
+        awaitingVerifyBytes = awaitingBytes;
         if (changed) {
             observe(StateHistoryArchiveView.scan(source, chain, manifests));
         }
+    }
+
+    /**
+     * Rule 1 with {@code local-retention}: a local sole copy whose newest height is {@code height} may go only when
+     * the retention setting allows it and every configured store holds it, verified.
+     */
+    private boolean soleCopyMayGo(StoreCopies stores, StateHistorySource.Kind kind, String name, long height,
+                                  long tip, long now) {
+        StateHistorySettings.LocalRetention retention = settings.upload().localRetention();
+        if (retention.kind() == StateHistorySettings.LocalRetention.Kind.ALL) {
+            return false;
+        }
+        long blockTime = retention.kind() == StateHistorySettings.LocalRetention.Kind.AGE
+                ? ledger.block(height).map(AppBlock::timestamp).orElse(-1L) : -1;
+        return retention.allows(height, tip, blockTime, now) && stores.everyStoreHolds(kind, name);
+    }
+
+    /** Renames the object out of sight first, so a stop mid-delete never leaves a partial object under its name. */
+    private void delete(StateHistorySource.Kind kind, String name) throws IOException {
+        Path path = source.object(kind, name);
+        Path parent = path.getParent();
+        Path doomed = parent.resolve(StateHistorySnapshot.TEMP_PREFIX + "deleted-" + name);
+        Files.move(path, doomed, StandardCopyOption.ATOMIC_MOVE);
+        fsync.fsync(parent);
+        StateHistorySegment.deleteTree(doomed);
     }
 
     /** The snapshot {@code verified} was folded from, else the newest good snapshot strictly below it. */
@@ -474,6 +575,11 @@ final class StateHistoryFolder implements AutoCloseable {
         status.put("lastFoldChangeRows", lastFoldDeltaRows);
         status.put("lastFoldBytes", lastFoldBytes);
         status.put("deletedSnapshots", deleted);
+        status.put("localRetention", settings.upload().localRetention().describe());
+        status.put("deletedSegments", deletedSegments);
+        status.put("deletedSegmentBytes", deletedSegmentBytes);
+        status.put("awaitingVerifySegments", awaitingVerifySegments);
+        status.put("awaitingVerifyBytes", awaitingVerifyBytes);
         String reason = waiting;
         if (reason != null) {
             status.put("foldWaiting", reason);
@@ -655,6 +761,11 @@ final class StateHistoryFolder implements AutoCloseable {
                 channel.write(buffer);
             }
         }
+    }
+
+    /** What the configured stores hold, for retention (the uploader; none without stores). */
+    void storeCopies(StoreCopies stores) {
+        this.copies = Objects.requireNonNull(stores, "stores");
     }
 
     /** Observes every fsync the folder makes (tests). */

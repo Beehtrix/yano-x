@@ -189,6 +189,7 @@ public final class AppLedgerStore implements AutoCloseable {
     private volatile StateHistoryQueue stateHistory;
     private volatile StateHistorySealer stateHistorySealer;
     private volatile StateHistoryFolder stateHistoryFolder;
+    private volatile StateHistoryUploader stateHistoryUploader;
     private final String path;
     private final RocksDbNodeStore mpfNodeStore;
     private final SharedRocksDbJmtStore jmtStore;
@@ -463,6 +464,55 @@ public final class AppLedgerStore implements AutoCloseable {
     /** The state history folder, once started. */
     Optional<StateHistoryFolder> stateHistoryFolder() {
         return Optional.ofNullable(stateHistoryFolder);
+    }
+
+    /**
+     * Starts the state history uploader of this ledger's archive (ADR-076 D6, D7) on its own thread, uploading to
+     * {@code stores}, which it closes. The sealer counts the segments the stores hold as covered and the folder's
+     * retention asks it what every store holds; both must exist. It is stopped before the ledger closes.
+     */
+    synchronized StateHistoryUploader startStateHistoryUploader(StateHistorySettings settings, String chainId,
+                                                               StateHistoryStores stores) {
+        StateHistoryUploader uploader = stateHistoryUploader(settings, chainId, stores, System::currentTimeMillis,
+                StateHistoryUploader.Faults.NONE);
+        uploader.start(chainId);
+        return uploader;
+    }
+
+    /** As {@link #startStateHistoryUploader}, without starting its thread: the caller runs its passes (tests). */
+    synchronized StateHistoryUploader stateHistoryUploader(StateHistorySettings settings, String chainId,
+                                                           StateHistoryStores stores,
+                                                           java.util.function.LongSupplier clockMs,
+                                                           StateHistoryUploader.Faults faults) {
+        StateHistorySealer sealer = stateHistorySealer;
+        StateHistoryFolder folder = stateHistoryFolder;
+        if (sealer == null || folder == null) {
+            throw new IllegalStateException("the state history sealer and folder must exist before the uploader");
+        }
+        if (stateHistoryUploader != null) {
+            throw new IllegalStateException("the state history uploader already exists");
+        }
+        StateHistoryUploader uploader = new StateHistoryUploader(stores,
+                StateHistorySegment.ChainIdentity.of(chainId, stateCommitmentIdentity), settings,
+                settings.directory(path), clockMs, faults, log);
+        sealer.storeCoverage(uploader::coverage);
+        folder.storeCopies(uploader);
+        this.stateHistoryUploader = uploader;
+        return uploader;
+    }
+
+    /** The state history uploader, once started (only with stores configured). */
+    Optional<StateHistoryUploader> stateHistoryUploader() {
+        return Optional.ofNullable(stateHistoryUploader);
+    }
+
+    /** Stops and forgets the uploader, closing its stores (tests). */
+    synchronized void stopStateHistoryUploaderForTesting() {
+        StateHistoryUploader uploader = stateHistoryUploader;
+        stateHistoryUploader = null;
+        if (uploader != null) {
+            uploader.close();
+        }
     }
 
     /** Stops and forgets the folder, so another can be made over the same archive (tests). */
@@ -4311,6 +4361,15 @@ public final class AppLedgerStore implements AutoCloseable {
     @Override
     public void close() {
         Throwable closeFailure = null;
+        StateHistoryUploader uploader = stateHistoryUploader;
+        if (uploader != null) {
+            try {
+                // The uploader stops (and closes its stores) before the other archive threads (ADR-076 D6).
+                uploader.close();
+            } catch (Throwable failure) {
+                closeFailure = mergeCloseFailure(closeFailure, failure);
+            }
+        }
         StateHistoryFolder folder = stateHistoryFolder;
         if (folder != null) {
             try {

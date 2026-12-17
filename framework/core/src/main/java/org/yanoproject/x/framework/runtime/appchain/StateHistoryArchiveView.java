@@ -198,6 +198,20 @@ final class StateHistoryArchiveView {
         return new StateHistoryArchiveView(source, sorted, List.of(), List.of());
     }
 
+    /**
+     * This view with {@code extra} segments added (by name; a segment it has already is kept), for coverage only: the
+     * added segments are those a store holds, which are read from the store, not from this view's source.
+     */
+    StateHistoryArchiveView withSegments(java.util.Collection<Segment> extra) {
+        Map<String, Segment> byName = new java.util.LinkedHashMap<>();
+        segments.forEach(segment -> byName.put(segment.name(), segment));
+        extra.forEach(segment -> byName.putIfAbsent(segment.name(), segment));
+        List<Segment> sorted = new ArrayList<>(byName.values());
+        sorted.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
+                .thenComparing(Segment::name));
+        return new StateHistoryArchiveView(source, sorted, snapshots, problems);
+    }
+
     private static boolean present(StateHistorySource source, StateHistorySource.Kind kind, String name,
                                    List<String> files, List<Long> sizes) throws IOException {
         for (int index = 0; index < files.size(); index++) {

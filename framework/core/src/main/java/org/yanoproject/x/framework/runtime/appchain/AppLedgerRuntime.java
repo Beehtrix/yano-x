@@ -5127,6 +5127,16 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     /**
+     * The namespace of this chain's objects in a store (ADR-076 D7): the blake2b-256 of its publication identity, as
+     * the state publication uses (ADR-059). The archive's keys are {@code v1/<namespace>/history/…}.
+     */
+    private String historyNamespaceHex() {
+        return new org.yanoproject.x.framework.publication.PublicationIdentity(config.chainId(),
+                stateCommitmentIdentity.genesisId(), config.stateMachineId(), stateCommitmentIdentity.profile().id(),
+                stateCommitmentIdentity.profile().formatFingerprint()).namespaceHex();
+    }
+
+    /**
      * {@code storage.history} (ADR-076 D6): the state history archive's capture, queue and coverage of
      * {@code [start, tip]}, or {@code OFF} with the reason on a node that keeps none.
      */
@@ -5138,6 +5148,17 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             history.putAll(queue.get().status(tip));
             currentLedger.stateHistorySealer().ifPresent(sealer -> sealer.addStatus(history, tip));
             currentLedger.stateHistoryFolder().ifPresent(folder -> folder.addStatus(history));
+            Optional<StateHistoryUploader> uploader = currentLedger.stateHistoryUploader();
+            if (uploader.isPresent()) {
+                uploader.get().addStatus(history);
+            } else {
+                history.put("stores", List.of());
+            }
+            try {
+                history.put("storeNamespace", historyNamespaceHex());
+            } catch (RuntimeException noIdentity) {
+                // A chain without a publication identity has no store namespace; nothing else changes.
+            }
             history.put("dir", storageTier.history().directory(ledgerPath).toString());
             return history;
         }
@@ -5632,12 +5653,30 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),
                     ledgerStore.historyPruneCursor());
             if (storageTier.capturesStateHistory()) {
-                // ADR-076 D3: this ledger's winning commits capture their write records from now on.
-                ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
-                // ADR-076 D4, D6: one sealer thread per runtime generation, joined when the ledger closes.
-                ledgerStore.startStateHistorySealer(storageTier.history(), config.chainId());
-                // ADR-076 D5, D6: one folder thread per runtime generation, joined when the ledger closes.
-                ledgerStore.startStateHistoryFolder(storageTier.history(), config.chainId());
+                // ADR-076 D7: the stores are opened first, so a store the archive cannot use refuses the start
+                // before anything else of the archive runs.
+                StateHistoryStores historyStores = storageTier.history().upload().stores().isEmpty() ? null
+                        : StateHistoryStores.open(config.chainId(), storageTier.history().upload(),
+                        config.pluginSettings(), pluginProviders, historyNamespaceHex());
+                try {
+                    // ADR-076 D3: this ledger's winning commits capture their write records from now on.
+                    ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
+                    // ADR-076 D4, D6: one sealer thread per runtime generation, joined when the ledger closes.
+                    ledgerStore.startStateHistorySealer(storageTier.history(), config.chainId());
+                    // ADR-076 D5, D6: one folder thread per runtime generation, joined when the ledger closes.
+                    ledgerStore.startStateHistoryFolder(storageTier.history(), config.chainId());
+                    if (historyStores != null) {
+                        // ADR-076 D6, D7: one uploader thread per runtime generation, stopped before the ledger
+                        // closes; it owns the stores from here on.
+                        ledgerStore.startStateHistoryUploader(storageTier.history(), config.chainId(),
+                                historyStores);
+                    }
+                } catch (RuntimeException failure) {
+                    if (historyStores != null && ledgerStore.stateHistoryUploader().isEmpty()) {
+                        historyStores.close();
+                    }
+                    throw failure;
+                }
             }
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {
