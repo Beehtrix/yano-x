@@ -116,24 +116,20 @@ nesting).
   `storage.history.queue-max-mb` (default 16,384 MiB), and capture keeps `storage.history.min-free-mb` (default
   4,096 MiB) free. A height that cannot be captured becomes a gap with a skip note under `storage.history` in the
   status; the chain does not stop. These settings are node-local and need a restart.
-- A sealer thread moves queued records into Parquet segments under `storage.history.dir` (default
-  `<ledger path>-history`), every 10,000 heights, 512 MiB of records or 900 seconds by default, with DuckDB limited to
-  `storage.history.memory-limit-mb` (default 256 MiB) per seal. That limit must be at least 4 times
-  `storage.history.max-record-mb`, and a Parquet part holds at most an eighth of it (at most 64 MiB). Put the
-  directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
+- A sealer thread moves queued records into segments under `storage.history.dir` (default `<ledger path>-history`),
+  every 10,000 heights, 512 MiB of records or 900 seconds by default: canonical CBOR records in ZSTD chunks of at
+  most 16 MiB, written and checked in pure Java with one chunk in memory at a time (no native library, any Linux
+  libc). Put the directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
   to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
   volume holds the stop, with a warning in the log every 10 seconds.
-- Sealing needs a glibc Linux (or macOS). DuckDB ships no musl build, so on Alpine or another musl base image the
-  sealer does not load it and the status shows `FAILED`; capture continues into the queue up to its bound. Use a glibc
-  base image on `archive` nodes, such as the Ubuntu-based Temurin image the cluster scaffold uses.
 - The block-data column families (`app_blocks`, `app_msgs`, `app_outcomes`, `app_query_index`) are compressed with
   ZSTD in 16 KiB blocks, about 11 % smaller than Snappy. Ledgers written by earlier builds are read as they are and
   shrink as RocksDB compacts them.
 - A folder thread folds a snapshot of the whole state from sealed segments every
-  `storage.history.snapshot-every-heights` (default 100,000), within the same `memory-limit-mb`, and keeps
+  `storage.history.snapshot-every-heights` (default 100,000), one chunk in memory per stream, and keeps
   `storage.history.snapshot-keep` (default 2) plus the newest verified snapshot and its base, and the archive's
   oldest snapshot when it does not start at height 1. A snapshot holds every live key once (about the size of the
-  live state in Parquet), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
+  live state, compressed), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
   a fold waits for `min-free-mb` free there. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.
@@ -144,10 +140,9 @@ nesting).
   snapshot). It exits non-zero when nothing was checked. The node never verifies its own archive.
   `appchain history serve` answers
   historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
-  `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process with
-  DuckDB limited to `--memory-mb` (default 256) per query and its scratch RocksDB on `--work`; a cold query
-  materializes its base snapshot on disk (about the live state's size), later ones reuse it. Like sealing, it
-  needs a glibc Linux or macOS for DuckDB.
+  `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process, reading
+  one chunk at a time, with its scratch RocksDB on `--work`; a cold query materializes its base snapshot on disk
+  (about the live state's size), later ones reuse it.
 - `storage.history.stores` names `state-publication-stores` targets to upload the archive to, for example
   `stores=archive` with `state-publication-stores.s3.targets.archive.endpoint`, `.bucket`, `.access-key-file` and
   `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the

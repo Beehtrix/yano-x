@@ -1048,10 +1048,9 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
 | `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured. Restart required |
 | `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`, `snapshots/`, `markers/`). Restart required |
-| `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a Parquet segment once it holds this many heights; at most 100,000, so a segment's manifest stays readable from a store. Restart required |
+| `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a segment once it holds this many heights; at most 100,000, so a segment's manifest stays readable from a store. Restart required |
 | `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
 | `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
-| `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal and each snapshot fold; at least 64 and at least 4 times `max-record-mb`. A segment's Parquet part holds at most an eighth of it (and at most 64 MiB), a snapshot's part at most an eighth of it (and at most 512 MiB). Restart required |
 | `storage.history.snapshot-every-heights` | `100000` | Node-local, `archive` only: a snapshot of the whole state is folded from sealed segments at every multiple of this height. Restart required |
 | `storage.history.snapshot-keep` | `2` | Node-local, `archive` only: snapshots kept; an older one folded here is deleted, except the newest verified one and the one below it. A snapshot not folded here is a sole copy and follows `local-retention`. Restart required |
 | `storage.history.stores` | none | Node-local, `archive` only: comma-separated aliases of `state-publication-stores.<type>.targets.<alias>` targets the archive is uploaded to, each file verified. Only an `s3` target with write credentials or a `file` target qualifies; any other stops the start. Restart required |
@@ -1673,16 +1672,18 @@ A sealer thread moves the queue into the archive directory
 (`storage.history.dir`, default `<ledger path>-history`). Once the oldest
 queued range holds `segment-heights` heights (default 10,000), `segment-max-mb`
 of records (default 512) or has waited `segment-max-seconds` (default 900), it
-is written as an immutable segment, `segments/<from>-<to>-<id>/`: the change
-rows in Parquet parts (ZSTD) of at most 64 MiB or an eighth of
-`memory-limit-mb`, whichever is smaller, the block rows, and a
-`manifest.json` with the chain identity, the range, the state roots before and
-after it, each height's digest and each file's size and SHA-256. The range
-leaves the queue only after the segment is durable under its final name. A
-segment never spans a gap. Sealing runs on its own thread with a bounded DuckDB
-instance and never delays a commit; if it fails, the status reports it and it
-retries. `memory-limit-mb` must be at least 4 times `max-record-mb`, so the
-largest record fits a seal. Stopping the runtime cancels a seal in progress and
+is written as an immutable segment, `segments/<from>-<to>-<id>/`: each height's
+write record and block row as canonical CBOR, in ZSTD chunks of at most 16 MiB
+uncompressed (`changes-<n>.zst`, `blocks-<n>.zst`; a record larger than that is
+a chunk of its own), and a `manifest.json` with the chain identity, the range,
+the state roots before and after it, each height's digest and, for each chunk,
+its heights, its uncompressed size and SHA-256 (its identity) and its stored
+size and SHA-256. Each chunk is decoded and checked against its identity before
+the segment is renamed in, and the range leaves the queue only after the
+segment is durable under its final name. A segment never spans a gap. Sealing
+runs on its own thread, in pure Java with one chunk in memory at a time, and
+never delays a commit; if it fails, the status reports it and it retries.
+Stopping the runtime cancels a seal in progress and
 waits for the sealer thread to end before the ledger closes; a sealer blocked in
 I/O, for example on a hung archive volume, holds the stop and logs a warning
 every 10 seconds until it returns. Before sealing, every segment must belong to this chain and the newest
@@ -1697,11 +1698,12 @@ it builds the snapshot of that height from the newest usable snapshot below it
 (or from the empty state, when the archive starts at height 1) and the sealed
 rows in between: the last write of each key wins, deletes remove the key, and
 the entries are written ordered by key, as `snapshots/<height>-<id>/` with
-Parquet parts and a `manifest.json` (chain identity, height, the header root
-as a hint, the base snapshot, each part's rows, size and SHA-256). An archive
+ZSTD chunks of CBOR `[key, value]` entries (`part-<n>.zst`) and a
+`manifest.json` (chain identity, height, the header root as a hint, the base
+snapshot, each part's rows, first key, sizes and SHA-256s). An archive
 that does not start at height 1 folds nothing until a snapshot at or below its
 start is imported; the status says so (`foldWaiting`). The folder runs below
-normal priority within `memory-limit-mb`, never delays a commit, reports a
+normal priority with one chunk in memory per stream, never delays a commit, reports a
 failure as `DEGRADED` (`foldFailure`) and retries; a fold the runtime stops is
 redone after the restart. A fold writes a scratch delta and a whole snapshot on
 the archive volume: it starts only with `min-free-mb` free there, and one in
@@ -1723,7 +1725,7 @@ proportion to the live state either way. The measurements are in
 
 `yano.sh appchain history` answers historical state from such an archive, in a
 process of its own, for any height the archive holds. It runs from the Yano X
-JVM distribution, whose `yano.jar` carries DuckDB and RocksDB:
+JVM distribution, whose `yano.jar` carries RocksDB:
 
 ```bash
 ./yano.sh appchain history prove  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
@@ -1813,7 +1815,7 @@ a node. One rebuild runs at a time; others get `503 BUSY` with `Retry-After`
 (`409 REFUSED`, `503 PENDING`, `404 NOT_ARCHIVED` as above). It binds to
 `127.0.0.1` unless `--bind` says otherwise; put a proxy or rate limit in front
 of a public one. Set `storage.history.public-url` on the node to point clients
-at it. DuckDB uses at most `--memory-mb` (default 256) per query; scratch space
+at it. A query holds one chunk in memory at a time; scratch space
 goes to a directory of the tool's own under `--work` (default the system
 temporary directory), deleted on exit.
 
