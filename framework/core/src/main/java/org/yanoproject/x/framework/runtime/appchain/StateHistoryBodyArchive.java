@@ -262,9 +262,8 @@ final class StateHistoryBodyArchive {
                     break;
                 }
                 reason = reason == null ? why : reason;
-                if (candidates == storeCandidates && localSegments.containsKey(candidate.name())
-                        && !refused.containsKey(candidate.name())) {
-                    break; // fetched and only waiting (its store marker or check): no second fetch for this height
+                if (candidates == storeCandidates && nodeChecked.contains(candidate.name())) {
+                    break; // fetched, checked, and only waiting (its store marker or check): no second fetch here
                 }
             }
             if (passed == null) {
