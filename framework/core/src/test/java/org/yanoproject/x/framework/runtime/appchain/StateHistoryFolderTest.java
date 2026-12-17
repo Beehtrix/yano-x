@@ -348,6 +348,50 @@ class StateHistoryFolderTest {
         }
     }
 
+    /**
+     * A cached manifest that is deleted or truncated while its files keep their sizes is read again: the segment is
+     * reported, cover() shows the gap, and retention keeps the snapshot the gap now pins.
+     */
+    @Test
+    void aDeletedOrTruncatedCachedManifestIsReadAgain() throws Exception {
+        for (boolean truncate : new boolean[]{false, true}) {
+            StateHistorySettings settings = SETTINGS.withSnapshots(10, 1);
+            StateHistoryTestChain chain = chain("manifest-" + (truncate ? "truncated" : "deleted"), settings);
+            chain.commitPayments(32, 2, new Random(23));
+            chain.sealer().runOnce();
+            StateHistoryFolder folder = folder(chain, settings, StateHistoryFolder.Faults.NONE);
+            folder.runOnce(); // 10
+            folder.runOnce(); // 20; 10 is beyond snapshot-keep
+            assertThat(heights(chain)).containsExactly(20L);
+            LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+            StateHistorySegment.ChainIdentity identity = StateHistorySegment.ChainIdentity.of("state-history",
+                    chain.store.stateCommitmentIdentity());
+            StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
+            assertThat(StateHistoryArchiveView.scan(source, identity, manifests).cover(0, 20).complete()).isTrue();
+
+            Path manifest;
+            try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+                manifest = listed.filter(path -> path.getFileName().toString().startsWith("11-15-")).findFirst()
+                        .orElseThrow().resolve(StateHistorySegment.MANIFEST);
+            }
+            if (truncate) {
+                byte[] bytes = Files.readAllBytes(manifest);
+                Files.write(manifest, Arrays.copyOf(bytes, bytes.length / 2));
+            } else {
+                Files.delete(manifest);
+            }
+
+            StateHistoryArchiveView view = StateHistoryArchiveView.scan(source, identity, manifests);
+            assertThat(view.problems()).as(truncate ? "truncated" : "deleted")
+                    .anyMatch(problem -> problem.startsWith("segment 11-15-") && problem.contains("unreadable"));
+            assertThat(view.cover(0, 20).gapAt()).isEqualTo(11);
+
+            folder.runOnce(); // 30 from 20; 20 now starts the interval above the gap
+            assertThat(heights(chain)).as(truncate ? "truncated" : "deleted").containsExactly(20L, 30L);
+            chain.store.stopStateHistoryFolderForTesting();
+        }
+    }
+
     /** A manifest that could not be read is not remembered as such: once repaired, the next scan reads it. */
     @Test
     void aRepairedManifestIsReadOnTheNextScan() throws Exception {

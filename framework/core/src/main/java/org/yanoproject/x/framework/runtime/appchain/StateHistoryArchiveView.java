@@ -70,16 +70,31 @@ final class StateHistoryArchiveView {
      * The parsed manifests of earlier scans, by directory name, so a scan parses only what is new. Only immutable
      * parsed data of this chain is kept: a manifest that cannot be read or names another chain is read again on the
      * next scan, an entry whose directory is gone is dropped, and presence, file sizes and snapshot markers are read
-     * fresh on every scan.
+     * fresh on every scan. Each entry keeps its manifest's length: a manifest whose size changed (deleted, truncated,
+     * rewritten) is read and checked again.
      */
     static final class Manifests {
-        private Map<String, Segment> segments = new HashMap<>();
-        private Map<String, StateHistorySnapshot.Manifest> snapshots = new HashMap<>();
+        private Map<String, Cached<Segment>> segments = new HashMap<>();
+        private Map<String, Cached<StateHistorySnapshot.Manifest>> snapshots = new HashMap<>();
         private final AtomicLong parses = new AtomicLong();
 
         /** Manifests parsed so far (tests). */
         long parses() {
             return parses.get();
+        }
+
+        /** A parsed manifest and the length of the file it was parsed from. */
+        private record Cached<T>(T value, long manifestBytes) {
+        }
+
+        /** The cached entry of {@code name} if its manifest still has the length it was parsed at. */
+        private static <T> T current(Map<String, Cached<T>> cache, StateHistorySource source,
+                                     StateHistorySource.Kind kind, String name) throws IOException {
+            Cached<T> cached = cache.get(name);
+            if (cached == null || source.size(kind, name, StateHistorySegment.MANIFEST) != cached.manifestBytes()) {
+                return null;
+            }
+            return cached.value();
         }
     }
 
@@ -96,25 +111,30 @@ final class StateHistoryArchiveView {
         List<Snapshot> snapshots = new ArrayList<>();
         List<String> problems = new ArrayList<>();
         synchronized (known) {
-            Map<String, Segment> segmentsSeen = new HashMap<>();
+            Map<String, Manifests.Cached<Segment>> segmentsSeen = new HashMap<>();
             for (String name : source.names(StateHistorySource.Kind.SEGMENT)) {
                 if (StateHistorySegment.parseName(name).isEmpty()) {
                     continue;
                 }
                 try {
-                    Segment segment = known.segments.get(name);
+                    Segment segment = Manifests.current(known.segments, source, StateHistorySource.Kind.SEGMENT,
+                            name);
+                    long manifestBytes;
                     if (segment == null) {
                         known.parses.incrementAndGet();
-                        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name,
-                                source.manifest(StateHistorySource.Kind.SEGMENT, name));
+                        byte[] bytes = source.manifest(StateHistorySource.Kind.SEGMENT, name);
+                        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name, bytes);
                         if (!manifest.chain().equals(chain)) {
                             problems.add("segment " + name + " belongs to chain " + manifest.chain().chainId());
                             continue;
                         }
                         segment = new Segment(name, manifest.from(), manifest.to(), manifest.rows(),
                                 manifest.files());
+                        manifestBytes = bytes.length;
+                    } else {
+                        manifestBytes = known.segments.get(name).manifestBytes();
                     }
-                    segmentsSeen.put(name, segment);
+                    segmentsSeen.put(name, new Manifests.Cached<>(segment, manifestBytes));
                     if (present(source, StateHistorySource.Kind.SEGMENT, name,
                             segment.files().stream().map(StateHistorySegment.FileEntry::name).toList(),
                             segment.files().stream().map(StateHistorySegment.FileEntry::bytes).toList())) {
@@ -126,23 +146,28 @@ final class StateHistoryArchiveView {
                     problems.add("segment " + name + " is unreadable: " + unreadable.getMessage());
                 }
             }
-            Map<String, StateHistorySnapshot.Manifest> snapshotsSeen = new HashMap<>();
+            Map<String, Manifests.Cached<StateHistorySnapshot.Manifest>> snapshotsSeen = new HashMap<>();
             for (String name : source.names(StateHistorySource.Kind.SNAPSHOT)) {
                 if (StateHistorySnapshot.parseName(name).isEmpty()) {
                     continue;
                 }
                 try {
-                    StateHistorySnapshot.Manifest manifest = known.snapshots.get(name);
+                    StateHistorySnapshot.Manifest manifest = Manifests.current(known.snapshots, source,
+                            StateHistorySource.Kind.SNAPSHOT, name);
+                    long manifestBytes;
                     if (manifest == null) {
                         known.parses.incrementAndGet();
-                        manifest = StateHistorySnapshot.readManifest(name,
-                                source.manifest(StateHistorySource.Kind.SNAPSHOT, name));
+                        byte[] bytes = source.manifest(StateHistorySource.Kind.SNAPSHOT, name);
+                        manifest = StateHistorySnapshot.readManifest(name, bytes);
                         if (!manifest.chain().equals(chain)) {
                             problems.add("snapshot " + name + " belongs to chain " + manifest.chain().chainId());
                             continue;
                         }
+                        manifestBytes = bytes.length;
+                    } else {
+                        manifestBytes = known.snapshots.get(name).manifestBytes();
                     }
-                    snapshotsSeen.put(name, manifest);
+                    snapshotsSeen.put(name, new Manifests.Cached<>(manifest, manifestBytes));
                     if (present(source, StateHistorySource.Kind.SNAPSHOT, name,
                             manifest.parts().stream().map(StateHistorySnapshot.Part::name).toList(),
                             manifest.parts().stream().map(StateHistorySnapshot.Part::bytes).toList())) {
