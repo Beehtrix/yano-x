@@ -168,7 +168,7 @@ final class IpfsPublicationStore implements StatePublicationStore {
             throw new IOException("Kubo add answered without a CID");
         }
         rpc("pin/add?recursive=true&arg=" + reported, HttpRequest.BodyPublishers.noBody(), null, timeoutFor(size));
-        return new PutResult(PutResult.Outcome.CREATED, Optional.of(reported));
+        return new PutResult(PutResult.Outcome.CREATED, Optional.of(reported), Optional.empty());
     }
 
     @Override

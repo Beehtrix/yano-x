@@ -19,8 +19,11 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -34,6 +37,9 @@ import java.util.UUID;
  * rename, fails when the key already exists, so two writers can never replace each other's object: the loser compares
  * bytes, and the same bytes count as success while different bytes are an error. Where the file system has no hard
  * links, an atomic rename that refuses an existing target is used instead.</p>
+ *
+ * <p>A target with a {@code directory} also lists and reads its objects there ({@link #list}, {@link #get}), as the
+ * state history archive needs (ADR-076 D7). Temporary files and symbolic links are never listed or read.</p>
  */
 final class FilePublicationStore implements StatePublicationStore {
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(30);
@@ -179,6 +185,65 @@ final class FilePublicationStore implements StatePublicationStore {
         try {
             Path target = resolve(key);
             return Optional.of(new BoundedInputStream(Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS),
+                    maxBytes));
+        } catch (NoSuchFileException absent) {
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public boolean canList() {
+        return directory != null;
+    }
+
+    @Override
+    public List<Listed> list(String prefix) throws IOException {
+        StatePublicationStore.requirePrefix(prefix);
+        if (directory == null) {
+            throw new UnsupportedOperationException("this file store target has no directory to list");
+        }
+        // The deepest directory the prefix names in full; keys below it are filtered by the prefix itself.
+        int slash = prefix.lastIndexOf('/');
+        Path start = directory.resolve(prefix.substring(0, slash < 0 ? 0 : slash)).normalize();
+        List<Listed> listed = new ArrayList<>();
+        if (!start.startsWith(directory) || !Files.isDirectory(start, LinkOption.NOFOLLOW_LINKS)) {
+            return listed;
+        }
+        if (!start.equals(directory)) {
+            noSymlinks(start);
+        }
+        Files.walkFileTree(start, new java.nio.file.SimpleFileVisitor<>() {
+            @Override
+            public java.nio.file.FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (attributes.isRegularFile()) {
+                    String key = directory.relativize(file).toString().replace(java.io.File.separatorChar, '/');
+                    if (key.startsWith(prefix) && StatePublicationStore.KEY.matcher(key).matches()) {
+                        listed.add(new Listed(key, attributes.size()));
+                    }
+                }
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public java.nio.file.FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException) {
+                    // Removed while the listing ran.
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+                throw failure;
+            }
+        });
+        return listed;
+    }
+
+    @Override
+    public Optional<InputStream> get(String key, long maxBytes) throws IOException {
+        StatePublicationStore.requireKey(key);
+        if (directory == null) {
+            throw new UnsupportedOperationException("this file store target has no directory to read");
+        }
+        try {
+            return Optional.of(new BoundedInputStream(Files.newInputStream(resolve(key), LinkOption.NOFOLLOW_LINKS),
                     maxBytes));
         } catch (NoSuchFileException absent) {
             return Optional.empty();

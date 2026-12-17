@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -50,6 +51,57 @@ class S3PublicationStoreTest {
                 assertThatThrownBy(in::readAllBytes).hasMessageContaining("exceeds");
             }
             assertThat(store.open(KEY.replace("-11", "-22"), Optional.empty(), 100)).isEmpty();
+        }
+    }
+
+    /**
+     * ADR-076 D7: a target with credentials lists its objects through every page of ListObjectsV2 and reads them back
+     * with a signed GET; a put reports the SHA-256 the store checked.
+     */
+    @Test
+    void listsEveryPageAndReadsBackWithItsCredentials() throws Exception {
+        try (S3Fake s3 = new S3Fake(); StatePublicationStore store = store(s3, Map.of())) {
+            s3.pageSize = 2;
+            assertThat(store.canList()).isTrue();
+            String prefix = "v1/" + "ab".repeat(32) + "/history/segments/";
+            Path source = file("part", "0123456789");
+            byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(source));
+            for (int index = 0; index < 5; index++) {
+                PutResult result = store.put(prefix + index + "-9-0123456789abcdef/changes-0.parquet", source,
+                        new byte[32], 10, new byte[36]);
+                assertThat(result.sha256()).hasValueSatisfying(confirmed -> assertThat(confirmed).isEqualTo(sha256));
+            }
+            store.put(KEY, source, new byte[32], 10, new byte[36]);
+            // An object of the bucket outside this target's prefix is never listed.
+            s3.objects.put("/pub/elsewhere/" + prefix + "x", new byte[3]);
+
+            List<StatePublicationStore.Listed> listed = store.list(prefix);
+            assertThat(listed).hasSize(5).allSatisfy(object -> {
+                assertThat(object.key()).startsWith(prefix);
+                assertThat(object.size()).isEqualTo(10);
+            });
+            assertThat(s3.listPages.get()).isEqualTo(3);
+            assertThat(store.list("v1/")).hasSize(6);
+
+            int signed = s3.signedGets.get();
+            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.parquet", 10).orElseThrow()) {
+                assertThat(new String(in.readAllBytes())).isEqualTo("0123456789");
+            }
+            assertThat(s3.signedGets.get()).isEqualTo(signed + 1);
+            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.parquet", 4).orElseThrow()) {
+                assertThatThrownBy(in::readAllBytes).hasMessageContaining("exceeds");
+            }
+            assertThat(store.get(prefix + "absent/manifest.json", 10)).isEmpty();
+
+            s3.down.set(true);
+            assertThatThrownBy(() -> store.list(prefix)).isInstanceOf(IOException.class)
+                    .hasMessageNotContaining(SECRET);
+            assertThatThrownBy(() -> store.get(KEY, 10)).isInstanceOf(IOException.class)
+                    .hasMessageNotContaining(SECRET);
+        }
+        try (StatePublicationStore readOnly = new S3PublicationStoreFactory().create(target(Map.of("read-base-url",
+                "http://127.0.0.1:1/pub")))) {
+            assertThat(readOnly.canList()).isFalse();
         }
     }
 

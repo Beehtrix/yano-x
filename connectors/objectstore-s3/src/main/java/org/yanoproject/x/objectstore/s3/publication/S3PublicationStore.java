@@ -15,8 +15,11 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
 
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -31,10 +34,15 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 
-/** One {@code s3} target. Never logs or echoes an endpoint credential. */
+/**
+ * One {@code s3} target. Never logs or echoes an endpoint credential. A target with write credentials also lists its
+ * objects ({@code ListObjectsV2}, every page) and reads them back with a signed {@code GetObject} (ADR-076 D7).
+ */
 final class S3PublicationStore implements StatePublicationStore {
     /** A stalled socket read fails after this long; whole calls are bounded per object ({@link #timeoutFor}). */
     private static final Duration SOCKET_TIMEOUT = Duration.ofSeconds(60);
@@ -127,7 +135,8 @@ final class S3PublicationStore implements StatePublicationStore {
                 .build();
         try {
             client.putObject(request, RequestBody.fromFile(file));
-            return PutResult.created();
+            // The store checked the bytes against the SHA-256 sent with them; a mismatch is refused (BadDigest).
+            return PutResult.created(sha256);
         } catch (S3Exception failure) {
             int status = failure.statusCode();
             if (status == 412 || status == 409) {
@@ -144,7 +153,7 @@ final class S3PublicationStore implements StatePublicationStore {
                 override -> override.apiCallTimeout(timeoutFor(size))).build();
         try (InputStream in = bounded(client.getObject(get), size + 1, deadline(size))) {
             if (MessageDigest.isEqual(sha256(in), sha256)) {
-                return PutResult.alreadyPresent();
+                return PutResult.alreadyPresent(sha256);
             }
         } catch (SdkException failure) {
             throw new IOException("the s3 store refused a conflicting write and its object is unreadable");
@@ -176,6 +185,70 @@ final class S3PublicationStore implements StatePublicationStore {
             throw new IOException("the read endpoint answered HTTP " + response.statusCode());
         }
         return Optional.of(bounded(response.body(), maxBytes, deadline(maxBytes)));
+    }
+
+    @Override
+    public boolean canList() {
+        return client != null;
+    }
+
+    @Override
+    public List<Listed> list(String prefix) throws IOException {
+        StatePublicationStore.requirePrefix(prefix);
+        if (client == null) {
+            throw new UnsupportedOperationException("this s3 store target has no credentials to list with");
+        }
+        List<Listed> listed = new ArrayList<>();
+        String token = null;
+        try {
+            do {
+                ListObjectsV2Request.Builder request = ListObjectsV2Request.builder().bucket(bucket)
+                        .prefix(this.prefix + prefix)
+                        .overrideConfiguration(override -> override.apiCallTimeout(timeoutFor(0)));
+                if (token != null) {
+                    request.continuationToken(token);
+                }
+                ListObjectsV2Response page = client.listObjectsV2(request.build());
+                for (S3Object object : page.contents()) {
+                    String key = object.key();
+                    if (key != null && key.startsWith(this.prefix) && object.size() != null) {
+                        String relative = key.substring(this.prefix.length());
+                        if (StatePublicationStore.KEY.matcher(relative).matches()) {
+                            listed.add(new Listed(relative, object.size()));
+                        }
+                    }
+                }
+                token = Boolean.TRUE.equals(page.isTruncated()) ? page.nextContinuationToken() : null;
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("the listing was cancelled");
+                }
+            } while (token != null);
+        } catch (S3Exception failure) {
+            throw new IOException("the s3 store refused the listing (HTTP " + failure.statusCode() + ")");
+        } catch (SdkException failure) {
+            throw new IOException("the s3 store is unreachable (" + failure.getClass().getSimpleName() + ")");
+        }
+        return listed;
+    }
+
+    @Override
+    public Optional<InputStream> get(String key, long maxBytes) throws IOException {
+        StatePublicationStore.requireKey(key);
+        if (client == null) {
+            throw new UnsupportedOperationException("this s3 store target has no credentials to read with");
+        }
+        GetObjectRequest get = GetObjectRequest.builder().bucket(bucket).key(prefix + key).overrideConfiguration(
+                override -> override.apiCallTimeout(timeoutFor(maxBytes))).build();
+        try {
+            return Optional.of(bounded(client.getObject(get), maxBytes, deadline(maxBytes)));
+        } catch (S3Exception failure) {
+            if (failure.statusCode() == 404) {
+                return Optional.empty();
+            }
+            throw new IOException("the s3 store refused the read (HTTP " + failure.statusCode() + ")");
+        } catch (SdkException failure) {
+            throw new IOException("the s3 store is unreachable (" + failure.getClass().getSimpleName() + ")");
+        }
     }
 
     private static long deadline(long bytes) {

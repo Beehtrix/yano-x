@@ -185,6 +185,45 @@ class FilePublicationStoreTest {
                 .hasMessageContaining("read-base-url").hasMessageNotContaining("secret");
     }
 
+    /** ADR-076 D7: the history archive lists and reads back a directory target's objects; temporaries are hidden. */
+    @Test
+    void listsAndReadsBackItsObjects() throws Exception {
+        Path root = dir.resolve("history");
+        try (StatePublicationStore store = store(root)) {
+            assertThat(store.canList()).isTrue();
+            String prefix = "v1/" + "ab".repeat(32) + "/history/";
+            String first = prefix + "segments/1-10-0123456789abcdef/changes-0.parquet";
+            String second = prefix + "segments/1-10-0123456789abcdef/manifest.json";
+            String other = "v1/" + "cd".repeat(32) + "/history/segments/1-1-0123456789abcdef/manifest.json";
+            Path bytes = source("first", "0123456789");
+            Path manifest = source("manifest", "{}");
+            store.put(first, bytes, HASH, 10, CID);
+            store.put(second, manifest, HASH, 2, CID);
+            store.put(other, manifest, HASH, 2, CID);
+            Files.writeString(root.resolve(prefix + "segments/1-10-0123456789abcdef/.tmp-x.part"), "partial");
+
+            assertThat(store.list(prefix)).containsExactlyInAnyOrder(
+                    new StatePublicationStore.Listed(first, 10), new StatePublicationStore.Listed(second, 2));
+            assertThat(store.list(prefix + "segments/1-10-0123456789abcdef/manifest"))
+                    .containsExactly(new StatePublicationStore.Listed(second, 2));
+            assertThat(store.list(prefix + "snapshots/")).isEmpty();
+            assertThat(store.list("v1/")).hasSize(3);
+            try (InputStream in = store.get(first, 10).orElseThrow()) {
+                assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).isEqualTo("0123456789");
+            }
+            try (InputStream in = store.get(first, 5).orElseThrow()) {
+                assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class);
+            }
+            assertThat(store.get(prefix + "segments/absent/manifest.json", 10)).isEmpty();
+            assertThatThrownBy(() -> store.list("../")).isInstanceOf(IllegalArgumentException.class);
+        }
+        StoreTarget readOnly = new StoreTarget("c", "file", "a", "file/a", false,
+                Map.of("read-base-url", "http://127.0.0.1:1/x"));
+        try (StatePublicationStore store = new FilePublicationStoreFactory().create(readOnly)) {
+            assertThat(store.canList()).isFalse();
+        }
+    }
+
     private StatePublicationStore store(Path directory) {
         return new FilePublicationStoreFactory().create(new StoreTarget("c", "file", "a", "file/a", false,
                 Map.of("directory", directory.toString())));
