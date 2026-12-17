@@ -1,5 +1,7 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -303,7 +305,8 @@ final class StateHistoryArchiveView {
      * checked first by its stored size and compressed SHA-256 and then by its decoded size and SHA-256, all as the
      * manifest lists them. The records must lie in their chunk's listed range and the segment's, in block order: at
      * each height, ordinals from 0 on with none skipped or repeated; a chunk read whole must hold the record count
-     * listed. Anything else refuses at the height where it was found. A record's message is checked by the caller.
+     * listed. One height's messages together are bounded by the largest block ({@code AppChainConfig.MAX_BLOCK_BYTES}).
+     * Anything else refuses at the height where it was found. A record's message is checked by the caller.
      */
     void readBodies(Segment segment, long from, long to, BooleanSupplier stopping, BodySink sink) throws Exception {
         if (!segment.hasBodies()) {
@@ -316,6 +319,7 @@ final class StateHistoryArchiveView {
         long[] next = {from};
         long currentHeight = -1;
         List<byte[]> current = new ArrayList<>();
+        long currentBytes = 0;
         long previousHeight = -1;
         int previousOrdinal = -1;
         boolean done = false;
@@ -369,11 +373,18 @@ final class StateHistoryArchiveView {
                         sink.accept(currentHeight, current);
                         next[0] = currentHeight + 1;
                         current = new ArrayList<>();
+                        currentBytes = 0;
                     }
                     while (next[0] < height) {
                         sink.accept(next[0]++, List.of());
                     }
                     currentHeight = height;
+                }
+                currentBytes += record.message().length;
+                if (currentBytes > AppChainConfig.MAX_BLOCK_BYTES) {
+                    throw new StateHistoryRefusal(height, "segment " + segment.name() + " holds more than "
+                            + AppChainConfig.MAX_BLOCK_BYTES
+                            + " bytes of messages for height " + height + ", more than a block holds");
                 }
                 current.add(record.message());
             }

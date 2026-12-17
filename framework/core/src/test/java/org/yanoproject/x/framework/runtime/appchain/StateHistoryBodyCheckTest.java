@@ -104,6 +104,27 @@ class StateHistoryBodyCheckTest {
         }
     }
 
+    /** A height whose archived messages add up to more than a block holds is refused there, before its messages. */
+    @Test
+    void aHeightWithMoreMessageBytesThanABlockIsRefused() throws Exception {
+        StateHistoryTestChain chain = chain("oversized");
+        Path archive = StateHistoryFolderTest.archive(chain);
+        Path segment = segmentHolding(archive, 7);
+        TreeMap<Long, List<byte[]>> bodies = StateHistoryTestChain.bodyRecords(segment);
+        AppMessage first = StateHistoryChunks.decodeMessage(bodies.get(7L).get(0));
+        List<byte[]> oversized = new ArrayList<>();
+        for (int message = 0; message < 17; message++) {
+            oversized.add(StateHistoryChunks.encodeMessage(copy(first).body(new byte[1_000_000]).build()));
+        }
+        bodies.put(7L, oversized);
+        StateHistoryTestChain.rewriteBodies(segment, bodies);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, StateHistorySource.local(archive));
+
+        assertThatThrownBy(() -> rebuilder.block(7)).isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("bytes of messages for height 7")
+                .satisfies(refused -> assertThat(((StateHistoryRefusal) refused).height()).isEqualTo(7));
+    }
+
     /** T20: {@code block} from a bucket only, with no local archive. */
     @Test
     void blockWorksFromABucketAlone() throws Exception {
