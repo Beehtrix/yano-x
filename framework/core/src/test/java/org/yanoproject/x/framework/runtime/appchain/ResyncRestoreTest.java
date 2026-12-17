@@ -409,6 +409,33 @@ class ResyncRestoreTest {
                 new AppMessageSigner(HexFormat.of().formatHex(DONOR_SEED)))).isEqualTo(2);
     }
 
+    /**
+     * An offline snapshot names the newest anchor confirmation still on L1's canonical chain, not one rolled back on
+     * L1 that {@code anchor_last_*} still names, and the offline check binds the copy to it.
+     */
+    @Test
+    void offlineSnapshotNamesTheNewestCanonicalAnchor() throws Exception {
+        Path donorBase = directory.resolve("donor");
+        runTo(donorBase, 2, "m");
+        Path donorStore = donorBase.resolve(CHAIN_ID);
+        try (AppLedgerStore ledger = open(donorStore)) {
+            ledger.metaPutAll(Map.of("anchor_last_height", 2L), Map.of(
+                    "anchor_last_tx", "bb".repeat(32).getBytes(StandardCharsets.UTF_8),
+                    AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                            new AnchorConfirmations.Confirmation(1, 1, "aa".repeat(32), 100, filled(1), filled(2)),
+                            new AnchorConfirmations.Confirmation(2, 2, "bb".repeat(32), 200, filled(3), null)))));
+        }
+        Path snapshot = directory.resolve("snapshot");
+        AppChainCutover.snapshot(donorStore, snapshot, CHAIN_ID, new AppMessageSigner(
+                HexFormat.of().formatHex(DONOR_SEED)));
+
+        var manifest = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                snapshot.resolve(SnapshotManifest.MANIFEST_FILE).toFile());
+        assertThat(manifest.path("lastAnchorTx").asText()).isEqualTo("aa".repeat(32));
+        assertThat(manifest.path("lastAnchorToHeight").asLong()).isEqualTo(1);
+        assertThat(AppChainCutover.verifySnapshot(snapshot, CHAIN_ID, Set.of(DONOR))).isEqualTo(2);
+    }
+
     /** A signing-key file that is not a 32-byte hex seed is refused, and its text appears in no output. */
     @Test
     void snapshotRefusesAKeyFileThatIsNotASeedWithoutEchoingIt() throws Exception {

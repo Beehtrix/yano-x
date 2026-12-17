@@ -4570,12 +4570,11 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         // Tip, root, membership and anchor are read from the checkpoint itself:
         // the live ledger may already have committed past it.
         AppLedgerStore.CheckpointTip tip = currentLedger.createSnapshot(snapshotPath,
-                List.of(META_MEMBER_EPOCHS, "anchor_last_tx", "anchor_last_height"));
+                List.of(META_MEMBER_EPOCHS, AnchorConfirmations.META_KEY));
         SnapshotManifest.write(java.nio.file.Path.of(snapshotPath),
                 config.chainId(), tip.height(), tip.blockHash(), tip.stateRoot(),
                 tip.metaBytes(META_MEMBER_EPOCHS),
-                tip.metaString("anchor_last_tx"),
-                tip.metaLong("anchor_last_height", 0L),
+                tip.metaBytes(AnchorConfirmations.META_KEY),
                 tip.columnFamilies(),
                 stateCommitmentIdentity,
                 signer);
@@ -5707,8 +5706,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         ledgerStore.stateRoot(),
                         epochsEncoded != null
                                 ? epochsEncoded.getBytes(java.nio.charset.StandardCharsets.UTF_8) : null,
-                        ledgerStore.metaString("anchor_last_tx"),
-                        ledgerStore.metaLong("anchor_last_height", 0L),
+                        ledgerStore.metaBytes(AnchorConfirmations.META_KEY),
                         stateCommitmentIdentity);
             }
             // L1 observer identity is consensus-critical: it is part of every block's consensus context.

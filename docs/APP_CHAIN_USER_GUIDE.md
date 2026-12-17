@@ -2073,8 +2073,9 @@ curl -XPOST localhost:8080/api/v1/app-chain/snapshot \
 
 Every snapshot carries a **signed manifest** (`snapshot-manifest.json` +
 `.sig`): the snapshotting member signs the chain id, height, tip block hash,
-state root, membership-epoch hash, last confirmed anchor and a sha256 of every
-file. On first start after a restore the node verifies — *before opening the
+state root, membership-epoch hash, last confirmed anchor (the newest anchor
+confirmation still on L1's canonical chain, so an anchor rolled back on L1 is
+never named) and a sha256 of every file. On first start after a restore the node verifies — *before opening the
 database* — that the manifest is signed by a configured member key, names the
 configured chain id, and that every file hash matches. It then binds the
 opened ledger to the attested tip (height, block hash, chain id, state root,
