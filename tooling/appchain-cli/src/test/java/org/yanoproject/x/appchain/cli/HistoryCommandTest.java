@@ -48,22 +48,63 @@ class HistoryCommandTest {
     private final Map<Long, byte[]> forgedRoots = new ConcurrentHashMap<>();
     /** The node serves empty block pages, as while it restarts. */
     private volatile boolean noBlocks;
+    /** {@code storage.history} of the node's status. */
+    private volatile Map<String, Object> history = Map.of("storeNamespace", NAMESPACE);
+    /** The node's L1-confirmed anchors, by height: their state root. */
+    private final Map<Long, byte[]> anchors = new ConcurrentHashMap<>();
+    /** Heights below this are outside the node's trie-version window (410 STATE_PRUNED). */
+    private volatile long windowStart = 1;
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final ByteArrayOutputStream err = new ByteArrayOutputStream();
 
     @BeforeEach
     void archiveAndNode() throws Exception {
-        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76);
+        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76, true);
         node = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String chain = "/api/v1/app-chain/chains/" + archive.chainId();
         node.createContext("/api/v1/", exchange -> {
             String path = exchange.getRequestURI().getPath();
+            String query = exchange.getRequestURI().getQuery();
             Object body;
-            if (path.equals(chain + "/state/identity")) {
+            int status = 200;
+            if (path.startsWith(chain + "/state/proof/")) {
+                long height = Long.parseLong(query.replaceAll(".*height=(\\d+).*", "$1"));
+                if (height < windowStart) {
+                    status = 410;
+                    body = Map.of("code", "STATE_PRUNED", "height", height);
+                } else {
+                    byte[] key = HEX.parseHex(path.substring((chain + "/state/proof/").length()));
+                    StateHistoryArchiveFixture.Proved proved = archive.prover().prove(height, key);
+                    String root = HEX.formatHex(archive.roots().get(height));
+                    Map<String, Object> proof = new java.util.LinkedHashMap<>();
+                    proof.put("committedHeight", height);
+                    proof.put("stateRoot", root);
+                    proof.put("key", HEX.formatHex(key));
+                    proof.put("presence", proved.value() == null ? "ABSENT" : "PRESENT");
+                    if (proved.value() != null) {
+                        proof.put("valueHex", HEX.formatHex(proved.value()));
+                    }
+                    proof.put("proofWireHex", HEX.formatHex(proved.proofWire()));
+                    proof.put("block", Map.of("height", height, "stateRoot", root));
+                    proof.put("finalityCertificate", Map.of("scheme", "test", "signatures", List.of()));
+                    body = proof;
+                }
+            } else if (path.equals(chain + "/anchor/commitment")) {
+                Long height = query == null ? anchors.keySet().stream().max(Long::compare).orElse(null)
+                        : Long.valueOf(query.replaceAll(".*height=(\\d+).*", "$1"));
+                if (height == null || !anchors.containsKey(height)) {
+                    status = 404;
+                    body = Map.of("code", "CONFIRMED_ANCHOR_UNAVAILABLE");
+                } else {
+                    body = Map.of("chainId", archive.chainId(), "mode", "script", "anchoredHeight", height,
+                            "stateRoot", HEX.formatHex(anchors.get(height)), "blockHash", "bb".repeat(32),
+                            "transactionHash", "cc".repeat(32), "l1Slot", 1234);
+                }
+            } else if (path.equals(chain + "/state/identity")) {
                 body = Map.of("genesisId", archive.genesisIdHex(), "profile", archive.stateProfile(),
                         "proofEncodingId", "mpf-proof-wire");
             } else if (path.equals(chain + "/status")) {
-                body = Map.of("storage", Map.of("history", Map.of("storeNamespace", NAMESPACE)));
+                body = Map.of("storage", Map.of("history", history));
             } else if (path.equals(chain + "/tip")) {
                 body = Map.of("height", archive.tipHeight());
             } else if (path.equals(chain + "/blocks")) {
@@ -82,7 +123,7 @@ class HistoryCommandTest {
             }
             byte[] bytes = JSON.writeValueAsBytes(body);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.sendResponseHeaders(status, bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
         });
@@ -304,6 +345,238 @@ class HistoryCommandTest {
         assertThat(err.toString()).contains("No store type 'nowhere'");
         err.reset();
         assertThat(runRaw(storeOnly, "verify", "--namespace", "nothex")).isEqualTo(CliException.USAGE);
+    }
+
+    // ---- the Q-A package (D8) ------------------------------------------------------------------------------------
+
+    /**
+     * ADR-071 Q-A rooted at the certified header of the node's tip: entry(H+1) proven under the tip's root carries
+     * stateRoot(H), and the state proof verifies under it; a verifier re-checks both with the release-matched verifier.
+     */
+    @Test
+    void proveCarriesTheQaPackageRootedAtTheCertifiedTip() throws Exception {
+        out.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        JsonNode root = answer.path("trustedRoot");
+        assertThat(root.path("source").asText()).isEqualTo("certified-header");
+        assertThat(root.path("height").asLong()).isEqualTo(23);
+        assertThat(root.path("stateRoot").asText()).isEqualTo(HEX.formatHex(archive.roots().get(23L)));
+        assertThat(root.path("block").path("height").asLong()).isEqualTo(23);
+        assertThat(root.has("finalityCertificate")).isTrue();
+        verifyPackage(answer, 13);
+        assertThat(answer.path("nextEntry").path("provenBy").asText()).isEqualTo("node");
+    }
+
+    /** Anchor trust: the entry chain ends at an L1 anchor the node confirmed; the package names its transaction. */
+    @Test
+    void proveWithAnAnchorChainsTheEntryToTheAnchoredRoot() throws Exception {
+        anchors.put(20L, archive.roots().get(20L));
+        anchors.put(15L, archive.roots().get(15L));
+        out.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "15")).as(err.toString())
+                .isZero();
+        JsonNode at15 = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(at15.path("trustedRoot").path("source").asText()).isEqualTo("l1-anchor");
+        assertThat(at15.path("trustedRoot").path("height").asLong()).isEqualTo(15);
+        assertThat(at15.path("trustedRoot").path("anchor").path("transactionHash").asText())
+                .isEqualTo("cc".repeat(32));
+        verifyPackage(at15, 13);
+
+        out.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "latest")).as(err.toString())
+                .isZero();
+        JsonNode latest = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(latest.path("trustedRoot").path("height").asLong()).isEqualTo(20);
+        verifyPackage(latest, 13);
+        String fromNode = latest.path("nextEntry").path("proofWireHex").asText();
+
+        // The anchored height has left the node's trie-version window: a second rebuild at A from the archive
+        // gives the same entry proof (H4).
+        windowStart = 21;
+        out.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "20")).as(err.toString())
+                .isZero();
+        JsonNode rebuilt = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(rebuilt.path("nextEntry").path("provenBy").asText()).isEqualTo("archive");
+        assertThat(rebuilt.path("nextEntry").path("proofWireHex").asText()).isEqualTo(fromNode);
+        verifyPackage(rebuilt, 13);
+
+        // H = A: the anchor holds stateRoot(H) itself; no entry step.
+        out.reset();
+        assertThat(run("prove", "--height", "20", "--key-text", "acct/1", "--anchor", "20")).as(err.toString())
+                .isZero();
+        JsonNode same = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(same.has("nextEntry")).isFalse();
+        assertThat(same.path("trustedRoot").path("stateRoot").asText()).isEqualTo(same.path("stateRoot").asText());
+    }
+
+    /** A missing anchor, one below H, and one whose root the node's header does not carry are refused. */
+    @Test
+    void aMissingLowOrWrongAnchorIsRefused() {
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "latest"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("No anchor");
+        anchors.put(10L, archive.roots().get(10L));
+        err.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "17"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("No anchor").contains("at height 17");
+        err.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "10"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("below height 13");
+        anchors.put(20L, new byte[32]);
+        err.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "20"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("anchor's state root differs");
+        err.reset();
+        assertThat(run("state", "--height", "13", "--key-text", "acct/1", "--anchor", "20"))
+                .isEqualTo(CliException.USAGE);
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "soon"))
+                .isEqualTo(CliException.USAGE);
+    }
+
+    /** Checks a package as an independent verifier does, from its fields alone. */
+    private void verifyPackage(JsonNode answer, long height) {
+        byte[] trusted = HEX.parseHex(answer.path("trustedRoot").path("stateRoot").asText());
+        JsonNode entry = answer.path("nextEntry");
+        assertThat(entry.path("height").asLong()).isEqualTo(height + 1);
+        byte[] entryKey = org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
+                .blockKey(height + 1);
+        assertThat(entry.path("key").asText()).isEqualTo(HEX.formatHex(entryKey));
+        byte[] entryValue = HEX.parseHex(entry.path("valueHex").asText());
+        assertThat(org.yanoproject.x.framework.proof.AppChainProofVerifier.verify(archive.stateProfile(),
+                org.yanoproject.x.framework.proof.AppChainProofVerifier.Presence.PRESENT, trusted, entryKey,
+                entryValue, HEX.parseHex(entry.path("proofWireHex").asText()))).isTrue();
+        byte[] parent = org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
+                .decode(entryValue).parentStateRoot();
+        assertThat(HEX.formatHex(parent)).isEqualTo(answer.path("stateRoot").asText())
+                .isEqualTo(entry.path("parentStateRoot").asText())
+                .isEqualTo(HEX.formatHex(archive.roots().get(height)));
+        byte[] value = answer.has("valueHex") ? HEX.parseHex(answer.path("valueHex").asText()) : null;
+        assertThat(org.yanoproject.x.framework.proof.AppChainProofVerifier.verify(archive.stateProfile(),
+                value == null ? org.yanoproject.x.framework.proof.AppChainProofVerifier.Presence.ABSENT
+                        : org.yanoproject.x.framework.proof.AppChainProofVerifier.Presence.PRESENT, parent,
+                HEX.parseHex(answer.path("key").asText()), value,
+                HEX.parseHex(answer.path("proofWireHex").asText()))).isTrue();
+    }
+
+    // ---- import (D9) --------------------------------------------------------------------------------------------
+
+    /**
+     * The node's archive lost heights 6..10 (its status reports the gap); a replay archive node's archive holds them.
+     * Import copies the overlapping segment and snapshot under their own names after checking them, and the node's
+     * archive answers there again.
+     */
+    @Test
+    void importFillsTheNodesGapFromAReplayArchive() throws Exception {
+        Path nodeArchive = nodeArchiveWithGap();
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
+                .as(err.toString()).isZero();
+        assertThat(out.toString()).contains("Gaps to fill: 6..10").contains("Imported 1 segment(s) and 1 snapshot(s)")
+                .contains("The gaps are covered");
+        assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(names(archive.directory().resolve("segments")));
+        assertThat(names(nodeArchive.resolve("snapshots"))).isEqualTo(names(archive.directory().resolve("snapshots")));
+        try (var left = Files.list(nodeArchive)) {
+            assertThat(left.map(path -> path.getFileName().toString())).noneMatch(name -> name.startsWith("."));
+        }
+        out.reset();
+        List<String> query = new ArrayList<>(importArgs(nodeArchive));
+        assertThat(runRaw(query, "prove", "--height", "8", "--key-text", "acct/1")).as(err.toString()).isZero();
+        assertThat(JSON.readTree(out.toString(StandardCharsets.UTF_8)).path("stateRoot").asText())
+                .isEqualTo(HEX.formatHex(archive.roots().get(8L)));
+        out.reset();
+        assertThat(runRaw(query, "verify")).as(err.toString()).isZero();
+        assertThat(out.toString()).contains("20 heights verified");
+
+        // A node without gaps: nothing to do.
+        history = Map.of("state", "OK", "start", 1, "gaps", List.of());
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString())).isZero();
+        assertThat(out.toString()).contains("nothing to import");
+    }
+
+    /** A root that differs from the trusted one, a damaged file, and a source without the gap install nothing. */
+    @Test
+    void importRefusesAWrongRootOrADamagedArchiveAndInstallsNothing() throws Exception {
+        Path nodeArchive = nodeArchiveWithGap();
+        List<String> before = names(nodeArchive.resolve("segments"));
+
+        forgedRoots.put(7L, new byte[32]);
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("Refused at height 7").contains("Nothing was imported");
+        assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(before);
+        forgedRoots.clear();
+
+        Path source = directory.resolve("replay");
+        copyTree(archive.directory().resolve("segments"), source.resolve("segments"));
+        Path segment;
+        try (var segments = Files.list(source.resolve("segments"))) {
+            segment = segments.filter(path -> path.getFileName().toString().startsWith("6-")).findFirst()
+                    .orElseThrow();
+        }
+        Path chunk;
+        try (var files = Files.list(segment)) {
+            chunk = files.filter(path -> path.getFileName().toString().startsWith("changes-")).findFirst()
+                    .orElseThrow();
+        }
+        byte[] bytes = Files.readAllBytes(chunk);
+        bytes[bytes.length / 2] ^= 0x33;
+        Files.write(chunk, bytes);
+        err.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString()))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("does not match its manifest");
+        assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(before);
+
+        deleteTree(segment);
+        err.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString()))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("Still a gap: 6..10");
+        assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(before);
+
+        err.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import")).isEqualTo(CliException.USAGE);
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString(), "--store-dir",
+                source.toString())).isEqualTo(CliException.USAGE);
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", nodeArchive.toString()))
+                .isEqualTo(CliException.USAGE);
+    }
+
+    /** A copy of the archive without segment 6-10 and snapshot 10, and a node status that reports the gap. */
+    private Path nodeArchiveWithGap() throws Exception {
+        Path nodeArchive = directory.resolve("node-archive");
+        copyTree(archive.directory().resolve("segments"), nodeArchive.resolve("segments"));
+        copyTree(archive.directory().resolve("snapshots"), nodeArchive.resolve("snapshots"));
+        for (String kind : new String[]{"segments", "snapshots"}) {
+            try (var objects = Files.list(nodeArchive.resolve(kind))) {
+                for (Path object : objects.toList()) {
+                    String name = object.getFileName().toString();
+                    if (name.startsWith("6-10-") || name.startsWith("10-")) {
+                        deleteTree(object);
+                    }
+                }
+            }
+        }
+        history = Map.of("state", "DEGRADED", "start", 1, "storeNamespace", NAMESPACE,
+                "gaps", List.of(Map.of("from", 6, "to", 10, "skipNotes", List.of())));
+        return nodeArchive;
+    }
+
+    private List<String> importArgs(Path nodeArchive) {
+        return List.of("--archive", nodeArchive.toString(), "--chain", archive.chainId(), "--trust",
+                "http://127.0.0.1:" + node.getAddress().getPort(), "--work", directory.resolve("work").toString());
+    }
+
+    private static List<String> names(Path directory) throws Exception {
+        try (var entries = Files.list(directory)) {
+            return entries.map(path -> path.getFileName().toString()).sorted().toList();
+        }
     }
 
     private int runRaw(List<String> common, String... arguments) {

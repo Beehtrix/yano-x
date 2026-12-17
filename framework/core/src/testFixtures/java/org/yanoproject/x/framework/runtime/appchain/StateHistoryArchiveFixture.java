@@ -1,5 +1,7 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HexFormat;
@@ -22,10 +24,21 @@ public final class StateHistoryArchiveFixture {
      *
      * @param directory the archive directory ({@code segments/}, {@code snapshots/})
      * @param roots     the header state root of every height, by height
-     * @param states    the state at every height: UTF-8 key to UTF-8 value
+     * @param states    the state at every height: UTF-8 key to UTF-8 value (the {@code acct/} keys only)
+     * @param prover    the value and MPF proof of any key at any height, as a node keeping every trie version serves
      */
     public record Archive(Path directory, String chainId, String genesisIdHex, String stateProfile, long tipHeight,
-                          Map<Long, byte[]> roots, Map<Long, Map<String, String>> states) {
+                          Map<Long, byte[]> roots, Map<Long, Map<String, String>> states, Prover prover) {
+    }
+
+    /** A key's value ({@code null} when absent) and its MPF proof wire at a height. */
+    public record Proved(byte[] value, byte[] proofWire) {
+    }
+
+    /** Proves a key at a height of the archive's chain. */
+    @FunctionalInterface
+    public interface Prover {
+        Proved prove(long height, byte[] key);
     }
 
     private StateHistoryArchiveFixture() {
@@ -37,6 +50,16 @@ public final class StateHistoryArchiveFixture {
      */
     public static Archive write(Path ledgerPath, int heights, long segmentHeights, long snapshotEvery, long seed)
             throws Exception {
+        return write(ledgerPath, heights, segmentHeights, snapshotEvery, seed, false);
+    }
+
+    /**
+     * As {@link #write(Path, int, long, long, long)}; with {@code entries}, every block also writes its per-block entry
+     * ({@code entry(H)}, ADR-071 D3) whose {@code parentStateRoot} is the root of H − 1 (32 zero bytes for H = 1), so
+     * the ADR-071 Q-A chain can be built over the archive.
+     */
+    public static Archive write(Path ledgerPath, int heights, long segmentHeights, long snapshotEvery, long seed,
+                                boolean entries) throws Exception {
         StateHistorySettings settings = StateHistorySettings.DEFAULTS.withSealing(segmentHeights, 1L << 30, 900)
                 .withSnapshots(snapshotEvery, 1_000);
         Random random = new Random(seed);
@@ -54,6 +77,12 @@ public final class StateHistoryArchiveFixture {
                 Map<byte[], byte[]> encoded = new LinkedHashMap<>();
                 writes.forEach((key, value) -> encoded.put(key.getBytes(StandardCharsets.UTF_8),
                         value == null ? null : value.getBytes(StandardCharsets.UTF_8)));
+                if (entries) {
+                    encoded.put(FinalizedBlockMessageRootIndex.blockKey(height),
+                            new FinalizedBlockMessageRootIndex.BlockRecord(new byte[32], 0, new byte[32], 0,
+                                    1_700_000_000_000L + height, height == 1 ? new byte[32] : roots.get(height - 1))
+                                    .canonicalBytes());
+                }
                 chain.commit(encoded);
                 writes.forEach((key, value) -> {
                     if (value == null) {
@@ -73,7 +102,12 @@ public final class StateHistoryArchiveFixture {
             }
             return new Archive(settings.directory(ledgerPath.toString()), CHAIN_ID,
                     HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
-                    chain.store.stateCommitmentIdentity().profile().id(), chain.store.tipHeight(), roots, states);
+                    chain.store.stateCommitmentIdentity().profile().id(), chain.store.tipHeight(), roots, states,
+                    (height, key) -> {
+                        // The in-memory trie keeps every version; the ledger is not read.
+                        com.bloxbean.cardano.vds.mpf.MpfTrie trie = chain.trieAt(height);
+                        return new Proved(trie.get(key), trie.getProofWire(key).orElseThrow());
+                    });
         }
     }
 }

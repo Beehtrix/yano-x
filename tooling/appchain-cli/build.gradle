@@ -19,6 +19,11 @@ dependencies {
     compileOnly(project(':framework:api')) {
         transitive = false
     }
+    // ADR-076 D8: prove checks its Q-A package's entry proof with the release-matched verifier, which devtools
+    // already brings (through sdk:client); declared here because the tool calls it.
+    implementation(project(':framework:proof-verifier')) {
+        transitive = false
+    }
     runtimeOnly libs.slf4j.nop
     // Tests encode host topic state the way a node serves it.
     testImplementation(project(':framework:api')) {

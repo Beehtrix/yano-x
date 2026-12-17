@@ -21,7 +21,8 @@ import java.util.function.Consumer;
  * reader lists), every file checked against its manifest by compressed size and SHA-256. The check reads those staged
  * copies together with the archive ({@link StateHistoryRebuilder#check}), so what was checked is byte for byte what is
  * installed. Only when every selected object passes is each renamed to its final name and the directory fsynced; any
- * failure installs nothing. Overlapping segments are allowed (D4).</p>
+ * failure installs nothing. Overlapping segments are allowed (D4). One import runs at a time on an archive: a staging
+ * directory left by an interrupted one is deleted when the next starts.</p>
  */
 public final class StateHistoryImport {
     static final String STAGING_PREFIX = ".import-";
@@ -108,6 +109,13 @@ public final class StateHistoryImport {
                     uncovered(request.archive(), chain, request.gaps()), source.problems());
         }
 
+        // A staging directory an interrupted import left behind holds nothing installed; one import runs at a time.
+        try (java.util.stream.Stream<Path> entries = Files.list(request.archive())) {
+            for (Path stale : entries.filter(path -> path.getFileName().toString().startsWith(STAGING_PREFIX))
+                    .toList()) {
+                StateHistorySegment.deleteTree(stale);
+            }
+        }
         Path staging = request.archive().resolve(STAGING_PREFIX + ProcessHandle.current().pid() + "-"
                 + System.nanoTime());
         try {
