@@ -646,6 +646,17 @@ final class AnchorService {
                 .findFirst();
     }
 
+    /** The newest confirmation of the journal that still has its L1 block hash (see {@link #confirmedAt}). */
+    static Optional<Confirmation> newestConfirmed(AppLedgerStore ledger) {
+        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        if (encoded == null || encoded.length == 0) {
+            return Optional.empty();
+        }
+        return ConfirmationHistory.decode(encoded).stream()
+                .filter(value -> value.l1BlockHash() != null)
+                .max(java.util.Comparator.comparingLong(Confirmation::toHeight));
+    }
+
     static Consumer<WriteBatch> reconcileHistory(AppLedgerStore ledger, BiPredicate<Long, byte[]> canonicalAtSlot) {
         byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
         List<Confirmation> history;

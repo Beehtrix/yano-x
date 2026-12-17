@@ -231,6 +231,12 @@ class AppChainEvidenceTest {
                         "anchor_last_slot", 12_345L),
                 Map.of("anchor_last_block_hash", anchoredBlockHash,
                         "anchor_last_tx", "de".repeat(32).getBytes(StandardCharsets.UTF_8)));
+        // The newest anchor reported is the newest confirmation of the journal still on L1's canonical chain.
+        byte[] l1BlockHash = new byte[32];
+        Arrays.fill(l1BlockHash, (byte) 0x11);
+        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
+                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
+                        l1BlockHash))));
 
         EvidenceBundle bundle = node.evidence(targetIdBytes).orElseThrow();
         assertThat(bundle.blocks()).hasSize(1);
@@ -247,7 +253,15 @@ class AppChainEvidenceTest {
         assertThat(commitment.transactionHash()).isEqualTo("de".repeat(32));
         assertThat(commitment.l1Slot()).isEqualTo(12_345L);
 
-        metaPutBytes(ledger, "anchor_last_block_hash", new byte[32]);
+        // Orphaned by an L1 rollback (reconciled without its L1 block hash): not reported, whatever anchor_last_* says.
+        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
+                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
+                        null))));
+        assertThat(node.latestAnchorCommitment()).isEmpty();
+        // A journal entry whose block hash is not the ledger's block is not reported either.
+        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
+                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, new byte[32],
+                        l1BlockHash))));
         assertThat(node.latestAnchorCommitment()).isEmpty();
     }
 

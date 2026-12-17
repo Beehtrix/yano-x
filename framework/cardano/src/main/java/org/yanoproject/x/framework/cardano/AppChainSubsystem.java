@@ -601,30 +601,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         if (currentLedger == null) {
             return Optional.empty();
         }
-        Optional<AppLedgerStore.ConfirmedAnchorSnapshot> snapshot =
-                currentLedger.confirmedAnchorSnapshot();
-        if (snapshot.isEmpty()) {
-            return Optional.empty();
-        }
-        AppLedgerStore.ConfirmedAnchorSnapshot confirmed = snapshot.orElseThrow();
-        AppBlock anchoredBlock = confirmed.block();
-        if (!config.chainId().equals(anchoredBlock.chainId())
-                || anchoredBlock.height() != confirmed.height()) {
-            return Optional.empty();
-        }
-        byte[] calculatedHash =
-                AppBlockCodec.blockHash(anchoredBlock);
-        if (!java.util.Arrays.equals(confirmed.blockHash(), calculatedHash)) {
-            log.warn("Ignoring inconsistent confirmed anchor record for app-chain '{}' at height {}",
-                    config.chainId(), confirmed.height());
-            return Optional.empty();
-        }
-        String mode = config.anchor() != null && config.anchor().scriptMode()
-                ? AppChainConfig.AnchorConfig.MODE_SCRIPT
-                : AppChainConfig.AnchorConfig.MODE_METADATA;
-        return Optional.of(new AppAnchorCommitment(
-                config.chainId(), mode, confirmed.height(), anchoredBlock.stateRoot(), calculatedHash,
-                confirmed.transactionHash(), confirmed.l1Slot()));
+        // The newest confirmation still on L1's canonical chain as this node knows it, not the anchor_last_* record,
+        // which keeps pointing at an anchor an L1 rollback orphaned.
+        return AnchorService.newestConfirmed(currentLedger)
+                .flatMap(confirmation -> anchorCommitmentWithinGeneration(confirmation.toHeight()));
     }
 
 

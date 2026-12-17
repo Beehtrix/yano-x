@@ -609,6 +609,9 @@ class AnchorServiceTest {
                 assertThat(entry.txHash()).isEqualTo("txhash-1"));
         assertThat(AnchorService.confirmedAt(ledger, 8)).isEmpty();
         assertThat(AnchorService.confirmedAt(ledger, 5)).isEmpty();
+        // The newest anchor reported (anchor/commitment, --anchor latest) is the newest canonical one: 3, not 8.
+        assertThat(AnchorService.newestConfirmed(ledger)).hasValueSatisfying(entry ->
+                assertThat(entry.toHeight()).isEqualTo(3));
     }
 
     /** ADR-038 D8a: v1 journals decode as legacy entries, which never count toward the F7 frontier. */
