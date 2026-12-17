@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r15). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
+- **Status:** Proposed (2026-12-17, r15b). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -348,13 +348,13 @@ give different names for the same heights; that is an overlap, which is allowed 
   committed in tier `archive`, whether or not that block's record is captured; it never moves. Coverage from the start
   is computed (D3, H2).
 - **Sealing** (r13's rule, restored in r15). The archiver seals the oldest queued range when it reaches
-  `storage.history.segment-heights` (default 10,000), `segment-max-mb` (default 512 of encoded records) or
-  `segment-max-seconds` (default 900). It reads the range under one RocksDB snapshot and checks that every height of
-  the range has a record; a segment never spans a gap. It writes each stream chunk by chunk, so its memory is one chunk
-  per stream at any segment size, and before the rename it decodes each chunk it wrote and checks it against the
-  manifest's uncompressed SHA-256. Then, in order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync
-  that directory, rename it to its final name, fsync `segments/`, and only then `DeleteRange` the queue range and lower
-  the byte counter.
+  `storage.history.segment-heights` (default 10,000), `segment-max-mb` (default 512 of queued record bytes, the unit of
+  the queue's counter, as in M1) or `segment-max-seconds` (default 900). It reads the range under one RocksDB snapshot
+  and checks that every height of the range has a record; a segment never spans a gap. It writes each stream chunk by
+  chunk, so its memory is one chunk per stream at any segment size, and before the rename it decodes each chunk it wrote
+  and checks it against the manifest's uncompressed SHA-256. Then, in order: write everything into `segments/.tmp-<…>/`,
+  fsync each file, fsync that directory, rename it to its final name, fsync `segments/`, and only then `DeleteRange` the
+  queue range and lower the byte counter.
 - **Recovery at start.** Temporary directories are deleted. For a complete segment whose heights are still queued (a
   crash after the rename, before the `DeleteRange`), the sealer checks its files against its manifest **and**
   recomputes each height's digest from the segment's records, one height at a time, and compares it with the
@@ -463,12 +463,14 @@ node-local option.
   deleted only if **all** hold:
   1. for a segment or a pinned base snapshot (sole copies): at least one store is configured and **every** configured
      store holds it, verified, so each store alone can serve a bucket-only rebuild (with no store, these are never
-     deleted). A folded snapshot is derived data (rebuildable from its base and the write
+     deleted). Immediately before deleting a sole copy locally, retention re-checks its manifest and every object in
+     every configured store by checksum (the store's checksum, or a read-back as the uploader does); a failure keeps
+     the local copy and is reported (r15b). A folded snapshot is derived data (rebuildable from its base and the write
      records): beyond `snapshot-keep` it is deleted locally with or without a store;
   2. it is not a segment newer than the newest verified snapshot, nor that snapshot or its predecessor;
   3. it is not the base snapshot of a covered interval that does not start at genesis;
-  4. with D11 on, it is not a segment with heights above the body cursor, and condition 1 for a segment is D11's
-     fresh store check (made as it entered the strip horizon), not an older upload record.
+  4. with D11 on, it is not a segment with heights above the body cursor. (D11's horizon-entry store check gates the
+     strip only; the local delete uses condition 1's check, made at delete time.)
   The newest manifest and the queue are never deleted by retention (H5).
 - **Bucket-only reading.** The history tool lists manifests under the chain's prefix and assembles history by height
   (D4), so an archive can be read and rebuilt from the bucket alone (T12).
@@ -504,7 +506,10 @@ node-local option.
   `aircompressor-v3` (none in the `yano.jar` of Yano 0.1.0-pre23-a865ade, the M2 pin), so M6 ships it with Yano X, for
   both the node plugin and `tools/lib`. Size budget: the jar is about 2.5 MB (it also bundles native libraries the
   archive never loads), so the JVM ZIP grows by about 5 MB with the two copies; M6 records the sizes and extends
-  `verifyYanoXJvmDistribution` to check that both copies are present.
+  `verifyYanoXJvmDistribution` to check that both copies are present. `aircompressor-v3` is an ordinary dependency of
+  `:framework:core`, never shaded into the thin jar, so the Maven Central deployment gains a POM dependency and no
+  bytes (only thin jars reach Central, `gradle/publishing.gradle:217-227`); M6 compares the Central bundle size with
+  the previous release.
 - Proofs are byte-identical to a trie-version archive's (H4); T5 pins it on the disk path.
 - The node's history routes keep answering `STATE_PRUNED` below the window and add `storage.history.public-url`, if
   configured, so a client knows where to ask (Q8).
@@ -583,15 +588,16 @@ onboarding. Lines are at the base unless marked M2 (PR #233 head `5f98fa3a0`).
      one batch with the cursor, so stopping anywhere is safe. The strip stays on that executor, not on the archiver
      thread.
 - **Node-side check, before any strip.** The node still holds the bodies, so it checks a segment against its own blocks,
-  not against a marker. Once per segment per process run, on the sealer thread, it reads the segment's local body
-  chunks, checks each chunk's compressed SHA-256 and its decoded uncompressed SHA-256 against the manifest, and compares
-  the records one by one with its own `app_blocks`, for heights above the body cursor only (below it the blocks are
+  not against a marker. Once per segment per process run, on the sealer thread, it reads the segment's body chunks,
+  one at a time, from the local file if present and otherwise from a configured store by authenticated read, checks
+  each chunk's compressed SHA-256 and its decoded uncompressed SHA-256 against the manifest, and compares the records
+  one by one with its own `app_blocks`, for heights above the body cursor only (below it the blocks are
   already stubs). Nothing is persisted, and every segment is treated alike, whoever sealed it. `verify` and
   `appchain history block` keep their read-side checks (Reads) but no marker gates stripping.
 - **Fresh store check.** When a segment first enters the horizon (rules 1 and 2 reach it), the sealer thread re-checks
   its body objects in every configured store by compressed checksum: the store's own checksum, or an authenticated
-  read-back as the uploader does (D7). Only then does archived-through count the segment, and D7's local delete of that
-  segment uses the same fresh check. It runs once per segment as it enters, not on the tick and not on every pass. A
+  read-back as the uploader does (D7). Only then does archived-through count the segment; D7's local delete makes its
+  own check at delete time (D7 rule 1). It runs once per segment as it enters, not on the tick and not on every pass. A
   size listing never counts.
 - **Recomputed, never trusted stale.** The sealer recomputes archived-through from scratch on every coverage pass
   (D6) and publishes it with its time; the value may go down (a store lost an object, a segment was removed). The
@@ -790,7 +796,7 @@ of **history** stay local cheaply as block data and write records.
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
 | T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, reported against goal 6 and the r11 estimates (§7), with and without write records in object storage. | M4 |
 | T19 | Lever-5 size, the first step of M5: on benchmark payment data (≥1 M accounts, recurring accounts), `app_blocks` bytes per payment with full messages and with `stripBodies` stubs (D10's ZSTD, 16 KiB blocks), header-only for comparison, and the body part's bytes per payment in the segment format; projected RocksDB per year at 3 B payments against §7's lever-5 estimate and goal 6. Runs before any D11 code. | M5 |
-| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged; a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked; start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
+| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged; a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked, including through a shared store prefix with no local body chunks; start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
 
 ## 9. Milestones
 
@@ -1099,3 +1105,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     found by `verify` or on read (D4, D6, H3).
   - T20: a partial strip then a restart resumes; a damaged frame the node wrote itself; a store losing an object
     before the strip.
+- **r15b** (2026-12-17; Fable's r15 review with Codex F1–F2): D7 rule 1 re-checks every store immediately before a
+  sole copy is deleted locally, and rule 4 keeps only "not above the body cursor" (F1); D11's node-side check reads a
+  body chunk from the local file or else from a store, so a node joined through a shared prefix can strip (F2); D8
+  states that Central gains a POM dependency and no bytes; D4's `segment-max-mb` unit is queued record bytes.
