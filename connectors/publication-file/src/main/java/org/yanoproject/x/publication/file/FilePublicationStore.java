@@ -64,14 +64,8 @@ final class FilePublicationStore implements StatePublicationStore {
             throw new IllegalArgumentException("a file store needs " + target.property("directory")
                     + " (or " + target.property("read-base-url") + " for a read-only target)");
         }
-        if (directory != null) {
-            try {
-                Files.createDirectories(directory);
-            } catch (IOException failure) {
-                throw new IllegalArgumentException("cannot create " + target.property("directory") + " ("
-                        + failure.getClass().getSimpleName() + ")");
-            }
-        }
+        // The directory is created by the first put, not here: a volume that is unavailable at start is a failing
+        // store (retried by its callers), not a refused start.
         return new FilePublicationStore(directory, readBase);
     }
 
@@ -214,7 +208,12 @@ final class FilePublicationStore implements StatePublicationStore {
         }
         Files.walkFileTree(start, new java.nio.file.SimpleFileVisitor<>() {
             @Override
-            public java.nio.file.FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+            public java.nio.file.FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
+                    throws java.io.InterruptedIOException {
+                if (Thread.currentThread().isInterrupted()) {
+                    // A stopping caller does not wait for the rest of a large or stalled directory tree.
+                    throw new java.io.InterruptedIOException("the listing was interrupted");
+                }
                 if (attributes.isRegularFile()) {
                     String key = directory.relativize(file).toString().replace(java.io.File.separatorChar, '/');
                     if (key.startsWith(prefix) && StatePublicationStore.KEY.matcher(key).matches()) {

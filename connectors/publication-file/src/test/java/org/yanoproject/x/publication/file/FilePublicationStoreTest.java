@@ -224,6 +224,34 @@ class FilePublicationStoreTest {
         }
     }
 
+    /**
+     * ADR-076 D7: the directory is made by the first put, so a volume unavailable at start fails the puts (the
+     * archive retries them) instead of the start; a listing stops when its thread is interrupted.
+     */
+    @Test
+    void anUnavailableDirectoryFailsPutsNotTheStartAndAListingStopsOnInterrupt() throws Exception {
+        Path blocker = Files.writeString(dir.resolve("not-a-directory"), "x");
+        String key = "v1/" + "ab".repeat(32) + "/history/segments/1-10-0123456789abcdef/manifest.json";
+        try (StatePublicationStore store = store(blocker.resolve("store"))) {
+            assertThat(store.canList()).isTrue();
+            assertThat(store.list("v1/")).isEmpty();
+            assertThatThrownBy(() -> store.put(key, source("blocked", "{}"), HASH, 2, CID))
+                    .isInstanceOf(IOException.class);
+        }
+        Path later = dir.resolve("later");
+        try (StatePublicationStore store = store(later)) {
+            assertThat(later).doesNotExist();
+            store.put(key, source("later", "{}"), HASH, 2, CID);
+            assertThat(store.list("v1/")).hasSize(1);
+            Thread.currentThread().interrupt();
+            try {
+                assertThatThrownBy(() -> store.list("v1/")).isInstanceOf(java.io.InterruptedIOException.class);
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
     private StatePublicationStore store(Path directory) {
         return new FilePublicationStoreFactory().create(new StoreTarget("c", "file", "a", "file/a", false,
                 Map.of("directory", directory.toString())));
