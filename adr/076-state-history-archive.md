@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r15d). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
+- **Status:** Proposed (2026-12-17, r15e). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -173,7 +173,8 @@ every frame decoded back and compared). The script and outputs are not yet in th
   a root and the per-block entry chain (ADR-071 Q-A); the archive is never a trust root.
 - **Archive files are untrusted**, local or remote. Anyone with write access can delete or alter them. A rebuild
   serves an answer only after the rebuilt root equals a trusted root, and `verify` checks every height against the
-  trusted header root of that height (H3). Tampering causes refusal, not a wrong answer.
+  trusted header root of that height (H3), and writes a verified marker only when every listed file also has its
+  manifest's compressed size and SHA-256. Tampering causes refusal, not a wrong answer.
 - **Archived message bodies** (D11) are archive files like any other: untrusted, and checked on read against the
   trusted node's stubs of their height, then by id and signature. A bad body part refuses that height. Before it
   strips, the node checks a body part against its own blocks (D11).
@@ -251,7 +252,7 @@ set that cannot express "all keys").
 - **Staging.** Only `MpfPreparedCommit.stage(batch)`, i.e. only the winning commit, serializes the map into the column
   family `app_state_changes`, keys `u64be(H) ‖ u32be(part)` with parts of at most 4 MiB, in the **same synced batch**
   as the block. The record is durable exactly when the block is. The record's exact encoded size, framing included, is
-  computed before encoding; a record above `storage.history.max-record-mb` (default 64) is not captured. Otherwise the
+  computed before encoding; a record above `storage.history.max-record-mb` (default 64, at most 1,024) is not captured. Otherwise the
   record is encoded part by part with one 4 MiB buffer, after a `WriteBatch` save point; if encoding fails, the batch is
   rolled back to the save point, so no partial record remains. In both cases H is simply not captured, which the
   coverage rule (below) reports as a gap, and the commit proceeds.
@@ -331,7 +332,7 @@ give different names for the same heights; that is an overlap, which is allowed 
   16 MiB uncompressed, and a record larger than that is a chunk of its own (the part bound; a record is never
   split). Each chunk is one ZSTD frame in its own file. Archives are compared per height by D2's digest, and bodies
   per record (D11), never by chunk bytes.
-- **Manifest, per chunk:** the file name, its first and last height (snapshots: first key), the uncompressed size
+- **Manifest, per chunk:** the file name, its first and last height and record count (snapshots: row count), the uncompressed size
   and SHA-256 (the decode check, and the content's identity across recompression) and the compressed size and SHA-256
   (the stored object, which may differ between compressor versions). Uploads, D7 and D11 check stored objects by the
   compressed checksum. Coverage lists objects by size (D6), so a damaged object of the right size counts as present
@@ -503,10 +504,11 @@ node-local option.
   rate limit.
 - **Packaging.** The tool runs with the Yano host's jar on its classpath (RocksDB, the MPF RocksDB store), so the
   distribution carries one copy of each; the archive format adds no native library. The host does not carry
-  `aircompressor-v3` (none in the `yano.jar` of Yano 0.1.0-pre23-a865ade, the M2 pin), so M6 ships it with Yano X, for
-  both the node plugin and `tools/lib`. Size budget: the jar is about 2.5 MB (it also bundles native libraries the
-  archive never loads), so the JVM ZIP grows by about 5 MB with the two copies; M6 records the sizes and extends
-  `verifyYanoXJvmDistribution` to check that both copies are present. `aircompressor-v3` is an ordinary dependency of
+  `aircompressor-v3` (none in the `yano.jar` of Yano 0.1.0-pre23-a865ade, the M2 pin), so M6 ships it with Yano X,
+  once: it is a dependency of `:framework:core`, so it is inside the integrated `yano.jar`, which the node loads and
+  which `appchain history` always has on its classpath; `tools/lib` carries no second copy. Size budget: the jar is
+  about 2.5 MB (it also bundles native libraries the archive never loads), so the JVM ZIP grows by about 2.5 MB; M6
+  records the sizes and extends `verifyYanoXJvmDistribution` to check that `yano.jar` carries it. `aircompressor-v3` is an ordinary dependency of
   `:framework:core`, never shaded into the thin jar, so the Maven Central deployment gains a POM dependency and no
   bytes (only thin jars reach Central, `gradle/publishing.gradle:217-227`); M6 compares the Central bundle size with
   the previous release.
@@ -1113,3 +1115,10 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   states that Central gains a POM dependency and no bytes; D4's `segment-max-mb` unit is queued record bytes.
 - **r15d** (2026-12-17; M3 implementation review): D6 lists each store at a fixed interval, not only for segments
   missing locally, so a store that loses or regains an object is noticed without a restart.
+- **r15e** (2026-12-17; M6 implementation review, Fable with Codex N1–N8): the snapshot manifest drops the per-chunk
+  first key, which no reader used (D4); a write-record chunk's decoded first and last height and record count must
+  equal its manifest entry, so recovery keeps the queue otherwise; a manifest listing a chunk larger than its frame
+  bound is unreadable; a segment that fails `verify` loses its verified marker; `appchain history verify` checks every listed file by
+  compressed size and SHA-256 before it writes a verified marker; `max-record-mb` is at most 1,024 (D3);
+  `aircompressor-v3` ships once, inside `yano.jar`, which `appchain history` always loads (D8); an archive in the
+  earlier format is not read and shows as gaps, so a preview node upgrading removes it or redeploys.
