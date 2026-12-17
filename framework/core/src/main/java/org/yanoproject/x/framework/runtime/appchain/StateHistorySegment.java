@@ -25,20 +25,26 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * A sealed state history segment (ADR-076 D4): the directory {@code segments/<from>-<to>-<id>} holding the change rows
- * of heights {@code from..to} in Parquet parts ({@code changes-<n>.parquet}), their block rows ({@code blocks.parquet})
- * and {@code manifest.json}. {@code <id>} is the first 16 hex digits of the SHA-256 of the manifest's bytes, so
- * different content never gets the same name. A segment is immutable once its directory has its final name (H5).
+ * A sealed state history segment (ADR-076 D4): the directory {@code segments/<from>-<to>-<id>} holding the write
+ * records of heights {@code from..to} in ZSTD chunks ({@code changes-<n>.zst}), their block rows ({@code blocks-<n>.zst})
+ * and {@code manifest.json}, in the codec {@link StateHistoryChunks#CODEC}. {@code <id>} is the first 16 hex digits of
+ * the SHA-256 of the manifest's bytes, so different content never gets the same name. A segment is immutable once its
+ * directory has its final name (H5).
  *
- * <p>The manifest records the chain identity, the range, the state roots before and after it, the gaps of the archive
- * known at seal time, each height's write-record digest and row count, and each file's name, size and SHA-256. Its
- * roots and digests are hints for comparison, never trust roots (ADR-076 §3).</p>
+ * <p>The manifest records the codec, the chain identity, the range, the state roots before and after it, the gaps of
+ * the archive known at seal time, each height's write-record digest and row count, and for each chunk its name, first
+ * and last height, record count, uncompressed size and SHA-256 (its identity, checked on decode) and compressed size
+ * and SHA-256 (the stored object, checked by uploads, retention and {@code verify}). Its roots and digests are hints
+ * for comparison, never trust roots (ADR-076 §3).</p>
  */
 final class StateHistorySegment {
     static final String FORMAT = "yano-x/state-history-segment";
     static final int VERSION = 1;
     static final String MANIFEST = "manifest.json";
-    static final String BLOCKS = "blocks.parquet";
+    /** The file prefix of write-record chunks. */
+    static final String CHANGES = "changes";
+    /** The file prefix of block-row chunks. */
+    static final String BLOCKS = "blocks";
     static final String SEGMENTS = "segments";
     static final String TEMP_PREFIX = ".tmp-";
     private static final Pattern NAME = Pattern.compile("(\\d+)-(\\d+)-([0-9a-f]{16})");
@@ -62,8 +68,34 @@ final class StateHistorySegment {
     record HeightDigest(long height, byte[] digest, long rows) {
     }
 
-    /** One file of the segment. */
-    record FileEntry(String name, long bytes, String sha256) {
+    /**
+     * One chunk file of the segment.
+     *
+     * @param first     the first height it holds
+     * @param last      the last height it holds
+     * @param records   its record count
+     * @param rawBytes  its uncompressed size
+     * @param rawSha256 the SHA-256 of its uncompressed bytes (its identity)
+     * @param bytes     its compressed size (the stored object's)
+     * @param sha256    the SHA-256 of its compressed bytes (the stored object's)
+     */
+    record FileEntry(String name, long first, long last, long records, long rawBytes, String rawSha256, long bytes,
+                     String sha256) {
+        FileEntry {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(rawSha256, "rawSha256");
+            Objects.requireNonNull(sha256, "sha256");
+        }
+
+        static FileEntry of(StateHistoryChunks.Chunk chunk) {
+            return new FileEntry(chunk.name(), chunk.firstHeight(), chunk.lastHeight(), chunk.records(),
+                    chunk.rawBytes(), chunk.rawSha256(), chunk.bytes(), chunk.sha256());
+        }
+
+        /** Whether this is a write-record chunk. */
+        boolean changes() {
+            return StateHistoryChunks.isFile(CHANGES, name);
+        }
     }
 
     /**
@@ -91,6 +123,7 @@ final class StateHistorySegment {
             ObjectNode root = JSON.createObjectNode();
             root.put("format", FORMAT);
             root.put("version", VERSION);
+            root.put("codec", StateHistoryChunks.CODEC);
             ObjectNode chainNode = root.putObject("chain");
             chainNode.put("chainId", chain.chainId());
             chainNode.put("genesisId", chain.genesisId());
@@ -112,6 +145,11 @@ final class StateHistorySegment {
             for (FileEntry file : files) {
                 ObjectNode node = fileNodes.addObject();
                 node.put("name", file.name());
+                node.put("first", file.first());
+                node.put("last", file.last());
+                node.put("records", file.records());
+                node.put("rawBytes", file.rawBytes());
+                node.put("rawSha256", file.rawSha256());
                 node.put("bytes", file.bytes());
                 node.put("sha256", file.sha256());
             }
@@ -139,6 +177,9 @@ final class StateHistorySegment {
             if (root == null || !FORMAT.equals(text(root, "format")) || root.path("version").asInt(-1) != VERSION) {
                 throw new IllegalArgumentException("not a version " + VERSION + " state history segment manifest");
             }
+            if (!StateHistoryChunks.CODEC.equals(root.path("codec").asText(""))) {
+                throw new IllegalArgumentException("the segment manifest's codec is not " + StateHistoryChunks.CODEC);
+            }
             JsonNode chainNode = root.path("chain");
             ChainIdentity chain = new ChainIdentity(text(chainNode, "chainId"), text(chainNode, "genesisId"),
                     text(chainNode, "stateProfile"));
@@ -150,10 +191,12 @@ final class StateHistorySegment {
             List<FileEntry> files = new ArrayList<>();
             for (JsonNode file : array(root, "files")) {
                 String name = text(file, "name");
-                if (!name.equals(BLOCKS) && !name.matches("changes-\\d+\\.parquet")) {
+                if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
-                files.add(new FileEntry(name, number(file.path("bytes")), text(file, "sha256")));
+                files.add(new FileEntry(name, number(file.path("first")), number(file.path("last")),
+                        number(file.path("records")), number(file.path("rawBytes")), text(file, "rawSha256"),
+                        number(file.path("bytes")), text(file, "sha256")));
             }
             List<HeightDigest> heights = new ArrayList<>();
             for (JsonNode height : array(root, "heights")) {

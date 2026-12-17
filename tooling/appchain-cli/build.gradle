@@ -8,12 +8,14 @@ dependencies {
     implementation project(':tooling:appchain-gateway')
     implementation libs.jackson.databind
     implementation libs.jackson.dataformat.yaml
-    // ADR-076 D8: appchain history rebuilds state with the framework's archive reader, a disk-backed MPF trie
-    // over RocksDB, and DuckDB for the Parquet files. DuckDB, RocksDB and the MPF RocksDB store come from the JVM
-    // distribution's yano.jar, which the launcher puts on the classpath for history; they are not shipped twice.
+    // ADR-076 D8: appchain history rebuilds state with the framework's archive reader and a disk-backed MPF trie
+    // over RocksDB. RocksDB and the MPF RocksDB store come from the JVM distribution's yano.jar, which the launcher
+    // puts on the classpath for history; they are not shipped twice. The archive's pure-Java ZSTD codec ships here
+    // in tools/lib (D8: the Yano host does not carry it).
     implementation(project(':framework:core')) {
         transitive = false
     }
+    runtimeOnly libs.aircompressor.v3
     // ADR-076 D7: the store SPI the history archive is read through; yano.jar provides it at run time.
     compileOnly(project(':framework:api')) {
         transitive = false
@@ -27,7 +29,6 @@ dependencies {
     testImplementation testFixtures(project(':framework:core'))
     testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
     testRuntimeOnly libs.rocksdb
-    testRuntimeOnly libs.duckdb.jdbc
     // ADR-076 T12: a bucket-only archive read through the file store, whose bundle the launcher adds.
     testRuntimeOnly project(':connectors:publication-file')
 }

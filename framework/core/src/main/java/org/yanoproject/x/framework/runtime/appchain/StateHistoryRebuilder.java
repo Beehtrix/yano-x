@@ -40,9 +40,9 @@ import java.util.function.Consumer;
  * older base is tried. The proof is the trie's own proof wire, byte for byte what a node holding trie version
  * {@code H} serves (H4).</p>
  *
- * <p>Roots in archive files are hints; the only roots trusted are the ones {@link Trust} gives. Every DuckDB use goes
- * through {@link StateHistoryParquet}; memory is bounded by its {@code memory_limit}, the scratch stores' small
- * caches and a fixed batch of trie mutations.</p>
+ * <p>Roots in archive files are hints; the only roots trusted are the ones {@link Trust} gives. Archive files are read
+ * one decoded chunk at a time ({@link StateHistoryChunks}), each checked against its manifest identity; memory is
+ * bounded by that chunk, the scratch stores' small caches and a fixed batch of trie mutations (H6).</p>
  */
 public final class StateHistoryRebuilder implements AutoCloseable {
     /** Trie mutations applied per batch: bounds the heap a batch takes, with {@link #APPLY_BATCH_BYTES}. */
@@ -132,7 +132,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private final StateHistorySegment.ChainIdentity chain;
     private final Trust trust;
     private final Path workDir;
-    private final long memoryLimitBytes;
     private final long maxHeightBytes;
     private final int cachedBases;
     private final LinkedHashMap<String, Base> bases = new LinkedHashMap<>(16, 0.75f, true);
@@ -148,23 +147,18 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      * @param stateProfile     its state commitment profile id, from the trust source
      * @param workParent       where this instance makes its own scratch directory, {@code yano-history-<pid>-<n>};
      *                         only that directory is written and deleted (on close)
-     * @param memoryLimitBytes DuckDB's {@code memory_limit} for each query
      * @param cachedBases      materialized bases kept at once (at least 1)
-     * @param maxHeightBytes   the most bytes of rows one height may hold (the node's {@code max-record-mb})
+     * @param maxHeightBytes   the most bytes one height's write record may hold (the node's {@code max-record-mb})
      */
     public StateHistoryRebuilder(StateHistorySource source, String chainId, String genesisIdHex, String stateProfile,
-                                 Trust trust, Path workParent, long memoryLimitBytes, int cachedBases,
-                                 long maxHeightBytes) throws IOException {
+                                 Trust trust, Path workParent, int cachedBases, long maxHeightBytes)
+            throws IOException {
         this.source = Objects.requireNonNull(source, "source");
         this.chain = new StateHistorySegment.ChainIdentity(chainId, genesisIdHex, stateProfile);
         this.trust = Objects.requireNonNull(trust, "trust");
-        if (memoryLimitBytes < StateHistorySettings.MIN_MEMORY_LIMIT_MB * 1024 * 1024 || cachedBases < 1
-                || maxHeightBytes < 1) {
-            throw new IllegalArgumentException("the memory limit must be at least "
-                    + StateHistorySettings.MIN_MEMORY_LIMIT_MB + " MiB, at least one base cached and the height "
-                    + "budget positive");
+        if (cachedBases < 1 || maxHeightBytes < 1) {
+            throw new IllegalArgumentException("at least one base must be cached and the height budget positive");
         }
-        this.memoryLimitBytes = memoryLimitBytes;
         this.cachedBases = cachedBases;
         this.maxHeightBytes = maxHeightBytes;
         Files.createDirectories(workParent);
@@ -326,17 +320,10 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             if (snapshot == null) {
                 return new Base("empty", 0, EMPTY_ROOT, store, 0);
             }
-            byte[] root;
-            long entries;
-            try (StateHistoryParquet parquet = parquet("materialize-" + id)) {
-                MaterializeSink sink = new MaterializeSink(store, snapshot);
-                for (StateHistorySnapshot.Part part : snapshot.manifest().parts()) {
-                    parquet.readEntries(view.source().file(StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
-                            part.name()), sink::accept);
-                }
-                root = sink.finish();
-                entries = sink.entries;
-            }
+            MaterializeSink sink = new MaterializeSink(store);
+            view.readSnapshot(snapshot, maxHeightBytes, () -> Thread.currentThread().isInterrupted(), sink::accept);
+            byte[] root = sink.finish();
+            long entries = sink.entries;
             byte[] trusted = trustedRoot(snapshot.height());
             if (!Arrays.equals(root, trusted)) {
                 throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
@@ -349,29 +336,19 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } catch (Exception failure) {
             store.close();
             throw new IOException("materializing " + snapshot.name() + " failed: " + failure.getMessage(), failure);
-        } finally {
-            StateHistorySegment.deleteTree(duckTemp("materialize-" + id));
         }
     }
 
-    /** Applies a snapshot's entries, keys strictly ascending, in fixed-size batches. */
+    /** Applies a snapshot's entries (the reader checks their order) in fixed-size batches. */
     private static final class MaterializeSink {
         private final TrieWriter writer;
-        private final StateHistoryArchiveView.Snapshot snapshot;
-        private byte[] previous;
         private long entries;
 
-        MaterializeSink(StateHistoryScratch store, StateHistoryArchiveView.Snapshot snapshot) {
+        MaterializeSink(StateHistoryScratch store) {
             this.writer = new TrieWriter(store, EMPTY_ROOT);
-            this.snapshot = snapshot;
         }
 
         void accept(byte[] key, byte[] value) throws Exception {
-            if (previous != null && Arrays.compareUnsigned(previous, key) >= 0) {
-                throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
-                        + " holds keys out of order");
-            }
-            previous = key;
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("stopping");
             }
@@ -396,15 +373,14 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 base.store.checkpoint(checkpoint);
             }
             long checkpointMs = (System.nanoTime() - checkpointStarted) / 1_000_000;
-            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true);
-                 StateHistoryParquet parquet = parquet("query-" + id)) {
+            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
                 long foldStarted = System.nanoTime();
                 TrieWriter writer = new TrieWriter(store, base.root);
                 long deltaRows;
                 long deltaKeys;
                 long applyNanos;
-                try (StateHistoryDelta delta = StateHistoryDelta.build(view, candidate.pieces(), parquet,
-                        maxHeightBytes, workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
+                try (StateHistoryDelta delta = StateHistoryDelta.build(view, candidate.pieces(), maxHeightBytes,
+                        workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
                     deltaRows = delta.rows();
                     long applyStarted = System.nanoTime();
                     deltaKeys = delta.forEach(writer::add);
@@ -435,7 +411,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             release(base);
             StateHistorySegment.deleteTree(checkpoint);
-            StateHistorySegment.deleteTree(duckTemp("query-" + id));
         }
     }
 
@@ -499,13 +474,12 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             synchronized (base) {
                 base.store.checkpoint(checkpoint);
             }
-            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true);
-                 StateHistoryParquet parquet = parquet("verify-" + id)) {
+            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
                 RocksDbNodeStore durable = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
                 OverlayNodes overlay = new OverlayNodes(durable, store);
                 MpfTrie trie = trie(overlay, base.root);
                 long startHeight = start.height();
-                view.readHeights(cover.pieces(), parquet, maxHeightBytes,
+                view.readHeights(cover.pieces(), maxHeightBytes,
                         () -> Thread.currentThread().isInterrupted(), (height, rows) -> {
                     if (Thread.currentThread().isInterrupted()) {
                         throw new InterruptedException("stopping");
@@ -547,7 +521,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             release(base);
             StateHistorySegment.deleteTree(checkpoint);
-            StateHistorySegment.deleteTree(duckTemp("verify-" + id));
         }
         Map<String, long[]> passedBySegment = new HashMap<>();
         for (StateHistoryArchiveView.Piece piece : cover.pieces()) {
@@ -638,18 +611,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             throw new IOException("cannot open a scratch store at " + directory + ": " + failure.getMessage(),
                     failure);
         }
-    }
-
-    private StateHistoryParquet parquet(String name) throws IOException {
-        try {
-            return StateHistoryParquet.open(workDir, memoryLimitBytes, duckTemp(name));
-        } catch (java.sql.SQLException failure) {
-            throw new IOException("DuckDB is unavailable: " + failure.getMessage(), failure);
-        }
-    }
-
-    private Path duckTemp(String name) {
-        return workDir.resolve(".duckdb-tmp-" + name);
     }
 
     private static Answer notAnswered(Status status, long height, byte[] key, String detail) {

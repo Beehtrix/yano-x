@@ -657,7 +657,7 @@ public class AppChainMetrics {
         Gauge.builder("yano.appchain.storage.history.seal.last.bytes", history, h -> h.number("lastSealBytes"))
                 .tag("chain", chain)
                 .baseUnit("bytes")
-                .description("Parquet bytes written by the last seal")
+                .description("Compressed bytes written by the last seal")
                 .register(registry);
         FunctionCounter.builder("yano.appchain.storage.history.seals", history, h -> h.number("seals"))
                 .tag("chain", chain)

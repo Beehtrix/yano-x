@@ -7,7 +7,7 @@ ext.validateYanoArtifactVersions = { List components, String yanoVersion ->
 }
 
 // The integrated jar replaces Yano's yano.jar, so it must carry the host's exact Quarkus, Jackson,
-// SLF4J, cardano-client-lib and DuckDB versions (components are [group, module, version] maps; the host's
+// SLF4J and cardano-client-lib versions (components are [group, module, version] maps; the host's
 // come from the Yano JVM ZIP SBOM). Every module both ship must match, and each family's anchor
 // module must be present in both.
 ext.validateHostLibraryAlignment = { List hostComponents, List shippedComponents ->
@@ -15,7 +15,6 @@ ext.validateHostLibraryAlignment = { List hostComponents, List shippedComponents
         component.group.startsWith('io.quarkus') || component.group.startsWith('com.fasterxml.jackson')
                 || (component.group == 'org.slf4j' && component.module == 'slf4j-api')
                 || (component.group == 'com.bloxbean.cardano' && component.module.startsWith('cardano-client-'))
-                || component.group == 'org.duckdb'
     }
     def versions = { List components ->
         components.findAll(aligned).collectEntries { [("${it.group}:${it.module}".toString()): it.version] }

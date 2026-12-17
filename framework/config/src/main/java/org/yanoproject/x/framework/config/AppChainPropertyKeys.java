@@ -90,8 +90,6 @@ public final class AppChainPropertyKeys {
     /** ADR-076 D4: the oldest queued range is also sealed once queued this many seconds. Node-local. */
     public static final String STORAGE_HISTORY_SEGMENT_MAX_SECONDS =
             "yano.app-chain.storage.history.segment-max-seconds";
-    /** ADR-076 D4: DuckDB's memory limit in MiB for each seal. Node-local. */
-    public static final String STORAGE_HISTORY_MEMORY_LIMIT_MB = "yano.app-chain.storage.history.memory-limit-mb";
     /** ADR-076 D5: a snapshot of the archived state is folded at every multiple of this many heights. Node-local. */
     public static final String STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS =
             "yano.app-chain.storage.history.snapshot-every-heights";

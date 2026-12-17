@@ -31,15 +31,14 @@ final class StateHistoryDelta implements AutoCloseable {
     }
 
     /**
-     * Folds the rows of {@code pieces} into a new scratch store at {@code directory}. {@code stopping} is checked every
-     * 4096 rows of a piece and after each scratch batch (about 4 MiB) is written.
+     * Folds the write records of {@code pieces} into a new scratch store at {@code directory}. {@code stopping} is
+     * checked every 4096 records of a chunk and after each scratch batch (about 4 MiB) is written.
      */
     static StateHistoryDelta build(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces,
-                                   StateHistoryParquet parquet, long maxHeightBytes, Path directory,
-                                   BooleanSupplier stopping) throws Exception {
+                                   long maxHeightBytes, Path directory, BooleanSupplier stopping) throws Exception {
         StateHistoryDelta delta = new StateHistoryDelta(StateHistoryScratch.create(directory));
         try (WriteBatch batch = new WriteBatch()) {
-            view.readHeights(pieces, parquet, maxHeightBytes, stopping, (height, entries) -> {
+            view.readHeights(pieces, maxHeightBytes, stopping, (height, entries) -> {
                 for (StateChangeRecordCodec.Entry entry : entries) {
                     byte[] value = entry.value();
                     byte[] tagged = new byte[value == null ? 1 : value.length + 1];

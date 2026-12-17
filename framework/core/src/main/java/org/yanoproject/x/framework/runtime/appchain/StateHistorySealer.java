@@ -20,25 +20,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 /**
  * The sealer of the state history archive (ADR-076 D4, D6): one thread per runtime that turns the oldest queued range
- * of write records into an immutable Parquet segment and then removes the range from the queue.
+ * of write records into an immutable segment of CBOR records in ZSTD chunks and then removes the range from the queue.
  *
  * <p>A range is sealed once it holds {@code segment-heights} heights, {@code segment-max-mb} of records, or its oldest
  * height has been queued {@code segment-max-seconds}. The range is read under one RocksDB snapshot and ends at the
- * first height that is not queued, so a segment never spans a gap. The rows are streamed in key order to Parquet parts
- * through a throwaway DuckDB instance, then: everything is written into {@code segments/.tmp-…}, each file and that
- * directory are fsynced, the directory is renamed to {@code <from>-<to>-<id>}, {@code segments/} is fsynced, and only
- * then is the range deleted from the queue ({@code DeleteRange}) and the byte counter lowered (H2, H8). The deleted range
- * is reclaimed with {@code DeleteFilesInRange} and a non-exclusive {@code CompactRange} on this thread.</p>
+ * first height that is not queued, so a segment never spans a gap. Each queued record is sorted by key and re-encoded
+ * as the canonical record {@code [height, entries]} (ADR-076 D4), and with its block row appended to chunks written one
+ * at a time ({@link StateHistoryChunks}), so a seal holds one chunk per stream at any segment size (H6). Then:
+ * everything is written into {@code segments/.tmp-…}, each chunk is read back, decoded and checked against its
+ * recorded identity, each file and that directory are fsynced, the directory is renamed to {@code <from>-<to>-<id>},
+ * {@code segments/} is fsynced, and only then is the range deleted from the queue ({@code DeleteRange}) and the byte
+ * counter lowered (H2, H8). The deleted range is reclaimed with {@code DeleteFilesInRange} and a non-exclusive
+ * {@code CompactRange} on this thread.</p>
  *
  * <p>At start, temporary directories are deleted; a complete segment whose heights are all still queued in memory (a
  * stop after the rename, before the range left the queue) is checked: under one queue snapshot every height must have
  * a complete, decodable record (otherwise the pass fails and the segment is kept); if none is in the column family any
- * more, the segment is kept and memory corrected; else each height's digest recomputed from its rows is compared with
+ * more, the segment is kept and memory corrected; else each height's digest recomputed from its record is compared with
  * the queued record's and the manifest's. If all match the range leaves the queue; if the segment differs it is
  * deleted (reported at ERROR and in {@code lastError}) and the range is sealed anew.</p>
  *
@@ -54,12 +56,13 @@ final class StateHistorySealer implements AutoCloseable {
     static final long CHECK_INTERVAL_MS = 60_000;
     static final long POLL_INTERVAL_MS = 1_000;
     static final long MAX_BACKOFF_MS = 300_000;
-    static final String DUCKDB_TEMP = ".duckdb-tmp";
 
     /** The steps of a seal and of its recovery, for fault injection (tests). */
     enum Step {
-        /** Every file is written into the temporary directory, none fsynced yet. */
+        /** Every file is written into the temporary directory, none checked or fsynced yet. */
         FILES_WRITTEN,
+        /** Each chunk was read back and decoded to its recorded identity. */
+        CHUNKS_CHECKED,
         /** Each file is fsynced. */
         FILES_FSYNCED,
         /** The temporary directory is fsynced. */
@@ -126,7 +129,6 @@ final class StateHistorySealer implements AutoCloseable {
     private final Faults faults;
     private final Logger log;
     private final Object wakeup = new Object();
-    private final AtomicReference<StateHistoryParquet> active = new AtomicReference<>();
     private volatile Thread thread;
     private volatile boolean stopping;
 
@@ -313,10 +315,6 @@ final class StateHistorySealer implements AutoCloseable {
         }
         boolean interrupted = false;
         while (worker.isAlive()) {
-            StateHistoryParquet parquet = active.get();
-            if (parquet != null) {
-                parquet.cancel();
-            }
             worker.interrupt();
             try {
                 worker.join(10_000);
@@ -451,7 +449,6 @@ final class StateHistorySealer implements AutoCloseable {
 
     private void deleteTemporaryDirectories() throws IOException {
         createSegmentsDirectory();
-        StateHistorySegment.deleteTree(directory.resolve(DUCKDB_TEMP));
         try (var entries = Files.list(segmentsDir)) {
             for (Path entry : (Iterable<Path>) entries::iterator) {
                 if (entry.getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX)) {
@@ -602,10 +599,11 @@ final class StateHistorySealer implements AutoCloseable {
     }
 
     /**
-     * Compares the segment with the queued records, holding one height's rows at a time: each height's digest
-     * recomputed from its rows (ordinals consecutive, keys strictly ascending) against the queued record's and the
-     * manifest's. {@code null} when all match; the manifest read goes into {@code manifest[0]}. Only a definite
-     * difference is a mismatch; an I/O or DuckDB error throws.
+     * Compares the segment with the queued records, holding one chunk and one height's record at a time: each chunk
+     * must decode to its manifest identity, and each height's digest recomputed from its canonical record (heights
+     * consecutive, keys strictly ascending) must equal the queued record's and the manifest's. {@code null} when all
+     * match; the manifest read goes into {@code manifest[0]}. Only a definite difference is a mismatch; an I/O error
+     * throws.
      */
     private Mismatch compareWithQueue(StateHistorySegment.Located located, QueuedDigests queued,
                                       StateHistorySegment.Manifest[] manifest) throws Exception {
@@ -631,82 +629,45 @@ final class StateHistorySealer implements AutoCloseable {
         if (files != null) {
             return new Mismatch(0, files);
         }
-        HeightCheck check = new HeightCheck(located, queued, read);
-        StateHistoryParquet parquet = openParquet(located.directory());
-        try {
-            for (StateHistorySegment.FileEntry file : read.files()) {
-                if (file.name().equals(StateHistorySegment.BLOCKS)) {
-                    continue;
+        long maxChunk = StateHistoryChunks.maxChunkBytes(settings.maxRecordBytes());
+        long height = located.from();
+        for (StateHistorySegment.FileEntry file : read.files()) {
+            if (!file.changes()) {
+                continue;
+            }
+            StateHistoryChunks.Records records;
+            try {
+                records = new StateHistoryChunks.Records(StateHistoryChunks.read(
+                        located.directory().resolve(file.name()), file.name(), file.rawBytes(), file.rawSha256(),
+                        maxChunk));
+            } catch (IllegalArgumentException damaged) {
+                return new Mismatch(height, describe(damaged));
+            }
+            while (records.hasNext()) {
+                if (stopping) {
+                    throw new IllegalStateException("the sealer is stopping");
                 }
-                parquet.readChanges(file.name(), check::accept);
+                StateHistoryChunks.WriteRecord record;
+                try {
+                    record = records.nextWriteRecord(Long.MAX_VALUE);
+                } catch (IllegalArgumentException malformed) {
+                    return new Mismatch(height, "a record does not decode: " + malformed.getMessage());
+                }
+                if (record.height() != height || height > located.to()) {
+                    return new Mismatch(record.height(), "a record is out of order or outside the segment");
+                }
+                int index = (int) (height - located.from());
+                StateHistorySegment.HeightDigest listed = read.heights().get(index);
+                if (!Arrays.equals(record.digest(), queued.digests().get(index))) {
+                    return new Mismatch(height, "its rows differ from its queued record");
+                }
+                if (listed.height() != height || !Arrays.equals(listed.digest(), record.digest())) {
+                    return new Mismatch(height, "the manifest's digest differs");
+                }
+                height++;
             }
-        } finally {
-            closeParquet(parquet);
         }
-        return check.finish();
-    }
-
-    /** Streams a segment's change rows, one height at a time, against the queued digests and the manifest. */
-    private static final class HeightCheck {
-        private final StateHistorySegment.Located located;
-        private final QueuedDigests queued;
-        private final StateHistorySegment.Manifest manifest;
-        private final List<StateChangeRecordCodec.Entry> rows = new ArrayList<>();
-        private long height;
-        private Mismatch mismatch;
-
-        HeightCheck(StateHistorySegment.Located located, QueuedDigests queued, StateHistorySegment.Manifest manifest) {
-            this.located = located;
-            this.queued = queued;
-            this.manifest = manifest;
-            this.height = located.from();
-        }
-
-        void accept(StateHistoryParquet.ChangeRow row) {
-            if (mismatch != null) {
-                return;
-            }
-            if (row.height() < height || row.height() > located.to()) {
-                mismatch = new Mismatch(row.height(), "a row is out of order or outside the segment");
-                return;
-            }
-            while (height < row.height() && mismatch == null) {
-                completeHeight();
-            }
-            if (mismatch != null) {
-                return;
-            }
-            if (row.ordinal() != rows.size()) {
-                mismatch = new Mismatch(height, "its rows are out of order");
-                return;
-            }
-            if (!rows.isEmpty() && Arrays.compareUnsigned(rows.getLast().key(), row.key()) >= 0) {
-                mismatch = new Mismatch(height, "its keys are not strictly ascending");
-                return;
-            }
-            rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
-        }
-
-        Mismatch finish() {
-            while (height <= located.to() && mismatch == null) {
-                completeHeight();
-            }
-            return mismatch;
-        }
-
-        /** Compares the current height's rows, then drops them and moves to the next height. */
-        private void completeHeight() {
-            int index = (int) (height - located.from());
-            byte[] fromRows = StateChangeRecordCodec.digest(rows);
-            StateHistorySegment.HeightDigest listed = manifest.heights().get(index);
-            if (!Arrays.equals(fromRows, queued.digests().get(index))) {
-                mismatch = new Mismatch(height, "its rows differ from its queued record");
-            } else if (listed.height() != height || !Arrays.equals(listed.digest(), fromRows)) {
-                mismatch = new Mismatch(height, "the manifest's digest differs");
-            }
-            rows.clear();
-            height++;
-        }
+        return height <= located.to() ? new Mismatch(height, "the segment holds no record of this height") : null;
     }
 
     // ---- sealing (D4) -------------------------------------------------------------------------------------------
@@ -727,8 +688,10 @@ final class StateHistorySealer implements AutoCloseable {
             byte[] prevRoot;
             byte[] firstPrevRoot;
             byte[] lastRoot = null;
-            List<String> files;
-            StateHistoryParquet parquet = openParquet(temporary);
+            List<StateHistoryChunks.Chunk> chunks = new ArrayList<>();
+            StateHistoryChunks.Writer changes = new StateHistoryChunks.Writer(temporary, StateHistorySegment.CHANGES);
+            StateHistoryChunks.Writer blocks = new StateHistoryChunks.Writer(temporary, StateHistorySegment.BLOCKS);
+            StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(64 * 1024);
             try (StateHistoryQueue.QueueSnapshot snapshot = queue.snapshot()) {
                 firstPrevRoot = from > 1 ? headerBlock(from - 1).stateRoot() : null;
                 prevRoot = firstPrevRoot;
@@ -748,15 +711,15 @@ final class StateHistorySealer implements AutoCloseable {
                     List<StateChangeRecordCodec.Entry> entries =
                             new ArrayList<>(StateChangeRecordCodec.decode(record.get().parts()));
                     entries.sort((a, b) -> Arrays.compareUnsigned(a.key(), b.key()));
-                    for (int ordinal = 0; ordinal < entries.size(); ordinal++) {
-                        StateChangeRecordCodec.Entry entry = entries.get(ordinal);
-                        parquet.appendChange(new StateHistoryParquet.ChangeRow(height, ordinal, entry.key(),
-                                entry.value()));
-                    }
-                    byte[] digest = StateChangeRecordCodec.digest(entries);
+                    // The queue's record is in map order; the archive's is canonical, and its entries are D2's
+                    // digest preimage.
+                    byte[] digest = StateHistoryChunks.encodeWriteRecord(height, entries, encoded);
+                    changes.appendRecord(encoded.array(), encoded.length(), height);
                     AppBlock block = headerBlock(height);
-                    parquet.appendBlock(new StateHistoryParquet.BlockRow(height, AppBlockCodec.blockHash(block),
-                            block.timestamp(), block.stateRoot(), prevRoot, entries.size(), digest));
+                    StateHistoryChunks.encodeBlockRow(new StateHistoryChunks.BlockRow(height,
+                            AppBlockCodec.blockHash(block), block.timestamp(), block.stateRoot(), prevRoot,
+                            entries.size(), digest), encoded);
+                    blocks.appendRecord(encoded.array(), encoded.length(), height);
                     heights.add(new StateHistorySegment.HeightDigest(height, digest, entries.size()));
                     recordBytes += record.get().bytes();
                     rowCount += entries.size();
@@ -766,26 +729,26 @@ final class StateHistorySealer implements AutoCloseable {
                 if (heights.isEmpty()) {
                     throw new IllegalStateException("height " + from + " is not queued in the sealer's snapshot");
                 }
-                files = parquet.finish();
-            } finally {
-                closeParquet(parquet);
+                chunks.addAll(changes.finish());
+                chunks.addAll(blocks.finish());
             }
             long to = from + heights.size() - 1;
             List<StateHistorySegment.FileEntry> entries = new ArrayList<>();
-            long parquetBytes = 0;
-            for (String file : files) {
-                Path path = temporary.resolve(file);
-                long size = Files.size(path);
-                parquetBytes += size;
-                entries.add(new StateHistorySegment.FileEntry(file, size, StateHistorySegment.sha256Hex(path)));
+            long sealedBytes = 0;
+            for (StateHistoryChunks.Chunk chunk : chunks) {
+                sealedBytes += chunk.bytes();
+                entries.add(StateHistorySegment.FileEntry.of(chunk));
             }
             StateHistorySegment.Manifest manifest = new StateHistorySegment.Manifest(chain, from, to, firstPrevRoot,
                     lastRoot, rowCount, queue.gaps(to), heights, entries);
             byte[] manifestBytes = manifest.encode();
             writeFile(temporary.resolve(StateHistorySegment.MANIFEST), manifestBytes);
             faults.at(Step.FILES_WRITTEN);
-            for (String file : files) {
-                fsync.fsync(temporary.resolve(file));
+            // D4, T7: every chunk is decoded and checked against its identity before the rename.
+            StateHistoryChunks.checkWritten(temporary, chunks);
+            faults.at(Step.CHUNKS_CHECKED);
+            for (StateHistoryChunks.Chunk chunk : chunks) {
+                fsync.fsync(temporary.resolve(chunk.name()));
             }
             fsync.fsync(temporary.resolve(StateHistorySegment.MANIFEST));
             faults.at(Step.FILES_FSYNCED);
@@ -811,12 +774,12 @@ final class StateHistorySealer implements AutoCloseable {
             queue.sealed(from, to, recordBytes, to == range.to() ? startedAtMs : -1);
             seals++;
             lastSealMillis = (System.nanoTime() - startedAt) / 1_000_000;
-            lastSealBytes = parquetBytes;
+            lastSealBytes = sealedBytes;
             lastSealRecordBytes = recordBytes;
             lastSealHeights = heights.size();
             lastSealAtMs = clockMs.getAsLong();
-            log.info("State history: sealed heights {}..{} ({} rows, {} record bytes, {} Parquet bytes) in {} ms",
-                    from, to, rowCount, recordBytes, parquetBytes, lastSealMillis);
+            log.info("State history: sealed heights {}..{} ({} rows, {} record bytes, {} compressed bytes in {} chunks)"
+                    + " in {} ms", from, to, rowCount, recordBytes, sealedBytes, chunks.size(), lastSealMillis);
             compact(from, to);
         } finally {
             if (!renamed) {
@@ -841,21 +804,6 @@ final class StateHistorySealer implements AutoCloseable {
     private AppBlock headerBlock(long height) {
         return ledger.block(height).orElseThrow(() ->
                 new IllegalStateException("the ledger has no block at height " + height));
-    }
-
-    private StateHistoryParquet openParquet(Path files) throws java.sql.SQLException {
-        StateHistoryParquet parquet = StateHistoryParquet.open(files, settings.memoryLimitBytes(),
-                directory.resolve(DUCKDB_TEMP));
-        active.set(parquet);
-        if (stopping) {
-            parquet.cancel();
-        }
-        return parquet;
-    }
-
-    private void closeParquet(StateHistoryParquet parquet) throws java.sql.SQLException {
-        active.compareAndSet(parquet, null);
-        parquet.close();
     }
 
     private static void writeFile(Path path, byte[] bytes) throws IOException {

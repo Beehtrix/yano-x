@@ -748,11 +748,12 @@ class StateHistoryFolderTest {
     /** Every entry of a snapshot, in file order, as hex. */
     static Map<String, String> entries(Path snapshot) throws Exception {
         Map<String, String> entries = new LinkedHashMap<>();
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(snapshot,
-                StateHistorySettings.DEFAULTS.memoryLimitBytes(), snapshot.getParent().resolve(".test-duckdb-tmp"))) {
-            for (StateHistorySnapshot.Part part : manifest(snapshot).parts()) {
-                parquet.readEntries(snapshot.resolve(part.name()), (key, value) ->
-                        entries.put(java.util.HexFormat.of().formatHex(key), java.util.HexFormat.of().formatHex(value)));
+        for (StateHistorySnapshot.Part part : manifest(snapshot).parts()) {
+            StateHistoryChunks.Records records = new StateHistoryChunks.Records(StateHistoryChunks.read(
+                    snapshot.resolve(part.name()), part.name(), part.rawBytes(), part.rawSha256(), Long.MAX_VALUE));
+            while (records.hasNext()) {
+                byte[][] entry = records.nextEntry();
+                entries.put(java.util.HexFormat.of().formatHex(entry[0]), java.util.HexFormat.of().formatHex(entry[1]));
             }
         }
         return entries;

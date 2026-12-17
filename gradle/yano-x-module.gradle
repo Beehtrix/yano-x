@@ -31,8 +31,6 @@ dependencies {
     testImplementation project.libs.mockito.junit.jupiter
     testImplementation project.libs.assertj.core
     testRuntimeOnly project.libs.slf4j.reload4j
-    // The Yano host provides DuckDB at runtime (framework/core compiles against it); tests run with it as a node does.
-    testRuntimeOnly project.libs.duckdb.jdbc
 
     testCompileOnly project.libs.lombok
     testAnnotationProcessor project.libs.lombok

@@ -281,92 +281,121 @@ final class StateHistoryArchiveView {
         return new Cover(pieces, -1);
     }
 
+    /** Receives the entries of a snapshot in key order. */
+    @FunctionalInterface
+    interface EntrySink {
+        void accept(byte[] key, byte[] value) throws Exception;
+    }
+
     /**
-     * Streams the rows of {@code pieces} one height at a time, in height order, holding one height's rows. The rows
-     * must be in their recorded order (heights ascending within the piece, ordinals consecutive from 0, keys strictly
-     * ascending); otherwise the read is refused at that height. A height whose rows encode to a write record of more
-     * than {@code maxHeightBytes} (counted as capture counts it, header and framing included) is refused too: capture
-     * never admits such a record, and one height's rows are held at once.
+     * Streams the write records of {@code pieces} one height at a time, in height order, one chunk in memory at a
+     * time: each chunk is decoded and checked against its manifest identity first. The records must be in their
+     * recorded order (heights ascending, every height of the piece present, keys strictly ascending, canonical CBOR);
+     * otherwise the read is refused at that height. A height whose record encodes to more than {@code maxHeightBytes}
+     * as capture counts it (header and framing included) is refused too: capture never admits such a record. Chunks
+     * whose manifest range lies outside the piece are not read.
      */
-    void readHeights(List<Piece> pieces, StateHistoryParquet parquet, long maxHeightBytes, BooleanSupplier stopping,
-                     HeightSink sink) throws Exception {
+    void readHeights(List<Piece> pieces, long maxHeightBytes, BooleanSupplier stopping, HeightSink sink)
+            throws Exception {
+        long maxChunk = StateHistoryChunks.maxChunkBytes(maxHeightBytes);
         for (Piece piece : pieces) {
             // Before each piece too: a range of segments that wrote few or no rows checks no row count.
             if (stopping.getAsBoolean()) {
                 throw new InterruptedException("stopping");
             }
-            HeightReader reader = new HeightReader(piece, sink, maxHeightBytes, stopping);
+            String segment = piece.segment().name();
+            long next = piece.from();
+            long previous = Long.MIN_VALUE;
             for (StateHistorySegment.FileEntry file : piece.segment().files()) {
-                if (file.name().equals(StateHistorySegment.BLOCKS)) {
+                if (next > piece.to()) {
+                    break;
+                }
+                if (!file.changes() || file.last() < next || file.first() > piece.to()) {
                     continue;
                 }
-                parquet.readChanges(source.file(StateHistorySource.Kind.SEGMENT, piece.segment().name(),
-                        file.name()), piece.from(), piece.to(), reader::accept);
+                byte[] chunk;
+                try {
+                    chunk = StateHistoryChunks.read(source.file(StateHistorySource.Kind.SEGMENT, segment,
+                            file.name()), segment + "/" + file.name(), file.rawBytes(), file.rawSha256(), maxChunk);
+                } catch (IllegalArgumentException damaged) {
+                    throw new StateHistoryRefusal(next, "segment " + segment + " is damaged: "
+                            + damaged.getMessage());
+                }
+                StateHistoryChunks.Records records = new StateHistoryChunks.Records(chunk);
+                long seen = 0;
+                while (records.hasNext() && next <= piece.to()) {
+                    if ((++seen & 0xFFF) == 0 && stopping.getAsBoolean()) {
+                        throw new InterruptedException("stopping");
+                    }
+                    StateHistoryChunks.WriteRecord record;
+                    try {
+                        record = records.nextWriteRecord(maxHeightBytes);
+                    } catch (IllegalArgumentException malformed) {
+                        throw new StateHistoryRefusal(next, "segment " + segment + " holds a malformed write record "
+                                + "in " + file.name() + ": " + malformed.getMessage());
+                    }
+                    if (record.height() <= previous) {
+                        throw new StateHistoryRefusal(record.height(), "segment " + segment
+                                + " holds a record out of height order");
+                    }
+                    previous = record.height();
+                    if (record.height() < next) {
+                        continue;
+                    }
+                    if (record.height() > next) {
+                        throw new StateHistoryRefusal(next, "segment " + segment + " holds no record of this height");
+                    }
+                    sink.accept(next, record.entries());
+                    next++;
+                }
             }
-            reader.finish();
+            if (next <= piece.to()) {
+                throw new StateHistoryRefusal(next, "segment " + segment + " holds no record of this height");
+            }
         }
     }
 
-    /** Groups a piece's rows by height and checks their order. */
-    private static final class HeightReader {
-        private final Piece piece;
-        private final HeightSink sink;
-        private final BooleanSupplier stopping;
-        private final long maxHeightBytes;
-        private final List<StateChangeRecordCodec.Entry> rows = new ArrayList<>();
-        private long height;
-        private long seen;
-        private long bytes;
-
-        HeightReader(Piece piece, HeightSink sink, long maxHeightBytes, BooleanSupplier stopping) {
-            this.piece = piece;
-            this.sink = sink;
-            this.maxHeightBytes = maxHeightBytes;
-            this.stopping = stopping;
-            this.height = piece.from();
-            this.bytes = StateChangeRecordCodec.headerBytes();
-        }
-
-        void accept(StateHistoryParquet.ChangeRow row) throws Exception {
-            if ((++seen & 0xFFF) == 0 && stopping.getAsBoolean()) {
+    /**
+     * Streams the entries of {@code snapshot}, part by part, one decoded chunk in memory at a time. Keys must be
+     * strictly ascending across the parts, and every part must decode to its manifest identity; otherwise the read
+     * is refused at the snapshot's height.
+     */
+    void readSnapshot(Snapshot snapshot, long maxRecordBytes, BooleanSupplier stopping, EntrySink sink)
+            throws Exception {
+        long maxChunk = StateHistoryChunks.maxChunkBytes(maxRecordBytes);
+        byte[] previous = null;
+        long seen = 0;
+        for (StateHistorySnapshot.Part part : snapshot.manifest().parts()) {
+            if (stopping.getAsBoolean()) {
                 throw new InterruptedException("stopping");
             }
-            if (row.height() < height || row.height() > piece.to()) {
-                throw new StateHistoryRefusal(row.height(), "segment " + piece.segment().name()
-                        + " holds a row out of height order");
+            byte[] chunk;
+            try {
+                chunk = StateHistoryChunks.read(source.file(StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
+                        part.name()), snapshot.name() + "/" + part.name(), part.rawBytes(), part.rawSha256(), maxChunk);
+            } catch (IllegalArgumentException damaged) {
+                throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name() + " is damaged: "
+                        + damaged.getMessage());
             }
-            while (height < row.height()) {
-                emit();
+            StateHistoryChunks.Records records = new StateHistoryChunks.Records(chunk);
+            while (records.hasNext()) {
+                if ((++seen & 0xFFF) == 0 && stopping.getAsBoolean()) {
+                    throw new InterruptedException("stopping");
+                }
+                byte[][] entry;
+                try {
+                    entry = records.nextEntry();
+                } catch (IllegalArgumentException malformed) {
+                    throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
+                            + " holds a malformed entry in " + part.name() + ": " + malformed.getMessage());
+                }
+                if (previous != null && Arrays.compareUnsigned(previous, entry[0]) >= 0) {
+                    throw new StateHistoryRefusal(snapshot.height(), "snapshot " + snapshot.name()
+                            + " holds keys out of order");
+                }
+                previous = entry[0];
+                sink.accept(entry[0], entry[1]);
             }
-            if (row.ordinal() != rows.size()) {
-                throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
-                        + " holds this height's rows out of order");
-            }
-            if (row.key() == null || !rows.isEmpty()
-                    && Arrays.compareUnsigned(rows.getLast().key(), row.key()) >= 0) {
-                throw new StateHistoryRefusal(height, "segment " + piece.segment().name()
-                        + " holds this height's keys out of order");
-            }
-            bytes += StateChangeRecordCodec.entryBytes(row.key(), row.value());
-            if (bytes > maxHeightBytes) {
-                throw new StateHistoryRefusal(height, "segment " + piece.segment().name() + " holds rows for this "
-                        + "height that encode to more than " + maxHeightBytes + " bytes, above the largest write "
-                        + "record capture admits");
-            }
-            rows.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
-        }
-
-        void finish() throws Exception {
-            while (height <= piece.to()) {
-                emit();
-            }
-        }
-
-        private void emit() throws Exception {
-            sink.accept(height, List.copyOf(rows));
-            rows.clear();
-            bytes = StateChangeRecordCodec.headerBytes();
-            height++;
         }
     }
 

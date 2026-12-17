@@ -319,7 +319,7 @@ class StateHistoryUploaderTest {
                 StoreStateHistorySource.layered(fixture.archive(), remote), "state-history",
                 java.util.HexFormat.of().formatHex(fixture.chain.store.stateCommitmentIdentity().genesisId()),
                 fixture.chain.store.stateCommitmentIdentity().profile().id(),
-                StateHistoryRebuilderTest.trust(fixture.chain), directory.resolve("work"), 64L * 1024 * 1024, 2,
+                StateHistoryRebuilderTest.trust(fixture.chain), directory.resolve("work"), 2,
                 StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
         closing.add(rebuilder);
         assertThat(rebuilder.verify(1, 25, line -> { }).passed()).isTrue();

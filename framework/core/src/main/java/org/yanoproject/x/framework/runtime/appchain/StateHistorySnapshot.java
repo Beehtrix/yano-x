@@ -16,14 +16,16 @@ import java.util.regex.Pattern;
 
 /**
  * A state history snapshot (ADR-076 D2, D5): the directory {@code snapshots/<height>-<id>} holding every live entry at
- * {@code height} as {@code (key, value)} rows ordered by key (bytewise) in Parquet parts ({@code part-<n>.parquet}),
- * and {@code manifest.json}. {@code <id>} is the first 16 hex digits of the SHA-256 of the manifest's bytes. A
- * snapshot is immutable once its directory has its final name (H5).
+ * {@code height} as canonical CBOR records {@code [key, value]} ordered by key (bytewise) in ZSTD chunks
+ * ({@code part-<n>.zst}, the codec {@link StateHistoryChunks#CODEC}), and {@code manifest.json}. {@code <id>} is the
+ * first 16 hex digits of the SHA-256 of the manifest's bytes. A snapshot is immutable once its directory has its final
+ * name (H5).
  *
- * <p>The manifest records the chain identity, the height, the header state root of that height as a hint (never a
- * trust root), the snapshot it was folded from ({@code base}: a height and an id, the empty trie at height 0 with an
- * empty id; absent for a snapshot that was not folded here, which is a pinned base, D7), the row count, and each
- * part's name, rows, size and SHA-256.</p>
+ * <p>The manifest records the codec, the chain identity, the height, the header state root of that height as a hint
+ * (never a trust root), the snapshot it was folded from ({@code base}: a height and an id, the empty trie at height 0
+ * with an empty id; absent for a snapshot that was not folded here, which is a pinned base, D7), the entry count, and
+ * each part's name, entry count, first key, uncompressed size and SHA-256 (its identity) and compressed size and
+ * SHA-256 (the stored object).</p>
  */
 final class StateHistorySnapshot {
     static final String FORMAT = "yano-x/state-history-snapshot";
@@ -31,8 +33,8 @@ final class StateHistorySnapshot {
     static final String SNAPSHOTS = "snapshots";
     static final String MANIFEST = "manifest.json";
     static final String TEMP_PREFIX = ".tmp-";
-    /** Largest snapshot part, in raw key and value bytes (ADR-076 D5), when the memory limit allows it. */
-    static final long PART_MAX_BYTES = 512L * 1024 * 1024;
+    /** The file prefix of snapshot parts. */
+    static final String PART = "part";
     private static final Pattern NAME = Pattern.compile("(\\d+)-([0-9a-f]{16})");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
@@ -49,8 +51,26 @@ final class StateHistorySnapshot {
         static final Base EMPTY = new Base(0, "");
     }
 
-    /** One part of a snapshot. */
-    record Part(String name, long rows, long bytes, String sha256) {
+    /**
+     * One part of a snapshot: a chunk of entries.
+     *
+     * @param firstKey  the key of its first entry; {@code null} for an empty part
+     * @param rawBytes  its uncompressed size
+     * @param rawSha256 the SHA-256 of its uncompressed bytes (its identity)
+     * @param bytes     its compressed size (the stored object's)
+     * @param sha256    the SHA-256 of its compressed bytes (the stored object's)
+     */
+    record Part(String name, long rows, byte[] firstKey, long rawBytes, String rawSha256, long bytes, String sha256) {
+        Part {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(rawSha256, "rawSha256");
+            Objects.requireNonNull(sha256, "sha256");
+        }
+
+        static Part of(StateHistoryChunks.Chunk chunk) {
+            return new Part(chunk.name(), chunk.records(), chunk.firstKey(), chunk.rawBytes(), chunk.rawSha256(),
+                    chunk.bytes(), chunk.sha256());
+        }
     }
 
     /**
@@ -82,6 +102,7 @@ final class StateHistorySnapshot {
             ObjectNode root = JSON.createObjectNode();
             root.put("format", FORMAT);
             root.put("version", VERSION);
+            root.put("codec", StateHistoryChunks.CODEC);
             ObjectNode chainNode = root.putObject("chain");
             chainNode.put("chainId", chain.chainId());
             chainNode.put("genesisId", chain.genesisId());
@@ -96,7 +117,13 @@ final class StateHistorySnapshot {
             root.put("rows", rows);
             ArrayNode partNodes = root.putArray("parts");
             for (Part part : parts) {
-                partNodes.addObject().put("name", part.name()).put("rows", part.rows()).put("bytes", part.bytes())
+                ObjectNode node = partNodes.addObject().put("name", part.name()).put("rows", part.rows());
+                if (part.firstKey() == null) {
+                    node.putNull("firstKey");
+                } else {
+                    node.put("firstKey", HEX.formatHex(part.firstKey()));
+                }
+                node.put("rawBytes", part.rawBytes()).put("rawSha256", part.rawSha256()).put("bytes", part.bytes())
                         .put("sha256", part.sha256());
             }
             try {
@@ -117,6 +144,9 @@ final class StateHistorySnapshot {
                     || root.path("version").asInt(-1) != VERSION) {
                 throw new IllegalArgumentException("not a version " + VERSION + " state history snapshot manifest");
             }
+            if (!StateHistoryChunks.CODEC.equals(root.path("codec").asText(""))) {
+                throw new IllegalArgumentException("the snapshot manifest's codec is not " + StateHistoryChunks.CODEC);
+            }
             JsonNode chainNode = root.path("chain");
             StateHistorySegment.ChainIdentity chain = new StateHistorySegment.ChainIdentity(text(chainNode, "chainId"),
                     text(chainNode, "genesisId"), text(chainNode, "stateProfile"));
@@ -130,10 +160,18 @@ final class StateHistorySnapshot {
             }
             for (JsonNode part : partNodes) {
                 String name = text(part, "name");
-                if (!name.matches("part-\\d+\\.parquet")) {
+                if (!StateHistoryChunks.isFile(PART, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
-                parts.add(new Part(name, number(part.path("rows")), number(part.path("bytes")), text(part, "sha256")));
+                JsonNode firstKey = part.path("firstKey");
+                byte[] first;
+                try {
+                    first = firstKey.isNull() || firstKey.isMissingNode() ? null : HEX.parseHex(text(part, "firstKey"));
+                } catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException("manifest field firstKey is not hex", failure);
+                }
+                parts.add(new Part(name, number(part.path("rows")), first, number(part.path("rawBytes")),
+                        text(part, "rawSha256"), number(part.path("bytes")), text(part, "sha256")));
             }
             byte[] stateRoot;
             try {
@@ -162,11 +200,6 @@ final class StateHistorySnapshot {
     }
 
     private StateHistorySnapshot() {
-    }
-
-    /** The part bound under {@code memoryLimitBytes}: {@code min(512 MiB, memory_limit / 8)}. */
-    static long partMaxBytes(long memoryLimitBytes) {
-        return Math.min(PART_MAX_BYTES, memoryLimitBytes / StateHistoryParquet.PARTS_PER_MEMORY_LIMIT);
     }
 
     /** {@code <height>-<id>} for a manifest of {@code manifestBytes}. */

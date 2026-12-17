@@ -32,7 +32,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class StateHistoryRebuilderTest {
     private static final StateHistorySettings SETTINGS = StateHistorySettings.DEFAULTS.withSealing(5, 1L << 30, 900)
             .withSnapshots(10, 3);
-    private static final long MEMORY = 64L * 1024 * 1024;
 
     @TempDir
     Path directory;
@@ -139,9 +138,9 @@ class StateHistoryRebuilderTest {
             chain.commit(writes);
         }
         chain.sealer().runOnce();
-        forge(chain, 1, rows -> rows.stream().map(row -> row.height() == 3 && Arrays.equals(row.key(), key)
-                ? new StateHistoryParquet.ChangeRow(3, row.ordinal(), key, "balance-999".getBytes(StandardCharsets.UTF_8))
-                : row).toList(), UnaryOperator.identity());
+        forge(chain, 1, records -> records.put(3L, records.get(3L).stream().map(entry -> Arrays.equals(entry.key(), key)
+                ? new StateChangeRecordCodec.Entry(key, "balance-999".getBytes(StandardCharsets.UTF_8))
+                : entry).toList()), UnaryOperator.identity());
         StateHistoryRebuilder rebuilder = rebuilder(chain, 1);
 
         assertThatThrownBy(() -> rebuilder.state(3, key)).isInstanceOf(StateHistoryRefusal.class)
@@ -164,20 +163,13 @@ class StateHistoryRebuilderTest {
         StateHistoryTestChain dropped = chain("drop");
         dropped.commitPayments(10, 3, new Random(25));
         dropped.sealer().runOnce();
-        long[] last = {-1};
-        forge(dropped, 1, rows -> {
-            List<StateHistoryParquet.ChangeRow> kept = new ArrayList<>(rows);
-            // The last row of height 2: ordinals stay consecutive, only the root tells.
-            for (int index = kept.size() - 1; index >= 0; index--) {
-                if (kept.get(index).height() == 2) {
-                    kept.remove(index);
-                    last[0] = 2;
-                    break;
-                }
-            }
-            return kept;
+        forge(dropped, 1, records -> {
+            // The last row of height 2: the record stays canonical, only the root tells.
+            List<StateChangeRecordCodec.Entry> kept = new ArrayList<>(records.get(2L));
+            assertThat(kept).hasSizeGreaterThan(1);
+            kept.removeLast();
+            records.put(2L, kept);
         }, UnaryOperator.identity());
-        assertThat(last[0]).isEqualTo(2);
         StateHistoryRebuilder droppedRebuilder = rebuilder(dropped, 1);
         byte[] key = dropped.records.get(1L).get(0).key();
         assertThatThrownBy(() -> droppedRebuilder.state(4, key)).isInstanceOf(StateHistoryRefusal.class)
@@ -187,20 +179,11 @@ class StateHistoryRebuilderTest {
         StateHistoryTestChain reordered = chain("reorder");
         reordered.commitPayments(10, 3, new Random(26));
         reordered.sealer().runOnce();
-        forge(reordered, 1, rows -> {
-            List<StateHistoryParquet.ChangeRow> swapped = new ArrayList<>(rows);
-            int first = -1;
-            for (int index = 0; index < swapped.size(); index++) {
-                if (swapped.get(index).height() == 3) {
-                    first = index;
-                    break;
-                }
-            }
-            StateHistoryParquet.ChangeRow a = swapped.get(first);
-            StateHistoryParquet.ChangeRow b = swapped.get(first + 1);
-            swapped.set(first, new StateHistoryParquet.ChangeRow(3, a.ordinal(), b.key(), b.value()));
-            swapped.set(first + 1, new StateHistoryParquet.ChangeRow(3, b.ordinal(), a.key(), a.value()));
-            return swapped;
+        forge(reordered, 1, records -> {
+            List<StateChangeRecordCodec.Entry> swapped = new ArrayList<>(records.get(3L));
+            swapped.set(0, records.get(3L).get(1));
+            swapped.set(1, records.get(3L).get(0));
+            records.put(3L, swapped);
         }, UnaryOperator.identity());
         StateHistoryRebuilder reorderedRebuilder = rebuilder(reordered, 1);
         byte[] other = reordered.records.get(1L).get(0).key();
@@ -221,7 +204,7 @@ class StateHistoryRebuilderTest {
         StateHistorySealer sealer = chain.sealer();
         sealer.runOnce();
         fold(chain, 3);
-        forge(chain, 16, UnaryOperator.identity(), block -> new StateHistoryParquet.BlockRow(block.height(),
+        forge(chain, 16, records -> { }, block -> new StateHistoryChunks.BlockRow(block.height(),
                 block.blockHash(), block.timestamp(), new byte[32], block.prevStateRoot(), block.rows(),
                 block.digest()));
         List<Path> snapshots = StateHistoryFolderTest.snapshots(chain);
@@ -267,12 +250,11 @@ class StateHistoryRebuilderTest {
                 .isEqualTo(StateHistoryFolderTest.hex(chain.stateAt(30)));
     }
 
-    /** T16: the largest key tried, a 1 MiB value and a multi-part record: queue, Parquet, fold and proof. */
+    /** T16: the largest key tried, a 1 MiB value and a multi-part record: queue, chunks, fold and proof. */
     @Test
     void largeKeysValuesAndMultiPartRecordsRoundTripToAProof() throws Exception {
         StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve("large"),
-                StateHistorySettings.DEFAULTS.withSealing(5, 1L << 30, 900).withSnapshots(5, 2)
-                        .withMemoryLimit(4 * MEMORY));
+                StateHistorySettings.DEFAULTS.withSealing(5, 1L << 30, 900).withSnapshots(5, 2));
         closing.add(chain);
         byte[] largeKey = new byte[64 * 1024];
         Arrays.fill(largeKey, (byte) 7);
@@ -294,8 +276,8 @@ class StateHistoryRebuilderTest {
                 StateHistoryFolder.Faults.NONE).runOnce();
         List<Path> snapshots = StateHistoryFolderTest.snapshots(chain);
         assertThat(snapshots).hasSize(1);
-        assertThat(StateHistoryFolderTest.manifest(snapshots.get(0)).parts()).as("41 MiB in parts of 32 MiB")
-                .hasSizeGreaterThan(1);
+        assertThat(StateHistoryFolderTest.manifest(snapshots.get(0)).parts()).as("41 MiB in chunks of 16 MiB")
+                .hasSizeGreaterThan(2);
         assertThat(StateHistoryFolderTest.entries(snapshots.get(0)))
                 .isEqualTo(StateHistoryFolderTest.hex(chain.stateAt(5)));
 
@@ -370,7 +352,7 @@ class StateHistoryRebuilderTest {
         StateHistoryRebuilder first = rebuilder(chain, 1);
         StateHistoryRebuilder second = new StateHistoryRebuilder(StateHistorySource.local(archive(chain)),
                 "state-history", java.util.HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
-                chain.store.stateCommitmentIdentity().profile().id(), trust(chain), parent, MEMORY, 1,
+                chain.store.stateCommitmentIdentity().profile().id(), trust(chain), parent, 1,
                 StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
         Path own = second.workDirectory();
         assertThat(own.getParent()).isEqualTo(parent);
@@ -380,8 +362,8 @@ class StateHistoryRebuilderTest {
         assertThat(second.state(5, key).status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
         try (Stream<Path> left = Files.list(own)) {
             assertThat(left.map(path -> path.getFileName().toString()))
-                    .as("each query's scratch and DuckDB temporary directories are gone")
-                    .noneMatch(name -> name.startsWith("query-") || name.startsWith(".duckdb-tmp-query-"));
+                    .as("each query's scratch directory is gone")
+                    .noneMatch(name -> name.startsWith("query-") || name.startsWith("delta-"));
         }
 
         second.close();
@@ -440,7 +422,7 @@ class StateHistoryRebuilderTest {
         }
         StateHistorySettings capped = new StateHistorySettings(SETTINGS.queueMaxBytes(), SETTINGS.minFreeBytes(),
                 limit, java.util.Optional.empty(), SETTINGS.segmentHeights(), SETTINGS.segmentMaxBytes(),
-                SETTINGS.segmentMaxSeconds(), SETTINGS.memoryLimitBytes(), SETTINGS.snapshotEveryHeights(),
+                SETTINGS.segmentMaxSeconds(), SETTINGS.snapshotEveryHeights(),
                 SETTINGS.snapshotKeep(), java.util.Optional.empty(), SETTINGS.upload());
         StateHistoryTestChain exact = StateHistoryTestChain.withTrieRoots(directory.resolve("exact"), capped);
         closing.add(exact);
@@ -578,8 +560,8 @@ class StateHistoryRebuilderTest {
         StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(
                 StateHistorySource.local(archive(chain)), "state-history",
                 java.util.HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
-                chain.store.stateCommitmentIdentity().profile().id(), trust, directory.resolve("work"), MEMORY,
-                bases, maxHeightBytes);
+                chain.store.stateCommitmentIdentity().profile().id(), trust, directory.resolve("work"), bases,
+                maxHeightBytes);
         closing.add(rebuilder);
         return rebuilder;
     }
@@ -636,55 +618,23 @@ class StateHistoryRebuilderTest {
     }
 
     /**
-     * Rewrites the segment holding {@code height} as an attacker could: changed rows and block rows, with a manifest
-     * whose sizes, digests and id match the new files.
+     * Rewrites the segment holding {@code height} as an attacker could: changed write records and block rows, with a
+     * manifest whose sizes, digests and id match the new files.
      */
     static void forge(StateHistoryTestChain chain, long height,
-                      UnaryOperator<List<StateHistoryParquet.ChangeRow>> rowsChange,
-                      UnaryOperator<StateHistoryParquet.BlockRow> blockChange) throws Exception {
+                      java.util.function.Consumer<Map<Long, List<StateChangeRecordCodec.Entry>>> recordsChange,
+                      UnaryOperator<StateHistoryChunks.BlockRow> blockChange) throws Exception {
         Path segments = archive(chain).resolve("segments");
         Path segment;
         try (Stream<Path> listed = Files.list(segments)) {
             segment = listed.filter(path -> StateHistorySegment.parseName(path.getFileName().toString())
                     .map(range -> range[0] <= height && range[1] >= height).orElse(false)).findFirst().orElseThrow();
         }
-        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
-                StateHistorySegment.parseName(segment).orElseThrow());
-        List<StateHistoryParquet.ChangeRow> rows = new ArrayList<>();
-        List<StateHistoryParquet.BlockRow> blocks;
-        Path temp = segments.resolveSibling("forge-tmp");
-        try (StateHistoryParquet reader = StateHistoryParquet.open(segment, MEMORY, temp)) {
-            for (StateHistorySegment.FileEntry file : manifest.files()) {
-                if (!file.name().equals(StateHistorySegment.BLOCKS)) {
-                    reader.readChanges(file.name(), rows::add);
-                }
-            }
-            blocks = reader.readBlocks();
-        }
-        Path forged = segments.resolveSibling("forged");
-        Files.createDirectories(forged);
-        List<String> files;
-        try (StateHistoryParquet writer = StateHistoryParquet.open(forged, MEMORY, temp)) {
-            for (StateHistoryParquet.ChangeRow row : rowsChange.apply(rows)) {
-                writer.appendChange(row);
-            }
-            for (StateHistoryParquet.BlockRow block : blocks) {
-                writer.appendBlock(blockChange.apply(block));
-            }
-            files = writer.finish();
-        }
-        List<StateHistorySegment.FileEntry> entries = new ArrayList<>();
-        for (String file : files) {
-            Path path = forged.resolve(file);
-            entries.add(new StateHistorySegment.FileEntry(file, Files.size(path), StateHistorySegment.sha256Hex(path)));
-        }
-        StateHistorySegment.Manifest rewritten = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(),
-                manifest.to(), manifest.prevStateRoot(), blockChange.apply(blocks.getLast()).stateRoot(),
-                manifest.rows(), manifest.gaps(), manifest.heights(), entries);
-        byte[] bytes = rewritten.encode();
-        Files.write(forged.resolve("manifest.json"), bytes);
-        StateHistorySegment.deleteTree(segment);
-        Files.move(forged, segments.resolve(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes)));
+        Map<Long, List<StateChangeRecordCodec.Entry>> records = StateHistoryTestChain.segmentRows(segment);
+        recordsChange.accept(records);
+        List<StateHistoryChunks.BlockRow> blocks = StateHistoryTestChain.blockRows(segment).stream()
+                .map(blockChange).toList();
+        StateHistoryTestChain.rewriteSegment(segment, records, blocks, blocks.getLast().stateRoot());
     }
 
     /** Replaces {@code target}'s first part by {@code donor}'s, with a manifest that matches the new file. */
@@ -695,7 +645,8 @@ class StateHistoryRebuilderTest {
         Files.copy(donor.resolve(donorPart.name()), target.resolve(manifest.parts().get(0).name()),
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         List<StateHistorySnapshot.Part> parts = new ArrayList<>(manifest.parts());
-        parts.set(0, new StateHistorySnapshot.Part(manifest.parts().get(0).name(), donorPart.rows(), donorPart.bytes(),
+        parts.set(0, new StateHistorySnapshot.Part(manifest.parts().get(0).name(), donorPart.rows(),
+                donorPart.firstKey(), donorPart.rawBytes(), donorPart.rawSha256(), donorPart.bytes(),
                 donorPart.sha256()));
         StateHistorySnapshot.Manifest swapped = new StateHistorySnapshot.Manifest(manifest.chain(), manifest.height(),
                 manifest.stateRoot(), manifest.base(), donorManifest.rows(), parts);

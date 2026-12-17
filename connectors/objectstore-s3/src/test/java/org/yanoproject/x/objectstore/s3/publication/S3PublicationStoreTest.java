@@ -67,7 +67,7 @@ class S3PublicationStoreTest {
             Path source = file("part", "0123456789");
             byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(source));
             for (int index = 0; index < 5; index++) {
-                PutResult result = store.put(prefix + index + "-9-0123456789abcdef/changes-0.parquet", source,
+                PutResult result = store.put(prefix + index + "-9-0123456789abcdef/changes-0.zst", source,
                         new byte[32], 10, new byte[36]);
                 assertThat(result.sha256()).hasValueSatisfying(confirmed -> assertThat(confirmed).isEqualTo(sha256));
             }
@@ -89,11 +89,11 @@ class S3PublicationStoreTest {
             assertThat(store.list("v1/")).hasSize(6);
 
             int signed = s3.signedGets.get();
-            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.parquet", 10).orElseThrow()) {
+            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.zst", 10).orElseThrow()) {
                 assertThat(new String(in.readAllBytes())).isEqualTo("0123456789");
             }
             assertThat(s3.signedGets.get()).isEqualTo(signed + 1);
-            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.parquet", 4).orElseThrow()) {
+            try (InputStream in = store.get(prefix + "3-9-0123456789abcdef/changes-0.zst", 4).orElseThrow()) {
                 assertThatThrownBy(in::readAllBytes).hasMessageContaining("exceeds");
             }
             assertThat(store.get(prefix + "absent/manifest.json", 10)).isEmpty();

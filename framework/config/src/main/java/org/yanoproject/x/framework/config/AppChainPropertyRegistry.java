@@ -339,7 +339,7 @@ public final class AppChainPropertyRegistry {
                 "Directory of the sealed state history archive; unset, <ledger path>-history"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_HEIGHTS, PropertyType.LONG, "10000", 1L,
                 100_000L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
-                "Heights after which the oldest queued state history range is sealed into a Parquet segment"));
+                "Heights after which the oldest queued state history range is sealed into a segment"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_MAX_MB, PropertyType.LONG, "512", 1L,
                 null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "MiB of queued write records after which the oldest range is sealed; a segment holds at most this "
@@ -347,10 +347,6 @@ public final class AppChainPropertyRegistry {
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_MAX_SECONDS, PropertyType.LONG, "900",
                 1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Seconds a queued state history range waits before it is sealed"));
-        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MEMORY_LIMIT_MB, PropertyType.LONG, "256", 64L,
-                null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
-                "DuckDB memory limit in MiB for each state history seal and snapshot fold; at least 4 times "
-                        + "storage.history.max-record-mb"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS, PropertyType.LONG,
                 "100000", 1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Heights between two snapshots folded from the state history archive's segments"));

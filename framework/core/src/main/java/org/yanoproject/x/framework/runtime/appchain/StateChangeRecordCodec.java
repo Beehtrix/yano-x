@@ -1,8 +1,8 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,8 +21,9 @@ import java.util.Objects;
  *   entry  = keyLength:u32 ‖ key ‖ tag:u8 ‖ [valueLength:u32 ‖ value]   ; tag 0 = delete (no value), 1 = put
  * </pre>
  *
- * <p>Entries are in the order the candidate's map yields them; the reader must not depend on it (the archiver sorts
- * by key). The record may hold no-ops: a put of an unchanged value, a delete of an absent key. The encoded record is
+ * <p>Entries are in the order the candidate's map yields them, so this encoding is not canonical; the reader must not
+ * depend on it. The sealer sorts each record by key and re-encodes it canonically for the archive
+ * ({@link StateHistoryChunks}). The record may hold no-ops: a put of an unchanged value, a delete of an absent key. The encoded record is
  * split into parts of at most {@link #PART_BYTES} bytes, stored under {@code u64be(height) ‖ u32be(part)}; a part
  * boundary may fall anywhere, inside an entry included, and every part but the last is exactly {@link #PART_BYTES}
  * long. The size is computed exactly before anything is encoded.</p>
@@ -179,20 +180,8 @@ final class StateChangeRecordCodec {
     static byte[] digest(List<Entry> entries) {
         List<Entry> sorted = new ArrayList<>(entries);
         sorted.sort(Comparator.comparing(Entry::key, Arrays::compareUnsigned));
-        ByteArrayOutputStream cbor = new ByteArrayOutputStream();
-        header(cbor, 4, sorted.size());
-        for (Entry entry : sorted) {
-            header(cbor, 4, 2);
-            header(cbor, 2, entry.key().length);
-            cbor.writeBytes(entry.key());
-            if (entry.value() == null) {
-                cbor.write(0xf6);
-            } else {
-                header(cbor, 2, entry.value().length);
-                cbor.writeBytes(entry.value());
-            }
-        }
-        return Blake2bUtil.blake2bHash256(cbor.toByteArray());
+        return Blake2bUtil.blake2bHash256(CanonicalCborWriter.encode(cbor -> StateHistoryChunks.writeEntries(cbor,
+                sorted)));
     }
 
     /** The queue key of part {@code part} of height {@code height}'s record. */
@@ -206,30 +195,6 @@ final class StateChangeRecordCodec {
 
     static int part(byte[] key) {
         return ByteBuffer.wrap(key, 8, 4).getInt();
-    }
-
-    private static void header(ByteArrayOutputStream out, int major, long length) {
-        int type = major << 5;
-        if (length < 24) {
-            out.write(type | (int) length);
-        } else if (length < 0x100) {
-            out.write(type | 24);
-            out.write((int) length);
-        } else if (length < 0x10000) {
-            out.write(type | 25);
-            out.write((int) (length >>> 8));
-            out.write((int) length);
-        } else if (length < 0x1_0000_0000L) {
-            out.write(type | 26);
-            for (int shift = 24; shift >= 0; shift -= 8) {
-                out.write((int) (length >>> shift));
-            }
-        } else {
-            out.write(type | 27);
-            for (int shift = 56; shift >= 0; shift -= 8) {
-                out.write((int) (length >>> shift));
-            }
-        }
     }
 
     /** Fills one buffer and hands it to the sink each time it is full, then once for the rest. */

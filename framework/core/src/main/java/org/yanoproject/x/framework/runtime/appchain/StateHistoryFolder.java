@@ -28,16 +28,15 @@ import java.util.function.LongSupplier;
  * The folder of the state history archive (ADR-076 D5, D6): one thread per runtime that folds snapshots from sealed
  * segments, never from the queue. At every multiple {@code S₂} of {@code snapshot-every-heights} it builds
  * {@code snapshot(S₂)} from the newest usable snapshot {@code S₁ < S₂} (or the empty trie at height 0 when the archive
- * starts at genesis) plus the change rows {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
- * the result is written ordered by key in Parquet parts of at most {@code min(512 MiB, memory_limit / 8)}. The
- * reader of the base and the segments has a quarter of {@code memory_limit}, the writer the rest.
+ * starts at genesis) plus the write records {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
+ * the result is written ordered by key as canonical CBOR records {@code [key, value]} in ZSTD chunks (D4's codec).
  *
- * <p>The rows are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
- * order with the base snapshot's parts as they stream, so memory stays bounded at any snapshot size; DuckDB only reads
- * and writes Parquet, under {@code memory-limit-mb} in total. The snapshot is written into {@code snapshots/.tmp-…},
- * each file and that directory are fsynced, the directory is renamed to {@code <height>-<id>} and {@code snapshots/}
- * is fsynced, as segments are (D4). A fold in progress when the runtime stops is abandoned and redone; its temporary
- * directory is deleted at the next start.</p>
+ * <p>The records are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
+ * order with the base snapshot's parts as they stream, one chunk read and one written at a time, so memory stays
+ * bounded at any snapshot size (H6). The snapshot is written into {@code snapshots/.tmp-…}, each part is decoded and
+ * checked against its identity, each file and that directory are fsynced, the directory is renamed to
+ * {@code <height>-<id>} and {@code snapshots/} is fsynced, as segments are (D4). A fold in progress when the runtime
+ * stops is abandoned and redone; its temporary directory is deleted at the next start.</p>
  *
  * <p>Retention (D5, D7) runs on this thread too, so it never races a fold: every deletion of the archive happens
  * between folds. The newest {@code snapshot-keep} snapshots stay; an older one that was folded here is derived data
@@ -54,7 +53,6 @@ import java.util.function.LongSupplier;
 final class StateHistoryFolder implements AutoCloseable {
     static final long POLL_INTERVAL_MS = 30_000;
     static final long MAX_BACKOFF_MS = 300_000;
-    static final String DUCKDB_TEMP = ".duckdb-fold-tmp";
     static final String WORK = ".fold-work";
     /** Bytes the merge appends between stop and free-space checks. */
     static final long CHECK_BYTES = 8L * 1024 * 1024;
@@ -139,7 +137,6 @@ final class StateHistoryFolder implements AutoCloseable {
     private final Faults faults;
     private final Logger log;
     private final Object wakeup = new Object();
-    private final Set<StateHistoryParquet> active = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Path anchor;
     private volatile StateHistorySealer.Fsync fsync = StateHistorySealer.Fsync.DEFAULT;
     private volatile StoreCopies copies = StoreCopies.NONE;
@@ -280,28 +277,20 @@ final class StateHistoryFolder implements AutoCloseable {
                 + System.nanoTime());
         Files.createDirectory(temporary);
         boolean renamed = false;
-        long readerLimit = settings.memoryLimitBytes() / 4;
-        long writerLimit = settings.memoryLimitBytes() - readerLimit;
         try {
-            List<StateHistoryParquet.WrittenPart> parts;
+            List<StateHistoryChunks.Chunk> parts;
             long rows;
             long deltaRows;
-            StateHistoryParquet reader = openParquet(work, readerLimit, StateHistoryParquet.partMaxBytes(readerLimit));
-            try {
-                StateHistoryParquet writer = openParquet(temporary, writerLimit,
-                        StateHistorySnapshot.partMaxBytes(settings.memoryLimitBytes()));
-                try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
-                        settings.maxRecordBytes(), work.resolve("delta"), () -> stopping || lowOnSpace())) {
-                    faults.at(Step.DELTA_BUILT);
-                    deltaRows = delta.rows();
-                    rows = merge(view, plan, reader, writer, delta);
-                    parts = writer.finishEntries();
-                    // The last part is written now: the snapshot is renamed in only with min-free still free.
-                    if (lowOnSpace()) {
-                        throw new IOException(spaceShortage);
-                    }
-                } finally {
-                    closeParquet(writer);
+            try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), settings.maxRecordBytes(),
+                    work.resolve("delta"), () -> stopping || lowOnSpace())) {
+                faults.at(Step.DELTA_BUILT);
+                deltaRows = delta.rows();
+                StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(temporary, StateHistorySnapshot.PART);
+                rows = merge(view, plan, writer, delta);
+                parts = writer.finish();
+                // The last part is written now: the snapshot is renamed in only with min-free still free.
+                if (lowOnSpace()) {
+                    throw new IOException(spaceShortage);
                 }
             } catch (Exception stopped) {
                 String shortage = spaceShortage;
@@ -310,17 +299,13 @@ final class StateHistoryFolder implements AutoCloseable {
                 }
                 throw stopped;
             } finally {
-                closeParquet(reader);
                 StateHistorySegment.deleteTree(work);
             }
             List<StateHistorySnapshot.Part> entries = new ArrayList<>();
             long bytes = 0;
-            for (StateHistoryParquet.WrittenPart part : parts) {
-                Path path = temporary.resolve(part.name());
-                long size = Files.size(path);
-                bytes += size;
-                entries.add(new StateHistorySnapshot.Part(part.name(), part.rows(), size,
-                        StateHistorySegment.sha256Hex(path)));
+            for (StateHistoryChunks.Chunk part : parts) {
+                bytes += part.bytes();
+                entries.add(StateHistorySnapshot.Part.of(part));
             }
             StateHistorySnapshot.Base base = plan.base() == null ? StateHistorySnapshot.Base.EMPTY
                     : new StateHistorySnapshot.Base(plan.baseHeight(), StateHistorySnapshot.idOf(plan.base().name()));
@@ -329,6 +314,8 @@ final class StateHistoryFolder implements AutoCloseable {
             byte[] manifestBytes = manifest.encode();
             writeFile(temporary.resolve(StateHistorySnapshot.MANIFEST), manifestBytes);
             faults.at(Step.FILES_WRITTEN);
+            // D4, D5: every part is decoded and checked against its identity before the rename, as a seal's chunks.
+            StateHistoryChunks.checkWritten(temporary, parts);
             for (StateHistorySnapshot.Part part : entries) {
                 fsync.fsync(temporary.resolve(part.name()));
             }
@@ -356,7 +343,7 @@ final class StateHistoryFolder implements AutoCloseable {
             lastFoldRows = rows;
             lastFoldDeltaRows = deltaRows;
             lastFoldBytes = bytes;
-            log.info("State history: folded snapshot {} from height {} ({} entries, {} change rows, {} Parquet "
+            log.info("State history: folded snapshot {} from height {} ({} entries, {} change rows, {} compressed "
                             + "bytes) in {} ms", target.getFileName(), plan.baseHeight(), rows, deltaRows, bytes,
                     lastFoldMillis);
         } finally {
@@ -374,49 +361,54 @@ final class StateHistoryFolder implements AutoCloseable {
      * Streams the base snapshot's entries (keys strictly ascending) and the delta's keys together, in key order:
      * a delta key replaces or deletes the base entry; returns the number of entries written.
      */
-    private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryParquet reader,
-                       StateHistoryParquet writer, StateHistoryDelta delta) throws Exception {
+    private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryChunks.Writer writer,
+                       StateHistoryDelta delta) throws Exception {
         long[] written = {0};
-        MergeChecks checks = new MergeChecks();
+        MergeChecks checks = new MergeChecks(writer);
         try (RocksIterator changes = delta.iterator()) {
             changes.seekToFirst();
             if (plan.base() != null) {
-                byte[][] previous = {null};
-                for (StateHistorySnapshot.Part part : plan.base().manifest().parts()) {
-                    Path file = view.source().file(StateHistorySource.Kind.SNAPSHOT, plan.base().name(), part.name());
-                    reader.readEntries(file, (key, value) -> {
-                        if (previous[0] != null && Arrays.compareUnsigned(previous[0], key) >= 0) {
-                            throw new StateHistoryRefusal(plan.baseHeight(), "snapshot " + plan.base().name()
-                                    + " holds keys out of order");
-                        }
-                        previous[0] = key;
-                        while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
-                            written[0] += emitChange(writer, changes, checks);
-                            changes.next();
-                        }
-                        if (changes.isValid() && Arrays.equals(changes.key(), key)) {
-                            written[0] += emitChange(writer, changes, checks);
-                            changes.next();
-                        } else {
-                            writer.appendEntry(key, value);
-                            written[0]++;
-                            checks.appended(key.length + value.length);
-                        }
-                    });
-                }
+                view.readSnapshot(plan.base(), settings.maxRecordBytes(), () -> stopping, (key, value) -> {
+                    while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
+                        written[0] += emitChange(changes, checks);
+                        changes.next();
+                    }
+                    if (changes.isValid() && Arrays.equals(changes.key(), key)) {
+                        written[0] += emitChange(changes, checks);
+                        changes.next();
+                    } else {
+                        checks.append(key, value);
+                        written[0]++;
+                    }
+                });
             }
             for (; changes.isValid(); changes.next()) {
-                written[0] += emitChange(writer, changes, checks);
+                written[0] += emitChange(changes, checks);
             }
             changes.status();
         }
         return written[0];
     }
 
-    /** The merge's stop and free-space check: every 4096 entries and every {@link #CHECK_BYTES} appended. */
+    /**
+     * Appends the merged entries to the snapshot's chunks, with the merge's stop and free-space check: every 4096
+     * entries and every {@link #CHECK_BYTES} appended.
+     */
     private final class MergeChecks {
+        private final StateHistoryChunks.Writer writer;
+        private final StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(4096);
         private long entries;
         private long bytes;
+
+        MergeChecks(StateHistoryChunks.Writer writer) {
+            this.writer = writer;
+        }
+
+        void append(byte[] key, byte[] value) throws IOException, InterruptedException {
+            StateHistoryChunks.encodeEntry(key, value, encoded);
+            writer.appendEntry(encoded.array(), encoded.length(), key);
+            appended(key.length + value.length);
+        }
 
         void appended(long entryBytes) throws InterruptedException {
             bytes += entryBytes;
@@ -429,16 +421,13 @@ final class StateHistoryFolder implements AutoCloseable {
         }
     }
 
-    private static int emitChange(StateHistoryParquet writer, RocksIterator change, MergeChecks checks)
-            throws Exception {
+    private static int emitChange(RocksIterator change, MergeChecks checks) throws Exception {
         byte[] value = StateHistoryDelta.value(change.value());
         if (value == null) {
             checks.appended(0);
             return 0;
         }
-        byte[] key = change.key();
-        writer.appendEntry(key, value);
-        checks.appended(key.length + value.length);
+        checks.append(change.key(), value);
         return 1;
     }
 
@@ -703,7 +692,6 @@ final class StateHistoryFolder implements AutoCloseable {
         }
         boolean interrupted = false;
         while (worker.isAlive()) {
-            active.forEach(StateHistoryParquet::cancel);
             worker.interrupt();
             try {
                 worker.join(10_000);
@@ -783,7 +771,6 @@ final class StateHistoryFolder implements AutoCloseable {
     }
 
     private void deleteTemporaryFiles() throws IOException {
-        StateHistorySegment.deleteTree(directory.resolve(DUCKDB_TEMP));
         StateHistorySegment.deleteTree(directory.resolve(WORK));
         if (!Files.isDirectory(snapshotsDir)) {
             return;
@@ -826,21 +813,6 @@ final class StateHistoryFolder implements AutoCloseable {
             path = path.getParent();
         }
         return path;
-    }
-
-    private StateHistoryParquet openParquet(Path files, long memoryLimit, long partMax) throws java.sql.SQLException {
-        StateHistoryParquet parquet = StateHistoryParquet.open(files, memoryLimit, directory.resolve(DUCKDB_TEMP),
-                partMax);
-        active.add(parquet);
-        if (stopping) {
-            parquet.cancel();
-        }
-        return parquet;
-    }
-
-    private void closeParquet(StateHistoryParquet parquet) throws java.sql.SQLException {
-        active.remove(parquet);
-        parquet.close();
     }
 
     private static void writeFile(Path path, byte[] bytes) throws IOException {

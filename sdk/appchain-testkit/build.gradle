@@ -6,8 +6,6 @@ dependencies {
     implementation(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     implementation libs.cardano.client.crypto
     implementation libs.slf4j.api
-    // Embedded clusters run outside the Yano host, which otherwise provides DuckDB for state history sealing.
-    runtimeOnly libs.duckdb.jdbc
 }
 
 java {

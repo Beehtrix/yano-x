@@ -17,8 +17,8 @@ import java.util.Random;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * ADR-076 D4, D6: sealing queued write records into Parquet segments (T5 round trip, byte and height bounds, the time
- * threshold, segment naming and manifest content).
+ * ADR-076 D4, D6: sealing queued write records into segments of CBOR records in ZSTD chunks (T5 round trip, byte and
+ * height bounds, the time threshold, segment naming and manifest content, the decode check before the rename).
  */
 class StateHistorySealerTest {
     @TempDir
@@ -72,7 +72,12 @@ class StateHistorySealerTest {
         }
         StateHistorySegment.Manifest last = sealer.manifests().get(2);
         assertThat(last.files()).extracting(StateHistorySegment.FileEntry::name)
-                .containsExactly("changes-0.parquet", "blocks.parquet");
+                .containsExactly("changes-0.zst", "blocks-0.zst");
+        assertThat(last.files()).allSatisfy(file -> {
+            assertThat(file.first()).isEqualTo(21);
+            assertThat(file.last()).isEqualTo(25);
+            assertThat(file.records()).isEqualTo(5);
+        });
 
         Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
         sealer.addStatus(status, chain.store.tipHeight());
@@ -189,14 +194,12 @@ class StateHistorySealerTest {
     }
 
     /**
-     * D4: parts are bounded by {@code memory_limit / 8}, so 1 MiB values seal under the default 256 MiB limit (32 MiB
-     * parts) in several parts.
+     * D4, T7, T16: a record larger than a chunk (40 values of 1 MiB, about 40 MiB) is a chunk of its own; a seal of
+     * such records survives a stop after the rename, and recovery reads them back.
      */
     @Test
-    void oneMebibyteValuesSealUnderTheDefaultMemoryLimit() throws Exception {
+    void aRecordLargerThanAChunkIsAChunkOfItsOwn() throws Exception {
         StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(10_000, 1L << 30, 900));
-        assertThat(StateHistoryParquet.partMaxBytes(StateHistorySettings.DEFAULTS.memoryLimitBytes()))
-                .isEqualTo(32L << 20);
         Random random = new Random(64);
         for (int height = 1; height <= 2; height++) {
             Map<byte[], byte[]> writes = new LinkedHashMap<>();
@@ -224,7 +227,12 @@ class StateHistorySealerTest {
         assertThat(sealer.sealFailure()).isNull();
         StateHistorySegment.Manifest manifest = sealer.manifests().getFirst();
         assertThat(manifest.to()).isEqualTo(2);
-        assertThat(manifest.files()).filteredOn(file -> file.name().startsWith("changes-")).hasSizeGreaterThan(2);
+        assertThat(manifest.files()).filteredOn(StateHistorySegment.FileEntry::changes).hasSize(2)
+                .allSatisfy(file -> {
+                    assertThat(file.records()).isEqualTo(1);
+                    assertThat(file.first()).isEqualTo(file.last());
+                    assertThat(file.rawBytes()).isGreaterThan(StateHistoryChunks.CHUNK_MAX_BYTES);
+                });
         Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
         sealer.addStatus(status, chain.store.tipHeight());
         assertThat(status).containsEntry("recoveredSegments", 1L).containsEntry("discardedSegments", 0L);
@@ -323,6 +331,41 @@ class StateHistorySealerTest {
         }
     }
 
+    /**
+     * D4, T7: a chunk damaged after it was written and before the rename is caught by the decode check; nothing is
+     * renamed, the range stays queued, and the next pass seals it.
+     */
+    @Test
+    void aChunkDamagedBeforeTheRenameIsCaughtByTheDecodeCheck() throws Exception {
+        StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(5, 1L << 30, 900));
+        chain.commitPayments(5, 20, new Random(7));
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.FILES_WRITTEN && armed[0]) {
+                armed[0] = false;
+                Path segments = directory.resolve("ledger-history").resolve(StateHistorySegment.SEGMENTS);
+                try (var temporary = Files.list(segments)) {
+                    Path chunk = temporary.filter(path -> path.getFileName().toString()
+                            .startsWith(StateHistorySegment.TEMP_PREFIX)).findFirst().orElseThrow()
+                            .resolve("changes-0.zst");
+                    byte[] bytes = Files.readAllBytes(chunk);
+                    bytes[bytes.length / 2] ^= 0x01;
+                    Files.write(chunk, bytes);
+                }
+            }
+        });
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(sealer::runOnce)
+                .hasMessageContaining("changes-0.zst");
+
+        assertThat(sealer.segmentDirectories()).isEmpty();
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 5});
+        sealer.runOnce();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::to).containsExactly(5L);
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+        assertRoundTrip(chain, sealer.segmentDirectories().values().iterator().next());
+    }
+
     static void assertRoundTrip(StateHistoryTestChain chain, Path segment) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());
@@ -337,10 +380,10 @@ class StateHistorySealerTest {
                 assertThat(entries.get(index).value()).isEqualTo(want.get(index).value());
             }
         });
-        List<StateHistoryParquet.BlockRow> blocks = StateHistoryTestChain.blockRows(segment);
-        assertThat(blocks).extracting(StateHistoryParquet.BlockRow::height)
+        List<StateHistoryChunks.BlockRow> blocks = StateHistoryTestChain.blockRows(segment);
+        assertThat(blocks).extracting(StateHistoryChunks.BlockRow::height)
                 .containsExactlyElementsOf(expected.keySet());
-        for (StateHistoryParquet.BlockRow block : blocks) {
+        for (StateHistoryChunks.BlockRow block : blocks) {
             AppBlock stored = chain.store.block(block.height()).orElseThrow();
             assertThat(block.blockHash()).isEqualTo(AppBlockCodec.blockHash(stored));
             assertThat(block.timestamp()).isEqualTo(stored.timestamp());

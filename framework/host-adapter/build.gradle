@@ -10,7 +10,6 @@ dependencies {
     testImplementation project(':connectors:publication-file')
     testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
     testRuntimeOnly libs.rocksdb
-    testRuntimeOnly libs.duckdb.jdbc
 }
 
 tasks.named('processResources') {

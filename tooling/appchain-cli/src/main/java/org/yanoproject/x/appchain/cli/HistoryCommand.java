@@ -59,7 +59,6 @@ final class HistoryCommand {
             Options:
               --trust <node-url>       the operator's own node: header roots and the chain identity come from it
               --api-key <key>          API key of the trusted node, if it requires one
-              --memory-mb <n>          DuckDB memory limit per query (default 256, at least 64)
               --bases <n>              materialized snapshots kept for reuse (default 2)
               --max-record-mb <n>      the node's storage.history.max-record-mb: a height holding more is refused
                                        (default 64)
@@ -84,7 +83,7 @@ final class HistoryCommand {
 
     int run(String[] arguments) throws IOException {
         Args args = new Args(arguments, Set.of("archive", "chain", "trust", "api-key", "height", "key", "key-text",
-                "from", "to", "bind", "port", "memory-mb", "bases", "work", "max-record-mb", "store", "store-dir",
+                "from", "to", "bind", "port", "bases", "work", "max-record-mb", "store", "store-dir",
                 "store-setting", "namespace", "cache-mb"), Set.of());
         args.maxPositionals(1, USAGE);
         String action = args.positional(0);
@@ -101,17 +100,17 @@ final class HistoryCommand {
     }
 
     /**
-     * DuckDB and RocksDB come from the JVM distribution's {@code yano.jar}, which the launcher puts on the classpath
-     * for {@code history}; the standalone tooling archive does not carry them.
+     * RocksDB and the MPF RocksDB store come from the JVM distribution's {@code yano.jar}, which the launcher puts on
+     * the classpath for {@code history}; the standalone tooling archive does not carry them.
      */
     static void requireRuntime() {
-        for (String type : new String[]{"org.duckdb.DuckDBDriver", "org.rocksdb.RocksDB",
+        for (String type : new String[]{"org.rocksdb.RocksDB",
                 "com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore"}) {
             try {
                 Class.forName(type, false, HistoryCommand.class.getClassLoader());
             } catch (ClassNotFoundException | LinkageError missing) {
                 throw CliException.failure("appchain history needs the Yano X JVM distribution, whose yano.jar carries"
-                        + " DuckDB and RocksDB: run it there as ./yano.sh appchain history ...");
+                        + " RocksDB: run it there as ./yano.sh appchain history ...");
             }
         }
     }
@@ -475,10 +474,6 @@ final class HistoryCommand {
                 throw CliException.failure("The trusted node does not report a state commitment identity for "
                         + chainId);
             }
-            long memoryMb = args.value("memory-mb") == null ? 256 : positiveLong(args, "memory-mb");
-            if (memoryMb < 64) {
-                throw CliException.usage("--memory-mb must be at least 64");
-            }
             int bases = args.value("bases") == null ? 2 : (int) positiveLong(args, "bases");
             long maxRecordBytes = args.value("max-record-mb") == null
                     ? StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES
@@ -504,8 +499,8 @@ final class HistoryCommand {
             }
             StateHistoryRebuilder rebuilder;
             try {
-                rebuilder = new StateHistoryRebuilder(source, chainId, genesis, profile, trust, work,
-                        memoryMb * 1024 * 1024, bases, maxRecordBytes);
+                rebuilder = new StateHistoryRebuilder(source, chainId, genesis, profile, trust, work, bases,
+                        maxRecordBytes);
             } catch (IOException | RuntimeException failure) {
                 if (store != null) {
                     store.close();

@@ -200,8 +200,8 @@ class HistoryCommandTest {
     @Test
     void serveAnswersTheProofRoute() throws Exception {
         Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
-                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort(), "--memory-mb", "64"},
-                Set.of("archive", "chain", "trust", "memory-mb"), Set.of());
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
         try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
                 "127.0.0.1", 0)) {
             String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
@@ -224,8 +224,8 @@ class HistoryCommandTest {
     @Test
     void serveAnswersBusyWhileARebuildRuns() throws Exception {
         Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
-                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort(), "--memory-mb", "64"},
-                Set.of("archive", "chain", "trust", "memory-mb"), Set.of());
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
         try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
                 "127.0.0.1", 0)) {
             String url = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
@@ -253,7 +253,7 @@ class HistoryCommandTest {
         copyTree(archive.directory().resolve("snapshots"), prefix.resolve("snapshots"));
         String trust = "http://127.0.0.1:" + node.getAddress().getPort();
         List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
-                trust, "--memory-mb", "64", "--work", directory.resolve("work").toString());
+                trust, "--work", directory.resolve("work").toString());
 
         out.reset();
         assertThat(runRaw(storeOnly, "verify", "--namespace", NAMESPACE)).as(err.toString()).isZero();
@@ -349,7 +349,7 @@ class HistoryCommandTest {
         all.addAll(List.of(arguments));
         if (!List.of(arguments).isEmpty() && !"rebuild".equals(arguments[0])) {
             all.addAll(List.of("--archive", archive.directory().toString(), "--chain", archive.chainId(), "--trust",
-                    "http://127.0.0.1:" + node.getAddress().getPort(), "--memory-mb", "64"));
+                    "http://127.0.0.1:" + node.getAddress().getPort()));
         }
         return AppChainCli.run(all.toArray(String[]::new),
                 new Terminal(null, new PrintStream(out, true, StandardCharsets.UTF_8), false),

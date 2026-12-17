@@ -210,36 +210,91 @@ final class StateHistoryTestChain implements AutoCloseable {
         return sorted;
     }
 
-    /** Every change row of the segment in {@code directory}, by height, in row order. */
+    /** Every write record of the segment in {@code directory}, by height, in record order. */
     static Map<Long, List<StateChangeRecordCodec.Entry>> segmentRows(Path directory) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(directory).orElseThrow());
         Map<Long, List<StateChangeRecordCodec.Entry>> rows = new TreeMap<>();
-        for (long height = manifest.from(); height <= manifest.to(); height++) {
-            rows.put(height, new ArrayList<>());
-        }
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, StateHistorySettings.DEFAULTS.memoryLimitBytes(),
-                directory.getParent().resolve(".test-duckdb-tmp"))) {
-            for (StateHistorySegment.FileEntry file : manifest.files()) {
-                if (!file.name().equals(StateHistorySegment.BLOCKS)) {
-                    parquet.readChanges(file.name(), row -> {
-                        List<StateChangeRecordCodec.Entry> height = rows.get(row.height());
-                        if (row.ordinal() != height.size()) {
-                            throw new AssertionError("row out of order at height " + row.height());
-                        }
-                        height.add(new StateChangeRecordCodec.Entry(row.key(), row.value()));
-                    });
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            if (file.changes()) {
+                StateHistoryChunks.Records records = new StateHistoryChunks.Records(readChunk(directory, file));
+                while (records.hasNext()) {
+                    StateHistoryChunks.WriteRecord record = records.nextWriteRecord(Long.MAX_VALUE);
+                    if (rows.put(record.height(), record.entries()) != null) {
+                        throw new AssertionError("two records of height " + record.height());
+                    }
                 }
             }
         }
         return rows;
     }
 
-    static List<StateHistoryParquet.BlockRow> blockRows(Path directory) throws Exception {
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(directory, StateHistorySettings.DEFAULTS.memoryLimitBytes(),
-                directory.getParent().resolve(".test-duckdb-tmp"))) {
-            return parquet.readBlocks();
+    /** Every block row of the segment in {@code directory}, in record order. */
+    static List<StateHistoryChunks.BlockRow> blockRows(Path directory) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(directory).orElseThrow());
+        List<StateHistoryChunks.BlockRow> rows = new ArrayList<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            if (StateHistoryChunks.isFile(StateHistorySegment.BLOCKS, file.name())) {
+                StateHistoryChunks.Records records = new StateHistoryChunks.Records(readChunk(directory, file));
+                while (records.hasNext()) {
+                    rows.add(records.nextBlockRow());
+                }
+            }
         }
+        return rows;
+    }
+
+    /**
+     * Rewrites {@code segment} as an attacker could: these write records, encoded as given (keys in any order), and
+     * these block rows, under a manifest whose files, sizes, digests and id match the new files and whose state root is
+     * {@code stateRoot}. Returns the new segment directory.
+     */
+    static Path rewriteSegment(Path segment, Map<Long, List<StateChangeRecordCodec.Entry>> records,
+                               List<StateHistoryChunks.BlockRow> blocks, byte[] stateRoot) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        Path temporary = segment.resolveSibling(StateHistorySegment.TEMP_PREFIX + "forged");
+        java.nio.file.Files.createDirectories(temporary);
+        StateHistoryChunks.Writer changes = new StateHistoryChunks.Writer(temporary, StateHistorySegment.CHANGES);
+        StateHistoryChunks.Writer blockRows = new StateHistoryChunks.Writer(temporary, StateHistorySegment.BLOCKS);
+        StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(4096);
+        for (Map.Entry<Long, List<StateChangeRecordCodec.Entry>> record : records.entrySet()) {
+            encoded.reset();
+            org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter cbor =
+                    new org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter(encoded);
+            cbor.writeArrayHeader(2).writeUint(record.getKey()).writeArrayHeader(record.getValue().size());
+            for (StateChangeRecordCodec.Entry entry : record.getValue()) {
+                cbor.writeArrayHeader(2).writeBytes(entry.key());
+                if (entry.value() == null) {
+                    cbor.writeNull();
+                } else {
+                    cbor.writeBytes(entry.value());
+                }
+            }
+            changes.appendRecord(encoded.array(), encoded.length(), record.getKey());
+        }
+        for (StateHistoryChunks.BlockRow block : blocks) {
+            StateHistoryChunks.encodeBlockRow(block, encoded);
+            blockRows.appendRecord(encoded.array(), encoded.length(), block.height());
+        }
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>();
+        changes.finish().forEach(chunk -> files.add(StateHistorySegment.FileEntry.of(chunk)));
+        blockRows.finish().forEach(chunk -> files.add(StateHistorySegment.FileEntry.of(chunk)));
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), stateRoot, manifest.rows(), manifest.gaps(), manifest.heights(), files)
+                .encode();
+        java.nio.file.Files.write(temporary.resolve(StateHistorySegment.MANIFEST), bytes);
+        StateHistorySegment.deleteTree(segment);
+        Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        java.nio.file.Files.move(temporary, target);
+        return target;
+    }
+
+    /** One chunk of a segment, decoded and checked against its manifest identity. */
+    static byte[] readChunk(Path directory, StateHistorySegment.FileEntry file) throws Exception {
+        return StateHistoryChunks.read(directory.resolve(file.name()), file.name(), file.rawBytes(),
+                file.rawSha256(), Long.MAX_VALUE);
     }
 
     /** The queued heights now, read from the column family. */

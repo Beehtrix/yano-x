@@ -24,12 +24,10 @@ dependencies {
     implementation libs.cardano.client.jmt
     implementation libs.cardano.client.crypto
     implementation libs.rocksdb
-    // ADR-076 D4: sealed state history segments are written as Parquet through short-lived in-memory DuckDB
-    // instances; Parquet is built into the driver, so no extension is loaded. The Yano host ships the driver on the
-    // application class path (yano-app-core), so it is compiled against here and never bundled: one copy, one
-    // native library, in one class loader. Without it the sealer reports a seal failure and capture goes on.
-    compileOnly libs.duckdb.jdbc
-    testImplementation libs.duckdb.jdbc
+    // ADR-076 D4: sealed state history segments and snapshots are canonical CBOR records in ZSTD chunks, compressed
+    // by aircompressor's pure-Java ZSTD (no native library). An ordinary dependency: the integrated yano.jar and the
+    // appchain tooling's tools/lib each carry it; it is never shaded into this module's jar.
+    implementation libs.aircompressor.v3
     // ADR-076 D7: the history archive's uploads to a real file store.
     testImplementation project(':connectors:publication-file')
     implementation libs.jackson.databind

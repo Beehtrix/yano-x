@@ -76,7 +76,7 @@ class StateHistoryRebuildBenchmark {
                     "state-history", java.util.HexFormat.of().formatHex(
                     chain.store.stateCommitmentIdentity().genesisId()),
                     chain.store.stateCommitmentIdentity().profile().id(), StateHistoryRebuilderTest.trust(chain),
-                    directory.resolve("work"), 256L * 1024 * 1024, 2,
+                    directory.resolve("work"), 2,
                     StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES)) {
                 for (long height : new long[]{2 * every - 1, 2 * every - 2, every + 1}) {
                     byte[] key = account(random.nextInt(accounts));
