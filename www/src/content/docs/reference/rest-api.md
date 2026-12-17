@@ -279,9 +279,13 @@ and `lastError`), `storeKeyPrefix`, `uploadBacklogObjects` and
 `uploadBacklogBytes` (not yet uploaded, counted once per store), `uploads`,
 `uploadedBytes`, `lastUploadMillis`, `uploadMaxBytesPerSecond`,
 `uploadFailure` (the archive is then `DEGRADED`), `localRetention`,
-`deletedSegments`, `deletedSegmentBytes`, and `awaitingVerifySegments` with
-`awaitingVerifyBytes`: segments every store holds and `local-retention` lets
-go, kept only because no snapshot at or above them is verified yet. When these
+`uploadLocalMismatches` (local objects that do not match their manifests,
+skipped), `deletedSegments`, `deletedSegmentBytes`, `heldByStoreCheck` and
+`storeCheckFailure` (objects kept because a store's copy did not read back
+equal just before the delete; the archive is then `DEGRADED`), and
+`awaitingVerifySegments` with `awaitingVerifyBytes`: segments every store
+holds and `local-retention` lets go, kept only because no snapshot at or above
+them is verified yet. When these
 grow, run `appchain history verify`. A height whose only copy is in a store
 counts as covered; a part removed from a store, with no local copy, is a gap.
 

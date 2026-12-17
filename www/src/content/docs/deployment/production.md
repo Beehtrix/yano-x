@@ -156,21 +156,33 @@ nesting).
   `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the
   key needs `s3:PutObject`, `s3:GetObject` and `s3:ListBucket` on the bucket) or a `file` target with a
   `directory`; an `ipfs` or read-only `s3` target stops the start with a message naming
-  `storage.history.stores`. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status).
+  `storage.history.stores`, and so does a `file` target whose directory holds the archive directory or lies inside
+  it. A `file` target's directory is made by the first upload, so a volume missing at start shows as an upload
+  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status).
   An uploader thread sends one object at a time, files first and the manifest last, verifies each file (the
   store's SHA-256, or a read-back) and only then writes `markers/uploaded/<alias>/`. A store that fails is retried
   with backoff up to 5 minutes; the status shows `DEGRADED` with `uploadFailure`, while commits, sealing and
-  serving go on and nothing is deleted locally. `storage.history.upload-max-mbps` caps the average upload rate in
-  megabits per second (bytes sent plus bytes read back).
+  serving go on and nothing is deleted locally. A local file that does not match its manifest is skipped and
+  reported (`uploadLocalMismatches`, `DEGRADED`) while the other objects go on uploading. Every store is listed
+  again every 10 minutes, so an object removed from or put back into a store shows in coverage within that time.
+  `storage.history.upload-max-mbps` caps the average upload rate in megabits per second (bytes sent plus bytes
+  read back).
 - Local deletion follows one rule. A folded snapshot beyond `snapshot-keep` is derived data and goes, with or
   without a store. A segment, or a snapshot not folded here, is the only copy until a store holds it; it goes
   only when `storage.history.local-retention` (`all` by default: never; or a number of heights, or a duration such
-  as `30d`) allows it, every store in `stores` holds it verified and works now, it is not the newest segment, and
-  it is at or below the newest verified snapshot. Without stores none of these is ever deleted. Segments held back
-  only by the last condition show as `awaitingVerifySegments` and `awaitingVerifyBytes` in the status (metrics
-  `yano_appchain_storage_history_awaiting_verify_*`): if they grow, verify has not run. A height whose only copy
-  is in a store stays covered; if a store loses a part that no local copy backs, it becomes a gap and the archive
-  `DEGRADED`. Plan the archive volume for the segments of `local-retention` plus those not yet verified.
+  as `30d`) allows it, it is not the newest segment, it is at or below the newest verified snapshot, and, checked
+  last and immediately before the delete, every store in `stores` returns the manifest and every file with the
+  local copy's size and SHA-256. Without stores none of these is ever deleted. Segments held back only by the
+  verified-snapshot condition show as `awaitingVerifySegments` and `awaitingVerifyBytes` in the status (metrics
+  `yano_appchain_storage_history_awaiting_verify_*`), and never cause a store read: if they grow, verify has not
+  run. A store copy that does not read back equal keeps the local copy and shows as `heldByStoreCheck` and
+  `storeCheckFailure` (`DEGRADED`). A height whose only copy is in a store stays covered; if a store loses a part
+  that no local copy backs, it becomes a gap and the archive `DEGRADED`. Plan the archive volume for the segments
+  of `local-retention` plus those not yet verified.
+- If a verified snapshot is later marked bad and the segments it was folded from are no longer local, the folder
+  cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
+  `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
+  `prove` with the store options and without `--archive` to read from the store alone.
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
