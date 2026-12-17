@@ -185,7 +185,10 @@ nesting).
   archive dir> --chain <id> --trust <your node>` (or the store options instead of `--from`). It copies the segments
   and snapshots that overlap the gaps your node reports, after checking every height they hold against your node's
   roots, and installs nothing if any check fails; the gap closes at the node's next archive check, without a restart.
-  Then run `verify` and retire the replay node. See the user guide (§13, filling a gap).
+  A crash while the objects are renamed in leaves a smaller, valid import, and rerunning `import` completes it.
+  After importing heights below the archive's start, `storage.history.start` and the reported coverage still
+  describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay
+  node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how

@@ -1893,8 +1893,17 @@ so the gap closes at the node's next archive check without a restart. Run
 `appchain history verify` afterwards to mark them verified. If a gap is still
 not covered (the replay node has not sealed past it, or its archive lacks the
 heights), `import` names it and exits 1; run it again later. One import runs
-at a time on an archive; a staging directory left by an interrupted one is
-deleted when the next starts. Retire the replay node once the gap is closed.
+at a time on an archive (it holds `.import.lock` there and refuses while
+another does); a staging directory left by an interrupted one is deleted when
+the next starts. A crash while the objects are renamed in leaves a smaller,
+valid import of checked objects, and running `import` again completes it. A
+directory of an object's name that is in the archive but incomplete stops the
+import: move it out of the archive and run it again (the tool never deletes
+node data). An archive holding another chain's objects is refused. After
+importing heights below the archive's start, `storage.history.start` and the
+coverage the status reports still describe [start, tip], while `prove` and
+`state` answer below the start from the imported segments. Retire the replay
+node once the gap is closed.
 
 The tier is checked against the store at startup: a node that stripped bodies
 or dropped message ids or outcome records does not restart as `archive` or
