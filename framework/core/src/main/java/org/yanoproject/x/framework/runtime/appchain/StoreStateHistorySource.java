@@ -66,7 +66,7 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
 
     /** A local archive directory first, this store for what it lacks; markers are kept in the directory. */
     public static StateHistorySource layered(Path localDirectory, StoreStateHistorySource store) {
-        return new Layered(new LocalStateHistorySource(localDirectory), store);
+        return new LayeredStateHistorySource(new LocalStateHistorySource(localDirectory), store);
     }
 
     /** The key of one file of an object. */
@@ -192,50 +192,5 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
     @Override
     public void close() {
         store.close();
-    }
-
-    /** A local directory first, a store for objects and files it lacks; markers in the directory. */
-    private record Layered(LocalStateHistorySource local, StoreStateHistorySource remote)
-            implements StateHistorySource {
-        @Override
-        public List<String> names(Kind kind) throws IOException {
-            Set<String> names = new java.util.LinkedHashSet<>(local.names(kind));
-            names.addAll(remote.names(kind));
-            return new ArrayList<>(names);
-        }
-
-        @Override
-        public byte[] manifest(Kind kind, String name) throws IOException {
-            if (local.size(kind, name, StateHistorySegment.MANIFEST) >= 0) {
-                return local.manifest(kind, name);
-            }
-            return remote.manifest(kind, name);
-        }
-
-        @Override
-        public long size(Kind kind, String name, String file) throws IOException {
-            long size = local.size(kind, name, file);
-            return size >= 0 ? size : remote.size(kind, name, file);
-        }
-
-        @Override
-        public Path file(Kind kind, String name, String file) throws IOException {
-            return local.size(kind, name, file) >= 0 ? local.file(kind, name, file) : remote.file(kind, name, file);
-        }
-
-        @Override
-        public boolean marked(String marker, Kind kind, String name) {
-            return local.marked(marker, kind, name);
-        }
-
-        @Override
-        public void mark(String marker, Kind kind, String name, byte[] content) throws IOException {
-            local.mark(marker, kind, name, content);
-        }
-
-        @Override
-        public void unmark(String marker, Kind kind, String name) throws IOException {
-            local.unmark(marker, kind, name);
-        }
     }
 }

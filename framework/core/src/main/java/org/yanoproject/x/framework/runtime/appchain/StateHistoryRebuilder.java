@@ -200,38 +200,22 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             return notAnswered(Status.NOT_ARCHIVED, height, key, "height " + height + " is above the trusted tip "
                     + tip);
         }
-        while (true) {
-            StateHistoryArchiveView view = view();
-            Optional<Candidate> candidate = candidate(view, height);
-            if (candidate.isEmpty()) {
-                long sealed = view.newestSealed();
-                long after = view.newestUsable(height, List.copyOf(failedBases))
-                        .map(StateHistoryArchiveView.Snapshot::height).orElse(0L);
-                long gap = view.cover(after, height).gapAt();
-                if (height > sealed) {
-                    return notAnswered(Status.PENDING, height, key, "height " + height
-                            + " is committed but not sealed yet; the archive is sealed through height " + sealed);
-                }
-                return notAnswered(Status.NOT_ARCHIVED, height, key, "height " + gap
-                        + " is in no present segment of the archive");
+        StateHistoryArchiveView view = view();
+        Optional<Acquired> acquired = acquire(view, height);
+        if (acquired.isEmpty()) {
+            long sealed = view.newestSealed();
+            long after = view.newestUsable(height, List.copyOf(failedBases))
+                    .map(StateHistoryArchiveView.Snapshot::height).orElse(0L);
+            long gap = view.cover(after, height).gapAt();
+            if (height > sealed) {
+                return notAnswered(Status.PENDING, height, key, "height " + height
+                        + " is committed but not sealed yet; the archive is sealed through height " + sealed);
             }
-            Candidate chosen = candidate.get();
-            Base base;
-            long materializeStarted = System.nanoTime();
-            try {
-                base = base(view, chosen);
-            } catch (StateHistoryRefusal refused) {
-                if (chosen.snapshot() != null) {
-                    // A base that does not match its trusted root is never used again; the next older one is tried.
-                    failedBases.add(chosen.snapshot().name());
-                    continue;
-                }
-                throw refused;
-            }
-            long materializeMs = base.fresh ? (System.nanoTime() - materializeStarted) / 1_000_000 : 0;
-            base.fresh = false;
-            return query(view, base, chosen, height, key, materializeMs);
+            return notAnswered(Status.NOT_ARCHIVED, height, key, "height " + gap
+                    + " is in no present segment of the archive");
         }
+        return query(view, acquired.get().base(), acquired.get().candidate(), height, key,
+                acquired.get().materializeMs());
     }
 
     // ---- choosing and materializing a base ----------------------------------------------------------------------
@@ -241,6 +225,40 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                              List<StateHistoryArchiveView.Piece> pieces) {
         String name() {
             return snapshot == null ? "empty" : snapshot.name();
+        }
+    }
+
+    /** A base acquired for a query (released by it) and the time its materialization took, if it was made now. */
+    private record Acquired(Base base, Candidate candidate, long materializeMs) {
+    }
+
+    /**
+     * The newest usable base for {@code height} and the pieces from it, materialized or reused; empty when the archive
+     * cannot reach the height. A snapshot base that does not match its trusted root is never used again by this
+     * instance, and the next older one is tried.
+     */
+    private Optional<Acquired> acquire(StateHistoryArchiveView view, long height)
+            throws StateHistoryRefusal, IOException {
+        while (true) {
+            Optional<Candidate> candidate = candidate(view, height);
+            if (candidate.isEmpty()) {
+                return Optional.empty();
+            }
+            Candidate chosen = candidate.get();
+            Base base;
+            long materializeStarted = System.nanoTime();
+            try {
+                base = base(view, chosen);
+            } catch (StateHistoryRefusal refused) {
+                if (chosen.snapshot() != null) {
+                    failedBases.add(chosen.snapshot().name());
+                    continue;
+                }
+                throw refused;
+            }
+            long materializeMs = base.fresh ? (System.nanoTime() - materializeStarted) / 1_000_000 : 0;
+            base.fresh = false;
+            return Optional.of(new Acquired(base, chosen, materializeMs));
         }
     }
 
@@ -475,39 +493,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 base.store.checkpoint(checkpoint);
             }
             try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
-                RocksDbNodeStore durable = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
-                OverlayNodes overlay = new OverlayNodes(durable, store);
-                MpfTrie trie = trie(overlay, base.root);
-                long startHeight = start.height();
-                view.readHeights(cover.pieces(), maxHeightBytes,
-                        () -> Thread.currentThread().isInterrupted(), (height, rows) -> {
-                    if (Thread.currentThread().isInterrupted()) {
-                        throw new InterruptedException("stopping");
-                    }
-                    List<MpfTrie.Mutation> mutations = new ArrayList<>(rows.size());
-                    for (StateChangeRecordCodec.Entry row : rows) {
-                        mutations.add(row.value() == null ? MpfTrie.Mutation.delete(row.key())
-                                : MpfTrie.Mutation.put(row.key(), row.value()));
-                    }
-                    if (!mutations.isEmpty()) {
-                        trie.applyBatch(mutations);
-                    }
-                    byte[] root = rootOf(trie);
-                    byte[] trusted = trustedRoot(height);
-                    if (!Arrays.equals(root, trusted)) {
-                        throw new StateHistoryRefusal(height, "the state root rebuilt at height " + height
-                                + " differs from the trusted state root");
-                    }
+                replayChecked(view, store, base.root, cover.pieces(), start.height(), progress, (height, trusted) -> {
                     if (segmentEnds.contains(height)) {
                         trustedAtEnds.put(height, trusted);
                     }
                     verified[0]++;
-                    if (overlay.bytes() >= OVERLAY_FLUSH_BYTES) {
-                        overlay.flush(root);
-                    }
-                    if ((height - startHeight) % 10_000 == 0) {
-                        progress.accept("verified through height " + height);
-                    }
                 });
             }
         } catch (StateHistoryRefusal refused) {
@@ -568,6 +558,150 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
         return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
                 failed[0], gapAt, failure[0]);
+    }
+
+    /** Receives each height whose rebuilt root equalled its trusted root. */
+    @FunctionalInterface
+    private interface Checked {
+        void accept(long height, byte[] trustedRoot);
+    }
+
+    /**
+     * Applies the write records of {@code pieces} one height at a time to the trie at {@code root} over {@code store}
+     * (a checkpoint of this query alone), comparing each height's root with its trusted root. The first height that
+     * differs is a refusal naming it. Nodes each height replaces do not accumulate ({@link OverlayNodes}).
+     */
+    private void replayChecked(StateHistoryArchiveView view, StateHistoryScratch store, byte[] root,
+                               List<StateHistoryArchiveView.Piece> pieces, long startHeight,
+                               Consumer<String> progress, Checked checked) throws Exception {
+        RocksDbNodeStore durable = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
+        OverlayNodes overlay = new OverlayNodes(durable, store);
+        MpfTrie trie = trie(overlay, root);
+        view.readHeights(pieces, maxHeightBytes, () -> Thread.currentThread().isInterrupted(), (height, rows) -> {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("stopping");
+            }
+            List<MpfTrie.Mutation> mutations = new ArrayList<>(rows.size());
+            for (StateChangeRecordCodec.Entry row : rows) {
+                mutations.add(row.value() == null ? MpfTrie.Mutation.delete(row.key())
+                        : MpfTrie.Mutation.put(row.key(), row.value()));
+            }
+            if (!mutations.isEmpty()) {
+                trie.applyBatch(mutations);
+            }
+            byte[] rebuilt = rootOf(trie);
+            byte[] trusted = trustedRoot(height);
+            if (!Arrays.equals(rebuilt, trusted)) {
+                throw new StateHistoryRefusal(height, "the state root rebuilt at height " + height
+                        + " differs from the trusted state root");
+            }
+            checked.accept(height, trusted);
+            if (overlay.bytes() >= OVERLAY_FLUSH_BYTES) {
+                overlay.flush(rebuilt);
+            }
+            if ((height - startHeight) % 10_000 == 0) {
+                progress.accept("verified through height " + height);
+            }
+        });
+    }
+
+    // ---- check before an import (D9) ----------------------------------------------------------------------------
+
+    /**
+     * D9: checks archive objects before {@code appchain history import} copies them in, marking nothing. Each named
+     * snapshot must rebuild the trusted root of its height. Each named segment is replayed from its own records,
+     * height by height, on top of the state at its first height − 1 (rebuilt from the archive and checked against
+     * that height's trusted root), and every height's root must equal its trusted root. Its manifest's state roots
+     * must equal the trusted roots of {@code from − 1} and {@code to} too: they are hints for readers, but the node's
+     * start check compares the newest manifest's root with its header root (D6), so a wrong hint would stop sealing.
+     * The first failure is a refusal naming its height; a trust source without a root throws {@link TrustUnavailable}.
+     *
+     * @return the heights checked
+     */
+    public long check(java.util.Collection<String> segmentNames, java.util.Collection<String> snapshotNames,
+                      Consumer<String> progress) throws StateHistoryRefusal, IOException {
+        StateHistoryArchiveView view = view();
+        for (String name : snapshotNames) {
+            StateHistoryArchiveView.Snapshot snapshot = view.snapshots().stream()
+                    .filter(candidate -> candidate.name().equals(name)).findFirst()
+                    .orElseThrow(() -> new IOException("snapshot " + name + " is not readable: " + view.problems()));
+            progress.accept("checking snapshot " + name);
+            materialize(view, snapshot).store.close();
+        }
+        List<StateHistoryArchiveView.Segment> segments = new ArrayList<>();
+        for (String name : segmentNames) {
+            segments.add(view.segments().stream().filter(candidate -> candidate.name().equals(name)).findFirst()
+                    .orElseThrow(() -> new IOException("segment " + name + " is not readable: " + view.problems())));
+        }
+        segments.sort(java.util.Comparator.comparingLong(StateHistoryArchiveView.Segment::from));
+        long checked = 0;
+        for (StateHistoryArchiveView.Segment segment : segments) {
+            progress.accept("checking segment " + segment.name());
+            checked += checkSegment(view, segment, progress);
+        }
+        return checked;
+    }
+
+    private long checkSegment(StateHistoryArchiveView view, StateHistoryArchiveView.Segment segment,
+                              Consumer<String> progress) throws StateHistoryRefusal, IOException {
+        StateHistorySegment.Manifest manifest;
+        try {
+            manifest = StateHistorySegment.readManifest(segment.name(),
+                    source.manifest(StateHistorySource.Kind.SEGMENT, segment.name()));
+        } catch (IllegalArgumentException unreadable) {
+            throw new StateHistoryRefusal(segment.from(), "segment " + segment.name() + " has an unreadable "
+                    + "manifest: " + unreadable.getMessage());
+        }
+        long before = segment.from() - 1;
+        byte[] trustedBefore = before == 0 ? null : trustedRoot(before);
+        if (!Arrays.equals(manifest.prevStateRoot(), trustedBefore)) {
+            throw new StateHistoryRefusal(segment.from(), "segment " + segment.name() + "'s manifest gives a state "
+                    + "root of height " + before + " that differs from the trusted one");
+        }
+        if (!Arrays.equals(manifest.stateRoot(), trustedRoot(segment.to()))) {
+            throw new StateHistoryRefusal(segment.to(), "segment " + segment.name() + "'s manifest gives a state "
+                    + "root of height " + segment.to() + " that differs from the trusted one");
+        }
+        Optional<Acquired> acquired = acquire(view, before);
+        if (acquired.isEmpty()) {
+            long after = view.newestUsable(before, List.copyOf(failedBases))
+                    .map(StateHistoryArchiveView.Snapshot::height).orElse(0L);
+            throw new StateHistoryRefusal(segment.from(), "segment " + segment.name() + " cannot be checked: the "
+                    + "state at height " + before + " is not in the archive (height "
+                    + view.cover(after, before).gapAt() + " is in no present segment)");
+        }
+        Base base = acquired.get().base();
+        long id = sequence.incrementAndGet();
+        Path checkpoint = workDir.resolve("check-" + id);
+        long[] checked = {0};
+        try {
+            synchronized (base) {
+                base.store.checkpoint(checkpoint);
+            }
+            try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
+                TrieWriter writer = new TrieWriter(store, base.root);
+                try (StateHistoryDelta delta = StateHistoryDelta.build(view, acquired.get().candidate().pieces(),
+                        maxHeightBytes, workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
+                    delta.forEach(writer::add);
+                }
+                byte[] root = writer.finish();
+                if (before > 0 && !Arrays.equals(root, trustedBefore)) {
+                    throw new StateHistoryRefusal(before, "the state rebuilt at height " + before + ", below segment "
+                            + segment.name() + ", differs from the trusted state root");
+                }
+                replayChecked(view, store, root, List.of(new StateHistoryArchiveView.Piece(segment, segment.from(),
+                        segment.to())), before, progress, (height, trusted) -> checked[0]++);
+            }
+        } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IOException("the check of segment " + segment.name() + " failed: " + failure.getMessage(),
+                    failure);
+        } finally {
+            release(base);
+            StateHistorySegment.deleteTree(checkpoint);
+        }
+        return checked[0];
     }
 
     private void checkSnapshot(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot snapshot,

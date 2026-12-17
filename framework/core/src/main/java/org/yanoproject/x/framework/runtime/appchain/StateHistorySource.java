@@ -58,4 +58,9 @@ public interface StateHistorySource {
     static StateHistorySource local(Path directory) {
         return new LocalStateHistorySource(directory);
     }
+
+    /** The archive directory {@code directory} first, {@code fallback} for what it lacks; markers in the directory. */
+    static StateHistorySource layered(Path directory, StateHistorySource fallback) {
+        return new LayeredStateHistorySource(new LocalStateHistorySource(directory), fallback);
+    }
 }
