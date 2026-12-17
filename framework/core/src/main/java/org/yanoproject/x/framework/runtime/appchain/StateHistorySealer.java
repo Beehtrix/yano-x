@@ -643,6 +643,8 @@ final class StateHistorySealer implements AutoCloseable {
             } catch (IllegalArgumentException damaged) {
                 return new Mismatch(height, describe(damaged));
             }
+            long chunkFirst = height;
+            long chunkRecords = 0;
             while (records.hasNext()) {
                 if (stopping) {
                     throw new IllegalStateException("the sealer is stopping");
@@ -665,6 +667,14 @@ final class StateHistorySealer implements AutoCloseable {
                     return new Mismatch(height, "the manifest's digest differs");
                 }
                 height++;
+                chunkRecords++;
+            }
+            // The manifest's range for the chunk is what readers use to pick chunks: it must be the decoded one.
+            if (chunkRecords == 0 || file.records() != chunkRecords || file.first() != chunkFirst
+                    || file.last() != height - 1) {
+                return new Mismatch(chunkFirst, "the manifest lists " + file.name() + " as heights " + file.first()
+                        + ".." + file.last() + " in " + file.records() + " records; it holds " + chunkRecords
+                        + " records from height " + chunkFirst);
             }
         }
         return height <= located.to() ? new Mismatch(height, "the segment holds no record of this height") : null;

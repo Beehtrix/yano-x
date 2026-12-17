@@ -406,7 +406,7 @@ final class StateHistoryFolder implements AutoCloseable {
 
         void append(byte[] key, byte[] value) throws IOException, InterruptedException {
             StateHistoryChunks.encodeEntry(key, value, encoded);
-            writer.appendEntry(encoded.array(), encoded.length(), key);
+            writer.appendEntry(encoded.array(), encoded.length());
             appended(key.length + value.length);
         }
 

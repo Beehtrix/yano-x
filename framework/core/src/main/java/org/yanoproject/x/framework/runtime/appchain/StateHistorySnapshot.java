@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
  * <p>The manifest records the codec, the chain identity, the height, the header state root of that height as a hint
  * (never a trust root), the snapshot it was folded from ({@code base}: a height and an id, the empty trie at height 0
  * with an empty id; absent for a snapshot that was not folded here, which is a pinned base, D7), the entry count, and
- * each part's name, entry count, first key, uncompressed size and SHA-256 (its identity) and compressed size and
+ * each part's name, entry count, uncompressed size and SHA-256 (its identity) and compressed size and
  * SHA-256 (the stored object).</p>
  */
 final class StateHistorySnapshot {
@@ -54,13 +54,12 @@ final class StateHistorySnapshot {
     /**
      * One part of a snapshot: a chunk of entries.
      *
-     * @param firstKey  the key of its first entry; {@code null} for an empty part
      * @param rawBytes  its uncompressed size
      * @param rawSha256 the SHA-256 of its uncompressed bytes (its identity)
      * @param bytes     its compressed size (the stored object's)
      * @param sha256    the SHA-256 of its compressed bytes (the stored object's)
      */
-    record Part(String name, long rows, byte[] firstKey, long rawBytes, String rawSha256, long bytes, String sha256) {
+    record Part(String name, long rows, long rawBytes, String rawSha256, long bytes, String sha256) {
         Part {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(rawSha256, "rawSha256");
@@ -68,8 +67,8 @@ final class StateHistorySnapshot {
         }
 
         static Part of(StateHistoryChunks.Chunk chunk) {
-            return new Part(chunk.name(), chunk.records(), chunk.firstKey(), chunk.rawBytes(), chunk.rawSha256(),
-                    chunk.bytes(), chunk.sha256());
+            return new Part(chunk.name(), chunk.records(), chunk.rawBytes(), chunk.rawSha256(), chunk.bytes(),
+                    chunk.sha256());
         }
     }
 
@@ -117,13 +116,8 @@ final class StateHistorySnapshot {
             root.put("rows", rows);
             ArrayNode partNodes = root.putArray("parts");
             for (Part part : parts) {
-                ObjectNode node = partNodes.addObject().put("name", part.name()).put("rows", part.rows());
-                if (part.firstKey() == null) {
-                    node.putNull("firstKey");
-                } else {
-                    node.put("firstKey", HEX.formatHex(part.firstKey()));
-                }
-                node.put("rawBytes", part.rawBytes()).put("rawSha256", part.rawSha256()).put("bytes", part.bytes())
+                partNodes.addObject().put("name", part.name()).put("rows", part.rows())
+                        .put("rawBytes", part.rawBytes()).put("rawSha256", part.rawSha256()).put("bytes", part.bytes())
                         .put("sha256", part.sha256());
             }
             try {
@@ -163,14 +157,7 @@ final class StateHistorySnapshot {
                 if (!StateHistoryChunks.isFile(PART, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
-                JsonNode firstKey = part.path("firstKey");
-                byte[] first;
-                try {
-                    first = firstKey.isNull() || firstKey.isMissingNode() ? null : HEX.parseHex(text(part, "firstKey"));
-                } catch (IllegalArgumentException failure) {
-                    throw new IllegalArgumentException("manifest field firstKey is not hex", failure);
-                }
-                parts.add(new Part(name, number(part.path("rows")), first, number(part.path("rawBytes")),
+                parts.add(new Part(name, number(part.path("rows")), number(part.path("rawBytes")),
                         text(part, "rawSha256"), number(part.path("bytes")), text(part, "sha256")));
             }
             byte[] stateRoot;

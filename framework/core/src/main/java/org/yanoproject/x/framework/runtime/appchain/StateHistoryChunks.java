@@ -55,14 +55,13 @@ final class StateHistoryChunks {
      *
      * @param firstHeight the first record's height (write records and block rows); 0 for snapshot entries
      * @param lastHeight  the last record's height; 0 for snapshot entries
-     * @param firstKey    the first entry's key (snapshot entries); {@code null} for other records or an empty chunk
      * @param rawBytes    the uncompressed size
      * @param rawSha256   the SHA-256 of the uncompressed bytes: the chunk's identity
      * @param bytes       the compressed size: the stored object's
      * @param sha256      the SHA-256 of the compressed bytes: the stored object's
      */
-    record Chunk(String name, long records, long firstHeight, long lastHeight, byte[] firstKey, long rawBytes,
-                 String rawSha256, long bytes, String sha256) {
+    record Chunk(String name, long records, long firstHeight, long lastHeight, long rawBytes, String rawSha256,
+                 long bytes, String sha256) {
         Chunk {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(rawSha256, "rawSha256");
@@ -218,6 +217,14 @@ final class StateHistoryChunks {
         }
 
         /**
+         * The bytes left in the chunk: no byte string can be longer, so a length head claiming more is refused before
+         * anything is allocated for it.
+         */
+        private int remaining() {
+            return chunk.length - (int) cbor.position();
+        }
+
+        /**
          * The next write record. Keys must be strictly ascending; its size as capture counts it (header and framing)
          * must stay within {@code maxCaptureBytes}.
          */
@@ -231,12 +238,12 @@ final class StateHistoryChunks {
             byte[] previous = null;
             for (long index = 0; index < count; index++) {
                 cbor.expectArray(2);
-                byte[] key = cbor.readBytes(0, Integer.MAX_VALUE);
+                byte[] key = cbor.readBytes(0, remaining());
                 byte[] value = null;
                 if (cbor.peekNull()) {
                     cbor.readNull();
                 } else {
-                    value = cbor.readBytes(0, Integer.MAX_VALUE);
+                    value = cbor.readBytes(0, remaining());
                 }
                 if (previous != null && Arrays.compareUnsigned(previous, key) >= 0) {
                     throw new IllegalArgumentException("the write record of height " + height
@@ -273,7 +280,8 @@ final class StateHistoryChunks {
         /** The next snapshot entry as {@code {key, value}}. */
         byte[][] nextEntry() {
             cbor.expectArray(2);
-            return new byte[][]{cbor.readBytes(0, Integer.MAX_VALUE), cbor.readBytes(0, Integer.MAX_VALUE)};
+            byte[] key = cbor.readBytes(0, remaining());
+            return new byte[][]{key, cbor.readBytes(0, remaining())};
         }
     }
 
@@ -294,7 +302,6 @@ final class StateHistoryChunks {
         private long records;
         private long firstHeight;
         private long lastHeight;
-        private byte[] firstKey;
 
         Writer(Path directory, String prefix) {
             this(directory, prefix, CHUNK_MAX_BYTES);
@@ -312,21 +319,20 @@ final class StateHistoryChunks {
 
         /** Appends a record of {@code height} (a write record or block row). */
         void appendRecord(byte[] bytes, int length, long height) throws IOException {
-            append(bytes, length, height, null);
+            append(bytes, length, height);
         }
 
-        /** Appends a snapshot entry record whose key is {@code key}. */
-        void appendEntry(byte[] bytes, int length, byte[] key) throws IOException {
-            append(bytes, length, 0, key);
+        /** Appends a snapshot entry record. */
+        void appendEntry(byte[] bytes, int length) throws IOException {
+            append(bytes, length, 0);
         }
 
-        private void append(byte[] bytes, int length, long height, byte[] key) throws IOException {
+        private void append(byte[] bytes, int length, long height) throws IOException {
             if (records > 0 && (long) buffer.length() + length > chunkMaxBytes) {
                 flush();
             }
             if (records == 0) {
                 firstHeight = height;
-                firstKey = key == null ? null : key.clone();
             }
             lastHeight = height;
             records++;
@@ -357,10 +363,9 @@ final class StateHistoryChunks {
                     channel.write(out);
                 }
             }
-            chunks.add(new Chunk(name, records, firstHeight, lastHeight, firstKey, length,
+            chunks.add(new Chunk(name, records, firstHeight, lastHeight, length,
                     sha256Hex(raw, 0, length), size, sha256Hex(compressed, 0, size)));
             records = 0;
-            firstKey = null;
             if (compressed.length > 2 * CHUNK_MAX_BYTES) {
                 // Not kept after an oversized record.
                 compressed = new byte[0];
@@ -382,12 +387,19 @@ final class StateHistoryChunks {
     /**
      * Reads the chunk file {@code file}, decompresses it and checks it against its manifest entry: the decompressed
      * size and SHA-256 must be {@code rawBytes} and {@code rawSha256}. Refuses ({@link IllegalArgumentException},
-     * naming {@code name}) a damaged frame, a different identity, or a manifest size above {@code maxRawBytes}.
+     * naming {@code name}) a damaged frame, a different identity, a manifest size above {@code maxRawBytes}, or a
+     * file larger than any frame of {@code rawBytes} can be (checked before the file is read).
      */
     static byte[] read(Path file, String name, long rawBytes, String rawSha256, long maxRawBytes) throws IOException {
         if (rawBytes < 0 || rawBytes > maxRawBytes || rawBytes > Integer.MAX_VALUE - 16) {
             throw new IllegalArgumentException("chunk " + name + " lists " + rawBytes + " uncompressed bytes, above "
                     + "the " + maxRawBytes + " a chunk may hold");
+        }
+        long size = Files.size(file);
+        long bound = new ZstdJavaCompressor().maxCompressedLength((int) rawBytes);
+        if (bound < 0 || size > bound) {
+            throw new IllegalArgumentException("chunk " + name + " holds " + size + " bytes, more than a frame of "
+                    + rawBytes + " uncompressed bytes can take");
         }
         byte[] compressed = Files.readAllBytes(file);
         return decode(compressed, name, rawBytes, rawSha256);

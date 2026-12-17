@@ -219,6 +219,51 @@ class StateHistorySealerRecoveryTest {
         assertThat(chain.queue.queuedRanges()).isEmpty();
     }
 
+    /**
+     * D4: readers pick chunks by the manifest's first and last heights, so recovery requires each write-record chunk's
+     * listed range and record count to be the decoded ones. A segment whose manifest lists a shorter range for its
+     * chunk (all files and digests intact) is deleted and the range sealed anew.
+     */
+    @Test
+    void aSegmentWhoseChunkRangeDiffersFromItsManifestIsDiscarded() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(6, 10, new Random(16));
+        Map<Long, byte[]> digests = digests(chain);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path original = sealer.segmentDirectories().values().iterator().next();
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(original).orElseThrow());
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            files.add(!file.changes() ? file : new StateHistorySegment.FileEntry(file.name(), file.first(),
+                    file.last() - 1, file.records() - 1, file.rawBytes(), file.rawSha256(), file.bytes(),
+                    file.sha256()));
+        }
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                files).encode();
+        Files.write(original.resolve(StateHistorySegment.MANIFEST), bytes);
+        Path forged = original.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        Files.move(original, forged);
+
+        sealer.runOnce();
+
+        assertThat(forged).doesNotExist();
+        Map<String, Object> status = status(chain, sealer);
+        assertThat(status).containsEntry("discardedSegments", 1L);
+        assertThat(status.get("lastError").toString()).contains(forged.getFileName().toString())
+                .contains("the manifest lists changes-0.zst as heights 1..5 in 5 records");
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 6));
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+    }
+
     /** Rewrites a segment with height {@code height}'s rows in reverse key order, under a new valid manifest. */
     private static Path rewriteWithHeightReversed(Path segment, long height) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(

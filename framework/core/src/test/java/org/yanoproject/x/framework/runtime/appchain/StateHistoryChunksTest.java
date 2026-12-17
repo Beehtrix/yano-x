@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,7 +74,6 @@ class StateHistoryChunksTest {
         assertThat(chunk.name()).isEqualTo("part-0.zst");
         assertThat(chunk.records()).isZero();
         assertThat(chunk.rawBytes()).isZero();
-        assertThat(chunk.firstKey()).isNull();
         assertThat(read(chunk)).isEmpty();
         assertThat(new StateHistoryChunks.Records(read(chunk)).hasNext()).isFalse();
     }
@@ -240,11 +240,12 @@ class StateHistoryChunksTest {
     }
 
     /**
-     * T3: the frames are standard ZSTD: libzstd's {@code zstd -d} decodes each chunk to its identity, when that tool
-     * is installed (skipped otherwise).
+     * T3, both directions, when libzstd's {@code zstd} is installed (skipped otherwise): {@code zstd -d} decodes each
+     * of our chunks to its identity, and frames {@code zstd -3} and {@code zstd -9} write from a 16 MiB chunk decode
+     * with our reader to the same identity.
      */
     @Test
-    void libzstdDecodesTheFrames() throws Exception {
+    void libzstdAndThisCodecReadEachOthersFrames() throws Exception {
         assumeTrue(zstdAvailable(), "zstd is not installed");
         StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(directory, "part", 64 * 1024);
         StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(64);
@@ -252,7 +253,7 @@ class StateHistoryChunksTest {
         for (int index = 0; index < 2_000; index++) {
             StateHistoryChunks.encodeEntry(String.format("account/%06d", index).getBytes(StandardCharsets.UTF_8),
                     bytes(random, 40), encoded);
-            writer.appendEntry(encoded.array(), encoded.length(), new byte[]{(byte) index});
+            writer.appendEntry(encoded.array(), encoded.length());
         }
         List<StateHistoryChunks.Chunk> chunks = writer.finish();
         assertThat(chunks).hasSizeGreaterThan(1);
@@ -266,6 +267,77 @@ class StateHistoryChunksTest {
             assertThat(raw).hasSize((int) chunk.rawBytes());
             assertThat(StateHistoryChunks.sha256Hex(raw, 0, raw.length)).isEqualTo(chunk.rawSha256());
         }
+
+        // A full 16 MiB chunk of snapshot entries, compressed by libzstd at levels 3 and 9.
+        Path big = Files.createDirectory(directory.resolve("big"));
+        StateHistoryChunks.Writer full = new StateHistoryChunks.Writer(big, "part");
+        for (int index = 0; index < 400_000; index++) {
+            byte[] value = new byte[48];
+            ByteBuffer.wrap(value).putLong(index * 7L).putLong(random.nextInt(1_000));
+            StateHistoryChunks.encodeEntry(String.format("bal:%010d", index).getBytes(StandardCharsets.UTF_8), value,
+                    encoded);
+            full.appendEntry(encoded.array(), encoded.length());
+        }
+        StateHistoryChunks.Chunk first = full.finish().getFirst();
+        assertThat(first.rawBytes()).isGreaterThan(StateHistoryChunks.CHUNK_MAX_BYTES - 100);
+        byte[] raw = StateHistoryChunks.read(big.resolve(first.name()), first.name(), first.rawBytes(),
+                first.rawSha256(), Long.MAX_VALUE);
+        Path input = Files.write(big.resolve("chunk.raw"), raw);
+        for (String level : List.of("-3", "-9")) {
+            Path frame = big.resolve("libzstd" + level + ".zst");
+            Process process = new ProcessBuilder("zstd", "-q", level, "-f", "-o", frame.toString(), input.toString())
+                    .redirectErrorStream(true).start();
+            assertThat(process.waitFor(120, TimeUnit.SECONDS)).isTrue();
+            assertThat(process.exitValue()).as(new String(process.getInputStream().readAllBytes())).isZero();
+            byte[] back = StateHistoryChunks.read(frame, frame.getFileName().toString(), first.rawBytes(),
+                    first.rawSha256(), Long.MAX_VALUE);
+            assertThat(back).as(level).isEqualTo(raw);
+            StateHistoryChunks.Records records = new StateHistoryChunks.Records(back);
+            long count = 0;
+            while (records.hasNext()) {
+                records.nextEntry();
+                count++;
+            }
+            assertThat(count).as(level).isEqualTo(first.records());
+        }
+    }
+
+    /** D4: a file larger than any frame of its listed size can be is refused before it is read. */
+    @Test
+    void aFileLargerThanItsFrameBoundIsRefusedBeforeItIsRead() throws Exception {
+        StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(directory, "changes");
+        byte[] record = new byte[1_000];
+        new Random(12).nextBytes(record);
+        writer.appendRecord(record, record.length, 1);
+        StateHistoryChunks.Chunk chunk = writer.finish().getFirst();
+        Path file = directory.resolve(chunk.name());
+        int bound = new io.airlift.compress.v3.zstd.ZstdJavaCompressor().maxCompressedLength((int) chunk.rawBytes());
+        Files.write(file, new byte[bound - (int) chunk.bytes()], java.nio.file.StandardOpenOption.APPEND);
+        assertThat(Files.size(file)).isEqualTo(bound);
+        // At the bound the file is read (and refused as a frame); one byte more is refused by its size.
+        assertThatThrownBy(() -> read(chunk)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageNotContaining("more than a frame");
+        Files.write(file, new byte[1], java.nio.file.StandardOpenOption.APPEND);
+
+        assertThatThrownBy(() -> read(chunk)).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("chunk " + chunk.name() + " holds " + (bound + 1) + " bytes, more than a frame");
+    }
+
+    /**
+     * D4: a byte-string length head claiming more than the chunk holds is refused before anything is allocated for
+     * it (a claim of 2 GiB here).
+     */
+    @Test
+    void aByteStringLongerThanTheChunkIsRefused() {
+        // [1, [[h'<2^31 - 1 bytes>' ...: a write record whose first key claims 2,147,483,647 bytes.
+        byte[] record = {(byte) 0x82, 0x01, (byte) 0x81, (byte) 0x82, 0x5a, 0x7f, (byte) 0xff, (byte) 0xff,
+                (byte) 0xff, 0x00};
+        assertThatThrownBy(() -> new StateHistoryChunks.Records(record).nextWriteRecord(Long.MAX_VALUE))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("2147483647");
+        // [h'<2^31 - 1 bytes>' ...: a snapshot entry whose key claims as much.
+        byte[] entry = {(byte) 0x82, 0x5a, 0x7f, (byte) 0xff, (byte) 0xff, (byte) 0xff, 0x00};
+        assertThatThrownBy(() -> new StateHistoryChunks.Records(entry).nextEntry())
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("2147483647");
     }
 
     private byte[] read(StateHistoryChunks.Chunk chunk) throws IOException {

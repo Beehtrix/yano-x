@@ -250,6 +250,55 @@ class StateHistoryRebuilderTest {
                 .isEqualTo(StateHistoryFolderTest.hex(chain.stateAt(30)));
     }
 
+    /**
+     * D4, D7: verify marks only what is stored as its manifest lists it. A segment whose block chunk (never decoded
+     * by a rebuild) was changed is not marked verified and the run fails at the segment; a snapshot whose manifest
+     * lists other stored bytes for a part, though the part decodes to its identity, is marked bad.
+     */
+    @Test
+    void verifyMarksOnlyFilesStoredAsTheirManifestLists() throws Exception {
+        StateHistoryTestChain chain = chain("stored");
+        chain.commitPayments(22, 4, new Random(37));
+        chain.sealer().runOnce();
+        fold(chain, 2);
+        Path segments = archive(chain).resolve("segments");
+        Path second;
+        try (Stream<Path> listed = Files.list(segments)) {
+            second = listed.filter(path -> path.getFileName().toString().startsWith("6-10-")).findFirst()
+                    .orElseThrow();
+        }
+        Path blocks = second.resolve("blocks-0.zst");
+        byte[] bytes = Files.readAllBytes(blocks);
+        bytes[bytes.length / 2] ^= 0x01;
+        Files.write(blocks, bytes);
+        Path snapshot = StateHistoryFolderTest.snapshots(chain).get(1);
+        StateHistorySnapshot.Manifest manifest = StateHistoryFolderTest.manifest(snapshot);
+        List<StateHistorySnapshot.Part> parts = new ArrayList<>();
+        for (StateHistorySnapshot.Part part : manifest.parts()) {
+            parts.add(new StateHistorySnapshot.Part(part.name(), part.rows(), part.rawBytes(), part.rawSha256(),
+                    part.bytes(), "00".repeat(32)));
+        }
+        byte[] manifestBytes = new StateHistorySnapshot.Manifest(manifest.chain(), manifest.height(),
+                manifest.stateRoot(), manifest.base(), manifest.rows(), parts).encode();
+        Files.write(snapshot.resolve(StateHistorySnapshot.MANIFEST), manifestBytes);
+        Path relisted = snapshot.resolveSibling(StateHistorySnapshot.directoryName(manifest.height(), manifestBytes));
+        Files.move(snapshot, relisted);
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(chain, 1).verify(1, 20, message -> { });
+
+        assertThat(report.passed()).isFalse();
+        assertThat(report.failedHeight()).isEqualTo(6);
+        assertThat(report.failure()).contains(second.getFileName().toString())
+                .contains("blocks-0.zst does not match its manifest's SHA-256");
+        assertThat(report.segmentsVerified()).noneMatch(name -> name.startsWith("6-10-"))
+                .anyMatch(name -> name.startsWith("1-5-"));
+        assertThat(report.snapshotsBad()).containsExactly(relisted.getFileName().toString());
+        assertThat(report.snapshotsVerified()).doesNotContain(relisted.getFileName().toString());
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT,
+                second.getFileName().toString())).isFalse();
+    }
+
     /** T16: the largest key tried, a 1 MiB value and a multi-part record: queue, chunks, fold and proof. */
     @Test
     void largeKeysValuesAndMultiPartRecordsRoundTripToAProof() throws Exception {
@@ -646,7 +695,7 @@ class StateHistoryRebuilderTest {
                 java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         List<StateHistorySnapshot.Part> parts = new ArrayList<>(manifest.parts());
         parts.set(0, new StateHistorySnapshot.Part(manifest.parts().get(0).name(), donorPart.rows(),
-                donorPart.firstKey(), donorPart.rawBytes(), donorPart.rawSha256(), donorPart.bytes(),
+                donorPart.rawBytes(), donorPart.rawSha256(), donorPart.bytes(),
                 donorPart.sha256()));
         StateHistorySnapshot.Manifest swapped = new StateHistorySnapshot.Manifest(manifest.chain(), manifest.height(),
                 manifest.stateRoot(), manifest.base(), donorManifest.rows(), parts);

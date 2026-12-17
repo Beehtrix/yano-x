@@ -536,6 +536,20 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             long[] range = passedBySegment.get(segment.name());
             byte[] trusted = trustedAtEnds.get(segment.to());
             if (range != null && range[0] <= segment.from() && range[1] >= segment.to() && trusted != null) {
+                String stored = null;
+                for (StateHistorySegment.FileEntry file : segment.files()) {
+                    stored = stored != null ? stored : storedDiffers(StateHistorySource.Kind.SEGMENT, segment.name(),
+                            file.name(), file.bytes(), file.sha256());
+                }
+                if (stored != null) {
+                    // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one
+                    // its manifest lists: it is not marked verified, and the run does not pass.
+                    if (failed[0] < 0) {
+                        failed[0] = segment.from();
+                        failure[0] = "segment " + segment.name() + ": " + stored;
+                    }
+                    continue;
+                }
                 // The root recorded is the trusted root the segment's last height was compared with.
                 mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
                         trusted);
@@ -561,6 +575,16 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             return;
         }
         try {
+            String stored = null;
+            for (StateHistorySnapshot.Part part : snapshot.manifest().parts()) {
+                stored = stored != null ? stored : storedDiffers(StateHistorySource.Kind.SNAPSHOT, snapshot.name(),
+                        part.name(), part.bytes(), part.sha256());
+            }
+            if (stored != null) {
+                failedBases.add(snapshot.name());
+                markBad(snapshot, bad, stored);
+                return;
+            }
             mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), snapshot.height(),
                     base.root);
             if (snapshot.bad()) {
@@ -572,6 +596,29 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             base.store.close();
         }
+    }
+
+    /**
+     * D4, D7: whether a stored file differs from its manifest entry by compressed size or SHA-256 (the bytes a store
+     * holds and coverage counts); {@code null} when it matches.
+     */
+    private String storedDiffers(StateHistorySource.Kind kind, String name, String file, long bytes, String sha256)
+            throws IOException {
+        Path path;
+        long size;
+        try {
+            path = source.file(kind, name, file);
+            size = Files.size(path);
+        } catch (java.nio.file.NoSuchFileException missing) {
+            return file + " is missing";
+        }
+        if (size != bytes) {
+            return file + " has " + size + " bytes, not the " + bytes + " its manifest lists";
+        }
+        if (!StateHistorySegment.sha256Hex(path).equals(sha256)) {
+            return file + " does not match its manifest's SHA-256";
+        }
+        return null;
     }
 
     private void markBad(StateHistoryArchiveView.Snapshot snapshot, List<String> bad, String reason)
