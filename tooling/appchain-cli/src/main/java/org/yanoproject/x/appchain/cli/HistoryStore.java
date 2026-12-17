@@ -16,7 +16,8 @@ import java.util.ServiceLoader;
  * The object store {@code appchain history} reads an archive from (ADR-076 D7, T12): a {@code state-publication-store}
  * target given on the command line with the same fields as the node's
  * {@code state-publication-stores.<type>.targets.<alias>.*} settings, read with its own credentials. The store type is
- * found on the class path ({@code file} ships in yano.jar; the launcher adds the {@code s3} bundle).
+ * found on the class path: the launcher adds the {@code s3} and {@code file} store bundles of the distribution's
+ * {@code plugins/} (or {@code optional-plugins/}).
  */
 final class HistoryStore {
     static final long DEFAULT_CACHE_MB = 4_096;
@@ -64,9 +65,15 @@ final class HistoryStore {
         }
         if (factory == null) {
             throw CliException.failure("No store type '" + type + "' is on the class path (available: " + available
-                    + "). Run ./yano.sh appchain history from the JVM distribution, whose launcher adds the s3 "
-                    + "bundle.");
+                    + "). Run ./yano.sh appchain history from the JVM distribution, whose launcher adds the s3 and "
+                    + "file store bundles from plugins/ or optional-plugins/.");
         }
+        // Everything that can fail without the store is settled first, so no store client is left open.
+        String namespace = args.value("namespace");
+        if (namespace == null) {
+            namespace = nodeNamespace(trusted, chainId);
+        }
+        long cacheMb = args.value("cache-mb") == null ? DEFAULT_CACHE_MB : parse(args.value("cache-mb"));
         StatePublicationStore store;
         try {
             store = factory.create(new StoreTarget(chainId, type, "history", type + "/history", false, settings));
@@ -82,11 +89,6 @@ final class HistoryStore {
                     + "write credentials (s3: endpoint, bucket, access-key-file, secret-key-file) or a directory "
                     + "(file)");
         }
-        String namespace = args.value("namespace");
-        if (namespace == null) {
-            namespace = nodeNamespace(trusted, chainId);
-        }
-        long cacheMb = args.value("cache-mb") == null ? DEFAULT_CACHE_MB : parse(args.value("cache-mb"));
         try {
             return new StoreStateHistorySource(store, namespace, fetchDirectory, cacheMb * 1024 * 1024);
         } catch (IllegalArgumentException invalid) {
