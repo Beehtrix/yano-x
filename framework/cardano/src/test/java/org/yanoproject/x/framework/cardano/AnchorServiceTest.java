@@ -604,6 +604,11 @@ class AnchorServiceTest {
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isEqualTo(3);
         assertThat(service.status()).doesNotContainKey("confirmationObservedAtL1Slot");
         assertThat(service.lastAnchoredHeight()).as("only the frontier changes").isEqualTo(8);
+        // anchor/commitment?height= (ADR-076 D8) reports the canonical confirmation only, never the orphaned one.
+        assertThat(AnchorService.confirmedAt(ledger, 3)).hasValueSatisfying(entry ->
+                assertThat(entry.txHash()).isEqualTo("txhash-1"));
+        assertThat(AnchorService.confirmedAt(ledger, 8)).isEmpty();
+        assertThat(AnchorService.confirmedAt(ledger, 5)).isEmpty();
     }
 
     /** ADR-038 D8a: v1 journals decode as legacy entries, which never count toward the F7 frontier. */

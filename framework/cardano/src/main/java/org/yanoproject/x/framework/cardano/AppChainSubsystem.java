@@ -580,10 +580,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             anchorCommitmentWithinGeneration(long height) {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null || height <= 0) return Optional.empty();
-        byte[] encoded = currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded == null) return Optional.empty();
-        AnchorService.Confirmation confirmation = AnchorService.ConfirmationHistory.decode(encoded).stream()
-                .filter(value -> value.toHeight() == height).findFirst().orElse(null);
+        // An orphaned (rolled back) confirmation keeps its journal entry without an L1 block hash: not confirmed.
+        AnchorService.Confirmation confirmation = AnchorService.confirmedAt(currentLedger, height).orElse(null);
         if (confirmation == null) return Optional.empty();
         AppBlock block = currentLedger.block(height).orElse(null);
         if (block == null || !config.chainId().equals(block.chainId())) return Optional.empty();

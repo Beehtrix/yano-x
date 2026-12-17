@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -630,6 +631,21 @@ final class AnchorService {
      * anchors share the journal, so it is judged once. Read-only. An unreadable journal is left as it is: the
      * frontier already fails closed on it.
      */
+    /**
+     * The journal's confirmation of the anchor at exactly {@code height}, if it is still on L1's canonical chain as far
+     * as this node knows: an entry whose L1 block hash is gone (an orphaned confirmation, ADR-038 D8b, or a legacy
+     * entry that never recorded one) is not reported as confirmed.
+     */
+    static Optional<Confirmation> confirmedAt(AppLedgerStore ledger, long height) {
+        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        if (encoded == null || encoded.length == 0 || height <= 0) {
+            return Optional.empty();
+        }
+        return ConfirmationHistory.decode(encoded).stream()
+                .filter(value -> value.toHeight() == height && value.l1BlockHash() != null)
+                .findFirst();
+    }
+
     static Consumer<WriteBatch> reconcileHistory(AppLedgerStore ledger, BiPredicate<Long, byte[]> canonicalAtSlot) {
         byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
         List<Confirmation> history;
