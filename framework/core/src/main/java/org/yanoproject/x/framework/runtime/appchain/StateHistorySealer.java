@@ -29,8 +29,9 @@ import java.util.function.LongSupplier;
  * <p>A range is sealed once it holds {@code segment-heights} heights, {@code segment-max-mb} of records, or its oldest
  * height has been queued {@code segment-max-seconds}. The range is read under one RocksDB snapshot and ends at the
  * first height that is not queued, so a segment never spans a gap. Each queued record is sorted by key and re-encoded
- * as the canonical record {@code [height, entries]} (ADR-076 D4), and with its block row appended to chunks written one
- * at a time ({@link StateHistoryChunks}), so a seal holds one chunk per stream at any segment size (H6). Then:
+ * as the canonical record {@code [height, entries]} (ADR-076 D4), and with its block row (and, with
+ * {@code storage.history.archive-bodies}, its messages as body records, D11) appended to chunks written one at a time
+ * ({@link StateHistoryChunks}), so a seal holds one chunk per stream at any segment size (H6). Then:
  * everything is written into {@code segments/.tmp-…}, each chunk is read back, decoded and checked against its
  * recorded identity, each file and that directory are fsynced, the directory is renamed to {@code <from>-<to>-<id>},
  * {@code segments/} is fsynced, and only then is the range deleted from the queue ({@code DeleteRange}) and the byte
@@ -156,6 +157,8 @@ final class StateHistorySealer implements AutoCloseable {
     private volatile long lastSealAtMs;
     private volatile long recovered;
     private volatile long discarded;
+    /** The body archive's node side (ADR-076 D11); {@code null} without {@code storage.history.archive-bodies}. */
+    private final StateHistoryBodyArchive bodies;
 
     StateHistorySealer(StateHistoryQueue queue, AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain,
                        StateHistorySettings settings, Path directory, LongSupplier clockMs, Faults faults,
@@ -170,7 +173,14 @@ final class StateHistorySealer implements AutoCloseable {
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.faults = Objects.requireNonNull(faults, "faults");
         this.log = Objects.requireNonNull(log, "log");
+        this.bodies = settings.archiveBodies() ? new StateHistoryBodyArchive(ledger, chain, directory, clockMs,
+                2 * CHECK_INTERVAL_MS, log) : null;
         queue.sealedCoverage(this::coverage);
+    }
+
+    /** The body archive's node side (ADR-076 D11), with {@code storage.history.archive-bodies}. */
+    Optional<StateHistoryBodyArchive> bodies() {
+        return Optional.ofNullable(bodies);
     }
 
     /** Starts the sealer thread: daemon, below normal priority. */
@@ -196,6 +206,7 @@ final class StateHistorySealer implements AutoCloseable {
                 deleteTemporaryDirectories();
             }
             check();
+            bodiesPass();
             nextCheckMs = now + CHECK_INTERVAL_MS;
         }
         if (checkFailure != null) {
@@ -221,7 +232,27 @@ final class StateHistorySealer implements AutoCloseable {
     /** Runs the start checks and refreshes presence now, as the periodic pass does. */
     void checkNow() throws IOException {
         check();
+        bodiesPass();
         nextCheckMs = clockMs.getAsLong() + CHECK_INTERVAL_MS;
+    }
+
+    /**
+     * D11: archived-through, recomputed from scratch on every coverage pass. Against an archive that failed its start
+     * checks nothing counts; a pass that fails leaves the last value to age out, so the tick then strips nothing.
+     */
+    private void bodiesPass() {
+        if (bodies == null) {
+            return;
+        }
+        if (checkFailure != null) {
+            bodies.hold("the state history archive is FAILED: " + checkFailure);
+            return;
+        }
+        try {
+            bodies.pass();
+        } catch (IOException | RuntimeException failure) {
+            warn("the body archive check failed: " + describe(failure));
+        }
     }
 
     /**
@@ -300,12 +331,18 @@ final class StateHistorySealer implements AutoCloseable {
         if (warning != null) {
             status.put("lastWarning", warning);
         }
+        if (bodies != null) {
+            bodies.addStatus(status);
+        }
     }
 
     /** Stops the thread, abandoning a seal in progress, and waits for it; before the ledger closes (D6). */
     @Override
     public void close() {
         stopping = true;
+        if (bodies != null) {
+            bodies.stop();
+        }
         Thread worker = thread;
         synchronized (wakeup) {
             wakeup.notifyAll();
@@ -701,6 +738,10 @@ final class StateHistorySealer implements AutoCloseable {
             List<StateHistoryChunks.Chunk> chunks = new ArrayList<>();
             StateHistoryChunks.Writer changes = new StateHistoryChunks.Writer(temporary, StateHistorySegment.CHANGES);
             StateHistoryChunks.Writer blocks = new StateHistoryChunks.Writer(temporary, StateHistorySegment.BLOCKS);
+            // D11: the body part, the heights' messages as their blocks carry them; nothing is added to the queue.
+            StateHistoryChunks.Writer bodies = settings.archiveBodies()
+                    ? new StateHistoryChunks.Writer(temporary, StateHistorySegment.BODIES) : null;
+            long bodyCursor = bodies == null ? 0 : ledger.pruneCursor();
             StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(64 * 1024);
             try (StateHistoryQueue.QueueSnapshot snapshot = queue.snapshot()) {
                 firstPrevRoot = from > 1 ? headerBlock(from - 1).stateRoot() : null;
@@ -730,6 +771,18 @@ final class StateHistorySealer implements AutoCloseable {
                             AppBlockCodec.blockHash(block), block.timestamp(), block.stateRoot(), prevRoot,
                             entries.size(), digest), encoded);
                     blocks.appendRecord(encoded.array(), encoded.length(), height);
+                    if (bodies != null) {
+                        if (height <= bodyCursor) {
+                            throw new IllegalStateException("height " + height + " is at or below the body cursor "
+                                    + bodyCursor + ": its bodies are no longer in the ledger");
+                        }
+                        int ordinal = 0;
+                        for (var message : block.messages()) {
+                            StateHistoryChunks.encodeBodyRecord(height, ordinal++,
+                                    StateHistoryChunks.encodeMessage(message), encoded);
+                            bodies.appendRecord(encoded.array(), encoded.length(), height);
+                        }
+                    }
                     heights.add(new StateHistorySegment.HeightDigest(height, digest, entries.size()));
                     recordBytes += record.get().bytes();
                     rowCount += entries.size();
@@ -741,6 +794,9 @@ final class StateHistorySealer implements AutoCloseable {
                 }
                 chunks.addAll(changes.finish());
                 chunks.addAll(blocks.finish());
+                if (bodies != null) {
+                    chunks.addAll(bodies.finish());
+                }
             }
             long to = from + heights.size() - 1;
             List<StateHistorySegment.FileEntry> entries = new ArrayList<>();

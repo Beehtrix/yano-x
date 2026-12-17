@@ -1,0 +1,395 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import org.slf4j.Logger;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.LongSupplier;
+
+/**
+ * The optional body archive's node side (ADR-076 D11, H11): which heights' message bodies the node may strip from
+ * RocksDB because the archive holds a checked durable copy of them.
+ *
+ * <p>On every coverage pass of the sealer, on the sealer thread, {@link #pass()} recomputes <b>archived-through</b> from
+ * scratch: the highest height such that every height from the body cursor + 1 to it is in a sealed segment that</p>
+ * <ul>
+ *   <li>has a body part;</li>
+ *   <li>passed the node-side check in this run: its local body chunks, read one at a time, match the manifest by
+ *       compressed and by decoded SHA-256, and their records equal this node's own blocks record by record (an exact
+ *       stub match of every message, in block order) for every height above the body cursor. A segment with no local
+ *       copy is fetched whole from a store into the archive first, then checked like any local segment; and</li>
+ *   <li>is held by every configured store (at least one): listed in each, and freshly checked there by compressed
+ *       checksum (an authenticated read-back) once, as the segment entered the horizon of rules 1 and 2.</li>
+ * </ul>
+ * <p>The walk is contiguous from the body cursor and stops at the first height without such a segment (a gap, a
+ * segment without a body part, a check that failed or is not yet made), and it only looks at segments the horizon of
+ * rules 1 and 2 has reached, so the checks run as segments enter it. Nothing is persisted: after a restart
+ * archived-through starts at the body cursor. The value is published with its time; the retention tick ignores one
+ * older than two coverage passes ({@link #strippableThrough}). Nothing here strips: the tick does, on the runtime's
+ * executor.</p>
+ */
+final class StateHistoryBodyArchive {
+    /** What the stores hold and can fetch (the uploader); none without stores. */
+    interface Stores extends StateHistoryFolder.StoreCopies {
+        Stores NONE = new Stores() {
+            @Override
+            public java.util.Collection<StateHistoryArchiveView.Segment> segments() {
+                return List.of();
+            }
+
+            @Override
+            public boolean listedInEveryStore(StateHistorySource.Kind kind, String name) {
+                return false;
+            }
+
+            @Override
+            public Optional<Problem> confirmEveryStore(StateHistorySource.Kind kind, String name,
+                                                       List<CopyFile> files) {
+                return Optional.of(Problem.differs("no store is configured"));
+            }
+
+            @Override
+            public void fetchSegment(String name, Path directory) throws IOException {
+                throw new java.nio.file.NoSuchFileException("no store is configured");
+            }
+
+            @Override
+            public boolean configured() {
+                return false;
+            }
+        };
+
+        /**
+         * Copies segment {@code name} whole from a store that holds it into {@code directory} (created): every file
+         * checked against the manifest its name binds, by size and SHA-256, each file and the directory fsynced.
+         */
+        void fetchSegment(String name, Path directory) throws IOException;
+
+        /** Whether at least one store is configured. */
+        boolean configured();
+    }
+
+    /** The value the retention tick reads: archived-through as of {@code atMs}, and why it stops where it does. */
+    record Published(long cursor, long through, long atMs, String heldBy) {
+    }
+
+    static final String NO_STORE = "no history store is configured (storage.history.stores): with the body archive, "
+            + "bodies are stripped only once every store holds a checked copy";
+
+    private final AppLedgerStore ledger;
+    private final StateHistorySegment.ChainIdentity chain;
+    private final Path segmentsDir;
+    private final LocalStateHistorySource local;
+    private final LongSupplier clockMs;
+    private final long maxAgeMs;
+    private final Logger log;
+    private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
+    private volatile Stores stores = Stores.NONE;
+    /** The horizon of rules 1 and 2 (anchor less keep-blocks, sinks, cutover cap); the runtime provides it. */
+    private volatile LongSupplier horizon = () -> Long.MIN_VALUE;
+    private volatile boolean stopping;
+
+    // Sealer thread only (refused is also counted by status).
+    private final Set<String> nodeChecked = new HashSet<>();
+    private final Set<String> storeChecked = new HashSet<>();
+    private final Map<String, String> refused = new java.util.concurrent.ConcurrentHashMap<>();
+
+    // Written by the sealer thread; read by the tick and status.
+    private volatile Published published;
+    private volatile long bodiesArchivedFrom;
+    private volatile int nodeChecks;
+    private volatile int storeChecks;
+    private volatile int fetched;
+    private volatile String lastError;
+
+    /**
+     * @param maxAgeMs the age at which a published value is stale: two coverage passes
+     */
+    StateHistoryBodyArchive(AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain, Path directory,
+                            LongSupplier clockMs, long maxAgeMs, Logger log) {
+        this.ledger = Objects.requireNonNull(ledger, "ledger");
+        this.chain = Objects.requireNonNull(chain, "chain");
+        this.segmentsDir = directory.resolve(StateHistorySegment.SEGMENTS);
+        this.local = new LocalStateHistorySource(directory);
+        this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.maxAgeMs = maxAgeMs;
+        this.log = Objects.requireNonNull(log, "log");
+    }
+
+    void stores(Stores stores) {
+        this.stores = Objects.requireNonNull(stores, "stores");
+    }
+
+    void horizon(LongSupplier rules) {
+        this.horizon = Objects.requireNonNull(rules, "rules");
+    }
+
+    void stop() {
+        stopping = true;
+    }
+
+    /**
+     * The highest height the tick may strip through by rule 3: archived-through, if it was published within two
+     * coverage passes and is above the body cursor; otherwise {@link Long#MIN_VALUE} (nothing).
+     */
+    long strippableThrough(long nowMs) {
+        Published value = published;
+        if (value == null || nowMs - value.atMs() > maxAgeMs) {
+            return Long.MIN_VALUE;
+        }
+        return value.through();
+    }
+
+    Optional<Published> published() {
+        return Optional.ofNullable(published);
+    }
+
+    /** Publishes "nothing archived" (a failed archive check): the tick strips nothing on this value. */
+    void hold(String reason) {
+        long cursor = ledger.pruneCursor();
+        published = new Published(cursor, cursor, clockMs.getAsLong(), reason);
+    }
+
+    /** One recomputation of archived-through (the sealer's coverage pass). */
+    void pass() throws IOException {
+        long cursor = ledger.pruneCursor();
+        long now = clockMs.getAsLong();
+        Stores current = stores;
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, manifests);
+        Map<String, StateHistoryArchiveView.Segment> localSegments = new HashMap<>();
+        view.segments().forEach(segment -> localSegments.put(segment.name(), segment));
+        Map<String, StateHistoryArchiveView.Segment> known = new LinkedHashMap<>(localSegments);
+        current.segments().forEach(segment -> known.putIfAbsent(segment.name(), segment));
+        bodiesArchivedFrom = archivedFrom(known.values(), cursor);
+        if (!current.configured()) {
+            published = new Published(cursor, cursor, now, NO_STORE);
+            return;
+        }
+        long rules = horizon.getAsLong();
+        long tip = ledger.tipHeight();
+        long at = cursor;
+        String heldBy = null;
+        while (!stopping) {
+            long next = at + 1;
+            if (next > tip || next > rules) {
+                break;
+            }
+            List<StateHistoryArchiveView.Segment> candidates = new ArrayList<>();
+            for (StateHistoryArchiveView.Segment segment : known.values()) {
+                if (segment.from() <= next && segment.to() >= next) {
+                    candidates.add(segment);
+                }
+            }
+            if (candidates.isEmpty()) {
+                heldBy = "height " + next + " is in no sealed segment yet (a gap, or not sealed)";
+                break;
+            }
+            candidates.sort(Comparator.comparingLong(StateHistoryArchiveView.Segment::to).reversed());
+            String reason = null;
+            StateHistoryArchiveView.Segment passed = null;
+            for (StateHistoryArchiveView.Segment candidate : candidates) {
+                String why = qualify(candidate, localSegments, cursor, current);
+                if (why == null) {
+                    passed = candidate;
+                    break;
+                }
+                reason = reason == null ? why : reason;
+            }
+            if (passed == null) {
+                heldBy = reason;
+                break;
+            }
+            at = passed.to();
+        }
+        published = new Published(cursor, Math.max(cursor, at), now, heldBy);
+    }
+
+    /** {@code null} when {@code segment} counts for archived-through now; otherwise why not. */
+    private String qualify(StateHistoryArchiveView.Segment segment,
+                           Map<String, StateHistoryArchiveView.Segment> localSegments, long cursor, Stores current) {
+        String name = segment.name();
+        if (!segment.hasBodies()) {
+            return "segment " + name + " has no body part (sealed before storage.history.archive-bodies was on)";
+        }
+        String failed = refused.get(name);
+        if (failed != null) {
+            return failed;
+        }
+        if (!nodeChecked.contains(name)) {
+            StateHistoryArchiveView.Segment localCopy = localSegments.get(name);
+            if (localCopy == null) {
+                try {
+                    localCopy = fetch(segment, current);
+                    localSegments.put(name, localCopy);
+                } catch (IOException | RuntimeException failure) {
+                    lastError = "fetching segment " + name + " from a store failed: "
+                            + StateHistoryArchiveView.describe(failure);
+                    return lastError;
+                }
+            }
+            try {
+                nodeCheck(localCopy, cursor);
+                nodeChecked.add(name);
+                nodeChecks++;
+            } catch (StateHistoryRefusal mismatch) {
+                String reason = "segment " + name + "'s body part does not match this node's blocks: "
+                        + mismatch.getMessage();
+                refused.put(name, reason);
+                lastError = reason;
+                log.error("State history: {}; bodies are not stripped there", reason);
+                return reason;
+            } catch (Exception failure) {
+                lastError = "checking segment " + name + "'s body part failed: "
+                        + StateHistoryArchiveView.describe(failure);
+                return lastError;
+            }
+        }
+        if (!current.listedInEveryStore(StateHistorySource.Kind.SEGMENT, name)) {
+            return "segment " + name + " is not yet held by every history store";
+        }
+        if (!storeChecked.contains(name)) {
+            // The fresh store check: once, as the segment enters the horizon; a size listing never counts.
+            List<StateHistoryFolder.StoreCopies.CopyFile> files = segment.bodyFiles().stream()
+                    .map(file -> new StateHistoryFolder.StoreCopies.CopyFile(file.name(), file.bytes(),
+                            file.sha256())).toList();
+            Optional<StateHistoryFolder.StoreCopies.Problem> problem = current.confirmEveryStore(
+                    StateHistorySource.Kind.SEGMENT, name, files);
+            if (problem.isPresent()) {
+                lastError = "segment " + name + "'s body objects are not confirmed in every store: "
+                        + problem.get().reason();
+                return lastError;
+            }
+            storeChecked.add(name);
+            storeChecks++;
+        }
+        return null;
+    }
+
+    /**
+     * The node-side check: the local body chunks of {@code segment}, one at a time, by compressed and decoded SHA-256
+     * against the manifest, and record by record against this node's blocks above the body cursor (below it the
+     * blocks are already stubs). A difference is a refusal naming the height.
+     */
+    void nodeCheck(StateHistoryArchiveView.Segment segment, long cursor) throws Exception {
+        StateHistoryArchiveView view = StateHistoryArchiveView.ofSegments(local, List.of(segment));
+        view.readBodies(segment, segment.from(), segment.to(), () -> stopping, (height, messages) -> {
+            if (height <= cursor) {
+                return;
+            }
+            AppBlock block = ledger.block(height).orElseThrow(() -> new StateHistoryRefusal(height,
+                    "this node has no block at height " + height));
+            List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> own = block.messages();
+            if (own.size() != messages.size()) {
+                throw new StateHistoryRefusal(height, "the body part holds " + messages.size()
+                        + " messages of height " + height + ", the block " + own.size());
+            }
+            for (int ordinal = 0; ordinal < own.size(); ordinal++) {
+                if (!Arrays.equals(messages.get(ordinal), StateHistoryChunks.encodeMessage(own.get(ordinal)))) {
+                    throw new StateHistoryRefusal(height, "the archived message at ordinal " + ordinal
+                            + " of height " + height + " differs from the block's");
+                }
+            }
+        });
+    }
+
+    /** Fetches a segment no local copy holds into the archive, as import does: whole, checked, then renamed in. */
+    private StateHistoryArchiveView.Segment fetch(StateHistoryArchiveView.Segment segment, Stores current)
+            throws IOException {
+        Path target = segmentsDir.resolve(segment.name());
+        if (Files.exists(target)) {
+            throw new IOException("segments/" + segment.name() + " is in the archive but incomplete; it is not "
+                    + "replaced");
+        }
+        Files.createDirectories(segmentsDir);
+        Path temporary = segmentsDir.resolve(StateHistorySegment.TEMP_PREFIX + "fetch-" + segment.name());
+        StateHistorySegment.deleteTree(temporary);
+        try {
+            current.fetchSegment(segment.name(), temporary);
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+            StateHistorySegment.fsync(segmentsDir);
+        } finally {
+            StateHistorySegment.deleteTree(temporary);
+        }
+        fetched++;
+        log.info("State history: fetched segment {} from a store to check its body part", segment.name());
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, manifests);
+        return view.segments().stream().filter(found -> found.name().equals(segment.name())).findFirst()
+                .orElseThrow(() -> new IOException("segment " + segment.name() + " is not complete after its fetch"));
+    }
+
+    /**
+     * The lowest height from which every height up to the body cursor is in a known segment with a body part; the
+     * cursor + 1 when the cursor's height is in none; 0 before any strip.
+     */
+    private static long archivedFrom(java.util.Collection<StateHistoryArchiveView.Segment> segments, long cursor) {
+        if (cursor <= 0) {
+            return 0;
+        }
+        List<StateHistoryArchiveView.Segment> withBodies = new ArrayList<>(segments.stream()
+                .filter(StateHistoryArchiveView.Segment::hasBodies).toList());
+        withBodies.sort(Comparator.comparingLong(StateHistoryArchiveView.Segment::from));
+        long runFrom = -1;
+        long runTo = -2;
+        for (StateHistoryArchiveView.Segment segment : withBodies) {
+            if (segment.from() > runTo + 1) {
+                if (runFrom > 0 && runFrom <= cursor && runTo >= cursor) {
+                    return runFrom;
+                }
+                runFrom = segment.from();
+                runTo = segment.to();
+            } else {
+                runTo = Math.max(runTo, segment.to());
+            }
+        }
+        return runFrom > 0 && runFrom <= cursor && runTo >= cursor ? runFrom : cursor + 1;
+    }
+
+    /** The body archive's part of {@code storage.history} (D11); a store-less archive is {@code DEGRADED}. */
+    void addStatus(Map<String, Object> status) {
+        long cursor = ledger.pruneCursor();
+        status.put("archiveBodies", true);
+        status.put("bodyCursor", cursor);
+        Published value = published;
+        status.put("archivedThrough", value == null ? cursor : Math.max(cursor, value.through()));
+        status.put("archivedThroughAtMs", value == null ? 0L : value.atMs());
+        long from = bodiesArchivedFrom;
+        if (cursor > 0) {
+            status.put("bodiesArchivedFrom", from);
+            if (from > 1) {
+                Map<String, Object> notArchived = new LinkedHashMap<>();
+                notArchived.put("from", 1L);
+                notArchived.put("to", from - 1);
+                status.put("bodiesNotArchived", notArchived);
+            }
+        }
+        status.put("bodySegmentsChecked", nodeChecks);
+        status.put("bodySegmentsStoreChecked", storeChecks);
+        status.put("bodySegmentsFetched", fetched);
+        status.put("bodySegmentsRefused", refused.size());
+        String error = lastError;
+        if (error != null) {
+            status.put("bodyLastError", error);
+        }
+        if (!stores.configured()) {
+            status.put("bodyArchiveDegraded", NO_STORE);
+            Object state = status.get("state");
+            if ("OK".equals(state) || "LAGGING".equals(state)) {
+                status.put("state", "DEGRADED");
+            }
+        }
+    }
+}

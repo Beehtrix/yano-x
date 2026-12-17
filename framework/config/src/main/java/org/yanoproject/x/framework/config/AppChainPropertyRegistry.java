@@ -367,6 +367,10 @@ public final class AppChainPropertyRegistry {
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_UPLOAD_MAX_MBPS, PropertyType.LONG, null, 1L,
                 null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Average upload rate of the state history archive in megabits per second; unset, no limit"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_ARCHIVE_BODIES, PropertyType.BOOLEAN, "false",
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Archive old message bodies in the state history archive and strip them from the ledger once every "
+                        + "history store holds a checked copy (archive tier only; cannot be turned off after a strip)"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
                 PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

@@ -43,7 +43,8 @@ import java.util.function.LongSupplier;
  * and is deleted, with or without a store, unless it is the newest verified snapshot, the snapshot below it, or the
  * base of a covered interval that does not start at genesis. A local sole copy (a segment, or a snapshot not folded
  * here) is deleted only when {@code storage.history.local-retention} allows it, it is not the newest segment, it
- * is not a segment newer than the newest verified snapshot, and then, checked last, every configured store's copy
+ * is not a segment newer than the newest verified snapshot, with the body archive (D11) it holds no height above the
+ * body cursor, and then, checked last, every configured store's copy
  * reads back now equal to it, size and SHA-256 of every file ({@link StoreCopies}). Coverage for the pinned bases counts the segments the stores hold, so a segment that left the local
  * disk never turns the snapshot above it into a pinned base: the two rules use one view.</p>
  *
@@ -514,8 +515,10 @@ final class StateHistoryFolder implements AutoCloseable {
             if (stopping) {
                 break;
             }
-            // The newest manifest stays (H5, D7): the start checks compare it with the ledger.
-            if (segment.to() >= newestSegment || !retentionAllows(segment.to(), tip, now)
+            // The newest manifest stays (H5, D7): the start checks compare it with the ledger. Rule 4 (D11): with the
+            // body archive, a segment with heights above the body cursor stays, whatever the stores hold.
+            if (segment.to() >= newestSegment || settings.archiveBodies() && segment.to() > ledger.pruneCursor()
+                    || !retentionAllows(segment.to(), tip, now)
                     || !stores.listedInEveryStore(StateHistorySource.Kind.SEGMENT, segment.name())) {
                 continue;
             }

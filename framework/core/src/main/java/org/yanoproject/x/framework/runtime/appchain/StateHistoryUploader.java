@@ -49,7 +49,7 @@ import java.util.function.LongSupplier;
  * here runs on, waits for, or holds a lock of the consensus, execution, commit or API paths, and it never reads the
  * ledger (H1, H6).</p>
  */
-final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.StoreCopies {
+final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchive.Stores {
     static final long POLL_INTERVAL_MS = 10_000;
     static final long MAX_BACKOFF_MS = 300_000;
     static final long RELIST_INTERVAL_MS = 600_000;
@@ -547,6 +547,60 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             return Optional.of(StateHistoryFolder.StoreCopies.Problem.unavailable(
                     StateHistoryArchiveView.describe(failure)));
         }
+    }
+
+    @Override
+    public boolean configured() {
+        return !states.isEmpty();
+    }
+
+    /**
+     * D11: copies segment {@code name} whole from the first store whose listing holds it into {@code directory}: the
+     * manifest its name binds, then every file it lists, each checked by size and SHA-256 and fsynced, then the
+     * directory. Called on the sealer thread for a segment no local copy holds; a failure leaves the directory to the
+     * caller and tries the next store.
+     */
+    @Override
+    public void fetchSegment(String name, Path directory) throws IOException {
+        IOException last = null;
+        for (StoreState state : states) {
+            Map<String, StateHistoryArchiveView.Segment> held = state.segments;
+            if (held == null || !held.containsKey(name)) {
+                continue;
+            }
+            try {
+                StateHistorySegment.deleteTree(directory);
+                Files.createDirectories(directory);
+                byte[] manifestBytes = state.source.manifest(StateHistorySource.Kind.SEGMENT, name);
+                StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(name, manifestBytes);
+                for (StateHistorySegment.FileEntry file : manifest.files()) {
+                    Path target = directory.resolve(file.name());
+                    String key = state.source.key(StateHistorySource.Kind.SEGMENT, name, file.name());
+                    MessageDigest sha = sha256();
+                    long copied;
+                    try (InputStream in = state.target.store().get(key, file.bytes())
+                            .orElseThrow(() -> new StoreMismatchException("the store does not hold " + key));
+                         java.io.OutputStream out = Files.newOutputStream(target,
+                                 java.nio.file.StandardOpenOption.CREATE_NEW)) {
+                        copied = new DigestInputStream(in, sha).transferTo(out);
+                    }
+                    if (copied != file.bytes() || !HEX.formatHex(sha.digest()).equals(file.sha256())) {
+                        throw new StoreMismatchException("the store returns " + key + " with " + copied
+                                + " bytes and another SHA-256 than its manifest lists");
+                    }
+                    StateHistorySegment.fsync(target);
+                }
+                Path manifestFile = directory.resolve(StateHistorySegment.MANIFEST);
+                Files.write(manifestFile, manifestBytes, java.nio.file.StandardOpenOption.CREATE_NEW);
+                StateHistorySegment.fsync(manifestFile);
+                StateHistorySegment.fsync(directory);
+                return;
+            } catch (IOException | RuntimeException failure) {
+                last = new IOException("store '" + state.target.alias() + "': "
+                        + StateHistoryArchiveView.describe(failure), failure);
+            }
+        }
+        throw last != null ? last : new NoSuchFileException("no history store lists segment " + name);
     }
 
     // ---- status and lifecycle (D6) ------------------------------------------------------------------------------

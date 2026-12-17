@@ -5123,7 +5123,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             storage.put("historyPrunedThrough", currentLedger.historyPruneCursor());
         }
         if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
-            storage.put("warnings", List.of(NO_ARCHIVE_PEER_WARNING));
+            storage.put("warnings", List.of(noArchivePeerWarning()));
         } else {
             storage.put("warnings", List.of());
         }
@@ -5165,6 +5165,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // A chain without a publication identity has no store namespace; nothing else changes.
             }
             history.put("dir", storageTier.history().directory(ledgerPath).toString());
+            currentLedger.stateHistorySealer().flatMap(StateHistorySealer::bodies)
+                    .ifPresent(bodies -> {
+                        String held = stripHeldBy(currentLedger, bodies);
+                        history.put("stripHeld", held != null);
+                        if (held != null) {
+                            history.put("stripHeldBy", held);
+                        }
+                    });
             return history;
         }
         history.put("state", "OFF");
@@ -5177,6 +5185,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             history.put("reason", "the ledger is not open");
         }
         return history;
+    }
+
+    /**
+     * Why the body archive strips nothing more now (ADR-076 D11): rules 1 and 2 (no anchor, a sink, the cutover cap),
+     * else rule 3 (no store, a store not yet checked, a gap, a segment without a body part, a check that failed, a
+     * stale value); {@code null} while bodies above the cursor are strippable.
+     */
+    private String stripHeldBy(AppLedgerStore currentLedger, StateHistoryBodyArchive bodies) {
+        long cursor = currentLedger.pruneCursor();
+        BodyHorizon rules = bodyHorizon(currentLedger);
+        if (rules.height() <= cursor) {
+            return rules.heldBy();
+        }
+        Optional<StateHistoryBodyArchive.Published> published = bodies.published();
+        if (published.isEmpty()) {
+            return "archived-through is not computed yet in this run";
+        }
+        if (bodies.strippableThrough(System.currentTimeMillis()) == Long.MIN_VALUE) {
+            return "archived-through is stale (the last coverage pass is older than two passes)";
+        }
+        if (published.get().through() <= cursor) {
+            return published.get().heldBy() == null ? "nothing above the body cursor is archived yet"
+                    : published.get().heldBy();
+        }
+        return null;
     }
 
     private Map<String, Object> stateCommitmentStatus() {
@@ -5677,6 +5710,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         ledgerStore.startStateHistoryUploader(storageTier.history(), config.chainId(),
                                 historyStores);
                     }
+                    // ADR-076 D11: the fresh store check runs as a segment enters the horizon of rules 1 and 2.
+                    ledgerStore.stateHistorySealer().flatMap(StateHistorySealer::bodies)
+                            .ifPresent(bodies -> bodies.horizon(() -> bodyHorizon(ledgerStore).height()));
                 } catch (RuntimeException failure) {
                     if (historyStores != null && ledgerStore.stateHistoryUploader().isEmpty()) {
                         historyStores.close();
@@ -6032,9 +6068,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             log.info("App-chain '{}' storage tier {}: block bodies, message ids and outcome records pruned below the "
                             + "anchored height less {} block(s)", config.chainId(), storageTier.tier().wire(),
                     config.retentionKeepBlocks());
+        } else if (storageTier.archivesBodies()) {
+            // ADR-076 D11: the same tick on the same executor, stripping only bodies the archive holds checked.
+            exec.scheduleWithFixedDelay(this::retentionTick, 30, 30, TimeUnit.SECONDS);
+            log.info("App-chain '{}' body archive: message bodies stripped below the anchored height less {} block(s)"
+                    + " once every history store holds a checked copy", config.chainId(),
+                    config.retentionKeepBlocks());
         }
         if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
-            log.warn("App-chain '{}': {}", config.chainId(), NO_ARCHIVE_PEER_WARNING);
+            log.warn("App-chain '{}': {}", config.chainId(), noArchivePeerWarning());
         }
         EffectRuntime currentFx = effectRuntime;
         if (currentFx != null) {
@@ -6163,9 +6205,85 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             + " window, and the block bodies, message ids and outcome records it prunes are recoverable only from an"
             + " archive";
 
+    /** ADR-076 D11 rule 4: a body-archive tick strips at most this many blocks. */
+    static final long BODY_STRIP_MAX_BLOCKS = 1_000;
+    /** ADR-076 D11 rule 4: and stops after about this long, checked between blocks. */
+    static final long BODY_STRIP_BUDGET_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+
+    static final String NO_ARCHIVE_PEER_BODIES_WARNING = "no archive peer is configured for this chain ("
+            + StorageTierSettings.ARCHIVE_PEERS + "); with " + StateHistorySettings.ARCHIVE_BODIES + " this node "
+            + "serves no catch-up below its body cursor, so a node replaying from genesis, or a replay archive node "
+            + "filling a gap, needs a peer that keeps every body (plain archive or prune-proofs)";
+
+    private String noArchivePeerWarning() {
+        return storageTier.archivesBodies() ? NO_ARCHIVE_PEER_BODIES_WARNING : NO_ARCHIVE_PEER_WARNING;
+    }
+
+    /**
+     * Rules 1 and 2 of the body strip horizon (ADR-076 D11), as {@code prune-history} computes its horizon: the
+     * newest anchor confirmation still on L1's canonical chain less {@code retention.keep-blocks} (no anchor: nothing),
+     * every sink cursor, and the cutover cap; with what bounds it.
+     */
+    record BodyHorizon(long height, String heldBy) {
+    }
+
+    BodyHorizon bodyHorizon(AppLedgerStore currentLedger) {
+        long anchored = AnchorConfirmations.newestConfirmedHeight(
+                currentLedger.metaBytes(AnchorConfirmations.META_KEY));
+        if (anchored <= 0) {
+            return new BodyHorizon(Long.MIN_VALUE, "no L1-confirmed anchor yet");
+        }
+        long horizon = anchored - config.retentionKeepBlocks();
+        String heldBy = "the anchored height " + anchored + " less retention.keep-blocks "
+                + config.retentionKeepBlocks();
+        for (SinkRunner runner : sinkRunners) {
+            long cursor = runner.cursor();
+            if (cursor < horizon) {
+                horizon = cursor;
+                heldBy = "sink '" + runner.id() + "' has delivered only through height " + cursor;
+            }
+        }
+        long capped = cutoverPruningCap(horizon);
+        if (capped < horizon) {
+            horizon = capped;
+            heldBy = "the cutover marker holds pruning";
+        }
+        return new BodyHorizon(horizon, heldBy);
+    }
+
+    /**
+     * ADR-076 D11: one bounded strip on the retention tick. The horizon is the minimum of rules 1 and 2 and
+     * archived-through (rule 3, ignored when stale), recomputed on every pass; the strip stops after
+     * {@link #BODY_STRIP_MAX_BLOCKS} blocks or {@link #BODY_STRIP_BUDGET_NANOS}. Only bodies go: message ids, outcome
+     * records and indexes stay.
+     */
+    private void bodyArchiveTick(AppLedgerStore currentLedger) {
+        Optional<StateHistoryBodyArchive> bodies = currentLedger.stateHistorySealer()
+                .flatMap(StateHistorySealer::bodies);
+        if (bodies.isEmpty()) {
+            return;
+        }
+        long horizon = Math.min(bodyHorizon(currentLedger).height(),
+                bodies.get().strippableThrough(System.currentTimeMillis()));
+        if (horizon > currentLedger.pruneCursor()) {
+            try {
+                currentLedger.pruneBodiesBelow(horizon, BODY_STRIP_MAX_BLOCKS, BODY_STRIP_BUDGET_NANOS);
+            } catch (Exception e) {
+                log.warn("App-chain body archive strip failed (errorType={})", e.getClass().getName());
+            }
+        }
+    }
+
     private void retentionTickWithinGeneration() {
         AppLedgerStore currentLedger = ledger;
-        if (!running.get() || currentLedger == null || !storageTier.prunesHistory()) {
+        if (!running.get() || currentLedger == null) {
+            return;
+        }
+        if (storageTier.archivesBodies()) {
+            bodyArchiveTick(currentLedger);
+            return;
+        }
+        if (!storageTier.prunesHistory()) {
             return;
         }
         long anchored = AnchorConfirmations.newestConfirmedHeight(

@@ -27,6 +27,16 @@ final class StateHistoryArchiveView {
         Segment {
             files = List.copyOf(files);
         }
+
+        /** Whether the segment has a body part (ADR-076 D11). */
+        boolean hasBodies() {
+            return StateHistorySegment.hasBodies(files);
+        }
+
+        /** Its body chunks (ADR-076 D11), in manifest order. */
+        List<StateHistorySegment.FileEntry> bodyFiles() {
+            return files.stream().filter(StateHistorySegment.FileEntry::bodies).toList();
+        }
     }
 
     /** A present snapshot of this chain, with its local markers. */
@@ -279,6 +289,136 @@ final class StateHistoryArchiveView {
             height = end + 1;
         }
         return new Cover(pieces, -1);
+    }
+
+    /** Receives one height's archived messages in block order (ADR-076 D11); an empty list for a height without. */
+    @FunctionalInterface
+    interface BodySink {
+        void accept(long height, List<byte[]> messages) throws Exception;
+    }
+
+    /**
+     * Streams the body part of {@code segment} (ADR-076 D11) for heights {@code from..to}, one height at a time and in
+     * height order, every height of the range once, holding one chunk in memory at a time. Each chunk read is
+     * checked first by its stored size and compressed SHA-256 and then by its decoded size and SHA-256, all as the
+     * manifest lists them. The records must lie in their chunk's listed range and the segment's, in block order: at
+     * each height, ordinals from 0 on with none skipped or repeated; a chunk read whole must hold the record count
+     * listed. Anything else refuses at the height where it was found. A record's message is checked by the caller.
+     */
+    void readBodies(Segment segment, long from, long to, BooleanSupplier stopping, BodySink sink) throws Exception {
+        if (!segment.hasBodies()) {
+            throw new StateHistoryRefusal(from, "segment " + segment.name() + " has no body part");
+        }
+        if (from < segment.from() || to > segment.to() || to < from) {
+            throw new IllegalArgumentException("heights " + from + ".." + to + " are not in segment "
+                    + segment.name());
+        }
+        long[] next = {from};
+        long currentHeight = -1;
+        List<byte[]> current = new ArrayList<>();
+        long previousHeight = -1;
+        int previousOrdinal = -1;
+        boolean done = false;
+        for (StateHistorySegment.FileEntry file : segment.bodyFiles()) {
+            if (done) {
+                break;
+            }
+            if (stopping.getAsBoolean()) {
+                throw new InterruptedException("stopping");
+            }
+            if (file.records() == 0 || file.last() < from || file.first() > to) {
+                continue;
+            }
+            StateHistoryChunks.BodyRecords records = new StateHistoryChunks.BodyRecords(
+                    readStoredChunk(segment, file, next[0]));
+            long read = 0;
+            while (records.hasNext()) {
+                StateHistoryChunks.BodyRecord record;
+                try {
+                    record = records.next();
+                } catch (RuntimeException malformed) {
+                    throw new StateHistoryRefusal(Math.max(next[0], currentHeight), "segment " + segment.name()
+                            + " holds a malformed body record in " + file.name() + ": " + malformed.getMessage());
+                }
+                read++;
+                long height = record.height();
+                if (height < file.first() || height > file.last() || height < segment.from()
+                        || height > segment.to()) {
+                    throw new StateHistoryRefusal(Math.max(from, Math.min(to, height)), "segment " + segment.name()
+                            + "'s " + file.name() + " holds a body record of height " + height + ", outside the "
+                            + "heights its manifest lists");
+                }
+                if (height < from) {
+                    continue;
+                }
+                if (height > to) {
+                    done = true;
+                    break;
+                }
+                boolean inOrder = previousHeight < 0 ? record.ordinal() == 0
+                        : height > previousHeight ? record.ordinal() == 0
+                        : height == previousHeight && record.ordinal() == previousOrdinal + 1;
+                if (!inOrder) {
+                    throw new StateHistoryRefusal(height, "segment " + segment.name() + " holds the message at "
+                            + "ordinal " + record.ordinal() + " of height " + height + " out of block order");
+                }
+                previousHeight = height;
+                previousOrdinal = record.ordinal();
+                if (height != currentHeight) {
+                    if (currentHeight >= 0) {
+                        sink.accept(currentHeight, current);
+                        next[0] = currentHeight + 1;
+                        current = new ArrayList<>();
+                    }
+                    while (next[0] < height) {
+                        sink.accept(next[0]++, List.of());
+                    }
+                    currentHeight = height;
+                }
+                current.add(record.message());
+            }
+            if (!done && read != file.records()) {
+                throw new StateHistoryRefusal(Math.max(from, Math.min(to, file.first())), "segment "
+                        + segment.name() + "'s " + file.name() + " holds " + read + " body records, not the "
+                        + file.records() + " its manifest lists");
+            }
+        }
+        if (currentHeight >= 0) {
+            sink.accept(currentHeight, current);
+            next[0] = currentHeight + 1;
+        }
+        while (next[0] <= to) {
+            sink.accept(next[0]++, List.of());
+        }
+    }
+
+    /**
+     * One chunk of {@code segment} read and checked as a stored object and by its decoded identity: its size and
+     * compressed SHA-256, then its decoded size and SHA-256, as the manifest lists them.
+     */
+    private byte[] readStoredChunk(Segment segment, StateHistorySegment.FileEntry file, long height)
+            throws IOException, StateHistoryRefusal {
+        String name = segment.name() + "/" + file.name();
+        java.nio.file.Path path = source.file(StateHistorySource.Kind.SEGMENT, segment.name(), file.name());
+        if (file.rawBytes() > StateHistoryChunks.MAX_BODY_CHUNK_BYTES) {
+            throw new StateHistoryRefusal(height, "segment " + segment.name() + " lists " + file.rawBytes()
+                    + " uncompressed bytes for " + file.name() + ", more than a body chunk holds");
+        }
+        long size = java.nio.file.Files.size(path);
+        if (size != file.bytes()) {
+            throw new StateHistoryRefusal(height, name + " holds " + size + " bytes, not the " + file.bytes()
+                    + " its manifest lists");
+        }
+        byte[] compressed = java.nio.file.Files.readAllBytes(path);
+        if (!StateHistoryChunks.sha256Hex(compressed, 0, compressed.length).equals(file.sha256())) {
+            throw new StateHistoryRefusal(height, name + " does not match its manifest's SHA-256");
+        }
+        try {
+            return StateHistoryChunks.decode(compressed, name, file.rawBytes(), file.rawSha256());
+        } catch (IllegalArgumentException damaged) {
+            throw new StateHistoryRefusal(height, "segment " + segment.name() + " is damaged: "
+                    + damaged.getMessage());
+        }
     }
 
     /** Receives the entries of a snapshot in key order. */

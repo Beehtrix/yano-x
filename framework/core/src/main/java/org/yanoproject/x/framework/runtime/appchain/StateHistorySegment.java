@@ -26,8 +26,9 @@ import java.util.regex.Pattern;
 
 /**
  * A sealed state history segment (ADR-076 D4): the directory {@code segments/<from>-<to>-<id>} holding the write
- * records of heights {@code from..to} in ZSTD chunks ({@code changes-<n>.zst}), their block rows ({@code blocks-<n>.zst})
- * and {@code manifest.json}, in the codec {@link StateHistoryChunks#CODEC}. {@code <id>} is the first 16 hex digits of
+ * records of heights {@code from..to} in ZSTD chunks ({@code changes-<n>.zst}), their block rows ({@code blocks-<n>.zst}),
+ * with the body archive (D11) their messages ({@code bodies-<n>.zst}), and {@code manifest.json}, in the codec
+ * {@link StateHistoryChunks#CODEC}. {@code <id>} is the first 16 hex digits of
  * the SHA-256 of the manifest's bytes, so different content never gets the same name. A segment is immutable once its
  * directory has its final name (H5).
  *
@@ -45,6 +46,8 @@ final class StateHistorySegment {
     static final String CHANGES = "changes";
     /** The file prefix of block-row chunks. */
     static final String BLOCKS = "blocks";
+    /** The file prefix of body chunks, the optional body part (ADR-076 D11). */
+    static final String BODIES = "bodies";
     static final String SEGMENTS = "segments";
     static final String TEMP_PREFIX = ".tmp-";
     private static final Pattern NAME = Pattern.compile("(\\d+)-(\\d+)-([0-9a-f]{16})");
@@ -95,6 +98,11 @@ final class StateHistorySegment {
         /** Whether this is a write-record chunk. */
         boolean changes() {
             return StateHistoryChunks.isFile(CHANGES, name);
+        }
+
+        /** Whether this is a body chunk (ADR-076 D11). */
+        boolean bodies() {
+            return StateHistoryChunks.isFile(BODIES, name);
         }
     }
 
@@ -191,7 +199,8 @@ final class StateHistorySegment {
             List<FileEntry> files = new ArrayList<>();
             for (JsonNode file : array(root, "files")) {
                 String name = text(file, "name");
-                if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)) {
+                if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)
+                        && !StateHistoryChunks.isFile(BODIES, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
                 FileEntry entry = new FileEntry(name, number(file.path("first")), number(file.path("last")),
@@ -344,6 +353,11 @@ final class StateHistorySegment {
             }
         }
         return Files.isRegularFile(directory.resolve(MANIFEST));
+    }
+
+    /** Whether a segment of these files has a body part (ADR-076 D11). */
+    static boolean hasBodies(List<FileEntry> files) {
+        return files.stream().anyMatch(FileEntry::bodies);
     }
 
     /** The manifest's file names with their sizes, in manifest order. */
