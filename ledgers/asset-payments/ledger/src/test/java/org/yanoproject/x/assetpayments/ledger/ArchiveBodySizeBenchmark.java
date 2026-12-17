@@ -53,6 +53,11 @@ import java.util.stream.Stream;
  * after {@code pruneHistoryBelow}, whose blocks keep only the header (D11's deferred header-only level as far as
  * {@code app_blocks} goes; that call also drops ids, indexes and outcome records, which header-only would keep). The
  * body part D11 would seal is written in the segment format (D4) from the same blocks and measured too.</p>
+ *
+ * <p>State history capture is on and sealed every 250 blocks (segments of 1,000 heights), so {@code app_state_changes}
+ * is the queue a node holds and the sealed write records are measured. Every {@code checkpointEvery} blocks, and at
+ * the end, the trie is pruned to the tip's version and every family is compacted and measured: the growth of the live
+ * trie between checkpoints (the per-block entries, never deleted) is its lasting cost per payment.</p>
  */
 public final class ArchiveBodySizeBenchmark {
     private static final long T0 = 1_700_000_000_000L;
@@ -63,12 +68,14 @@ public final class ArchiveBodySizeBenchmark {
     private static final BigInteger FUNDED = BigInteger.valueOf(1_000_000_000L);
     private static final int FIXTURE_CHUNK = 1_000;
     private static final long PAYMENTS_PER_YEAR = 3_000_000_000L;
+    /** State history segments of 1,000 heights, sealed by height. */
+    private static final long SEGMENT_HEIGHTS = 1_000;
 
     private ArchiveBodySizeBenchmark() {
     }
 
     record Config(Path dir, int wallets, int block, long payments, int threads, int generators, int pruneEvery,
-                  int retain, int sampleEvery, boolean keepStore, String commit) {
+                  int retain, int sampleEvery, int checkpointEvery, boolean keepStore, String commit) {
         static Config fromProperties() {
             Path dir = Path.of(System.getProperty("adr076.t19.dir", "build/adr076-t19")).toAbsolutePath();
             int wallets = Integer.parseInt(System.getProperty("adr076.t19.wallets", "1000000"));
@@ -79,6 +86,7 @@ public final class ArchiveBodySizeBenchmark {
             int pruneEvery = Integer.parseInt(System.getProperty("adr076.t19.pruneEvery", "250"));
             int retain = Integer.parseInt(System.getProperty("adr076.t19.retain", "50"));
             int sampleEvery = Integer.parseInt(System.getProperty("adr076.t19.sampleEvery", "50"));
+            int checkpointEvery = Integer.parseInt(System.getProperty("adr076.t19.checkpointEvery", "2500"));
             boolean keep = Boolean.parseBoolean(System.getProperty("adr076.t19.keepStore", "false"));
             if (wallets < 2 * block + 2) {
                 throw new IllegalArgumentException("need at least 2 * block + 2 wallets");
@@ -87,7 +95,7 @@ public final class ArchiveBodySizeBenchmark {
                 throw new IllegalArgumentException("payments must be a positive multiple of block");
             }
             return new Config(dir, wallets, block, payments, threads, generators, pruneEvery, retain, sampleEvery,
-                    keep, System.getProperty("adr076.t19.commit", "unknown"));
+                    checkpointEvery, keep, System.getProperty("adr076.t19.commit", "unknown"));
         }
     }
 
@@ -151,8 +159,12 @@ public final class ArchiveBodySizeBenchmark {
         long paymentsStarted = System.nanoTime();
         long applyNanos = 0;
         long tip;
+        Path history = config.dir().resolve("history");
+        deleteTree(history);
+        List<Map<String, Object>> checkpoints = new ArrayList<>();
         ExecutorService generators = Executors.newFixedThreadPool(config.generators());
-        try (LargeStateHarness harness = open(store, settings, config, maxBlock, memberSeed)) {
+        LargeStateHarness harness = openCapturing(store, settings, config, maxBlock, memberSeed, history);
+        try {
             AppStateMachine payments = harness.machine(new AssetPaymentsIngressConformanceTest.StableChainProvider());
             ArrayDeque<Future<Block>> ahead = new ArrayDeque<>();
             long nextToGenerate = 0;
@@ -182,17 +194,21 @@ public final class ArchiveBodySizeBenchmark {
                         harness.pruneTrieVersions(retainFrom, new long[0]);
                         prunedBelow = retainFrom;
                     }
+                    harness.sealStateHistory();
                     double seconds = (System.nanoTime() - windowStarted) / 1e9;
                     System.out.printf("height %d: %,d payments, %.0f payments/s over the last %d blocks%n",
                             harness.tipHeight(), (k + 1) * config.block(),
                             config.pruneEvery() * (double) config.block() / seconds, config.pruneEvery());
                     windowStarted = System.nanoTime();
                 }
+                if (config.checkpointEvery() > 0 && (k + 1) % config.checkpointEvery() == 0 && k + 1 < blocks) {
+                    checkpoints.add(checkpoint(harness, store, base, prunedBelow, (k + 1) * config.block()));
+                    harness = openCapturing(store, settings, config, maxBlock, memberSeed, history);
+                    payments = harness.machine(new AssetPaymentsIngressConformanceTest.StableChainProvider());
+                    prunedBelow = harness.tipHeight();
+                }
             }
             tip = harness.tipHeight();
-            if (tip - config.retain() + 1 > prunedBelow) {
-                harness.pruneTrieVersions(tip - config.retain() + 1, new long[0]);
-            }
             Map<String, Object> run = new LinkedHashMap<>();
             run.put("fromHeight", fixtureHeight + 1);
             run.put("toHeight", tip);
@@ -215,21 +231,32 @@ public final class ArchiveBodySizeBenchmark {
             System.out.printf("body part: %,d records, %,d raw bytes, %,d bytes in %d chunks (%.1f B/payment)%n",
                     part.messages(), part.rawBytes(), part.bytes(), part.chunks(),
                     (double) part.bytes() / config.payments());
+            // The last checkpoint is the full state: trie pruned to the tip's version, queue sealed, compacted.
+            checkpoints.add(checkpoint(harness, store, base, prunedBelow, config.payments()));
+            harness = null;
         } finally {
             generators.shutdownNow();
+            if (harness != null) {
+                harness.close();
+            }
         }
         deleteTree(bodies);
+        deleteTree(history);
+        report.put("checkpoints", checkpoints);
 
         Map<String, Map<String, Object>> states = new LinkedHashMap<>();
-        states.put("full", state(base, LargeStateHarness.compactedFamilyBytes(store), config.payments()));
+        @SuppressWarnings("unchecked")
+        Map<String, LargeStateHarness.FamilyBytes> fullFamilies =
+                (Map<String, LargeStateHarness.FamilyBytes>) checkpoints.getLast().get("families");
+        states.put("full", state(base, fullFamilies, config.payments()));
         System.out.println("full: " + states.get("full").get("perPayment"));
-        try (LargeStateHarness harness = open(store, settings, config, maxBlock, memberSeed)) {
-            System.out.printf("stripped %d blocks%n", harness.pruneBodies(tip));
+        try (LargeStateHarness reopened = open(store, settings, config, maxBlock, memberSeed)) {
+            System.out.printf("stripped %d blocks%n", reopened.pruneBodies(tip));
         }
         states.put("stubs", state(base, LargeStateHarness.compactedFamilyBytes(store), config.payments()));
         System.out.println("stubs: " + states.get("stubs").get("perPayment"));
-        try (LargeStateHarness harness = open(store, settings, config, maxBlock, memberSeed)) {
-            System.out.printf("reduced %d blocks to headers%n", harness.pruneHistory(tip));
+        try (LargeStateHarness reopened = open(store, settings, config, maxBlock, memberSeed)) {
+            System.out.printf("reduced %d blocks to headers%n", reopened.pruneHistory(tip));
         }
         states.put("headers", state(base, LargeStateHarness.compactedFamilyBytes(store), config.payments()));
         System.out.println("headers: " + states.get("headers").get("perPayment"));
@@ -243,6 +270,44 @@ public final class ArchiveBodySizeBenchmark {
         if (!config.keepStore()) {
             deleteTree(store);
         }
+    }
+
+    /** Opens the store with state history capture on (segments of 1,000 heights under {@code history}). */
+    private static LargeStateHarness openCapturing(Path store, Map<String, String> settings, Config config,
+                                                   int maxBlock, byte[] memberSeed, Path history) {
+        LargeStateHarness harness = open(store, settings, config, maxBlock, memberSeed);
+        harness.captureStateHistory(history, SEGMENT_HEIGHTS);
+        return harness;
+    }
+
+    /**
+     * Prunes the trie to the tip's version only (so {@code mpf_nodes} holds the live trie), seals every due segment,
+     * closes the harness and measures every column family after a full compaction.
+     */
+    private static Map<String, Object> checkpoint(LargeStateHarness harness, Path store,
+                                                  Map<String, LargeStateHarness.FamilyBytes> base, long prunedBelow,
+                                                  long payments) {
+        long tip = harness.tipHeight();
+        if (tip > prunedBelow) {
+            harness.pruneTrieVersions(tip, new long[0]);
+        }
+        LargeStateHarness.HistorySeal seal = harness.sealStateHistory();
+        harness.close();
+        Map<String, LargeStateHarness.FamilyBytes> families = LargeStateHarness.compactedFamilyBytes(store);
+        Map<String, Object> checkpoint = new LinkedHashMap<>();
+        checkpoint.put("height", tip);
+        checkpoint.put("payments", payments);
+        checkpoint.put("seal", seal);
+        checkpoint.put("families", families);
+        Map<String, Long> grown = new java.util.TreeMap<>();
+        families.forEach((family, bytes) -> grown.put(family, bytes.liveSstBytes()
+                - (base.containsKey(family) ? base.get(family).liveSstBytes() : 0)));
+        checkpoint.put("grownBytes", grown);
+        System.out.printf("checkpoint at height %d (%,d payments): mpf_nodes +%,d, app_state_changes +%,d, "
+                        + "%d segments of %d heights, write records %,d bytes%n", tip, payments,
+                grown.getOrDefault("mpf_nodes", 0L), grown.getOrDefault("app_state_changes", 0L), seal.segments(),
+                seal.sealedHeights(), seal.changeBytes());
+        return checkpoint;
     }
 
     private static LargeStateHarness open(Path store, Map<String, String> settings, Config config, int maxBlock,
@@ -385,9 +450,11 @@ public final class ArchiveBodySizeBenchmark {
     }
 
     /**
-     * §7's rows from the measured figures. Write records (~197 B, §1.3a) are not re-measured here. The E2 dedupe set
-     * and the trie window are bounded (by the envelope TTL and the retained heights), so they are fixed costs, not
-     * growth per payment, and are left out of the slope.
+     * §7's rows from the measured figures. The trie is counted by its live growth per payment between the last two
+     * checkpoints (each pruned to the tip's version): the per-block entries, which are never deleted, and whatever
+     * else the live state gains. The trie window, the queue's unsealed tail and the E2 dedupe set are bounded (by the
+     * retained heights, the segment size and the envelope TTL), so they are fixed costs, not growth per payment, and
+     * are reported but left out of the slope. Write records are the sealed segments' write-record chunks.
      */
     @SuppressWarnings("unchecked")
     private static Map<String, Object> projection(Map<String, Map<String, Object>> states,
@@ -395,6 +462,7 @@ public final class ArchiveBodySizeBenchmark {
         Map<String, Double> full = (Map<String, Double>) states.get("full").get("perPayment");
         Map<String, Double> stubs = (Map<String, Double>) states.get("stubs").get("perPayment");
         Map<String, Double> headers = (Map<String, Double>) states.get("headers").get("perPayment");
+        List<Map<String, Object>> checkpoints = (List<Map<String, Object>>) report.get("checkpoints");
         double blocksFull = full.getOrDefault("app_blocks", 0.0);
         double blocksStubs = stubs.getOrDefault("app_blocks", 0.0);
         double blocksHeaders = headers.getOrDefault("app_blocks", 0.0);
@@ -407,17 +475,49 @@ public final class ArchiveBodySizeBenchmark {
                 other += family.getValue();
             }
         }
+        Map<String, Object> last = checkpoints.getLast();
+        double trieSlope = 0;
+        Map<String, Object> trie = new LinkedHashMap<>();
+        if (checkpoints.size() >= 2) {
+            Map<String, Object> previous = checkpoints.get(checkpoints.size() - 2);
+            long grown = ((Map<String, Long>) last.get("grownBytes")).getOrDefault("mpf_nodes", 0L)
+                    - ((Map<String, Long>) previous.get("grownBytes")).getOrDefault("mpf_nodes", 0L);
+            long paid = (Long) last.get("payments") - (Long) previous.get("payments");
+            trieSlope = (double) grown / paid;
+            trie.put("slopeFromHeight", previous.get("height"));
+            trie.put("slopeToHeight", last.get("height"));
+            trie.put("slopeBytes", grown);
+        }
+        trie.put("liveGrowthPerPaymentLastInterval", trieSlope);
+        trie.put("liveGrowthPerPaymentWholeRun", full.getOrDefault("mpf_nodes", 0.0));
+        LargeStateHarness.HistorySeal seal = (LargeStateHarness.HistorySeal) last.get("seal");
+        long block = (Long) last.get("payments") / ((Long) last.get("height")
+                - (Long) ((Map<String, Object>) report.get("payments")).get("fromHeight") + 1);
+        double sealedPayments = (double) seal.sealedHeights() * block;
+        double writeRecords = sealedPayments == 0 ? 0 : seal.changeBytes() / sealedPayments;
         double bodyPart = (Double) ((Map<String, Object>) report.get("bodyPart")).get("bytesPerPayment");
-        double writeRecords = 197.4;
         Map<String, Object> rows = new LinkedHashMap<>();
-        rows.put("components", Map.of("appBlocksFull", blocksFull, "appBlocksStubs", blocksStubs,
-                "appBlocksHeaders", blocksHeaders, "outcomes", outcomes, "indexes", indexes, "otherFamilies", other,
-                "bodyPart", bodyPart, "writeRecordsSection1_3a", writeRecords));
-        rows.put("rocksdbFullBodies", row(blocksFull + outcomes + indexes + other));
-        rows.put("rocksdbLever5Stubs", row(blocksStubs + outcomes + indexes + other));
-        rows.put("rocksdbHeaderOnly", row(blocksHeaders + outcomes + indexes + other));
-        rows.put("everythingLocalNoLever5", row(blocksFull + outcomes + indexes + other + writeRecords));
-        rows.put("everythingLocalLever5", row(blocksStubs + bodyPart + outcomes + indexes + other + writeRecords));
+        Map<String, Object> components = new LinkedHashMap<>();
+        components.put("appBlocksFull", blocksFull);
+        components.put("appBlocksStubs", blocksStubs);
+        components.put("appBlocksHeaders", blocksHeaders);
+        components.put("outcomes", outcomes);
+        components.put("indexes", indexes);
+        components.put("otherFamilies", other);
+        components.put("trie", trie);
+        components.put("stateChangesQueueAtEnd", full.getOrDefault("app_state_changes", 0.0));
+        components.put("dedupeAtEnd", full.getOrDefault("app_envelope_dedupe_v1", 0.0));
+        components.put("bodyPart", bodyPart);
+        components.put("writeRecords", writeRecords);
+        components.put("writeRecordsRaw", sealedPayments == 0 ? 0 : seal.changeRawBytes() / sealedPayments);
+        components.put("blockRows", sealedPayments == 0 ? 0 : seal.blockRowBytes() / sealedPayments);
+        rows.put("components", components);
+        double local = outcomes + indexes + other + trieSlope;
+        rows.put("rocksdbFullBodies", row(blocksFull + local));
+        rows.put("rocksdbLever5Stubs", row(blocksStubs + local));
+        rows.put("rocksdbHeaderOnly", row(blocksHeaders + local));
+        rows.put("everythingLocalNoLever5", row(blocksFull + local + writeRecords));
+        rows.put("everythingLocalLever5", row(blocksStubs + bodyPart + local + writeRecords));
         return rows;
     }
 

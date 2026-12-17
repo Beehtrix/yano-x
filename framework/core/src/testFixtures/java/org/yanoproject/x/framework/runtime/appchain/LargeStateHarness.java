@@ -67,6 +67,8 @@ public final class LargeStateHarness implements AutoCloseable {
     /** The member's envelope signer in signed mode; {@code null} when envelopes carry zero signatures. */
     private final AppMessageSigner signer;
     private final long envelopeTtlSeconds;
+    private StateHistorySettings historySettings;
+    private StateHistorySealer historySealer;
     private long senderSeq;
     private long entriesCounted;
     private long entriesCountedThrough;
@@ -250,6 +252,70 @@ public final class LargeStateHarness implements AutoCloseable {
 
     /** Live MPF keys at the tip: per-block entries and the rest. */
     public record LiveKeys(long entries, long others) {
+    }
+
+    /**
+     * ADR-076 T19: turns state history capture on for this open ledger (D3), with segments of
+     * {@code segmentHeights} heights written under {@code directory} by {@link #sealStateHistory}. Sealing is by
+     * height only. Call it after every open.
+     */
+    public void captureStateHistory(Path directory, long segmentHeights) {
+        historySettings = new StateHistorySettings(64L << 30, 0, 64L << 20, Optional.of(directory.toString()),
+                segmentHeights, 4L << 30, 1_000_000_000L);
+        // Free space sampled once a second, as on a node (a stale sample suspends capture).
+        store.enableStateHistory(historySettings, "t19", () -> 1L << 50, System::currentTimeMillis, true);
+    }
+
+    /**
+     * ADR-076 T19: one sealer pass (every due segment), then the queue and every sealed segment of this archive:
+     * write-record and block-row chunk bytes, raw and compressed.
+     */
+    public HistorySeal sealStateHistory() {
+        if (historySettings == null) {
+            throw new IllegalStateException("state history capture is off");
+        }
+        try {
+            if (historySealer == null) {
+                historySealer = store.stateHistorySealer(historySettings, chainId, System::currentTimeMillis,
+                        StateHistorySealer.Faults.NONE);
+            }
+            historySealer.runOnce();
+        } catch (Exception failure) {
+            throw new IllegalStateException("the state history seal failed", failure);
+        }
+        long heights = 0;
+        long changeRaw = 0;
+        long change = 0;
+        long blockRows = 0;
+        long segments = 0;
+        for (StateHistorySegment.Manifest manifest : historySealer.manifests()) {
+            segments++;
+            heights += manifest.to() - manifest.from() + 1;
+            for (StateHistorySegment.FileEntry file : manifest.files()) {
+                if (file.changes()) {
+                    changeRaw += file.rawBytes();
+                    change += file.bytes();
+                } else {
+                    blockRows += file.bytes();
+                }
+            }
+        }
+        return new HistorySeal(store.stateHistory().map(StateHistoryQueue::queuedBytes).orElse(0L), segments,
+                heights, changeRaw, change, blockRows);
+    }
+
+    /**
+     * The state history archive after a seal.
+     *
+     * @param queuedBytes       bytes still in the queue (as the queue counts them)
+     * @param segments          sealed segments
+     * @param sealedHeights     heights in them
+     * @param changeRawBytes    write-record chunks, uncompressed
+     * @param changeBytes       write-record chunks, compressed
+     * @param blockRowBytes     block-row chunks, compressed (and manifests are not counted)
+     */
+    public record HistorySeal(long queuedBytes, long segments, long sealedHeights, long changeRawBytes,
+                              long changeBytes, long blockRowBytes) {
     }
 
     /**

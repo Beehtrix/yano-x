@@ -129,7 +129,7 @@ tasks.register('benchmarkAdr076T19', JavaExec) {
     maxHeapSize = providers.gradleProperty('adr076T19Heap').getOrElse('12g')
     systemProperty 'adr076.t19.dir', providers.gradleProperty('adr076T19Dir')
             .getOrElse(layout.buildDirectory.dir('adr076-t19').get().asFile.absolutePath)
-    ['wallets', 'block', 'payments', 'threads', 'generators', 'pruneEvery', 'retain', 'sampleEvery', 'keepStore'].each { name ->
+    ['wallets', 'block', 'payments', 'threads', 'generators', 'pruneEvery', 'retain', 'sampleEvery', 'checkpointEvery', 'keepStore'].each { name ->
         def value = providers.gradleProperty("adr076T19${name.capitalize()}")
         if (value.isPresent()) systemProperty "adr076.t19.${name}", value.get()
     }
