@@ -512,14 +512,22 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         if (states.isEmpty()) {
             return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("no store is configured"));
         }
+        long manifestBytes;
+        String manifestSha;
         try {
+            // A local manifest that cannot be read concerns this object only: it stays, and the pass goes on.
             Path manifest = local.object(kind, name).resolve(StateHistorySegment.MANIFEST);
-            long manifestBytes = Files.size(manifest);
-            String manifestSha = StateHistorySegment.sha256Hex(manifest);
-            if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
-                return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("the local manifest of "
-                        + kind.directory() + "/" + name + " does not match its name"));
-            }
+            manifestBytes = Files.size(manifest);
+            manifestSha = StateHistorySegment.sha256Hex(manifest);
+        } catch (IOException failure) {
+            return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("the local manifest of "
+                    + kind.directory() + "/" + name + " cannot be read: " + StateHistoryArchiveView.describe(failure)));
+        }
+        if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
+            return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("the local manifest of "
+                    + kind.directory() + "/" + name + " does not match its name"));
+        }
+        try {
             for (StoreState state : states) {
                 if (stopping) {
                     return Optional.of(StateHistoryFolder.StoreCopies.Problem.unavailable("the uploader is stopping"));

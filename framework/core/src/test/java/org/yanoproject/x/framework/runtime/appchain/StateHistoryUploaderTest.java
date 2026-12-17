@@ -13,12 +13,15 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -26,6 +29,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * ADR-076 D7: the uploader (files first, manifest last, each verified before the marker; a crash mid-upload resumes
@@ -381,6 +385,42 @@ class StateHistoryUploaderTest {
         assertThat(fixture.status()).containsEntry("heldByStoreCheck", 2L);
 
         store.down.set(false);
+        fixture.folder.runOnce();
+        assertThat(names(fixture, "segments")).containsExactly(segments.get(4));
+        assertThat(fixture.status()).containsEntry("heldByStoreCheck", 0L).doesNotContainKey("storeCheckFailure");
+    }
+
+    /**
+     * A local manifest that cannot be read at delete time concerns that object only: it stays, and later eligible
+     * objects are still checked against the stores and deleted.
+     */
+    @Test
+    void anUnreadableLocalManifestKeepsOnlyItsObject() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("unreadable", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(25, 2, new Random(11));
+        fixture.sealer.runOnce();
+        fixture.folder.runOnce();
+        fixture.folder.runOnce();
+        fixture.uploader.runOnce();
+        List<String> segments = names(fixture, "segments");
+        Path manifest = fixture.archive().resolve("segments").resolve(segments.get(0)).resolve("manifest.json");
+        assumeTrue(Files.getFileStore(manifest).supportsFileAttributeView(PosixFileAttributeView.class));
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(manifest);
+        Files.setPosixFilePermissions(manifest, Set.of());
+        try {
+            assumeTrue(!Files.isReadable(manifest), "the test runs with permission to read any file");
+            fixture.verify(20);
+
+            fixture.folder.runOnce();
+            assertThat(names(fixture, "segments")).containsExactly(segments.get(0), segments.get(4));
+            Map<String, Object> status = fixture.status();
+            assertThat(status).containsEntry("heldByStoreCheck", 1L);
+            assertThat((String) status.get("storeCheckFailure")).contains(segments.get(0)).contains("cannot be read");
+        } finally {
+            Files.setPosixFilePermissions(manifest, permissions);
+        }
+
         fixture.folder.runOnce();
         assertThat(names(fixture, "segments")).containsExactly(segments.get(4));
         assertThat(fixture.status()).containsEntry("heldByStoreCheck", 0L).doesNotContainKey("storeCheckFailure");
