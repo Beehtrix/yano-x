@@ -32,7 +32,8 @@ import java.util.regex.Pattern;
 /**
  * {@code yano.sh appchain history}: historical state from a state history archive (ADR-076 D8), in a process of its
  * own. Every answer is rebuilt from the archive and checked against the state root the trusted node serves for its
- * height; the archive's own roots are hints only. Nothing here writes to a node.
+ * height; the archive's own roots are hints only. Nothing here writes to a node or its ledger; {@code import} (D9)
+ * only adds checked segments and snapshots to the node's archive directory.
  */
 final class HistoryCommand {
     static final String USAGE = """
