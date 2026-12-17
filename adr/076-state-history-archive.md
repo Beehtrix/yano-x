@@ -1,11 +1,12 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r12). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it). r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r13). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
+  in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
-  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; r12 the DuckLake and lever-5 directions; see the revision
-  history.
+  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; r12 the DuckLake and lever-5 directions; r13 adds the optional body
+  archive (D11, lever 5) and M5; see the revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -25,7 +26,7 @@
   historical proofs to a rebuild path. The risk is availability of history and interference with throughput, not
   safety of funds or finality.
 
-**Notation.** D1–D10 are decisions, H1–H10 invariants, T1–T18 tests, M0–M4 milestones, Q1–Q9 open questions. `core/`
+**Notation.** D1–D11 are decisions, H1–H11 invariants, T1–T20 tests, M0–M5 milestones, Q1–Q9 open questions. `core/`
 is `framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/`, `pub/` is
 `framework/publication/src/main/java/org/yanoproject/x/framework/publication/`. "Write record H" is the set of
 application state writes of block H (D2). All settings named here are node-local, restart-required, and never part of
@@ -128,13 +129,14 @@ replay windows), not messages. Message bodies live in `app_blocks`, outcome reco
    1.5 TB a year**, stretch 1 TB, without weakening any guarantee. §7 says what is counted, gives the honest estimate,
    and lists the levers; M4 gates on a measured figure. r11: with levers 3 and 4 declined, the expected figure is
    about 1.6 TB a year with write records in object storage and 2.2–2.3 TB with everything local (§7); the goal is
-   not met by this ADR alone, and the maintainer has not ruled lever 5 back in.
+   not met by D1–D10 alone. r13: with the optional body archive (D11, lever 5) and write records and bodies in object
+   storage, the estimate is about 1.0–1.3 TB a year (§7; T19 measures it).
 
 **Non-goals.**
 
 - Changing blocks, the per-block entry, proofs, anchors or on-chain verifiers.
-- Moving block bodies or outcome records out of RocksDB (Q5). Every `archive` and `prune-proofs` node keeps all block
-  data and serves catch-up from genesis.
+- Moving outcome records or indexes out of RocksDB. Moving old message bodies out is the optional D11 (r13, off by
+  default); without it every `archive` and `prune-proofs` node keeps all block data and serves catch-up from genesis.
 - Fast sync from a state snapshot (§11).
 - The ADR-059 data-availability publication, which is unchanged.
 
@@ -145,13 +147,16 @@ replay windows), not messages. Message bodies live in `app_blocks`, outcome reco
 - **Archive files are untrusted**, local or remote. Anyone with write access can delete or alter them. A rebuild
   serves an answer only after the rebuilt root equals a trusted root, and `verify` checks every height against the
   trusted header root of that height (H3). Tampering causes refusal, not a wrong answer.
+- **Archived message bodies** (D11) are archive files like any other: untrusted, and checked on read against the
+  trusted header of their height (id, `messagesRoot`, signature). A bad body part refuses that height.
 - **Trusted roots for the history tool** come from a node of the operator's own organisation (its committed
   block headers, which the tool does not re-verify; `archive` and `prune-proofs` keep every header) or from an L1
   anchor plus the per-block entry chain (M4). The tool refuses without one (D8); a trusted root the source cannot
   supply is an error that stops the command, never evidence against the archive. Roots stored in the archive's own files are hints, never trusted.
 - **Confidentiality.** The archive holds full state values, the same data a node serves to anyone who may query it.
   On a chain whose state is not public, the bucket must be private and encrypted at rest (Q7). Store credentials are
-  node-local secrets and are never logged.
+  node-local secrets and are never logged. With D11 the message bodies and signatures also leave the node into the
+  bucket: D11 is a storage lever, not ADR 006 E4.4's data minimisation, and the same Q7 rule applies to messages.
 - **Availability.** A validator must keep finalizing when the archive's disk is full, the bucket is down, or DuckDB
   fails to load or crashes a query (H1, D6).
 
@@ -163,7 +168,7 @@ ADR-071 D9's tier table changes in place:
 
 | Tier | Trie versions | Block bodies, ids, outcomes, indexes | State history archive |
 |---|---|---|---|
-| `archive` (default, Q1) | window plus every anchored version from the latest L1-stable anchor (I14) | all | **on** (D2–D8) |
+| `archive` (default, Q1) | window plus every anchored version from the latest L1-stable anchor (I14) | all (old message bodies optionally in the archive, D11) | **on** (D2–D8) |
 | `prune-proofs` | window plus anchored versions (I14) | all | off |
 | `prune-history` | window plus anchored versions (I14) | window | off |
 
@@ -172,8 +177,8 @@ ADR-071 D9's tier table changes in place:
 - `archive` and `prune-proofs` keep every block, so both serve catch-up from genesis and both can reconstruct any state
   by replay (ADR-071 I10). The archive makes that reconstruction fast and portable to object storage.
 - **Startup rule (replaces ADR-071's).** `archive` refuses a store whose body or history cursor is above 0 (it was a
-  `prune-history` store). A trie watermark is allowed. Manual and scheduled trie pruning run on `archive` as on
-  `prune-proofs`.
+  `prune-history` store); D11 allows a body cursor with `archive-bodies`. A trie watermark is allowed. Manual and
+  scheduled trie pruning run on `archive` as on `prune-proofs`.
 - **Archive start.** The archive covers heights from its **start**: genesis for a new chain (base: the empty trie at
   height 0, no export needed); otherwise the first height committed after the tier was switched to `archive` or after
   a state-snapshot install. Heights below the start are a gap until imported (D9).
@@ -198,7 +203,8 @@ removes); a history flag on every tier (`prune-history` plus a history archive i
   **digest**: blake2b-256 over the canonical CBOR array of `[key, value / null]` in key order. The digest is a
   comparison aid between archives, not a trust root and not consensus (H9).
 - **Snapshot S**: every live entry at height S as `(key, value)` ordered by key, in parts (D5).
-- Nothing else: messages are in `app_blocks`, outcomes in `app_outcomes`, both kept by `archive`.
+- Nothing else: messages are in `app_blocks`, outcomes in `app_outcomes`, both kept by `archive`. The one exception is
+  D11's optional body part.
 
 The state at height H is `snapshot(S) + write records S+1..H` for the newest snapshot `S ≤ H`.
 
@@ -266,6 +272,7 @@ sealer and needed its own accounting; skipping capture of new heights gives the 
 <ledger>-history/
   segments/<from>-<to>-<id>/changes-<n>.parquet  # rows (D2), ZSTD, parts of bounded size
   segments/<from>-<to>-<id>/blocks.parquet       # block rows (D2)
+  segments/<from>-<to>-<id>/bodies-<n>.parquet   # D11 only: each height's full messages, parts of bounded size
   segments/<from>-<to>-<id>/manifest.json        # chain identity, range, first/last state roots, gaps known at
                                                  #   seal time, file names, sizes, SHA-256
   snapshots/<height>-<id>/part-<n>.parquet
@@ -409,6 +416,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   - `appchain history state --height H --key K --trust …`;
   - `appchain history verify [--from --to] --trust …`: every height's root checked against the trusted header root of
     that height, every snapshot (writes the verified markers, D5);
+  - `appchain history block --height H --trust …`: block H with its archived messages (D11);
   - `appchain history serve --trust …`: the same queries over read-only HTTP;
   - `appchain history import` (D9).
   The source is a local directory or a store (plus a local cache).
@@ -447,7 +455,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 
 ### D10. Block data stays in RocksDB, compressed with ZSTD in 16 KiB blocks (dictionary dropped by T11)
 
-- Block bodies, outcome records and indexes stay in their column families (non-goal; Q5).
+- Block bodies, outcome records and indexes stay in their column families (non-goal); old message bodies move to the
+  archive only with the optional D11.
 - r2 proposed ZSTD with a trained dictionary for `app_blocks`, `app_outcomes`, `app_msgs` and `app_query_index`, with
   a 15 % gate. T11 (RESULTS §8, 252,000 steady-state payments at 100k accounts) measured the best dictionary set
   (64 KiB dictionary, 16 KiB blocks) at 11.8 % fewer bytes than Snappy with 4 KiB blocks (12.6 % with ZSTD-9 at the
@@ -460,6 +469,95 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
   It is a node-local storage option, not a format: old files are read as they are and rewritten by compaction.
   `mpf_nodes` is unchanged (hashes do not compress).
 
+### D11. Optional body archive: old message bodies move from RocksDB into the segments (lever 5, r13)
+
+Off by default; when off, nothing in D1–D10 changes. It adds one setting and one segment file, and otherwise reuses
+what exists: ADR 006 E4.4's body stripping and its tick, D4's segments, `verify`'s segment markers, D7 rule 1, and
+checkpoint onboarding. Lines are at the base unless marked M2 (PR #233 head `5f98fa3a0`).
+
+- **One setting.** `storage.history.archive-bodies` (`false` by default; node-local, restart-required). It changes
+  local storage only: no block, id, root, proof or protocol change, so nodes with and without it interoperate. Start
+  refuses it, naming the setting, unless the node is tier `archive` on an MPF chain (so the history archive is on, D1)
+  and `storage.history.stores` names at least one store (stripping follows D7 rule 1, which never removes a sole copy
+  without one).
+- **No `retention.enabled`.** That key does not exist at the base: ADR-071 M6 (`31b3d23d1`) replaced it with the
+  `prune-history` tier, whose 30 s tick (`core/AppLedgerRuntime.java:5941-5942`, `retentionTickWithinGeneration`
+  `:6075`) strips bodies and also drops ids and outcomes (`pruneHistoryBelow`, `core/AppLedgerStore.java:1408`). So
+  `archive-bodies` neither requires nor implies another switch: on `archive` it schedules the same tick, which calls
+  only `pruneBodiesBelow` with the horizon below and never `pruneHistoryBelow`. `retention.keep-blocks` keeps its
+  meaning. One switch, so there is no combination with stripping on and the archive off. (`main`, before ADR-071,
+  still gates the tick on `retention.enabled`.)
+- **Startup rule (amends D1).** `archive` with `archive-bodies` accepts a body cursor above 0; the history cursor and
+  trie rules are unchanged (`StorageTierSettings.requireStoreHolds`, `core/StorageTierSettings.java:153`). Without the
+  setting the existing refusal stands, so turning it off after a strip is refused: the store no longer holds every
+  body.
+- **Body part.** The sealer already reads each height's block from the ledger for its block row (M2:
+  `StateHistorySealer.java:746`, `headerBlock` `:829`). With the setting on it also writes that block's messages in
+  full (body and `authProof`), in block order, as rows `(height, ordinal, envelope)` in `bodies-<n>.parquet` of the
+  same segment, listed in the manifest with size and SHA-256 like every file (D4). Parts follow D4's bound
+  (`min(64 MB, memory_limit / 8)`, a row never split; a message is bounded by `max-message-bytes`), and
+  `segment-max-mb` counts body bytes with write-record bytes. Nothing is added to the commit path or the queue: until
+  stripped, the bodies stay in `app_blocks`, which is their durable buffer, so D3's bound is unchanged.
+- **Verified on read.** A reader accepts height H only if every archived message's id recomputes from its fields
+  (`hasValidMessageId()`; the id covers chain id, topic, sender, sequence, expiry and body but not `authProof`, as
+  `AppMessage.computeMessageId` at `core/AppLedgerRuntime.java:2079`), the ids in order give the trusted header's
+  `messagesRoot` (`AppBlockCodec.messagesRoot`, `framework/api/.../codec/AppBlockCodec.java:90`), and every signature
+  verifies over `signedBodyBytes` with the sender key (`core/AppMessageSigner.java:83`). The trusted header comes from
+  D8's trust source, not from the segment's block rows (hints, which carry no `messagesRoot`). A mismatch refuses H
+  and names it (H3). `appchain history verify` applies this check to a segment's body part before it writes the
+  segment's `verified` marker (M2: `StateHistoryRebuilder.java:567`).
+- **Strip horizon.** The tick strips `(body cursor, h]`, `h` the minimum of:
+  1. `anchor_last_height − retention.keep-blocks` (existing, `core/AppLedgerRuntime.java:6080-6081`);
+  2. every sink cursor and the cutover cap (existing, `:6085-6088`);
+  3. **archived-through**: the highest height such that every height from the body cursor + 1 to it is in a sealed
+     segment that has a body part and a `verified` marker and that D7 rule 1 would let the node delete locally (every
+     configured store holds it, verified).
+
+  The sealer computes archived-through with its coverage pass (D6) from the markers and the store check D7's
+  retention already uses, and publishes it as one number for the tick; a pass that cannot reach a store does not
+  raise it, and after a restart it starts at the body cursor. The rule is contiguous and a segment never spans a
+  gap, so a gap (D9) or a segment without a body part (sealed before the setting was on) holds stripping there;
+  status shows the height and why. Verification uses the per-segment marker rather than D7 rule 2, which concerns
+  rebuild bases: the marker states that this segment, bodies included, matched the node's headers. So stripping
+  advances only while `verify` runs regularly, as §7's object-storage row already assumes.
+- **Crash safety.** Stripping is the existing `pruneBodiesBelow` (`core/AppLedgerStore.java:1358`): each stripped
+  block and the body cursor are written in one batch, and a rerun is idempotent. A crash between seal and strip leaves
+  the bodies in both places; no crash strips a body whose segment was not already durable, verified and stored (H11).
+- **What stays local.** `stripBodies`'s stub (`core/AppLedgerStore.java:1471`): version, id, chain id, topic, sender,
+  sender sequence, expiry and auth scheme, with empty body and `authProof`; the header with `messagesRoot`,
+  `stateRoot` and certificate is unchanged. Block hashes, the prev-hash chain, inclusion proofs, the id, topic and
+  sender indexes, outcome records and receipts stay local, and evidence bundles accept the stub as a canonical
+  retention tombstone (`framework/api/.../evidence/EvidenceVerifier.java:287`). Exits and settlement use state, message
+  and outcome proofs, which need no body, so they never depend on the archive.
+- **Reads.**
+  - `appchain history block --height H` (D8; local directory or store) returns block H with its archived messages,
+    verified as above; `serve` answers the same.
+  - The node answers below the body cursor as today: the REST routes' 410 `PRUNED` (`bodyPruned`, `streamPruned`,
+    `framework/rest/.../AppChainResource.java:1096`, `:1118`), which add `archiveUrl` (`storage.history.public-url`)
+    as D8 does for `STATE_PRUNED`; catch-up serving returns no blocks for a range starting at or below the body cursor
+    (`replayableFrom`, `core/AppLedgerStore.java:1072`).
+  - **Read-back** (the node serving archived bodies to its API and to catch-up peers; maintainer option A) is a later
+    option, not designed here and with no setting now: it would put archive reads on the validator's API and catch-up
+    paths, which D8 keeps in a separate process.
+- **Joining.** The default is a ledger checkpoint (`AppLedgerStore.createSnapshot`, `core/AppLedgerStore.java:1096`,
+  through the runtime's `snapshot` with its signed manifest, `core/AppLedgerRuntime.java:4554-4568`; ADR 006 E5.3),
+  then catch-up above it. A checkpoint of a stripping node carries its body cursor, so it starts a `prune-history` node
+  or an `archive` node with `archive-bodies`; `prune-proofs` and plain `archive` refuse it (D1), as they promise every
+  body. Such a new `archive` node strips nothing until the heights from that cursor to its own archive start are
+  present and verified in its archive (a shared store prefix, D7, or `appchain history import`, D9). Until read-back
+  exists, replay from genesis past a strip horizon, and so a D9 replay archive node, needs a peer that keeps every
+  body: an `archive` node without `archive-bodies` or a `prune-proofs` node. Without one, a gap stays reported and
+  holds stripping; no block or body is lost meanwhile.
+
+Rejected or deferred:
+- **Header-only** (archive whole messages, keep only the header): about 0.7 TB a year of RocksDB (§7), but inclusion
+  proofs and old id, topic and sender lookups, and through them exits, would depend on the archive. Deferred until T19
+  shows the stub level is not enough.
+- **Body pruning without an archive** (`prune-history`, E4.4): loses the bodies.
+- **Body files outside the segments**: a second format with its own manifests, coverage and retention.
+- **Capturing bodies at commit into the queue**: copies bytes `app_blocks` already holds durably, and shares D3's
+  bound with the write records.
+
 ## 5. Queries after this change
 
 | Query | `archive` node | `appchain history` on an archive | `prune-proofs` | `prune-history` |
@@ -467,8 +565,8 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | Current state | yes | — | yes | yes |
 | Q-A state at H, H in window or anchored at/after the latest L1-stable anchor | yes | yes | yes | yes |
 | Q-A state at H, older | `STATE_PRUNED` + archive hint | yes, by rebuild (`PENDING` until sealed) | replay | replay above its window |
-| Q-B message X, Q-C outcome of X | any H | — | any H | window |
-| Serve catch-up | from genesis | — | from genesis | above its window |
+| Q-B message X, Q-C outcome of X | any H (with D11, an old body from the archive) | old bodies (D11) | any H | window |
+| Serve catch-up | from genesis (with D11, above the body cursor) | — | from genesis | above its window |
 
 ## 6. Invariants
 
@@ -484,6 +582,7 @@ and DuckDB reads it as is with `read_parquet`); DuckLake (needs a downloaded ext
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same rows. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
 | H10 | The archive seals only when its manifests match this chain and this ledger's header roots. | D6 |
+| H11 | A message body is stripped from RocksDB only when it has a verified durable copy: every height from the body cursor to its own is in a sealed segment whose body part `verify` has checked against the node's headers and which every configured store (at least one) holds, verified. Stripping never passes a gap. | D7, D11 |
 
 ## 7. Disk budget and sizing
 
@@ -511,10 +610,11 @@ two local snapshots (about 2.3 GB each at 10 M accounts plus per-block entries),
 **Honest position.** D1–D10 take the archive from about 27 TB to about 2.3 TB a year, a 12× reduction. Levers 2–3
 bring it to about 2.0–2.1 TB and lever 4 to about 1.8–1.9 TB. **The 1.5 TB goal (500 B per payment) is not reachable
 while block data stays in RocksDB**: block data alone is about 470 B per payment with lever 3, which leaves 30 B for
-write records that take at least 130–150 B even with levers 2 and 4 (600–620 B in all). Lever 5 (Q5), which the
-maintainer has ruled out for now, is necessary but not sufficient on its own: with M0's upper bound for bodies in a
+write records that take at least 130–150 B even with levers 2 and 4 (600–620 B in all). With everything local, lever 5
+(now the optional D11, r13) is necessary but not sufficient on its own: with M0's upper bound for bodies in a
 segment (567 B raw at 3.1×, about 183 B, measured with recurring accounts), 183 + 118 + 40 + 130–225 B is about
 470–565 B per payment, 1.4–1.7 TB a year, so 1.5 TB is met only with levers 2–5 together and that ratio holding.
+(That r9 sum also leaves out the stub D11 keeps in RocksDB.)
 The 1 TB stretch (333 B per payment) is further below.
 M4 measures the figure (T18); the lever decision is made (r11, below).
 In r11 the maintainer declined levers 3 and 4 (below). With write records in object storage the node's own disk grows
@@ -531,7 +631,11 @@ about 1.6 TB a year, just above the 1.5 TB goal; with everything local, about 2.
    `messages/by-topic` (Q9).
 4. ~~The ADR-071 replay-window marker outside the trie~~ (about 75 B per payment of write records): **not taken**
    (maintainer, r11). Its saving lands only in the write records, which can move to object storage (D7).
-5. Old block bodies to the archive and out of RocksDB: ruled out by the maintainer for now (Q5).
+5. Old message bodies to the archive and out of RocksDB: **the optional D11** (r13; maintainer, 2026-12-17). Bodies
+   in a segment are at most about 183 B per payment (M0: 567 B raw at 3.1×, with recurring accounts) and go to the
+   bucket. RocksDB keeps the `stripBodies` stub, so it saves the body and signature share of the ~312 B, not all of
+   it: the stub is about 100–200 B per payment (**estimate**: ids, senders and sequences are mostly hashes and
+   compress little; T19 measures it).
 
 **Decision (maintainer, r11).** Levers 3 and 4 are not taken. Lever 1 is done (D10). Lever 2 remains available but is
 not implemented: M1 and M2 write ZSTD-3 in height order, the 225 B end of the range, and key-sorted segments would need
@@ -542,13 +646,20 @@ a format and reader change. Expected sizes at 3 B payments a year
 |---|---:|---:|---:|
 | Everything local (`local-retention: all`) | ~745–765 B | ~2.2–2.3 TB | ~4.5–4.6 TB |
 | Write records in object storage, short `local-retention` (D7): RocksDB block data | ~541 B | ~1.6 TB | ~3.25 TB |
+| Lever 5 (D11, r13): write records and bodies in object storage; RocksDB block data with stubs | ~330–430 B (estimate) | ~1.0–1.3 TB | ~2.0–2.6 TB |
 
-Both grow linearly because an `archive` node keeps every block. The second row leaves out the write records
-(~205–225 B per payment), which are in the bucket. Both rows leave out the fixed costs above; in the second row the
+The lever-5 row is an **estimate, not a measurement**: stub 100–200 B plus outcomes ~118 B plus indexes ~111 B.
+Header-only (D11, deferred) would be about 230 B, ~0.7 TB a year. With everything local D11 gains nothing: the stub
+plus the body part (~100–200 + ~183 B) is about today's ~312 B or more, so that row stays ~2.2–2.5 TB. T19 measures the
+stub; T18 the total.
+
+All rows grow linearly because an `archive` node keeps every block. The second row leaves out the write records
+(~205–225 B per payment), which are in the bucket. All rows leave out the fixed costs above; in the second row the
 node also still holds the files D7 keeps locally (the newest verified snapshot, its predecessor, and the segments after
 it). The second row assumes `appchain history verify` runs regularly (for example from a timer): D7 rule 2 never
 deletes a segment newer than the newest verified snapshot, so without it the node drifts to the first row. RocksDB
-needs compaction headroom on top. Only lever 5 changes the slope of the second row.
+needs compaction headroom on top. Only lever 5 (D11) changes the slope of the second row; the lever-5 row also needs
+`verify` to run regularly, because stripping waits for it (D11).
 
 **The trie window.** Keeping trie versions for two days is not needed for proofs: on-chain proofs target anchored
 roots, which I14 pins from the latest L1-stable anchor on, whatever the window. A long window is expensive: a pruning
@@ -577,11 +688,13 @@ of **history** stay local cheaply as block data and write records.
 | T16 | Limits: the largest key the MPF backend accepts, a 1 MiB value, and a block whose write record spans several 4 MiB parts round-trip through queue, Parquet, fold and proof. | M1, M2 |
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
 | T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, reported against goal 6 and the r11 estimates (§7), with and without write records in object storage. | M4 |
+| T19 | Lever-5 size, the first step of M5: on benchmark payment data (≥1 M accounts, recurring accounts), `app_blocks` bytes per payment with full messages and with `stripBodies` stubs (D10's ZSTD, 16 KiB blocks), header-only for comparison, and the body part's Parquet bytes per payment; projected RocksDB per year at 3 B payments against §7's lever-5 estimate and goal 6. | M5 |
+| T20 | Body archive (D11): no body stripped without a verified copy, each horizon condition withheld in turn (no `verified` marker, one store missing the segment, no body part, a gap, a sink, the anchor); crash between seal and strip and during a strip; store outage holds stripping; a tampered body part (changed body, dropped or reordered message, changed `authProof`) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`) and catches up; start refusals (wrong tier, no store, setting turned off after a strip); nodes with and without the setting finalize together. H11 | M5 |
 
 ## 9. Milestones
 
-Each milestone is a PR stacked on the previous one. The maintainer authorized implementation once the Fable and Codex
-design reviews have no open P0 or P1.
+Each milestone is a PR stacked on the previous one, except M5, which is stacked on M3 and independent of M4. The
+maintainer authorized implementation once the Fable and Codex design reviews have no open P0 or P1.
 
 | ID | Scope | Entry gate | Exit criteria |
 |---|---|---|---|
@@ -590,6 +703,7 @@ design reviews have no open P0 or P1.
 | M2 | Folded snapshots with retention (D5), `appchain history prove/state/verify/serve` on the disk path with node trust (D8), archive hint on `STATE_PRUNED` | M1 | T4 (1 M measured, 10 M extrapolated), T5, T6, T16; H3, H4 |
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
 | M4 | `appchain history import` and the replay archive node procedure (D9); anchor trust and the full Q-A package for `prove` (D8); qualification on benchmark-vm | M3 | T8 (import), T10, T14, T18; H7 |
+| M5 | Optional body archive (D11), T19 first: `archive-bodies` and its start checks, the body part in seals, body checks in `verify` and `appchain history block`, archived-through and the strip on the existing tick, `archiveUrl` on `PRUNED` | M3; T19 projects the lever-5 row within goal 6 (≤ 1.5 TB a year); otherwise T19's figures go to the maintainer before any further work | T19, T20; H11 |
 
 Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`; M1 and M4 also run
 `integrationTest`.
@@ -603,11 +717,19 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   one, sealing and folding move to a separate process reading the same queue (Q4). On a musl Linux the archiver does not load DuckDB at all and sets `FAILED` (T3: on Alpine arm64 the library
   loads and crashes the JVM instead of failing).
 - **Unnoticed broken archive.** Status and metrics; gaps are always recoverable by a replay archive node because
-  blocks are kept (H7).
+  blocks are kept (H7); with D11, only while some peer keeps every body (below).
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
 - **Budget.** About 2.3 TB a year with everything local; levers 3 and 4 are not taken (r11). With write records in
-  object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs block data out of RocksDB
-  (lever 5, Q5). §7 states the levers and the decision.
+  object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs old bodies out of RocksDB
+  (lever 5, the optional D11: about 1.0–1.3 TB a year, an estimate until T19). §7 states the levers and the decision.
+- **Bodies only in object storage (D11).** After a strip, old bodies exist only in the stores (and in local segments
+  until D7 retention removes them). A store that later loses objects loses those bodies unless another store holds
+  them; coverage reports the loss as a gap. Mitigation: stripping needs every configured store to hold a verified copy,
+  so two independent stores give redundancy; off by default.
+- **Joining and repair with D11.** Peers cannot catch up below a stripping node's body cursor: new nodes join from a
+  checkpoint, and until read-back exists, from-genesis replay and D9 repair need a peer that keeps every body (D11).
+- **Stripping stalls (D11)** without a regular `verify`, at a gap, or during a store outage; RocksDB then grows as
+  without D11, and status shows the height and why. Safe by design (H11), visible in status.
 
 ## 11. Related findings (out of scope)
 
@@ -621,13 +743,14 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   Parquet files without rewriting them (`ducklake_add_data_files`), which would give catalog snapshots and SQL across
   segments. It would be an optional tool that builds the catalog from the manifests; the node's write path, coverage,
   retention and proofs stay on plain Parquet and manifests (D4), so correctness never depends on the catalog. Gated on
-  shipping the extension for offline use (yano#137). Its value for analytics is limited while block bodies stay in
-  RocksDB (Q5): the archive holds state write records, not payments.
-- **Lever 5 and catch-up.** If block bodies ever leave RocksDB (Q5), joining nodes need another source for old
-  bodies: the archive node reading them back from object storage, the joining node reading the bucket directly
-  (verified against certificates), or fast sync from a state snapshot (above). Direction (maintainer, r12): fast sync
-  from a state snapshot is the default way to join; the archive node reading old bodies back from object storage is an
-  operator option for nodes that must replay from genesis. A later ADR.
+  shipping the extension for offline use (yano#137). Its value for analytics is limited unless D11 is on: without
+  it the archive holds state write records, not payments.
+- **Lever 5 and catch-up.** Lever 5 is the optional D11 (r13). Joining nodes start from a ledger checkpoint by default
+  (maintainer, 2026-12-17, option C); fast sync from a verified state snapshot (above) stays a later ADR. Read-back
+  (the archive node serving old bodies from the archive to its API and to catch-up peers, option A) is an operator
+  option the maintainer approved; it is left to a later revision because it puts archive reads on the validator's
+  paths (D11). Until then, from-genesis replay on a chain where every body holder strips needs a peer that keeps every
+  body.
 - The existing `LiveStateCostBenchmark` T16 fixture no longer funds its wallets on this base (gateway readiness facts
   must be applied first); M0's harness does this. Fix in M1.
 
@@ -640,8 +763,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   covered by I14; older heights come from the archive). `prune-proofs` keeps 10,000.
 - **Q4. In-process sealing and folding.** Lean: in-process with D6's limits; a separate process only if T9, T10 or T14
   show a problem.
-- **Q5. Block bodies in the archive.** Lean: not in this ADR; the maintainer keeps bodies in RocksDB. If it is taken
-  up later, joining uses fast sync by default and archive read-back as an option (§11, r12).
+- **Q5. Block bodies in the archive.** **Resolved in r13: the optional D11** (maintainer, 2026-12-17): off by
+  default, stub level first (header-only deferred until T19), joining from a checkpoint by default, read-back a later
+  operator option (§11).
 - **Q6. Defaults** for `segment-heights` (10,000), `snapshot-every-heights` (100,000), `queue-max-mb` (16,384): fixed
   by T4 and T10.
 - **Q7. Encryption.** Lean: the bucket's encryption at rest and private access; no archive-level encryption in v1.
@@ -795,3 +919,13 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **r12** (2026-12-17; maintainer directions): §11: DuckLake is not planned (optional read-side tool later only if it
   brings a concrete benefit); if lever 5 is taken up, fast sync from a state snapshot is the default way to join and
   archive read-back an operator option (Q5).
+- **r13** (2026-12-17; maintainer decisions on lever 5, kept to the simplest design):
+  - D11: optional body archive, one setting `storage.history.archive-bodies` (off by default; `archive` tier on an MPF
+    chain with at least one store). The sealer writes each height's full messages into a body part of the segment; the
+    existing body-stripping tick strips to the minimum of the anchor horizon, the sink cursors and the contiguous
+    height whose segments are verified (`verify`'s segment marker, which now checks bodies) and held by every store
+    (D7 rule 1). `stripBodies`'s stub stays local; proofs, indexes, receipts and exits never need the archive. No
+    `retention.enabled` (removed by ADR-071 M6); the archive tier accepts a body cursor with the setting (D1).
+    Joining from a ledger checkpoint by default; read-back left to a later revision; header-only deferred until T19.
+  - H11, T19, T20, M5 (stacked on M3; entry gate T19). §2, §3 (archived bodies untrusted; they leave the node, Q7),
+    D1, D2, D4, D8, D10, §5, §7 (lever-5 row: about 1.0–1.3 TB a year of RocksDB, an estimate), §10, §11, Q5 resolved.
