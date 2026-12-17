@@ -39,9 +39,18 @@ public final class AppLedgerTestFixtures {
 
     public static AuthenticatedStateBackend stateBackend(AppLedgerStore store) { return store.stateBackend(); }
 
+    /**
+     * Commits {@code block} on top of the tip with {@code root} as its state root and no state writes of its own: the
+     * caller has written the trie nodes, if any. Through the one commit point, with a state commit that stages nothing.
+     */
     public static void commitBlock(AppLedgerStore store, AppBlock block, byte[] hash,
                                    byte[] root, WriteBatch batch) {
-        store.commitBlock(block, hash, root, batch);
+        store.commitBlock(block, hash, new RootOnlyStateCommit(store, block.height(), root), batch, List.of());
+    }
+
+    /** Replaces the stored tip block with {@code block}, the same block with another certificate. */
+    public static void rewriteTipBlock(AppLedgerStore store, AppBlock block) {
+        store.rewriteTipBlockForTesting(block);
     }
 
     public static void commitPreparedBlock(AppLedgerStore store, AppBlock block, byte[] hash,
@@ -85,6 +94,24 @@ public final class AppLedgerTestFixtures {
 
     public static byte[] stateRoot(AppLedgerStore store) { return store.stateRoot(); }
 
+    /** Turns on write-record capture (ADR-076 D3), with the free space reported as unlimited. */
+    public static void enableStateHistory(AppLedgerStore store) {
+        store.enableStateHistoryForTesting(StateHistorySettings.DEFAULTS, () -> Long.MAX_VALUE,
+                System::currentTimeMillis);
+    }
+
+    /** The keys of height {@code height}'s queued write record, in record order; empty when it is not queued. */
+    public static List<byte[]> stateChangeKeys(AppLedgerStore store, long height) {
+        return StateChangeRecordCodec.decode(store.stateChangeRecordParts(height)).stream()
+                .map(StateChangeRecordCodec.Entry::key).toList();
+    }
+
+    /** The D2 digest of height {@code height}'s queued write record, in hex. */
+    public static String stateChangeDigest(AppLedgerStore store, long height) {
+        return com.bloxbean.cardano.yaci.core.util.HexUtil.encodeHexString(StateChangeRecordCodec.digest(
+                StateChangeRecordCodec.decode(store.stateChangeRecordParts(height))));
+    }
+
     public static Optional<byte[]> voteLockEnvelope(AppLedgerStore store, long height) {
         return store.voteLockEnvelope(height);
     }
@@ -113,5 +140,34 @@ public final class AppLedgerTestFixtures {
     }
     public static String submitGovernance(AppLedgerRuntime runtime, String topic, byte[] command) {
         return runtime.submitGovernance(topic, command);
+    }
+
+    /** A prepared state commit that stages nothing and reports {@code root}: for blocks whose trie nodes are written. */
+    private static final class RootOnlyStateCommit implements StagedStateCommit {
+        private final StateCommitmentIdentity identity;
+        private final long baseHeight;
+        private final byte[] baseRoot;
+        private final long targetHeight;
+        private final byte[] root;
+        private boolean staged;
+
+        private RootOnlyStateCommit(AppLedgerStore store, long targetHeight, byte[] root) {
+            this.identity = store.stateCommitmentIdentity();
+            this.baseHeight = store.tipHeight();
+            byte[] committed = store.stateRoot();
+            this.baseRoot = committed != null ? committed : new byte[32];
+            this.targetHeight = targetHeight;
+            this.root = root.clone();
+        }
+
+        @Override public StateCommitmentIdentity identity() { return identity; }
+        @Override public long baseHeight() { return baseHeight; }
+        @Override public byte[] baseRoot() { return baseRoot.clone(); }
+        @Override public long targetHeight() { return targetHeight; }
+        @Override public byte[] stateRoot() { return root.clone(); }
+        @Override public int mutationCount() { return 0; }
+        @Override public boolean staged() { return staged; }
+        @Override public void stage(WriteBatch batch) { staged = true; }
+        @Override public void close() { }
     }
 }

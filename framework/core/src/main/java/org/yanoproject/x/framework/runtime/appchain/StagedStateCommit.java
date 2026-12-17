@@ -13,4 +13,12 @@ interface StagedStateCommit extends PreparedStateCommit {
      */
     default void durable() {
     }
+
+    /**
+     * Called once if the block's commit failed after this commit was staged, whether before or after its batch was
+     * written: a backend that keeps memory of what it staged finds out what landed. Never called after
+     * {@link #durable()}.
+     */
+    default void commitFailed() {
+    }
 }

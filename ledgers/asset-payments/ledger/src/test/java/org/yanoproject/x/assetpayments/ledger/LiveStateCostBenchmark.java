@@ -420,10 +420,8 @@ public final class LiveStateCostBenchmark {
      * {@code keepBlocks}.
      */
     private static Map<String, Object> applyTier(Config config, LargeStateHarness harness) {
+        // ADR-076 D1: every tier prunes trie versions below the window; only prune-history also drops block data.
         Map<String, Object> pass = new LinkedHashMap<>();
-        if ("archive".equals(config.tier())) {
-            return pass;
-        }
         long tip = harness.tipHeight();
         long anchored = tip / config.anchorEvery() * config.anchorEvery();
         long stable = Math.max(0, anchored - config.anchorEvery());

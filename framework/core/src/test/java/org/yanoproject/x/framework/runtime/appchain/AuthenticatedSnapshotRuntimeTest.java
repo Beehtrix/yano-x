@@ -394,7 +394,7 @@ class AuthenticatedSnapshotRuntimeTest {
         return runtime(ledger, Path.of("build/snapshot-test-archives"));
     }
 
-    private static AuthenticatedSnapshotRuntime runtime(AppLedgerStore ledger, Path archiveDirectory) {
+    static AuthenticatedSnapshotRuntime runtime(AppLedgerStore ledger, Path archiveDirectory) {
         return runtime(ledger, archiveDirectory, false);
     }
 
@@ -447,7 +447,7 @@ class AuthenticatedSnapshotRuntimeTest {
         return buildSnapshot(ledger, runtime, List.of(new SnapshotEntry(account, value)));
     }
 
-    private static SnapshotDescriptorV1 buildSnapshot(
+    static SnapshotDescriptorV1 buildSnapshot(
             AppLedgerStore ledger, AuthenticatedSnapshotRuntime runtime, List<SnapshotEntry> entries) {
         CandidateState candidate = ledger.stateBackend().beginCandidate(0, new byte[32], 1);
         new StateCommitmentGuard(IDENTITY).apply(1, candidate);
@@ -484,14 +484,14 @@ class AuthenticatedSnapshotRuntimeTest {
                 AuthenticatedSnapshotSeriesDescriptorV1.RecoveryCoverage.DATASET);
     }
 
-    private static AppBlock block(byte[] root) {
+    static AppBlock block(byte[] root) {
         return new AppBlock(AppBlock.BLOCK_VERSION, "snapshot-test", 1,
                 AppBlock.GENESIS_PREV_HASH, 1, repeated(1), 1,
                 AppBlockCodec.messagesRoot(List.of()), root, List.of(), new byte[32],
                 FinalityCert.empty());
     }
 
-    private static AppLedgerStore ledger(Path path) {
+    static AppLedgerStore ledger(Path path) {
         return new AppLedgerStore(path.toString(), LoggerFactory.getLogger("snapshot-test"), IDENTITY);
     }
 

@@ -11,26 +11,37 @@ import java.util.OptionalLong;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** ADR-071 D9: the storage tier, its windows, and the anchored versions it keeps (I14). */
+/** ADR-071 D9, ADR-076 D1: the storage tier, its windows, and the anchored versions it keeps (I14). */
 class StorageTierSettingsTest {
     @Test
-    void defaultsToTheArchiveTierWithATenThousandHeightWindow() {
+    void defaultsToTheArchiveTierWithATwoThousandHeightWindow() {
         StorageTierSettings defaults = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of()));
 
-        // Pruning is opt-in: by default a node keeps all history.
+        // ADR-076 D1: the default archive tier prunes trie versions and keeps a state history archive instead.
         assertThat(defaults.tier()).isEqualTo(StorageTierSettings.Tier.ARCHIVE);
-        assertThat(defaults.prunesTrieVersions()).isFalse();
+        assertThat(defaults.prunesTrieVersions()).isTrue();
+        assertThat(defaults.capturesStateHistory()).isTrue();
         assertThat(defaults.prunesHistory()).isFalse();
         assertThat(defaults.needsArchivePeer()).isFalse();
-        assertThat(defaults.retainHeights()).isEqualTo(10_000);
+        assertThat(defaults.retainHeights()).isEqualTo(2_000);
         assertThat(defaults.intervalSeconds()).isEqualTo(3_600);
         assertThat(defaults.markThreads()).isEqualTo(2);
         assertThat(defaults.archivePeers()).isEmpty();
-        assertThat(defaults.retainFrom(8_000)).isEqualTo(1);
-        assertThat(defaults.retainFrom(10_001)).isEqualTo(2);
+        assertThat(defaults.retainFrom(1_500)).isEqualTo(1);
+        assertThat(defaults.retainFrom(2_001)).isEqualTo(2);
         assertThat(defaults.retainFrom(0)).isZero();
+        assertThat(defaults.history()).isEqualTo(StateHistorySettings.DEFAULTS);
         assertThat(AppChainConfig.builder("defaults").signingKeyHex("").build().retentionKeepBlocks())
                 .isEqualTo(10_000);
+    }
+
+    @Test
+    void thePruneTiersKeepATenThousandHeightWindow() {
+        assertThat(tier("prune-proofs").retainHeights()).isEqualTo(10_000);
+        assertThat(tier("prune-history").retainHeights()).isEqualTo(10_000);
+        assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StorageTierSettings.TIER, "archive", StorageTierSettings.RETAIN_HEIGHTS, "500")))
+                .retainHeights()).isEqualTo(500);
     }
 
     @Test
@@ -40,7 +51,8 @@ class StorageTierSettingsTest {
         StorageTierSettings history = tier("prune-history");
 
         assertThat(archive.tier()).isEqualTo(StorageTierSettings.Tier.ARCHIVE);
-        assertThat(archive.prunesTrieVersions()).isFalse();
+        assertThat(archive.prunesTrieVersions()).isTrue();
+        assertThat(archive.capturesStateHistory()).isTrue();
         assertThat(archive.prunesHistory()).isFalse();
         assertThat(archive.needsArchivePeer()).isFalse();
 
@@ -48,12 +60,14 @@ class StorageTierSettingsTest {
         assertThat(proofs.tier()).isEqualTo(StorageTierSettings.Tier.PRUNE_PROOFS);
         assertThat(proofs.tier().wire()).isEqualTo("prune-proofs");
         assertThat(proofs.prunesTrieVersions()).isTrue();
+        assertThat(proofs.capturesStateHistory()).isFalse();
         assertThat(proofs.prunesHistory()).isFalse();
         assertThat(proofs.needsArchivePeer()).isFalse();
 
         assertThat(history.tier()).isEqualTo(StorageTierSettings.Tier.PRUNE_HISTORY);
         assertThat(history.tier().wire()).isEqualTo("prune-history");
         assertThat(history.prunesTrieVersions()).isTrue();
+        assertThat(history.capturesStateHistory()).isFalse();
         assertThat(history.prunesHistory()).isTrue();
         assertThat(history.needsArchivePeer()).isTrue();
     }
@@ -62,9 +76,90 @@ class StorageTierSettingsTest {
     void aJmtChainKeepsEveryTrieVersionInEveryTier() {
         StorageTierSettings jmt = StorageTierSettings.from(config(StateCommitmentProfiles.CLASSIC_JMT,
                 Map.of(StorageTierSettings.TIER, "prune-history")));
+        StorageTierSettings jmtArchive = StorageTierSettings.from(config(StateCommitmentProfiles.CLASSIC_JMT,
+                Map.of(StorageTierSettings.TIER, "archive")));
 
         assertThat(jmt.prunesTrieVersions()).isFalse();
         assertThat(jmt.prunesHistory()).isTrue();
+        // ADR-076 D1: a classic-jmt archive keeps every version and has no state history archive.
+        assertThat(jmtArchive.prunesTrieVersions()).isFalse();
+        assertThat(jmtArchive.capturesStateHistory()).isFalse();
+    }
+
+    /** ADR-076 D3, D4: the history settings, in MiB, with their defaults and bounds. */
+    @Test
+    void theHistorySettingsParseInMebibytes() {
+        StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.QUEUE_MAX_MB, "100", StateHistorySettings.MIN_FREE_MB, "0",
+                StateHistorySettings.MAX_RECORD_MB, "2", StateHistorySettings.DIR, " /data/history "))).history();
+
+        assertThat(history.queueMaxBytes()).isEqualTo(100L << 20);
+        assertThat(history.minFreeBytes()).isZero();
+        assertThat(history.maxRecordBytes()).isEqualTo(2L << 20);
+        assertThat(history.directory("/data/ledger")).isEqualTo(java.nio.file.Path.of("/data/history"));
+        assertThat(StateHistorySettings.DEFAULTS.queueMaxBytes()).isEqualTo(16_384L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.minFreeBytes()).isEqualTo(4_096L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.maxRecordBytes()).isEqualTo(64L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.directory("/data/ledger"))
+                .isEqualTo(java.nio.file.Path.of("/data/ledger-history"));
+        for (String key : new String[]{StateHistorySettings.QUEUE_MAX_MB, StateHistorySettings.MAX_RECORD_MB}) {
+            for (String bad : new String[]{"0", "-1", "many"}) {
+                assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                        Map.of(key, bad)))).as(key + "=" + bad)
+                        .isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining(key);
+            }
+        }
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MIN_FREE_MB, "-1"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MIN_FREE_MB);
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.QUEUE_MAX_MB, "10", StateHistorySettings.MAX_RECORD_MB, "64"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.QUEUE_MAX_MB + " must be at least "
+                        + StateHistorySettings.MAX_RECORD_MB);
+    }
+
+    /** ADR-076 D4: the sealing settings, with their defaults and bounds. */
+    @Test
+    void theSealingSettingsParseWithTheirDefaults() {
+        StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.SEGMENT_HEIGHTS, "500", StateHistorySettings.SEGMENT_MAX_MB, "32",
+                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MEMORY_LIMIT_MB, "128",
+                StateHistorySettings.MAX_RECORD_MB, "32")))
+                .history();
+
+        assertThat(history.segmentHeights()).isEqualTo(500);
+        assertThat(history.segmentMaxBytes()).isEqualTo(32L << 20);
+        assertThat(history.segmentMaxSeconds()).isEqualTo(60);
+        assertThat(history.memoryLimitBytes()).isEqualTo(128L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.segmentHeights()).isEqualTo(10_000);
+        assertThat(StateHistorySettings.DEFAULTS.segmentMaxBytes()).isEqualTo(512L << 20);
+        assertThat(StateHistorySettings.DEFAULTS.segmentMaxSeconds()).isEqualTo(900);
+        assertThat(StateHistorySettings.DEFAULTS.memoryLimitBytes()).isEqualTo(256L << 20);
+        for (String key : new String[]{StateHistorySettings.SEGMENT_HEIGHTS, StateHistorySettings.SEGMENT_MAX_MB,
+                StateHistorySettings.SEGMENT_MAX_SECONDS}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(key, "0")))).as(key).isInstanceOf(IllegalArgumentException.class).hasMessageContaining(key);
+        }
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "63", StateHistorySettings.MAX_RECORD_MB, "1"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+        // The memory limit holds four of the largest records: 255 MiB is below 4 x 64 MiB, 64 MiB holds 4 x 16 MiB.
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "255"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB + " must be at least 4 times "
+                        + StateHistorySettings.MAX_RECORD_MB);
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.MAX_RECORD_MB, "65"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+        assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.MEMORY_LIMIT_MB, "64", StateHistorySettings.MAX_RECORD_MB, "16")))
+                .history().memoryLimitBytes()).isEqualTo(64L << 20);
     }
 
     @Test
@@ -155,29 +250,27 @@ class StorageTierSettingsTest {
         assertThat(StorageTierSettings.pinnedAnchorHeights(new long[0], 150, new long[]{150})).containsExactly(150);
     }
 
-    /** D9: a tier never promises history the store has pruned; no tier is raised in place. */
+    /**
+     * D9, ADR-076 D1: a tier never promises history the store has pruned; no tier is raised in place. A trie-version
+     * watermark is allowed in every tier.
+     */
     @Test
     void aTierPromisingPrunedHistoryIsRefused() {
-        tier("archive").requireStoreHolds("c", 0, 0, 1);
-        tier("archive").requireStoreHolds("c", 0, 0, 0);
-        tier("prune-proofs").requireStoreHolds("c", 0, 0, 90);
-        tier("prune-history").requireStoreHolds("c", 40, 40, 90);
-        tier("prune-history").requireStoreHolds("c", 0, 0, 1);
+        tier("archive").requireStoreHolds("c", 0, 0);
+        tier("prune-proofs").requireStoreHolds("c", 0, 0);
+        tier("prune-history").requireStoreHolds("c", 40, 40);
+        tier("prune-history").requireStoreHolds("c", 0, 0);
 
-        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 40, 0, 1))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("restore from an archive or keep the lower tier");
-        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 0, 0, 90))
-                .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 0, 40, 1))
-                .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 40, 90))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("storage tier prune-proofs");
-        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 0, 90))
-                .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 0, 40, 90))
-                .isInstanceOf(IllegalStateException.class);
+        for (String refusing : new String[]{"archive", "prune-proofs"}) {
+            assertThatThrownBy(() -> tier(refusing).requireStoreHolds("c", 40, 0)).as(refusing)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("storage tier " + refusing)
+                    .hasMessageContaining("restore from an archive or keep the lower tier");
+            assertThatThrownBy(() -> tier(refusing).requireStoreHolds("c", 0, 40)).as(refusing)
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> tier(refusing).requireStoreHolds("c", 40, 40)).as(refusing)
+                    .isInstanceOf(IllegalStateException.class);
+        }
     }
 
     @Test

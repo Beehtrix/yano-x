@@ -3348,8 +3348,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     /**
-     * Operator pruning through the gateway: the same rule as the scheduled pass. Below the requested height it keeps
-     * the trie version of every anchored height from the latest L1-stable anchor on (ADR-071 D9, I14), and it never
+     * Operator pruning through the gateway: the same rule as the scheduled pass, in every tier (ADR-076 D1). Below the
+     * requested height it keeps the trie version of every anchored height from the latest L1-stable anchor on (ADR-071
+     * D9, I14), and it never
      * passes the state machine's retention floor. A request that lands at or below the already pruned height prunes
      * nothing ({@code 0}), never a failure.
      */
@@ -3359,9 +3360,6 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppLedgerStore currentLedger = ledger;
             if (currentLedger == null) {
                 throw new IllegalStateException("App-chain ledger is unavailable");
-            }
-            if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE) {
-                throw new IllegalStateException("this node's storage tier is archive: it keeps every trie version");
             }
             if (!storageTier.trieVersionsPrunable()) {
                 throw new IllegalStateException("this chain's state backend keeps every trie version: it cannot "
@@ -5100,8 +5098,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private Map<String, Object> storageStatus() {
         Map<String, Object> storage = new LinkedHashMap<>();
         storage.put("tier", storageTier.tier().wire());
-        storage.put("trieVersions", storageTier.tier() == StorageTierSettings.Tier.ARCHIVE ? "all"
-                : storageTier.trieVersionsPrunable() ? "window and anchored versions from the latest L1-stable anchor"
+        storage.put("trieVersions", storageTier.trieVersionsPrunable()
+                ? "window and anchored versions from the latest L1-stable anchor"
                 : "all (the state backend does not prune)");
         storage.put("retainHeights", storageTier.retainHeights());
         storage.put("keepBlocks", config.retentionKeepBlocks());
@@ -5118,7 +5116,34 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         } else {
             storage.put("warnings", List.of());
         }
+        storage.put("history", stateHistoryStatus(currentLedger));
         return storage;
+    }
+
+    /**
+     * {@code storage.history} (ADR-076 D6): the state history archive's capture, queue and coverage of
+     * {@code [start, tip]}, or {@code OFF} with the reason on a node that keeps none.
+     */
+    private Map<String, Object> stateHistoryStatus(AppLedgerStore currentLedger) {
+        Optional<StateHistoryQueue> queue = currentLedger == null ? Optional.empty() : currentLedger.stateHistory();
+        Map<String, Object> history = new LinkedHashMap<>();
+        if (queue.isPresent()) {
+            long tip = currentLedger.tipHeight();
+            history.putAll(queue.get().status(tip));
+            currentLedger.stateHistorySealer().ifPresent(sealer -> sealer.addStatus(history, tip));
+            history.put("dir", storageTier.history().directory(ledgerPath).toString());
+            return history;
+        }
+        history.put("state", "OFF");
+        if (storageTier.tier() == StorageTierSettings.Tier.ARCHIVE && !storageTier.trieVersionsPrunable()) {
+            history.put("reason", "a classic-jmt chain keeps every trie version in the archive tier; the state "
+                    + "history archive is MPF-only");
+        } else if (storageTier.tier() != StorageTierSettings.Tier.ARCHIVE) {
+            history.put("reason", "storage tier " + storageTier.tier().wire() + " keeps no state history archive");
+        } else {
+            history.put("reason", "the ledger is not open");
+        }
+        return history;
     }
 
     private Map<String, Object> stateCommitmentStatus() {
@@ -5598,7 +5623,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.ledger = ledgerStore;
             verifyOperatingProfile(ledgerStore, existingStore);
             storageTier.requireStoreHolds(config.chainId(), ledgerStore.pruneCursor(),
-                    ledgerStore.historyPruneCursor(), ledgerStore.stateBackend().oldestProvableHeight());
+                    ledgerStore.historyPruneCursor());
+            if (storageTier.capturesStateHistory()) {
+                // ADR-076 D3: this ledger's winning commits capture their write records from now on.
+                ledgerStore.enableStateHistory(storageTier.history(), config.chainId());
+                // ADR-076 D4, D6: one sealer thread per runtime generation, joined when the ledger closes.
+                ledgerStore.startStateHistorySealer(storageTier.history(), config.chainId());
+            }
             // Integrity check catches a corrupt/partial restore (E5.3) at startup.
             if (!ledgerStore.stateBackend().verifyIntegrity().valid()) {
                 throw new IllegalStateException("App-chain ledger integrity check failed for '"

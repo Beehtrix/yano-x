@@ -71,7 +71,8 @@ final class SnapshotManifest {
             // instead of a bare RocksDB error.
             // 4 (ADR-059 addition 15): adds app_outcomes, the outcome records and their lookup index.
             // 5 (ADR-071 D5): adds app_envelope_dedupe_v1, the E2 dedupe set a restored node checks replays against.
-            manifest.put("ledgerFormat", 5);
+            // 6 (ADR-076 D3): adds app_state_changes, the queue of write records for the state history archive.
+            manifest.put("ledgerFormat", 6);
             manifest.put("columnFamilies", List.copyOf(columnFamilies));
             manifest.put("chainId", chainId);
             manifest.put("height", height);

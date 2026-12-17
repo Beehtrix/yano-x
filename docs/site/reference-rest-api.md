@@ -195,10 +195,11 @@ privileged.
 
 ## Pruned history
 
-A node in a pruning [storage tier](/reference/configuration/#storage-tiers)
-answers `410 Gone` with a typed body for what it no longer holds. An `archive`
-node answers all of these routes. A page read that a prune overtakes answers
-the same `410`, never a partial page or an empty body.
+In every [storage tier](/reference/configuration/#storage-tiers) a node answers
+`410 Gone` with a typed body for what it no longer holds: every tier prunes
+trie versions outside its window (`STATE_PRUNED`), and `prune-history` also
+drops block history (`PRUNED`). A page read that a prune overtakes answers the
+same `410`, never a partial page or an empty body.
 `GET /blocks/{height}` still answers `200` below the history window, with the
 header and an empty `messages` list.
 
@@ -242,7 +243,20 @@ holds its id; it then answers with its position:
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
-`historyPrunedThrough` and `warnings`.
+`historyPrunedThrough`, `warnings` and `history`. `storage.history` describes
+the state history archive (ADR-076): `state` (`OK`; `LAGGING` when the oldest
+queued range is past twice a sealing threshold; `DEGRADED` on a gap or while
+capture is suspended; `FAILED` when a start check or the last seal failed, with
+`failure`; or `OFF` with a `reason` outside the `archive` tier or on a
+`classic-jmt` chain), `start`, `queueBytes`, `queueMaxBytes`, `queueHeights`,
+`captureSuspended` (with `suspendedReason`), `newestSealedHeight`,
+`sealLagHeights`, `oldestQueuedAgeMs`, `segments`, `seals`, `lastSealMillis`,
+`lastSealBytes`, `lastSealHeights`, `gapCount`, `gapHeights`, `gaps` (the
+oldest 100 gap ranges, each `from`, `to` and the `skipNotes` that explain it,
+with `gapsTruncated: true` when there are more), `lastError` when there is
+one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
+`free-space-sample-stale`, `record-too-large`, `encoding-failed`,
+`no-write-record` or `internal`.
 
 ## Submission semantics
 

@@ -111,6 +111,11 @@ public final class AppLedgerStore implements AutoCloseable {
      * committed atomically with each block and carried by snapshots. Never in any root.
      */
     private static final byte[] CF_ENVELOPE_DEDUPE = "app_envelope_dedupe_v1".getBytes(StandardCharsets.UTF_8);
+    /**
+     * ADR-076 D3: the state history queue, each committed block's write record under
+     * {@code u64be(height) ‖ u32be(part)}, written in the block's batch while capture is on.
+     */
+    private static final byte[] CF_STATE_CHANGES = "app_state_changes".getBytes(StandardCharsets.UTF_8);
     /** Dedupe-set key tag: {@code 0x00 ‖ messageId} → {@code u64be(expiresAt)}, one per retained id. */
     private static final byte DEDUPE_ID = 0;
     /** Dedupe-set key tag: {@code 0x01 ‖ u64be(expiresAt) ‖ messageId} → empty, the expiry order of non-durable ids. */
@@ -120,9 +125,9 @@ public final class AppLedgerStore implements AutoCloseable {
     /** Our own temporary mark set ({@link MpfReachableMarks}), left by an interrupted prune: matched exactly. */
     private static final Pattern MPF_PRUNE_MARKS =
             Pattern.compile(Pattern.quote(MpfReachableMarks.CF_PREFIX) + "[0-9]+");
-    private static final int STANDARD_COLUMN_FAMILY_COUNT = 22;
+    private static final int STANDARD_COLUMN_FAMILY_COUNT = 23;
     /**
-     * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The 22
+     * Total write-ahead-log size above which RocksDB flushes the column families that hold the oldest log. The
      * column families share one log, and a log file is kept until every family with data in it has flushed, so a
      * rarely written family would otherwise keep gigabytes of logs alive (RocksDB's default limit is four times the
      * total memtable size).
@@ -179,6 +184,11 @@ public final class AppLedgerStore implements AutoCloseable {
     private final ColumnFamilyHandle snapshotLifecycleCf;
     private final ColumnFamilyHandle outcomesCf;
     private final ColumnFamilyHandle envelopeDedupeCf;
+    private final ColumnFamilyHandle stateChangesCf;
+    /** ADR-076 D3: the state history queue while capture is on for this ledger; {@code null} otherwise. */
+    private volatile StateHistoryQueue stateHistory;
+    private volatile StateHistorySealer stateHistorySealer;
+    private final String path;
     private final RocksDbNodeStore mpfNodeStore;
     private final SharedRocksDbJmtStore jmtStore;
     private final StateCommitmentIdentity stateCommitmentIdentity;
@@ -202,6 +212,7 @@ public final class AppLedgerStore implements AutoCloseable {
     AppLedgerStore(String path, Logger log, StateCommitmentIdentity identity,
                    StateCommitFaultInjector stateCommitFaults) {
         this.log = Objects.requireNonNull(log, "log");
+        this.path = Objects.requireNonNull(path, "path");
         this.stateCommitmentIdentity = Objects.requireNonNull(identity, "identity");
         this.stateCommitFaults = Objects.requireNonNull(stateCommitFaults, "stateCommitFaults");
         String profileId = stateCommitmentIdentity.profile().id();
@@ -219,14 +230,16 @@ public final class AppLedgerStore implements AutoCloseable {
         RocksDB openedDb;
         try (ColumnFamilyOptions defaultCfOptions = new ColumnFamilyOptions();
              ColumnFamilyOptions mpfCfOptions = new ColumnFamilyOptions()
-                     .useFixedLengthPrefixExtractor(1)) {
+                     .useFixedLengthPrefixExtractor(1);
+             ColumnFamilyOptions stateChangesCfOptions = stateChangesOptions();
+             ColumnFamilyOptions blockDataCfOptions = blockDataOptions()) {
             List<ColumnFamilyDescriptor> descriptors = new ArrayList<>(List.of(
                     new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_BLOCKS, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_BLOCKS, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_META, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_MSGS, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_MSGS, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_MPF_NODES, mpfCfOptions),
-                    new ColumnFamilyDescriptor(CF_QUERY_INDEX, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_QUERY_INDEX, blockDataCfOptions),
                     new ColumnFamilyDescriptor(CF_FX_RECORDS, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_FX_RUNTIME, defaultCfOptions),
                     new ColumnFamilyDescriptor(SharedRocksDbJmtStore.CF_NODES, defaultCfOptions),
@@ -241,8 +254,9 @@ public final class AppLedgerStore implements AutoCloseable {
                     new ColumnFamilyDescriptor(CF_SNAPSHOT_LIFECYCLE, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_OBSERVATIONS, defaultCfOptions),
                     new ColumnFamilyDescriptor(CF_OBSERVATION_RUNTIME, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_OUTCOMES, defaultCfOptions),
-                    new ColumnFamilyDescriptor(CF_ENVELOPE_DEDUPE, defaultCfOptions)));
+                    new ColumnFamilyDescriptor(CF_OUTCOMES, blockDataCfOptions),
+                    new ColumnFamilyDescriptor(CF_ENVELOPE_DEDUPE, defaultCfOptions),
+                    new ColumnFamilyDescriptor(CF_STATE_CHANGES, stateChangesCfOptions)));
             for (byte[] staleMarks : staleMpfGcColumnFamilies(path)) {
                 descriptors.add(new ColumnFamilyDescriptor(staleMarks, defaultCfOptions));
             }
@@ -275,6 +289,7 @@ public final class AppLedgerStore implements AutoCloseable {
             this.observationRuntimeCf = cfHandles.get(19);
             this.outcomesCf = cfHandles.get(20);
             this.envelopeDedupeCf = cfHandles.get(21);
+            this.stateChangesCf = cfHandles.get(22);
             this.mpfProofPruneWatermark = metaLong(KEY_MPF_PROOF_PRUNE_WATERMARK, 1);
             this.mpfProofPinnedHeights = decodeHeights(getMeta(KEY_MPF_PROOF_PINNED_HEIGHTS.getBytes(StandardCharsets.UTF_8)));
             dropStaleMpfGcColumnFamilies();
@@ -299,6 +314,135 @@ public final class AppLedgerStore implements AutoCloseable {
 
     RocksDbNodeStore mpfNodeStore() {
         return mpfNodeStore;
+    }
+
+    /**
+     * Options of the block-data column families ({@code app_blocks}, {@code app_msgs}, {@code app_query_index},
+     * {@code app_outcomes}; ADR-076 D10): ZSTD at its default level (3) and 16 KiB blocks. Measured on payment blocks (T11), this keeps
+     * about 11 % fewer bytes than Snappy with 4 KiB blocks, at less compaction CPU and faster block reads. A node-local
+     * storage option, not a format: files written with the old options are read as they are and rewritten by
+     * compaction.
+     */
+    private static ColumnFamilyOptions blockDataOptions() {
+        return new ColumnFamilyOptions()
+                .setCompressionType(CompressionType.ZSTD_COMPRESSION)
+                .setBottommostCompressionType(CompressionType.ZSTD_COMPRESSION)
+                .setTableFormatConfig(new BlockBasedTableConfig().setBlockSize(16 * 1024));
+    }
+
+    /**
+     * The queue's column family options (ADR-076 D3): ZSTD, no bloom filter, and the L0 and pending-compaction write
+     * stalls disabled, so this family alone can never stop the database's writes; its size is bounded by the queue
+     * bound instead.
+     */
+    private static ColumnFamilyOptions stateChangesOptions() {
+        return new ColumnFamilyOptions()
+                .setCompressionType(CompressionType.ZSTD_COMPRESSION)
+                .setTableFormatConfig(new BlockBasedTableConfig()) // no filter policy: no bloom filter
+                .setLevel0SlowdownWritesTrigger(Integer.MAX_VALUE)
+                .setLevel0StopWritesTrigger(Integer.MAX_VALUE)
+                .setSoftPendingCompactionBytesLimit(0)
+                .setHardPendingCompactionBytesLimit(0);
+    }
+
+    /**
+     * Turns on write-record capture for this ledger (ADR-076 D3): the runtime's own ledger in the {@code archive} tier
+     * on the MPF backend. Its later winning commits stage their write records, or skip notes, into their batches.
+     * Rebuilds the queue's memory from the column family and starts its free-space timer. Offline destination stores
+     * never call it.
+     */
+    synchronized StateHistoryQueue enableStateHistory(StateHistorySettings settings, String name) {
+        return enableStateHistory(settings, name,
+                StateHistoryQueue.volumeFreeSpace(java.nio.file.Path.of(path)), System::currentTimeMillis, true);
+    }
+
+    /** As {@link #enableStateHistory(StateHistorySettings, String)}, with the free space and clock given (tests). */
+    synchronized StateHistoryQueue enableStateHistoryForTesting(StateHistorySettings settings,
+                                                               java.util.function.LongSupplier freeSpace,
+                                                               java.util.function.LongSupplier clockMs) {
+        return enableStateHistory(settings, "test", freeSpace, clockMs, false);
+    }
+
+    /**
+     * The one way capture is turned on: MPF only, once per open ledger. With {@code timer} the free space is sampled
+     * once a second on a daemon thread; without, only when the caller asks.
+     */
+    synchronized StateHistoryQueue enableStateHistory(StateHistorySettings settings, String name,
+                                                      java.util.function.LongSupplier freeSpace,
+                                                      java.util.function.LongSupplier clockMs, boolean timer) {
+        if (!(stateBackend instanceof MpfAuthenticatedStateBackend)) {
+            throw new IllegalStateException("the state history archive needs the MPF backend");
+        }
+        if (stateHistory != null) {
+            throw new IllegalStateException("state history capture is already on");
+        }
+        StateHistoryQueue queue = new StateHistoryQueue(db, stateChangesCf, metaCf, settings, freeSpace, clockMs,
+                timer, name, log);
+        this.stateHistory = queue;
+        return queue;
+    }
+
+    /** The state history queue while capture is on for this ledger (ADR-076 D3). */
+    Optional<StateHistoryQueue> stateHistory() {
+        return Optional.ofNullable(stateHistory);
+    }
+
+    /**
+     * Starts the state history sealer of this ledger's queue (ADR-076 D4, D6) on its own thread, writing segments to
+     * {@code settings}' directory. It is stopped and joined before the ledger closes.
+     */
+    synchronized StateHistorySealer startStateHistorySealer(StateHistorySettings settings, String chainId) {
+        StateHistorySealer sealer = stateHistorySealer(settings, chainId, System::currentTimeMillis,
+                StateHistorySealer.Faults.NONE);
+        sealer.start(chainId);
+        return sealer;
+    }
+
+    /** As {@link #startStateHistorySealer}, without starting its thread: the caller runs its passes (tests). */
+    synchronized StateHistorySealer stateHistorySealer(StateHistorySettings settings, String chainId,
+                                                       java.util.function.LongSupplier clockMs,
+                                                       StateHistorySealer.Faults faults) {
+        StateHistoryQueue queue = stateHistory;
+        if (queue == null) {
+            throw new IllegalStateException("state history capture is off");
+        }
+        if (stateHistorySealer != null) {
+            throw new IllegalStateException("the state history sealer already exists");
+        }
+        StateHistorySealer sealer = new StateHistorySealer(queue, this,
+                StateHistorySegment.ChainIdentity.of(chainId, stateCommitmentIdentity), settings,
+                settings.directory(path), clockMs, faults, log);
+        this.stateHistorySealer = sealer;
+        return sealer;
+    }
+
+    /** The state history sealer, once started. */
+    Optional<StateHistorySealer> stateHistorySealer() {
+        return Optional.ofNullable(stateHistorySealer);
+    }
+
+    /** Stops and forgets the sealer, so another can be made over the same queue (tests). */
+    synchronized void stopStateHistorySealerForTesting() {
+        StateHistorySealer sealer = stateHistorySealer;
+        stateHistorySealer = null;
+        if (sealer != null) {
+            sealer.close();
+        }
+    }
+
+    /** The parts of height {@code height}'s queued write record, in part order; empty when it is not queued. */
+    List<byte[]> stateChangeRecordParts(long height) {
+        List<byte[]> parts = new ArrayList<>();
+        try (RocksIterator iterator = db.newIterator(stateChangesCf)) {
+            for (iterator.seek(StateChangeRecordCodec.key(height, 0));
+                 iterator.isValid() && StateChangeRecordCodec.height(iterator.key()) == height; iterator.next()) {
+                parts.add(iterator.value());
+            }
+            iterator.status();
+        } catch (RocksDBException failure) {
+            throw new IllegalStateException("state history queue unreadable at height " + height, failure);
+        }
+        return parts;
     }
 
     AuthenticatedStateBackend stateBackend() {
@@ -1996,36 +2140,43 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
-     * Atomically commit a finalized block: block bytes (with cert), tip, message
-     * index and everything already staged in {@code batch} (MPF nodes + state
-     * writes from apply).
-     */
-    void commitBlock(AppBlock block, byte[] blockHash, byte[] newStateRoot, WriteBatch batch) {
-        commitBlock(block, blockHash, newStateRoot, batch, List.of());
-    }
-
-    /**
-     * Commit with extra meta writes in the SAME atomic batch — used by
-     * chain-governed membership (ADR 008.3): pending-approval state and
-     * membership epochs commit atomically with the block that changed them.
-     */
-    void commitBlock(AppBlock block, byte[] blockHash, byte[] newStateRoot, WriteBatch batch,
-                     List<GovernedMembership.MetaWrite> metaWrites) {
-        commitBlockWrites(block, blockHash, newStateRoot, batch, metaWrites);
-    }
-
-    /**
-     * Consume a frozen authenticated-state update into the same durable batch
-     * as the finalized block, indexes, effects, tip, and current root.
+     * Atomically commit a finalized block: block bytes (with cert), tip, message index, the frozen authenticated-state
+     * update and everything already staged in {@code batch}, plus {@code metaWrites} (chain-governed membership, ADR
+     * 008.3), in one durable batch. This is the one commit point of every block (ADR-076 D3): the state commit stages
+     * its write record, when capture is on, into the same batch.
      */
     void commitBlock(AppBlock block, byte[] blockHash, StagedStateCommit stateCommit,
                      WriteBatch batch, List<GovernedMembership.MetaWrite> metaWrites) {
         Objects.requireNonNull(stateCommit, "stateCommit");
         validatePreparedStateCommit(block, stateCommit);
-        stateCommit.stage(batch);
-        stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_LEDGER_STAGE);
-        commitBlockWrites(block, blockHash, stateCommit.stateRoot(), batch, metaWrites);
+        try {
+            stateCommit.stage(batch);
+            stateCommitFaults.at(StateCommitFaultInjector.FaultPoint.BEFORE_LEDGER_STAGE);
+            commitBlockWrites(block, blockHash, stateCommit.stateRoot(), batch, metaWrites);
+        } catch (RuntimeException | Error failure) {
+            try {
+                stateCommit.commitFailed();
+            } catch (RuntimeException | Error cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
         stateCommit.durable();
+    }
+
+    /**
+     * Tests only: replaces the stored tip block with {@code block}, which must be the same block (same height and hash)
+     * with another certificate. Writes the block bytes only; nothing else of the commit changes.
+     */
+    void rewriteTipBlockForTesting(AppBlock block) {
+        if (block.height() != tipHeight() || !Arrays.equals(AppBlockCodec.blockHash(block), tipHash())) {
+            throw new IllegalArgumentException("not the tip block");
+        }
+        try (WriteOptions writeOptions = new WriteOptions().setSync(true)) {
+            db.put(blocksCf, writeOptions, heightKey(block.height()), AppBlockCodec.serialize(block));
+        } catch (RocksDBException failure) {
+            throw new RuntimeException("Failed to rewrite the tip block", failure);
+        }
     }
 
     private void validatePreparedStateCommit(AppBlock block, StagedStateCommit stateCommit) {
@@ -4107,6 +4258,24 @@ public final class AppLedgerStore implements AutoCloseable {
     @Override
     public void close() {
         Throwable closeFailure = null;
+        StateHistorySealer sealer = stateHistorySealer;
+        if (sealer != null) {
+            try {
+                // The sealer is joined before the queue and the ledger close (ADR-076 D6, H6).
+                sealer.close();
+            } catch (Throwable failure) {
+                closeFailure = mergeCloseFailure(closeFailure, failure);
+            }
+        }
+        StateHistoryQueue history = stateHistory;
+        if (history != null) {
+            try {
+                // Its timer is joined before the ledger closes (ADR-076 D6).
+                history.close();
+            } catch (Throwable failure) {
+                closeFailure = mergeCloseFailure(closeFailure, failure);
+            }
+        }
         try {
             stateBackend.close();
         } catch (Throwable failure) {
