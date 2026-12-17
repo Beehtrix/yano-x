@@ -1927,8 +1927,11 @@ lacks) or run `appchain history import` for those heights.
 (`bodyHex`, `authProofHex` and the envelope's CBOR), accepted only when they
 match your node's messages of `h` exactly (count, order, id, chain id, topic,
 sender, sequence, expiry, auth scheme) and each id and Ed25519 signature
-checks; otherwise it refuses and names `h`. It works with `--archive`, the
-store options, or both. `verify` checks the body part of every segment it
+checks; otherwise it refuses and names `h`. A `--trust` node that no longer
+holds the messages of `h` (a `prune-history` node below its history horizon,
+`"messagesPruned": true`) cannot check them: the command stops (exit 1) and
+concludes nothing. It works with `--archive`, the store options, or both.
+`verify` checks the body part of every segment it
 covers in the same way, and `serve` also answers
 `GET /api/v1/app-chain/chains/<chain-id>/blocks/<h>`.
 

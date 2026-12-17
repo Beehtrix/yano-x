@@ -48,6 +48,8 @@ class HistoryCommandTest {
     private final Map<Long, byte[]> forgedRoots = new ConcurrentHashMap<>();
     /** ADR-076 D11: heights whose first message the node reports with another sender sequence. */
     private final Set<Long> forgedStubs = ConcurrentHashMap.newKeySet();
+    /** Heights below this had their messages dropped by the node ({@code prune-history}, ADR-071 D9). */
+    private volatile long messagesKeptFrom = 1;
     /** The node serves empty block pages, as while it restarts. */
     private volatile boolean noBlocks;
     /** {@code storage.history} of the node's status. */
@@ -122,7 +124,10 @@ class HistoryCommandTest {
                 } else {
                     // The stubs of a stripped block: bodies and proofs gone, every other field kept.
                     List<Map<String, Object>> messages = new ArrayList<>();
-                    for (var message : archive.messages().get(height)) {
+                    boolean dropped = height < messagesKeptFrom;
+                    for (var message : dropped
+                            ? List.<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage>of()
+                            : archive.messages().get(height)) {
                         Map<String, Object> stub = new java.util.LinkedHashMap<>();
                         stub.put("messageId", message.getMessageIdHex());
                         stub.put("topic", message.getTopic());
@@ -136,7 +141,10 @@ class HistoryCommandTest {
                         stub.put("authScheme", message.getAuthScheme());
                         messages.add(stub);
                     }
-                    body = Map.of("height", height, "messages", messages, "bodiesPruned", true);
+                    body = dropped
+                            ? Map.of("height", height, "messages", messages, "bodiesPruned", true, "messagesPruned",
+                            true)
+                            : Map.of("height", height, "messages", messages, "bodiesPruned", true);
                 }
             } else if (path.equals(chain + "/blocks")) {
                 long from = Long.parseLong(exchange.getRequestURI().getQuery().replaceAll(".*from=(\\d+).*", "$1"));
@@ -144,7 +152,12 @@ class HistoryCommandTest {
                 for (long height = from; !noBlocks && height < from + 200 && height <= archive.tipHeight();
                      height++) {
                     byte[] root = forgedRoots.getOrDefault(height, archive.roots().get(height));
-                    blocks.add(Map.of("height", height, "stateRoot", HEX.formatHex(root)));
+                    // A block whose messages were dropped counts them from its entry: 0 where it has none.
+                    blocks.add(height < messagesKeptFrom
+                            ? Map.of("height", height, "stateRoot", HEX.formatHex(root), "messageCount", 0,
+                            "messagesPruned", true)
+                            : Map.of("height", height, "stateRoot", HEX.formatHex(root), "messageCount",
+                            archive.messages().get(height).size()));
                 }
                 body = Map.of("tipHeight", archive.tipHeight(), "blocks", blocks);
             } else {
@@ -332,6 +345,41 @@ class HistoryCommandTest {
         out.reset();
         assertThat(run("verify")).isNotZero();
         assertThat(out.toString() + err).contains("height 7");
+    }
+
+    /**
+     * ADR-076 D11: a trust node that dropped a height's messages is unavailable for it, not an empty block: {@code
+     * block} and {@code verify} stop, for a good archive and for one that lost that height's messages, and no verified
+     * marker goes.
+     */
+    @Test
+    void aTrustNodeThatDroppedTheMessagesIsUnavailableNotAnEmptyBlock() throws Exception {
+        assertThat(run("verify")).as(err.toString()).isZero();
+        List<String> verified = verifiedMarkers();
+        assertThat(verified).hasSize(4);
+        messagesKeptFrom = 8;
+        for (boolean lostMessages : new boolean[]{false, true}) {
+            if (lostMessages) {
+                StateHistoryArchiveFixture.dropMessages(archive.directory(), 7);
+            }
+            err.reset();
+            assertThat(run("block", "--height", "7")).as(err.toString()).isEqualTo(CliException.FAILURE);
+            assertThat(err.toString()).contains("Stopped").contains("messages of height 7");
+            err.reset();
+            assertThat(run("verify")).as(err.toString()).isEqualTo(CliException.FAILURE);
+            assertThat(err.toString()).contains("Stopped").contains("no longer holds the messages");
+            assertThat(verifiedMarkers()).isEqualTo(verified);
+            assertThat(archive.directory().resolve("markers/bad")).doesNotExist();
+        }
+        messagesKeptFrom = 1;
+        out.reset();
+        assertThat(run("block", "--height", "8")).as(err.toString()).isZero();
+    }
+
+    private List<String> verifiedMarkers() throws Exception {
+        try (var markers = Files.list(archive.directory().resolve("markers/verified/segments"))) {
+            return markers.map(path -> path.getFileName().toString()).sorted().toList();
+        }
     }
 
     /** T20: {@code block} from a bucket alone, with no local archive. */

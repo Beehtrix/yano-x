@@ -196,6 +196,7 @@ class AppChainStorageTierResourceTest {
 
         Map<?, ?> stripped = (Map<?, ?>) resource.block(3).getEntity();
         assertThat(stripped.get("bodiesPruned")).isEqualTo(true);
+        assertThat(stripped.containsKey("messagesPruned")).as("stubs, not dropped messages").isFalse();
         assertThat(stripped.get("archiveUrl")).isEqualTo("https://history.example.org/chain");
         @SuppressWarnings("unchecked")
         Map<String, Object> message = (Map<String, Object>) ((List<?>) stripped.get("messages")).get(0);
@@ -322,6 +323,12 @@ class AppChainStorageTierResourceTest {
         List<Map<String, Object>> blocks = (List<Map<String, Object>>) ((Map<?, ?>) response.getEntity())
                 .get("blocks");
         assertThat(blocks).extracting(block -> block.get("messageCount")).containsExactly(5, 0);
+        assertThat(blocks).extracting(block -> block.get("messagesPruned")).containsExactly(true, null);
+        Map<?, ?> dropped = (Map<?, ?>) new AppChainResource.ChainScopedResource(gateway).block(2).getEntity();
+        assertThat(dropped.get("messages")).asList().isEmpty();
+        assertThat(dropped.get("messagesPruned")).isEqualTo(true);
+        assertThat(((Map<?, ?>) new AppChainResource.ChainScopedResource(gateway).block(3).getEntity())
+                .containsKey("messagesPruned")).isFalse();
     }
 
     /** A typed proof at a height whose trie version this node pruned is 410 STATE_PRUNED, not a bad request. */

@@ -14,7 +14,8 @@ import java.util.Optional;
  * Trusted state roots from the operator's own node (ADR-076 §3): the header root of each height, read from its block
  * routes a page at a time and kept for the last {@link #CACHED} heights. The archive's roots are never used. The
  * messages of a height (D11: the stubs a stripped block keeps) come from its block route; a height the page reports
- * without messages is answered without asking.
+ * without messages is answered without asking. A height whose messages the node dropped ({@code messagesPruned}, a
+ * {@code prune-history} node below its history horizon) is unavailable, never an empty block.
  */
 final class NodeTrust implements StateHistoryRebuilder.Trust {
     static final int PAGE = 200;
@@ -64,7 +65,7 @@ final class NodeTrust implements StateHistoryRebuilder.Trust {
             if (root.length() == 64) {
                 roots.put(block.path("height").asLong(), HexFormat.of().parseHex(root));
             }
-            if (block.path("messageCount").isIntegralNumber()) {
+            if (block.path("messageCount").isIntegralNumber() && !block.path("messagesPruned").asBoolean(false)) {
                 messageCounts.put(block.path("height").asLong(), block.path("messageCount").asInt());
             }
         }
@@ -74,7 +75,8 @@ final class NodeTrust implements StateHistoryRebuilder.Trust {
 
     /**
      * The node's messages of {@code height} as stubs: id, chain id, topic, sender, sequence, expiry and auth scheme
-     * from its block route. A node that does not report the stub fields is unavailable as a trust source for bodies.
+     * from its block route. A node that does not report the stub fields, or that dropped the height's messages, is
+     * unavailable as a trust source for that height's bodies.
      */
     @Override
     public synchronized Optional<List<StateHistoryRebuilder.MessageStub>> messages(long height)
@@ -97,6 +99,10 @@ final class NodeTrust implements StateHistoryRebuilder.Trust {
                     + " for the block at height " + height);
         }
         JsonNode block = reply.body();
+        if (block.path("messagesPruned").asBoolean(false)) {
+            throw new StateHistoryRebuilder.TrustUnavailable(describe() + " no longer holds the messages of height "
+                    + height + " (its history was pruned there); use a node that keeps them");
+        }
         List<StateHistoryRebuilder.MessageStub> stubs = new ArrayList<>();
         for (JsonNode message : block.path("messages")) {
             if (!message.path("expiresAt").isIntegralNumber() || !message.path("authScheme").isIntegralNumber()

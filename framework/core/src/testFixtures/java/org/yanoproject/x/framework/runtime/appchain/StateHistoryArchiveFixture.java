@@ -127,4 +127,19 @@ public final class StateHistoryArchiveFixture {
                     }, messages);
         }
     }
+
+    /**
+     * Removes every message of {@code height} from the body part of the segment holding it in {@code archive}, under a
+     * manifest whose files and digests match (ADR-076 D11 tests: a body part that lost a height's messages).
+     */
+    public static void dropMessages(Path archive, long height) throws Exception {
+        Path segment;
+        try (var listed = java.nio.file.Files.list(archive.resolve(StateHistorySegment.SEGMENTS))) {
+            segment = listed.filter(path -> StateHistorySegment.parseName(path.getFileName().toString())
+                    .map(range -> range[0] <= height && range[1] >= height).orElse(false)).findFirst().orElseThrow();
+        }
+        TreeMap<Long, List<byte[]>> bodies = StateHistoryTestChain.bodyRecords(segment);
+        bodies.remove(height);
+        StateHistoryTestChain.rewriteBodies(segment, bodies);
+    }
 }

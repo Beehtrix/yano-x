@@ -976,6 +976,11 @@ public class AppChainResource {
                             msgs.add(entry);
                         }
                         result.put("messages", msgs);
+                        if (b.height() < gateway.historyRetainedFrom()) {
+                            // ADR-071 D9: this node dropped the block's messages; an empty list here says nothing
+                            // about what the block held.
+                            result.put("messagesPruned", true);
+                        }
                         if (b.height() < gateway.bodiesRetainedFrom()) {
                             // ADR-071 D9, ADR-076 D11: the messages are stubs; their bodies were stripped here.
                             result.put("bodiesPruned", true);
@@ -1014,6 +1019,10 @@ public class AppChainResource {
                     summary.put("timestamp", b.timestamp());
                     summary.put("stateRoot", HexUtil.encodeHexString(b.stateRoot()));
                     summary.put("messageCount", messageCount(b));
+                    if (b.height() < gateway.historyRetainedFrom()) {
+                        // ADR-071 D9: this node dropped the block's messages; their count is from its entry.
+                        summary.put("messagesPruned", true);
+                    }
                     summary.put("certSignatures", b.cert().signatures().size());
                     page.add(summary);
                 });

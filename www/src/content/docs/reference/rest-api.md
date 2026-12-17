@@ -261,7 +261,12 @@ against the node's stubs and then by id and signature. `GET /blocks/{height}`
 on the node reports, for every message, `messageId`, `topic`, `sender`,
 `senderSeq`, `bodyHex`, `version`, `chainId`, `expiresAt` and `authScheme`;
 below the body cursor `bodyHex` is empty and the block carries
-`"bodiesPruned": true` (with `archiveUrl` when set).
+`"bodiesPruned": true` (with `archiveUrl` when set). A `prune-history` node
+drops a block's messages below `historyRetainedFrom`: there
+`GET /blocks/{height}` answers an empty message list with
+`"messagesPruned": true`, and `GET /blocks` marks the summary the same way (its
+`messageCount` then comes from the block's permanent entry). An empty list
+with `messagesPruned` says nothing about what the block held.
 
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
