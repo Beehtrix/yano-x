@@ -930,8 +930,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         /**
          * Checks every L1 observation in committed app blocks (D8b rule 4). Read-only. Blocks at or below the
          * retention prune cursor had their bodies stripped by configuration, below an L1 anchor, and are treated as
-         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier
-         * could never reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
+         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier,
+         * or an archive node with the body archive (ADR-076 D11, whose body cursor is the same cursor), could never
+         * reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
          * evidence unavailable (rule 6).
          */
         private CommittedEvidence scanCommittedObservations(BiPredicate<Long, byte[]> canonicalAtSlot) {

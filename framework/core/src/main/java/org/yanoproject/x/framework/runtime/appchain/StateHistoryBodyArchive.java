@@ -288,12 +288,16 @@ final class StateHistoryBodyArchive {
     void nodeCheck(StateHistoryArchiveView.Segment segment, long cursor) throws Exception {
         StateHistoryArchiveView view = StateHistoryArchiveView.ofSegments(local, List.of(segment));
         view.readBodies(segment, segment.from(), segment.to(), () -> stopping, (height, messages) -> {
-            if (height <= cursor) {
+            // The tick may strip while this runs, but only heights an earlier checked segment covers.
+            if (height <= cursor || height <= ledger.pruneCursor()) {
                 return;
             }
             AppBlock block = ledger.block(height).orElseThrow(() -> new StateHistoryRefusal(height,
                     "this node has no block at height " + height));
             List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> own = block.messages();
+            if (equal(own, messages) || height <= ledger.pruneCursor()) {
+                return; // equal, or stripped since the cursor was read (a block and its cursor go together)
+            }
             if (own.size() != messages.size()) {
                 throw new StateHistoryRefusal(height, "the body part holds " + messages.size()
                         + " messages of height " + height + ", the block " + own.size());
@@ -305,6 +309,19 @@ final class StateHistoryBodyArchive {
                 }
             }
         });
+    }
+
+    private static boolean equal(List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> own,
+                                 List<byte[]> archived) {
+        if (own.size() != archived.size()) {
+            return false;
+        }
+        for (int ordinal = 0; ordinal < own.size(); ordinal++) {
+            if (!Arrays.equals(archived.get(ordinal), StateHistoryChunks.encodeMessage(own.get(ordinal)))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Fetches a segment no local copy holds into the archive, as import does: whole, checked, then renamed in. */
