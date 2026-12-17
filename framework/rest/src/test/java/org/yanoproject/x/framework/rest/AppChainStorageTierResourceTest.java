@@ -166,6 +166,46 @@ class AppChainStorageTierResourceTest {
         assertThat(((Map<?, ?>) response.getEntity()).get("code")).isEqualTo("PRUNED");
     }
 
+    /**
+     * ADR-076 D11: a node that stripped bodies into its state history archive names the archive on 410 PRUNED, and its
+     * block route reports the stub fields of a stripped block's messages with {@code bodiesPruned}.
+     */
+    @Test
+    void aBodyStrippedIntoTheArchiveNamesTheArchive() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.bodiesRetainedFrom()).thenReturn(7L);
+        when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.of("https://history.example.org/chain"));
+        AppMessage stub = AppMessage.builder().version(AppMessage.ENVELOPE_VERSION).messageId(new byte[32])
+                .chainId("chain").topic("orders").sender(new byte[32]).senderSeq(4).expiresAt(99)
+                .body(new byte[0]).authScheme(0).authProof(new byte[0]).build();
+        AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "chain", 3, new byte[32], 0, new byte[0], 1L,
+                new byte[32], new byte[32], List.of(stub), new byte[32],
+                org.yanoproject.x.framework.api.appchain.FinalityCert.empty());
+        when(gateway.block(3L)).thenReturn(Optional.of(block));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Map<?, ?> gone = (Map<?, ?>) resource.messageById(ID).getEntity();
+        assertThat(gone.get("code")).isEqualTo("PRUNED");
+        assertThat(gone.get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> resource.stream(3, null,
+                        mock(jakarta.ws.rs.sse.Sse.class), mock(jakarta.ws.rs.sse.SseEventSink.class)))
+                .isInstanceOfSatisfying(jakarta.ws.rs.WebApplicationException.class, error -> assertThat(
+                        ((Map<?, ?>) error.getResponse().getEntity()).get("archiveUrl"))
+                        .isEqualTo("https://history.example.org/chain"));
+
+        Map<?, ?> stripped = (Map<?, ?>) resource.block(3).getEntity();
+        assertThat(stripped.get("bodiesPruned")).isEqualTo(true);
+        assertThat(stripped.get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> message = (Map<String, Object>) ((List<?>) stripped.get("messages")).get(0);
+        assertThat(message).containsEntry("chainId", "chain").containsEntry("expiresAt", 99L)
+                .containsEntry("authScheme", 0).containsEntry("senderSeq", 4L).containsEntry("bodyHex", "");
+
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.empty());
+        assertThat(((Map<?, ?>) resource.messageById(ID).getEntity()).containsKey("archiveUrl")).isFalse();
+    }
+
     /** D9: a stream replay from below the history horizon is 410 PRUNED, the same rule as the pages. */
     @Test
     void aStreamFromBelowTheHistoryHorizonIsPruned() {
