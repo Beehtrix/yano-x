@@ -135,6 +135,10 @@ class AppChainSubmissionAdmissionTest {
             Thread.sleep(20);
         }
         assertThat(node.messageHeight(HexUtil.decodeHexString(first))).isPresent();
+        // The block is readable before the engine removes its messages from the one-slot pool.
+        while (((Number) node.status().get("poolSize")).intValue() != 0 && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
         // The machine's stateless validate always rejects. Its candidate-aware
         // hook checks that persisted predecessor height and candidate agree.
         assertThat(node.submit("after-genesis", new byte[]{2})).isNotBlank();
