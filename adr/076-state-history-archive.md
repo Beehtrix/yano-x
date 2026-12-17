@@ -1,10 +1,10 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r11). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it). r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r12). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it). r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
-  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; see the revision
+  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; r12 the DuckLake and lever-5 directions; see the revision
   history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
@@ -616,7 +616,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   archive's snapshots are a natural base. A later ADR.
 - Block data is the larger part of an `archive` node's growth once trie history is gone (§7).
 - SQL over archive files in object storage from DuckDB needs the `httpfs` extension (same issue as yano#137).
-- **DuckLake over the archive (future, read side only).** A DuckLake catalog can register the archive's existing
+- **DuckLake over the archive: not planned (maintainer, r12).** The archive stays plain Parquet with manifests (D4);
+  a catalog may be added later as an optional read-side tool if it brings a concrete benefit. A DuckLake catalog can register the archive's existing
   Parquet files without rewriting them (`ducklake_add_data_files`), which would give catalog snapshots and SQL across
   segments. It would be an optional tool that builds the catalog from the manifests; the node's write path, coverage,
   retention and proofs stay on plain Parquet and manifests (D4), so correctness never depends on the catalog. Gated on
@@ -624,7 +625,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   RocksDB (Q5): the archive holds state write records, not payments.
 - **Lever 5 and catch-up.** If block bodies ever leave RocksDB (Q5), joining nodes need another source for old
   bodies: the archive node reading them back from object storage, the joining node reading the bucket directly
-  (verified against certificates), or fast sync from a state snapshot (above). A later ADR.
+  (verified against certificates), or fast sync from a state snapshot (above). Direction (maintainer, r12): fast sync
+  from a state snapshot is the default way to join; the archive node reading old bodies back from object storage is an
+  operator option for nodes that must replay from genesis. A later ADR.
 - The existing `LiveStateCostBenchmark` T16 fixture no longer funds its wallets on this base (gateway readiness facts
   must be applied first); M0's harness does this. Fix in M1.
 
@@ -637,7 +640,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   covered by I14; older heights come from the archive). `prune-proofs` keeps 10,000.
 - **Q4. In-process sealing and folding.** Lean: in-process with D6's limits; a separate process only if T9, T10 or T14
   show a problem.
-- **Q5. Block bodies in the archive.** Lean: not in this ADR; the maintainer keeps bodies in RocksDB.
+- **Q5. Block bodies in the archive.** Lean: not in this ADR; the maintainer keeps bodies in RocksDB. If it is taken
+  up later, joining uses fast sync by default and archive read-back as an option (§11, r12).
 - **Q6. Defaults** for `segment-heights` (10,000), `snapshot-every-heights` (100,000), `queue-max-mb` (16,384): fixed
   by T4 and T10.
 - **Q7. Encryption.** Lean: the bucket's encryption at rest and private access; no archive-level encryption in v1.
@@ -788,3 +792,6 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - §11: DuckLake as a future read-side catalog over the archive, gated on yano#137; catch-up options if lever 5 ever
     moves block bodies out of RocksDB.
   - Status: M2 is PR #233.
+- **r12** (2026-12-17; maintainer directions): §11: DuckLake is not planned (optional read-side tool later only if it
+  brings a concrete benefit); if lever 5 is taken up, fast sync from a state snapshot is the default way to join and
+  archive read-back an operator option (Q5).
