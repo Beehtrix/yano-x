@@ -967,9 +967,20 @@ public class AppChainResource {
                             entry.put("sender", HexUtil.encodeHexString(m.getSender()));
                             entry.put("senderSeq", m.getSenderSeq());
                             entry.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            // The stub fields a stripped block keeps (ADR-076 D11): appchain history block
+                            // checks archived messages against them.
+                            entry.put("version", m.getVersion());
+                            entry.put("chainId", m.getChainId());
+                            entry.put("expiresAt", m.getExpiresAt());
+                            entry.put("authScheme", m.getAuthScheme());
                             msgs.add(entry);
                         }
                         result.put("messages", msgs);
+                        if (b.height() < gateway.bodiesRetainedFrom()) {
+                            // ADR-071 D9, ADR-076 D11: the messages are stubs; their bodies were stripped here.
+                            result.put("bodiesPruned", true);
+                            withArchiveUrl(result);
+                        }
                         return Response.ok(result).build();
                     })
                     .orElse(Response.status(Response.Status.NOT_FOUND)
@@ -1094,11 +1105,17 @@ public class AppChainResource {
          * bodies). The id and position stay known; the content comes from an archive node.
          */
         private Response bodyPruned(String normalizedId, long height) {
-            return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
-                    "height", height, "bodiesRetainedFrom", gateway.bodiesRetainedFrom(),
-                    "historyRetainedFrom", gateway.historyRetainedFrom(),
-                    "error", "Message " + normalizedId + " is finalized at height " + height
-                            + ", whose message bodies were pruned on this node; an archive node serves them")).build();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", "PRUNED");
+            body.put("height", height);
+            body.put("bodiesRetainedFrom", gateway.bodiesRetainedFrom());
+            body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+            body.put("error", "Message " + normalizedId + " is finalized at height " + height
+                    + ", whose message bodies were pruned on this node; an archive node serves them");
+            // ADR-076 D11: an archive node that stripped the body into its state history archive names where
+            // appchain history serve answers for it.
+            withArchiveUrl(body);
+            return Response.status(Response.Status.GONE).entity(body).build();
         }
 
         /** ADR-071 D9: state at a height outside this node's trie-version window and not an anchored version it keeps. */
@@ -1128,12 +1145,15 @@ public class AppChainResource {
         private Optional<Response> streamPruned(long fromHeight) {
             long retainedFrom = gateway.bodiesRetainedFrom();
             if (retainedFrom > 1 && fromHeight < retainedFrom) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("code", "PRUNED");
+                body.put("bodiesRetainedFrom", retainedFrom);
+                body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+                body.put("error", "Messages before height " + retainedFrom
+                        + " were pruned on this node; stream from height " + retainedFrom + " on");
+                withArchiveUrl(body);
                 return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)
-                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", retainedFrom,
-                                "historyRetainedFrom", gateway.historyRetainedFrom(),
-                                "error", "Messages before height " + retainedFrom
-                                        + " were pruned on this node; stream from height " + retainedFrom + " on"))
-                        .build());
+                        .entity(body).build());
             }
             return Optional.empty();
         }

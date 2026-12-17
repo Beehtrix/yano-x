@@ -706,6 +706,25 @@ public class AppChainMetrics {
                 .tag("chain", chain)
                 .description("Local segments deleted by retention once every store held them")
                 .register(registry);
+        // ADR-076 D11: the body archive (0 on a node without storage.history.archive-bodies).
+        Gauge.builder("yano.appchain.storage.history.bodies.cursor", history, h -> h.number("bodyCursor"))
+                .tag("chain", chain)
+                .description("Highest height whose message bodies were stripped into the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.archived.through", history,
+                        h -> h.number("archivedThrough"))
+                .tag("chain", chain)
+                .description("Highest height whose bodies the archive holds in a checked copy in every store")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.strip.held", history, h -> h.flag("stripHeld"))
+                .tag("chain", chain)
+                .description("1 while body stripping is held (see storage.history.stripHeldBy)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.segments.refused", history,
+                        h -> h.number("bodySegmentsRefused"))
+                .tag("chain", chain)
+                .description("Segments whose body part did not match this node's blocks in this run")
+                .register(registry);
     }
 
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {
