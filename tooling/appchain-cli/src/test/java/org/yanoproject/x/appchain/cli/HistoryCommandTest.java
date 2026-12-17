@@ -52,6 +52,8 @@ class HistoryCommandTest {
     private volatile Map<String, Object> history = Map.of("storeNamespace", NAMESPACE);
     /** The node's L1-confirmed anchors, by height: their state root. */
     private final Map<Long, byte[]> anchors = new ConcurrentHashMap<>();
+    /** When set, the node answers every anchor request with the anchor at this height. */
+    private volatile Long anchorAnswered;
     /** Heights below this are outside the node's trie-version window (410 STATE_PRUNED). */
     private volatile long windowStart = 1;
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -92,6 +94,9 @@ class HistoryCommandTest {
             } else if (path.equals(chain + "/anchor/commitment")) {
                 Long height = query == null ? anchors.keySet().stream().max(Long::compare).orElse(null)
                         : Long.valueOf(query.replaceAll(".*height=(\\d+).*", "$1"));
+                if (anchorAnswered != null) {
+                    height = anchorAnswered;
+                }
                 if (height == null || !anchors.containsKey(height)) {
                     status = 404;
                     body = Map.of("code", "CONFIRMED_ANCHOR_UNAVAILABLE");
@@ -438,6 +443,28 @@ class HistoryCommandTest {
                 .isEqualTo(CliException.USAGE);
     }
 
+    /** Codex 11: an anchor record for another height than the one asked for is refused. */
+    @Test
+    void anAnchorForAnotherHeightIsRefused() {
+        anchors.put(15L, archive.roots().get(15L));
+        anchors.put(20L, archive.roots().get(20L));
+        anchorAnswered = 20L;
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "15"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("asked for the anchor at height 15").contains("at height 20");
+        err.reset();
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1", "--anchor", "latest")).as(err.toString())
+                .isZero();
+    }
+
+    /** Codex 9: without --anchor the root is the tip, always in the node's window; a 410 means the tip moved. */
+    @Test
+    void aTipThatLeftTheWindowAsksForARerun() {
+        windowStart = archive.tipHeight() + 1;
+        assertThat(run("prove", "--height", "13", "--key-text", "acct/1")).isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("the tip moved, run again");
+    }
+
     /** Checks a package as an independent verifier does, from its fields alone. */
     private void verifyPackage(JsonNode answer, long height) {
         byte[] trusted = HEX.parseHex(answer.path("trustedRoot").path("stateRoot").asText());
@@ -481,7 +508,8 @@ class HistoryCommandTest {
         assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(names(archive.directory().resolve("segments")));
         assertThat(names(nodeArchive.resolve("snapshots"))).isEqualTo(names(archive.directory().resolve("snapshots")));
         try (var left = Files.list(nodeArchive)) {
-            assertThat(left.map(path -> path.getFileName().toString())).noneMatch(name -> name.startsWith("."));
+            // No staging directory is left; the lock file stays (deleting it could race another import).
+            assertThat(left.map(path -> path.getFileName().toString())).noneMatch(name -> name.startsWith(".import-"));
         }
         out.reset();
         List<String> query = new ArrayList<>(importArgs(nodeArchive));
@@ -546,6 +574,22 @@ class HistoryCommandTest {
                 source.toString())).isEqualTo(CliException.USAGE);
         assertThat(runRaw(importArgs(nodeArchive), "import", "--from", nodeArchive.toString()))
                 .isEqualTo(CliException.USAGE);
+    }
+
+    /** Codex 7: an import while another holds the archive's lock is refused and installs nothing. */
+    @Test
+    void importIsRefusedWhileAnotherHoldsTheLock() throws Exception {
+        Path nodeArchive = nodeArchiveWithGap();
+        List<String> before = names(nodeArchive.resolve("segments"));
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                nodeArchive.resolve(".import.lock"), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock held = channel.lock()) {
+            assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
+                    .isEqualTo(CliException.FAILURE);
+        }
+        assertThat(err.toString()).contains("another import is running").contains("Nothing was imported");
+        assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(before);
     }
 
     /** A copy of the archive without segment 6-10 and snapshot 10, and a node status that reports the gap. */

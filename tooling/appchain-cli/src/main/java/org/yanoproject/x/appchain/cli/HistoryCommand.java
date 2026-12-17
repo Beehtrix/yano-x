@@ -318,6 +318,8 @@ final class HistoryCommand {
         } catch (StateHistoryRefusal refused) {
             throw CliException.failure("Refused at height " + refused.height() + ": " + refused.getMessage()
                     + ". Nothing was imported.");
+        } catch (StateHistoryImport.Refused refused) {
+            throw CliException.failure("Refused: " + refused.getMessage() + ". Nothing was imported.");
         } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
             throw trustUnavailable(unavailable);
         } finally {

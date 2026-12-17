@@ -19,7 +19,7 @@ import java.util.Map;
  *
  * <p>The trusted root is the certified header of the trusted node's tip, or, with {@code --anchor}, an L1 anchor the
  * node has confirmed (its existing anchor records, carried with the Cardano transaction so a verifier checks it on L1
- * itself). The entry proof comes from the node at A, or, when A is outside the node's trie-version window, from a
+ * itself). The entry proof comes from the node at A, or, for an anchor outside the node's trie-version window, from a
  * second rebuild at A from the archive. Before the package is printed the tool checks it as a verifier would: the
  * entry proof against the trusted root with the release-matched verifier, and the entry's {@code parentStateRoot}
  * against the root the archive rebuilt for H.</p>
@@ -44,6 +44,10 @@ final class HistoryProofPackage {
             root = hex(anchor, "stateRoot");
             if (!session.chainId.equals(anchor.path("chainId").asText()) || rootHeight < 1 || root.length != 32) {
                 throw CliException.failure("The trusted node's anchor record is not this chain's or is malformed");
+            }
+            if (!"latest".equals(anchorOption) && rootHeight != Long.parseLong(anchorOption)) {
+                throw CliException.failure("Refused: asked for the anchor at height " + anchorOption
+                        + ", the trusted node answered one at height " + rootHeight);
             }
             if (rootHeight < height) {
                 throw CliException.failure("The anchor at height " + rootHeight + " is below height " + height
@@ -117,6 +121,10 @@ final class HistoryProofPackage {
             if (anchorOption == null) {
                 certified(trustedRoot, body, root);
             }
+        } else if (reply.status() == 410 && anchorOption == null) {
+            // The tip read a moment ago is always in the node's window; it left it only if the tip moved on.
+            throw CliException.failure("Stopped: the trusted node no longer keeps height " + rootHeight
+                    + "; the tip moved, run again");
         } else if (reply.status() == 410) {
             // ADR-076 D8: outside the node's trie-version window; a second rebuild at A from the archive.
             StateHistoryRebuilder.Answer second;
