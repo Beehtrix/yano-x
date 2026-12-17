@@ -1,10 +1,12 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.vds.core.api.NodeStore;
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
 import org.rocksdb.RocksDBException;
 import org.rocksdb.WriteBatch;
+import org.yanoproject.x.framework.api.appchain.evidence.EvidenceVerifier;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -81,6 +83,16 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         /** The trust source's tip height. */
         long tipHeight() throws IOException;
 
+        /**
+         * The trusted messages of {@code height} in block order (ADR-076 D11): the node's committed messages, or the
+         * stubs it keeps for them once their bodies were stripped. Only their stub fields are used (id, chain id,
+         * topic, sender, sequence, expiry, auth scheme). Empty when the trust source has no block at that height; a
+         * source that cannot answer throws {@link TrustUnavailable}.
+         */
+        default Optional<List<MessageStub>> messages(long height) throws IOException {
+            throw new TrustUnavailable(describe() + " gives no message stubs");
+        }
+
         /** What this trust source is, for markers and answers. */
         String describe();
     }
@@ -122,7 +134,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
                                List<String> snapshotsVerified, List<String> snapshotsBad, long failedHeight,
-                               long gapAt, String failure) {
+                               long gapAt, String failure, long bodyHeightsChecked) {
         public boolean passed() {
             return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty();
         }
@@ -451,7 +463,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> snapshotsBad = new ArrayList<>();
         if (last < first) {
             return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad, -1, -1,
-                    "nothing sealed in range");
+                    "nothing sealed in range", 0);
         }
         // Snapshots in range: each is materialized and checked on its own.
         for (StateHistoryArchiveView.Snapshot snapshot : view.snapshots()) {
@@ -512,6 +524,14 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             release(base);
             StateHistorySegment.deleteTree(checkpoint);
         }
+        // D11: the body parts of the heights whose roots passed, against the trusted stubs, then by id and signature.
+        long[] bodyHeights = {0};
+        try {
+            checkBodyParts(view, cover.pieces(), failed[0] >= 0 ? failed[0] - 1 : last, progress, bodyHeights);
+        } catch (StateHistoryRefusal refused) {
+            failed[0] = refused.height();
+            failure[0] = refused.getMessage();
+        }
         Map<String, long[]> passedBySegment = new HashMap<>();
         for (StateHistoryArchiveView.Piece piece : cover.pieces()) {
             long[] range = passedBySegment.computeIfAbsent(piece.segment().name(), name -> new long[]{
@@ -557,7 +577,165 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             failure[0] = "height " + gapAt + " is in no present segment";
         }
         return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
-                failed[0], gapAt, failure[0]);
+                failed[0], gapAt, failure[0], bodyHeights[0]);
+    }
+
+    /**
+     * The archived messages of one height (ADR-076 D11) and the segment they came from.
+     *
+     * @param messages the checked messages in block order, bodies and {@code authProof} included
+     * @param detail   why there is no answer, for {@link Status#PENDING} and {@link Status#NOT_ARCHIVED}
+     */
+    public record BlockAnswer(Status status, long height, String segment, List<ArchivedMessage> messages,
+                              String detail) {
+    }
+
+    /**
+     * A message as the trusted node keeps it, without its body (ADR-076 D11): what {@code stripBodies} leaves of it.
+     */
+    public record MessageStub(byte[] messageId, String chainId, String topic, byte[] sender, long senderSeq,
+                              long expiresAt, int authScheme) {
+        static MessageStub of(AppMessage message) {
+            return new MessageStub(message.getMessageId(), message.getChainId(), message.getTopic(),
+                    message.getSender(), message.getSenderSeq(), message.getExpiresAt(), message.getAuthScheme());
+        }
+    }
+
+    /**
+     * An archived message that passed the checks of {@link #block}: its stub fields, body, {@code authProof} and its
+     * envelope's CBOR as the block carried it.
+     */
+    public record ArchivedMessage(MessageStub stub, byte[] body, byte[] authProof, byte[] envelope) {
+    }
+
+    /**
+     * Block {@code height}'s messages from the archive's body part (ADR-076 D11), accepted only if they match the
+     * trusted node's messages of that height exactly (count, order, id, chain id, topic, sender, sequence, expiry and
+     * auth scheme), and then each id recomputes from its fields and each {@code authProof} passes Ed25519 under its
+     * sender ({@link EvidenceVerifier#validMessageContent}). With several segments holding the height, the first that
+     * passes answers; if none does, the first refusal is thrown, naming the height.
+     */
+    public BlockAnswer block(long height) throws StateHistoryRefusal, IOException {
+        if (height < 1) {
+            throw new IllegalArgumentException("height must be positive");
+        }
+        long tip = trust.tipHeight();
+        if (height > tip) {
+            return new BlockAnswer(Status.NOT_ARCHIVED, height, null, List.of(), "height " + height
+                    + " is above the trusted tip " + tip);
+        }
+        StateHistoryArchiveView view = view();
+        List<StateHistoryArchiveView.Segment> holding = new ArrayList<>();
+        boolean sealed = false;
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            if (segment.from() <= height && segment.to() >= height) {
+                sealed = true;
+                if (segment.hasBodies()) {
+                    holding.add(segment);
+                }
+            }
+        }
+        if (holding.isEmpty()) {
+            if (!sealed && height > view.newestSealed()) {
+                return new BlockAnswer(Status.PENDING, height, null, List.of(), "height " + height
+                        + " is committed but not sealed yet");
+            }
+            return new BlockAnswer(Status.NOT_ARCHIVED, height, null, List.of(), sealed
+                    ? "no segment holding height " + height + " has a body part"
+                    : "height " + height + " is in no present segment");
+        }
+        holding.sort(java.util.Comparator.comparingLong(StateHistoryArchiveView.Segment::to).reversed());
+        List<MessageStub> stubs = trustedMessages(height);
+        StateHistoryRefusal first = null;
+        for (StateHistoryArchiveView.Segment segment : holding) {
+            List<List<ArchivedMessage>> answer = new ArrayList<>();
+            try {
+                view.readBodies(segment, height, height, () -> Thread.currentThread().isInterrupted(),
+                        (at, messages) -> answer.add(checkArchived(at, chain.chainId(), stubs, messages)));
+                return new BlockAnswer(Status.ANSWERED, height, segment.name(), answer.get(0), null);
+            } catch (StateHistoryRefusal refused) {
+                first = first == null ? refused : first;
+            } catch (IOException | RuntimeException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new IOException("reading the body part of " + segment.name() + " failed: "
+                        + failure.getMessage(), failure);
+            }
+        }
+        throw first;
+    }
+
+    /**
+     * D11 in {@code verify}: the body part of each piece's segment, for its heights up to {@code through}, checked as
+     * {@link #block} checks one height. A segment without a body part is skipped: the body part is optional.
+     */
+    private void checkBodyParts(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces, long through,
+                                Consumer<String> progress, long[] checked) throws StateHistoryRefusal, IOException {
+        for (StateHistoryArchiveView.Piece piece : pieces) {
+            if (piece.from() > through || !piece.segment().hasBodies()) {
+                continue;
+            }
+            progress.accept("checking the body part of " + piece.segment().name());
+            try {
+                view.readBodies(piece.segment(), piece.from(), Math.min(piece.to(), through),
+                        () -> Thread.currentThread().isInterrupted(), (height, messages) -> {
+                            checkArchived(height, chain.chainId(), trustedMessages(height), messages);
+                            checked[0]++;
+                        });
+            } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
+                throw failure;
+            } catch (Exception failure) {
+                throw new IOException("checking the body part of " + piece.segment().name() + " failed: "
+                        + failure.getMessage(), failure);
+            }
+        }
+    }
+
+    private List<MessageStub> trustedMessages(long height) throws IOException {
+        return trust.messages(height).orElseThrow(() -> new TrustUnavailable(trust.describe()
+                + " has no block at height " + height + "; try again once it serves that height"));
+    }
+
+    /**
+     * One height's archived messages against the trusted messages of that height: the same count and order, each
+     * decoding to one canonical envelope equal to its trusted stub in id, chain id, topic, sender, sequence, expiry and
+     * auth scheme, and then valid in itself (id recomputed, {@code authProof} verified). A difference refuses the
+     * height.
+     */
+    static List<ArchivedMessage> checkArchived(long height, String chainId, List<MessageStub> trusted,
+                                               List<byte[]> archived) throws StateHistoryRefusal {
+        if (archived.size() != trusted.size()) {
+            throw new StateHistoryRefusal(height, "the archive holds " + archived.size() + " messages of height "
+                    + height + ", the trusted block " + trusted.size());
+        }
+        List<ArchivedMessage> checked = new ArrayList<>(archived.size());
+        for (int ordinal = 0; ordinal < archived.size(); ordinal++) {
+            AppMessage message;
+            try {
+                message = StateHistoryChunks.decodeMessage(archived.get(ordinal));
+            } catch (IllegalArgumentException malformed) {
+                throw new StateHistoryRefusal(height, "the archived message at ordinal " + ordinal + " of height "
+                        + height + " is malformed: " + malformed.getMessage());
+            }
+            MessageStub stub = trusted.get(ordinal);
+            if (!Arrays.equals(message.getMessageId(), stub.messageId())
+                    || !Objects.equals(message.getChainId(), stub.chainId())
+                    || !Objects.equals(message.getTopic(), stub.topic())
+                    || !Arrays.equals(message.getSender(), stub.sender())
+                    || message.getSenderSeq() != stub.senderSeq()
+                    || message.getExpiresAt() != stub.expiresAt()
+                    || message.getAuthScheme() != stub.authScheme()) {
+                throw new StateHistoryRefusal(height, "the archived message at ordinal " + ordinal + " of height "
+                        + height + " does not match the trusted block's");
+            }
+            if (!EvidenceVerifier.validMessageContent(message, chainId)) {
+                throw new StateHistoryRefusal(height, "the archived message at ordinal " + ordinal + " of height "
+                        + height + " fails its id or signature check");
+            }
+            checked.add(new ArchivedMessage(MessageStub.of(message), message.getBody(), message.getAuthProof(),
+                    archived.get(ordinal)));
+        }
+        return checked;
     }
 
     /** Receives each height whose rebuilt root equalled its trusted root. */

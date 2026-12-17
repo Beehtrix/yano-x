@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
  */
 final class HistoryCommand {
     static final String USAGE = """
-            yano.sh appchain history <prove|state|verify|serve|import> (--archive <dir> | <store>) --chain <id>
+            yano.sh appchain history <prove|state|verify|block|serve|import> (--archive <dir> | <store>) --chain <id>
                                      --trust <node-url> [options]
               prove  --height <h> (--key <hex> | --key-text <text>) [--anchor <height> | --anchor latest]
                                        the value and MPF proof of a key at a height, checked against the trusted root,
@@ -47,10 +47,16 @@ final class HistoryCommand {
               state  --height <h> (--key <hex> | --key-text <text>)
                                        the value only, with the same check
               verify [--from <h>] [--to <h>]
-                                       check every height and every snapshot in range against the trusted roots;
-                                       writes markers/verified for what passed and markers/bad for bad snapshots
+                                       check every height and every snapshot in range against the trusted roots, and
+                                       the archived messages of segments with a body part against the trusted
+                                       blocks; writes markers/verified for what passed and markers/bad for bad
+                                       snapshots
+              block  --height <h>      block h's messages from the archive's body part (storage.history.archive-bodies),
+                                       accepted only if they match the trusted node's messages of h exactly and each id
+                                       and signature checks
               serve  [--bind 127.0.0.1] [--port 7690]
                                        answer GET /api/v1/app-chain/chains/<id>/state/proof/<keyHex>?height=<h>
+                                       and GET /api/v1/app-chain/chains/<id>/blocks/<h>
                                        (put a proxy or rate limit in front of a public one)
               import --archive <node's archive dir> (--from <dir> | <store>)
                                        fill the trusted node's gaps from a replay archive node's archive: copies its
@@ -82,6 +88,7 @@ final class HistoryCommand {
     static final int SERVE_THREADS = 4;
     private static final String PROOF_PATH = "/api/v1/app-chain/chains/";
     private static final Pattern PROOF = Pattern.compile("/api/v1/app-chain/chains/([^/]+)/state/proof/([0-9a-fA-F]+)");
+    private static final Pattern BLOCK = Pattern.compile("/api/v1/app-chain/chains/([^/]+)/blocks/([0-9]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
 
@@ -106,6 +113,7 @@ final class HistoryCommand {
         return switch (action) {
             case "prove", "state" -> query(args, "prove".equals(action));
             case "verify" -> verify(args);
+            case "block" -> block(args);
             case "serve" -> serve(args);
             case "import" -> importArchive(args);
             default -> throw CliException.usage("'" + action + "' is not a history command. Usage: " + USAGE);
@@ -233,7 +241,8 @@ final class HistoryCommand {
             terminal.say("Checked heights " + report.from() + ".." + report.to() + " against "
                     + session.trust.describe() + ": " + report.heightsVerified() + " heights verified");
             terminal.say("Segments verified: " + report.segmentsVerified().size() + "; snapshots verified: "
-                    + report.snapshotsVerified().size());
+                    + report.snapshotsVerified().size() + "; heights whose archived messages were checked: "
+                    + report.bodyHeightsChecked());
             for (String bad : report.snapshotsBad()) {
                 terminal.warn("Snapshot " + bad + " does not rebuild its trusted root; marked bad");
             }
@@ -254,6 +263,57 @@ final class HistoryCommand {
             terminal.ok("The archive matches the trusted roots");
             return 0;
         }
+    }
+
+    // ---- block (D11) --------------------------------------------------------------------------------------------
+
+    /** Block h's archived messages, checked against the trusted node's messages of h, then by id and signature. */
+    private int block(Args args) throws IOException {
+        long height = positiveLong(args, "height");
+        try (Session session = Session.open(args)) {
+            StateHistoryRebuilder.BlockAnswer answer;
+            try {
+                answer = session.rebuilder.block(height);
+            } catch (StateHistoryRefusal refused) {
+                throw CliException.failure("Refused: " + refused.getMessage());
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                throw trustUnavailable(unavailable);
+            }
+            switch (answer.status()) {
+                case PENDING -> throw CliException.notReady(answer.detail() + ". Try again after the next seal.");
+                case NOT_ARCHIVED -> throw CliException.failure("Not in the archive: " + answer.detail());
+                case ANSWERED -> terminal.out().println(JSON.writerWithDefaultPrettyPrinter()
+                        .writeValueAsString(blockView(session, answer)));
+            }
+            return 0;
+        }
+    }
+
+    static Map<String, Object> blockView(Session session, StateHistoryRebuilder.BlockAnswer answer) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("chainId", session.chainId);
+        view.put("height", answer.height());
+        List<Map<String, Object>> messages = new ArrayList<>();
+        int ordinal = 0;
+        for (StateHistoryRebuilder.ArchivedMessage message : answer.messages()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("ordinal", ordinal++);
+            entry.put("messageId", HEX.formatHex(message.stub().messageId()));
+            entry.put("chainId", message.stub().chainId());
+            entry.put("topic", message.stub().topic());
+            entry.put("sender", HEX.formatHex(message.stub().sender()));
+            entry.put("senderSeq", message.stub().senderSeq());
+            entry.put("expiresAt", message.stub().expiresAt());
+            entry.put("authScheme", message.stub().authScheme());
+            entry.put("bodyHex", HEX.formatHex(message.body()));
+            entry.put("authProofHex", HEX.formatHex(message.authProof()));
+            entry.put("envelopeHex", HEX.formatHex(message.envelope()));
+            messages.add(entry);
+        }
+        view.put("messages", messages);
+        view.put("segment", answer.segment());
+        view.put("verifiedAgainst", session.trust.describe());
+        return view;
     }
 
     // ---- import (D9) --------------------------------------------------------------------------------------------
@@ -452,6 +512,26 @@ final class HistoryCommand {
                     reply(exchange, 200, Map.of("status", "UP", "chainId", session.chainId));
                     return;
                 }
+                Matcher block = BLOCK.matcher(path);
+                if (block.matches()) {
+                    if (!session.chainId.equals(block.group(1))) {
+                        reply(exchange, 404, Map.of("code", "UNKNOWN_CHAIN", "error", "This archive serves "
+                                + session.chainId));
+                        return;
+                    }
+                    long height;
+                    try {
+                        height = Long.parseLong(block.group(2));
+                    } catch (NumberFormatException invalid) {
+                        height = 0;
+                    }
+                    if (height < 1) {
+                        reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", "A positive height is required"));
+                        return;
+                    }
+                    answerBlock(exchange, height);
+                    return;
+                }
                 Matcher matcher = PROOF.matcher(path);
                 if (!matcher.matches()) {
                     reply(exchange, 404, Map.of("code", "NOT_FOUND", "error", "Not a history route"));
@@ -504,6 +584,43 @@ final class HistoryCommand {
             }
             switch (answer.status()) {
                 case ANSWERED -> reply(exchange, 200, view(session, answer));
+                case PENDING -> {
+                    exchange.getResponseHeaders().add("Retry-After", "60");
+                    reply(exchange, 503, Map.of("code", "PENDING", "height", height, "error", answer.detail()));
+                }
+                case NOT_ARCHIVED -> reply(exchange, 404, Map.of("code", "NOT_ARCHIVED", "height", height,
+                        "error", answer.detail()));
+            }
+        }
+
+        /** D11: one block's archived messages, checked as {@code appchain history block} checks them. */
+        private void answerBlock(HttpExchange exchange, long height) throws IOException {
+            if (!rebuilding.tryAcquire()) {
+                exchange.getResponseHeaders().add("Retry-After", "5");
+                reply(exchange, 503, Map.of("code", "BUSY", "error", "A read is in progress; retry shortly"));
+                return;
+            }
+            StateHistoryRebuilder.BlockAnswer answer;
+            try {
+                answer = session.rebuilder.block(height);
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unavailable.getMessage()));
+                return;
+            } catch (StateHistoryRefusal refused) {
+                reply(exchange, 409, Map.of("code", "REFUSED", "height", refused.height(), "error",
+                        refused.getMessage()));
+                return;
+            } catch (CliException unreachable) {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unreachable.getMessage()));
+                return;
+            } catch (IOException | RuntimeException failure) {
+                reply(exchange, 500, Map.of("code", "READ_FAILED", "error", String.valueOf(failure.getMessage())));
+                return;
+            } finally {
+                rebuilding.release();
+            }
+            switch (answer.status()) {
+                case ANSWERED -> reply(exchange, 200, blockView(session, answer));
                 case PENDING -> {
                     exchange.getResponseHeaders().add("Retry-After", "60");
                     reply(exchange, 503, Map.of("code", "PENDING", "height", height, "error", answer.detail()));
