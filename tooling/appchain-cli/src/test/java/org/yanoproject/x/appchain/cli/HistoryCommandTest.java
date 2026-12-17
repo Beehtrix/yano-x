@@ -46,6 +46,8 @@ class HistoryCommandTest {
     private StateHistoryArchiveFixture.Archive archive;
     private HttpServer node;
     private final Map<Long, byte[]> forgedRoots = new ConcurrentHashMap<>();
+    /** ADR-076 D11: heights whose first message the node reports with another sender sequence. */
+    private final Set<Long> forgedStubs = ConcurrentHashMap.newKeySet();
     /** The node serves empty block pages, as while it restarts. */
     private volatile boolean noBlocks;
     /** {@code storage.history} of the node's status. */
@@ -61,7 +63,7 @@ class HistoryCommandTest {
 
     @BeforeEach
     void archiveAndNode() throws Exception {
-        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76, true);
+        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76, true, true);
         node = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String chain = "/api/v1/app-chain/chains/" + archive.chainId();
         node.createContext("/api/v1/", exchange -> {
@@ -112,6 +114,30 @@ class HistoryCommandTest {
                 body = Map.of("storage", Map.of("history", history));
             } else if (path.equals(chain + "/tip")) {
                 body = Map.of("height", archive.tipHeight());
+            } else if (path.startsWith(chain + "/blocks/")) {
+                long height = Long.parseLong(path.substring((chain + "/blocks/").length()));
+                if (height > archive.tipHeight()) {
+                    status = 404;
+                    body = Map.of("error", "No app block at height " + height);
+                } else {
+                    // The stubs of a stripped block: bodies and proofs gone, every other field kept.
+                    List<Map<String, Object>> messages = new ArrayList<>();
+                    for (var message : archive.messages().get(height)) {
+                        Map<String, Object> stub = new java.util.LinkedHashMap<>();
+                        stub.put("messageId", message.getMessageIdHex());
+                        stub.put("topic", message.getTopic());
+                        stub.put("sender", HEX.formatHex(message.getSender()));
+                        stub.put("senderSeq", message.getSenderSeq()
+                                + (messages.isEmpty() && forgedStubs.contains(height) ? 1 : 0));
+                        stub.put("bodyHex", "");
+                        stub.put("version", message.getVersion());
+                        stub.put("chainId", message.getChainId());
+                        stub.put("expiresAt", message.getExpiresAt());
+                        stub.put("authScheme", message.getAuthScheme());
+                        messages.add(stub);
+                    }
+                    body = Map.of("height", height, "messages", messages, "bodiesPruned", true);
+                }
             } else if (path.equals(chain + "/blocks")) {
                 long from = Long.parseLong(exchange.getRequestURI().getQuery().replaceAll(".*from=(\\d+).*", "$1"));
                 List<Map<String, Object>> blocks = new ArrayList<>();
@@ -264,6 +290,63 @@ class HistoryCommandTest {
             assertThat(refused.statusCode()).isEqualTo(409);
             assertThat(JSON.readTree(refused.body()).path("height").asLong()).isEqualTo(9);
         }
+    }
+
+    /**
+     * ADR-076 D11, T20: {@code block} returns a height's archived messages checked against the node's stubs, and
+     * refuses one the node's stubs contradict with the height, as {@code verify} does; {@code serve} answers the same.
+     */
+    @Test
+    void blockAnswersTheArchivedMessagesCheckedAgainstTheNodesStubs() throws Exception {
+        assertThat(run("block", "--height", "7")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(answer.path("height").asLong()).isEqualTo(7);
+        assertThat(answer.path("messages")).hasSize(2);
+        var expected = archive.messages().get(7L).get(1);
+        assertThat(answer.path("messages").get(1).path("messageId").asText()).isEqualTo(expected.getMessageIdHex());
+        assertThat(answer.path("messages").get(1).path("bodyHex").asText()).isEqualTo(HEX.formatHex(
+                expected.getBody()));
+        assertThat(answer.path("messages").get(1).path("authProofHex").asText()).hasSize(128);
+
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/blocks/";
+            HttpResponse<String> served = get(base + "7");
+            assertThat(served.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(served.body()).path("messages").get(0).path("messageId").asText())
+                    .isEqualTo(archive.messages().get(7L).get(0).getMessageIdHex());
+            assertThat(get(base + "22").statusCode()).as("committed, not sealed").isEqualTo(503);
+            forgedStubs.add(7L);
+            HttpResponse<String> refused = get(base + "7");
+            assertThat(refused.statusCode()).isEqualTo(409);
+            assertThat(JSON.readTree(refused.body()).path("height").asLong()).isEqualTo(7);
+        }
+
+        err.reset();
+        assertThat(run("block", "--height", "7")).isNotZero();
+        assertThat(err.toString()).contains("height 7");
+        out.reset();
+        assertThat(run("verify")).isNotZero();
+        assertThat(out.toString() + err).contains("height 7");
+    }
+
+    /** T20: {@code block} from a bucket alone, with no local archive. */
+    @Test
+    void blockWorksFromTheStoreAlone() throws Exception {
+        Path bucket = directory.resolve("bucket");
+        Path prefix = bucket.resolve("v1/" + NAMESPACE + "/history");
+        copyTree(archive.directory().resolve("segments"), prefix.resolve("segments"));
+        List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
+                "http://127.0.0.1:" + node.getAddress().getPort(), "--work", directory.resolve("work").toString(),
+                "--namespace", NAMESPACE);
+        assertThat(runRaw(storeOnly, "block", "--height", "13")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(answer.path("messages").get(0).path("messageId").asText())
+                .isEqualTo(archive.messages().get(13L).get(0).getMessageIdHex());
     }
 
     /** One rebuild at a time: while one runs, others are told to come back, and nothing queues behind it. */
