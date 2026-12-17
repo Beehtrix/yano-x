@@ -274,7 +274,7 @@ public final class StateHistoryImport {
         void requireAbsent(StateHistorySource.Kind kind, String name) throws Refused {
             if (incomplete.contains(kind.directory() + "/" + name)) {
                 throw new Refused(kind.directory() + "/" + name + " is in the archive but incomplete or unreadable: "
-                        + "move it out of the archive and run import again (the tool never deletes node data)");
+                        + "move it out of the archive, then run import again (the tool never deletes node data)");
             }
         }
     }

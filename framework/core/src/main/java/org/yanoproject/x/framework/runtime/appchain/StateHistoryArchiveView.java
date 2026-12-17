@@ -323,7 +323,6 @@ final class StateHistoryArchiveView {
                 }
                 StateHistoryChunks.Records records = new StateHistoryChunks.Records(chunk);
                 long seen = 0;
-                long chunkLast = Long.MIN_VALUE;
                 while (records.hasNext() && next <= piece.to()) {
                     if ((++seen & 0xFFF) == 0 && stopping.getAsBoolean()) {
                         throw new InterruptedException("stopping");
@@ -339,14 +338,14 @@ final class StateHistoryArchiveView {
                         throw new StateHistoryRefusal(record.height(), "segment " + segment
                                 + " holds a record out of height order");
                     }
-                    // The chunk's records must span exactly the range its manifest entry names.
-                    if (chunkLast == Long.MIN_VALUE && record.height() != file.first()) {
-                        throw new StateHistoryRefusal(Math.min(record.height(), file.first()), "segment " + segment
-                                + "'s " + file.name() + " starts at height " + record.height() + ", not at "
-                                + file.first() + " as its manifest lists");
+                    // Every record of a chunk lies in the range its manifest entry names, so a reader that picks
+                    // chunks by those ranges never skips or misplaces a record.
+                    if (record.height() < file.first() || record.height() > file.last()) {
+                        throw new StateHistoryRefusal(record.height(), "segment " + segment + "'s " + file.name()
+                                + " holds a record of height " + record.height() + ", outside the heights "
+                                + file.first() + ".." + file.last() + " its manifest lists");
                     }
                     previous = record.height();
-                    chunkLast = record.height();
                     if (record.height() < next) {
                         continue;
                     }
@@ -355,12 +354,6 @@ final class StateHistoryArchiveView {
                     }
                     sink.accept(next, record.entries());
                     next++;
-                }
-                if (!records.hasNext() && chunkLast != file.last()) {
-                    long at = chunkLast == Long.MIN_VALUE ? file.first() : Math.min(chunkLast + 1, file.last());
-                    throw new StateHistoryRefusal(at, "segment " + segment + "'s " + file.name() + " ends at height "
-                            + (chunkLast == Long.MIN_VALUE ? "none" : Long.toString(chunkLast)) + ", not at "
-                            + file.last() + " as its manifest lists");
                 }
             }
             if (next <= piece.to()) {

@@ -285,7 +285,10 @@ class StateHistoryImportTest {
         assertThat(report.uncovered()).isEmpty();
     }
 
-    /** Codex 2: a chunk whose records do not start or end where its manifest entry says is refused on read. */
+    /**
+     * Codex 2: every record of a chunk must lie in the range its manifest entry names: a leading record below
+     * {@code first} and a trailing record above {@code last} are each refused on read, naming the record's height.
+     */
     @Test
     void aChunkWhoseRecordsDoNotSpanItsManifestRangeIsRefused() throws Exception {
         List<long[]> gaps = node.queue.gaps(HEIGHTS);
@@ -293,13 +296,21 @@ class StateHistoryImportTest {
         long[] range = StateHistorySegment.parseName(segment.getFileName().toString()).orElseThrow();
         relabelChanges(segment, range[0] + 1, range[1]);
         assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
-                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("not at " + (range[0] + 1));
+                .isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("record of height " + range[0] + ", outside the heights " + (range[0] + 1)
+                        + ".." + range[1])
+                .satisfies(refusal -> assertThat(((StateHistoryRefusal) refusal).height()).isEqualTo(range[0]));
         assertThat(stagingDirectories()).isEmpty();
 
+        // A trailing record above last.
         segment = replaySegmentHolding(gaps.getFirst()[0] + 5);
         relabelChanges(segment, range[0], range[1] - 1);
         assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
-                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("not at " + (range[1] - 1));
+                .isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("record of height " + range[1] + ", outside the heights " + range[0] + ".."
+                        + (range[1] - 1))
+                .satisfies(refusal -> assertThat(((StateHistoryRefusal) refusal).height()).isEqualTo(range[1]));
+        assertThat(stagingDirectories()).isEmpty();
     }
 
     /** Codex 7: a second import on the same archive is refused while one holds the lock. */
