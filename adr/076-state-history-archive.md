@@ -1,10 +1,10 @@
 # ADR-076 — State history archive: per-block write records in Parquet, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r10). Implementation in progress: M1 is PR #232, M2 is stacked on it. r2 answers the Fable and Codex reviews of r1
+- **Status:** Proposed (2026-12-17, r11). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it). r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
-  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; see the revision
+  (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; see the revision
   history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
@@ -491,7 +491,7 @@ with `local-retention: all`, everything is local and counts.
 
 **Per payment, at 250 M payments a month (3 B a year):**
 
-| Item | Today | r9 (measured, D10) | With levers 2–3 |
+| Item | Today | r9 (measured, D10) | With levers 2–3 (analysis; lever 3 not taken, r11) |
 |---|---:|---:|---:|
 | Trie history | 8,399 B (measured) | 0 (window only) | 0 |
 | Write records, Parquet ZSTD-3 | — | 225 B (M0, at 100k–1M accounts) | 205–225 B (M0 at 1M: 204 B sorted, 221 B ZSTD-19; no gain expected at 10 M) |
@@ -515,6 +515,8 @@ segment (567 B raw at 3.1×, about 183 B, measured with recurring accounts), 183
 470–565 B per payment, 1.4–1.7 TB a year, so 1.5 TB is met only with levers 2–5 together and that ratio holding.
 The 1 TB stretch (333 B per payment) is further below.
 M4 reports the measured figure and the levers applied; whether that is enough is the maintainer's decision (T18).
+In r11 the maintainer declined levers 3 and 4 (below). With write records in object storage the node's own disk grows
+about 1.6 TB a year, just above the 1.5 TB goal; with everything local, about 2.2–2.3 TB.
 
 **Levers, in order** (each keeps every guarantee):
 
@@ -522,11 +524,25 @@ M4 reports the measured figure and the levers applied; whether that is enough is
    in D10 and already counted above.
 2. Write records sorted by key within a segment, ZSTD-19 (this ADR, M0 shows 147–221 B; the archiver's CPU, not the
    validator's).
-3. A per-chain option to turn off the topic/sender query index (about 71 B per payment with D10; 84 B with Snappy); needs a maintainer decision because
-   it removes a query feature on chains that turn it off (Q9).
-4. The ADR-071 replay-window marker outside the trie (about 75 B per payment of write records); an ADR-071 change,
-   later.
+3. ~~A per-chain option to turn off the topic/sender query index~~ (about 71 B per payment with D10; 84 B with
+   Snappy): **not taken** (maintainer, r11). The gain does not justify removing `messages/by-sender` and
+   `messages/by-topic` (Q9).
+4. ~~The ADR-071 replay-window marker outside the trie~~ (about 75 B per payment of write records): **not taken**
+   (maintainer, r11). Its saving lands only in the write records, which can move to object storage (D7).
 5. Old block bodies to the archive and out of RocksDB: ruled out by the maintainer for now (Q5).
+
+**Decision (maintainer, r11).** Only levers 1 (done in D10) and 2 apply. Expected sizes at 3 B payments a year
+(estimates from the measured per-payment figures above; T18 measures them):
+
+| Archive node local disk | Per payment | Year 1 | Year 2 |
+|---|---:|---:|---:|
+| Everything local (`local-retention: all`) | ~745–765 B | ~2.2–2.3 TB | ~4.5–4.6 TB |
+| Write records in object storage, short `local-retention` (D7): RocksDB block data | ~541 B | ~1.6 TB | ~3.25 TB |
+
+Both grow linearly because an `archive` node keeps every block. In the second row the write records (~205–225 B per
+payment) are in the bucket, not on the node, plus the fixed costs above and the files D7 keeps locally (the newest
+verified snapshot, its predecessor, and the segments after it). RocksDB needs compaction headroom on top. Only lever
+5 changes the slope of the second row.
 
 **The trie window.** Keeping trie versions for two days is not needed for proofs: on-chain proofs target anchored
 roots, which I14 pins from the latest L1-stable anchor on, whatever the window. A long window is expensive: a pruning
@@ -583,8 +599,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **Unnoticed broken archive.** Status and metrics; gaps are always recoverable by a replay archive node because
   blocks are kept (H7).
 - **Slow old proofs.** Bounded by the snapshot interval and the net-delta fold; T4 sets the interval.
-- **Budget.** About 2.3 TB a year without levers, 2.0–2.1 TB with levers 2–3, 1.8–1.9 TB with lever 4; the 1.5 TB
-  goal needs block data out of RocksDB (lever 5, Q5), together with levers 2–4. §7 states the levers and which need a maintainer decision.
+- **Budget.** About 2.3 TB a year with everything local; levers 3 and 4 are not taken (r11). With write records in
+  object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs block data out of RocksDB
+  (lever 5, Q5). §7 states the levers and the decision.
 
 ## 11. Related findings (out of scope)
 
@@ -593,6 +610,15 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   archive's snapshots are a natural base. A later ADR.
 - Block data is the larger part of an `archive` node's growth once trie history is gone (§7).
 - SQL over archive files in object storage from DuckDB needs the `httpfs` extension (same issue as yano#137).
+- **DuckLake over the archive (future, read side only).** A DuckLake catalog can register the archive's existing
+  Parquet files without rewriting them (`ducklake_add_data_files`), which would give catalog snapshots and SQL across
+  segments. It would be an optional tool that builds the catalog from the manifests; the node's write path, coverage,
+  retention and proofs stay on plain Parquet and manifests (D4), so correctness never depends on the catalog. Gated on
+  shipping the extension for offline use (yano#137). Its value for analytics is limited while block bodies stay in
+  RocksDB (Q5): the archive holds state write records, not payments.
+- **Lever 5 and catch-up.** If block bodies ever leave RocksDB (Q5), joining nodes need another source for old
+  bodies: the archive node reading them back from object storage, the joining node reading the bucket directly
+  (verified against certificates), or fast sync from a state snapshot (above). A later ADR.
 - The existing `LiveStateCostBenchmark` T16 fixture no longer funds its wallets on this base (gateway readiness facts
   must be applied first); M0's harness does this. Fix in M1.
 
@@ -611,7 +637,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - **Q7. Encryption.** Lean: the bucket's encryption at rest and private access; no archive-level encryption in v1.
 - **Q8. A public history endpoint.** Lean: `appchain history serve` is the operator's choice;
   `storage.history.public-url` only advertises it.
-- **Q9. Optional query index** (budget lever 3). Lean: decide after T18; it is the only lever that removes a feature.
+- **Q9. Optional query index** (budget lever 3). **Resolved in r11: the index stays** (maintainer); lever 4 is not
+  taken either (§7).
 
 ## 13. Pinned references
 
@@ -748,3 +775,9 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     folder either. T4: M2 exits on 1 M measured plus a 10 M extrapolation; the default interval comes from M4.
   - Round 3: the pinned base is every snapshot after a gap (not only the oldest); a fold checks free space by bytes;
     a `bad` snapshot is refolded from an older good base after retention deletes it.
+- **r11** (2026-12-17; maintainer decisions on the budget):
+  - §7, Q9: levers 3 (optional query index) and 4 (replay marker outside the trie) are not taken; the query index stays.
+    §7 gives the expected sizes for year 1 and year 2, with everything local and with write records in object storage.
+  - §11: DuckLake as a future read-side catalog over the archive, gated on yano#137; catch-up options if lever 5 ever
+    moves block bodies out of RocksDB.
+  - Status: M2 is PR #233.
