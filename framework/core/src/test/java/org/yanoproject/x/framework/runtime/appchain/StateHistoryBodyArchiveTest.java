@@ -1,0 +1,468 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * ADR-076 D11, T20, H11 on the node: the body part in seals, the node-side check, archived-through and the bounded
+ * strip. No body is stripped without a checked copy; each horizon condition, withheld in turn, holds stripping.
+ */
+@Timeout(300)
+class StateHistoryBodyArchiveTest {
+    private static final String NAMESPACE = "ab".repeat(32);
+    private static final String PREFIX = "v1/" + NAMESPACE + "/history/";
+    private static final String CHAIN = "state-history";
+    static final StateHistorySettings SETTINGS = StateHistoryFolderTest.SETTINGS
+            .withUpload(new StateHistorySettings.Upload(List.of("a"), StateHistorySettings.LocalRetention.parse("1"),
+                    0))
+            .withArchiveBodies(true);
+
+    @TempDir
+    Path directory;
+
+    private final List<AutoCloseable> closing = new ArrayList<>();
+    private long senderSeq;
+
+    @AfterEach
+    void close() throws Exception {
+        for (int index = closing.size() - 1; index >= 0; index--) {
+            closing.get(index).close();
+        }
+    }
+
+    /** D11: the body part holds each height's messages as its block carries them; the decode check covers it. */
+    @Test
+    void sealsABodyPartEqualToTheBlocks() throws Exception {
+        Fixture fixture = fixture("seal", SETTINGS);
+        commit(fixture.chain, 6, 3);
+        fixture.chain.commit(Map.of()); // a height without messages
+        commit(fixture.chain, 3, 2);
+        fixture.sealer.runOnce();
+
+        Map<Long, List<byte[]>> archived = new TreeMap<>();
+        for (Path segment : fixture.sealer.segmentDirectories().values()) {
+            StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                    StateHistorySegment.parseName(segment).orElseThrow());
+            assertThat(StateHistorySegment.hasBodies(manifest.files())).isTrue();
+            assertThat(StateHistorySegment.verifyFiles(segment, manifest)).isNull();
+            archived.putAll(StateHistoryTestChain.bodyRecords(segment));
+        }
+        assertThat(archived.keySet()).containsExactly(1L, 2L, 3L, 4L, 5L, 6L, 8L, 9L, 10L);
+        archived.forEach((height, messages) -> {
+            List<AppMessage> own = fixture.chain.store.block(height).orElseThrow().messages();
+            assertThat(messages).hasSize(own.size());
+            for (int ordinal = 0; ordinal < own.size(); ordinal++) {
+                assertThat(messages.get(ordinal)).isEqualTo(StateHistoryChunks.encodeMessage(own.get(ordinal)));
+                assertThat(StateHistoryChunks.decodeMessage(messages.get(ordinal)).getMessageIdHex())
+                        .isEqualTo(own.get(ordinal).getMessageIdHex());
+            }
+        });
+    }
+
+    /** T20: a body frame the node wrote damaged before its checksum was recorded is caught by the decode check. */
+    @Test
+    void aBodyFrameDamagedBeforeTheSealIsCaughtByTheDecodeCheck() throws Exception {
+        StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve("damaged"), SETTINGS);
+        closing.add(chain);
+        commit(chain, 5, 4);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer(CHAIN, step -> {
+            if (step == StateHistorySealer.Step.FILES_WRITTEN && armed[0]) {
+                armed[0] = false;
+                Path segments = StateHistoryFolderTest.archive(chain).resolve(StateHistorySegment.SEGMENTS);
+                try (Stream<Path> listed = Files.list(segments)) {
+                    Path chunk = listed.filter(path -> path.getFileName().toString()
+                            .startsWith(StateHistorySegment.TEMP_PREFIX)).findFirst().orElseThrow()
+                            .resolve("bodies-0.zst");
+                    byte[] bytes = Files.readAllBytes(chunk);
+                    bytes[bytes.length / 2] ^= 0x01;
+                    Files.write(chunk, bytes);
+                }
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("bodies-0.zst");
+        assertThat(sealer.segmentDirectories()).isEmpty();
+        sealer.runOnce();
+        assertThat(sealer.segmentDirectories()).hasSize(1);
+    }
+
+    /** H11: bodies go only through archived-through: checked on the node, held and freshly checked in every store. */
+    @Test
+    void stripsOnlyBodiesEveryStoreHoldsChecked() throws Exception {
+        Fixture fixture = fixture("strip", SETTINGS, new MemoryHistoryStore());
+        commit(fixture.chain, 12, 3);
+        fixture.sealer.runOnce(); // 1-5, 6-10
+        fixture.bodies().horizon(() -> 12);
+
+        // Sealed, not yet in the store: nothing.
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isZero();
+        assertThat(fixture.bodies().published().orElseThrow().heldBy()).contains("not yet held by every history store");
+
+        fixture.uploader.runOnce();
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isEqualTo(10);
+        Map<String, Object> status = fixture.status();
+        assertThat(status).containsEntry("archiveBodies", true).containsEntry("bodyCursor", 0L)
+                .containsEntry("archivedThrough", 10L).containsEntry("bodySegmentsChecked", 2)
+                .containsEntry("bodySegmentsStoreChecked", 2).containsEntry("bodySegmentsRefused", 0);
+
+        int stripped = fixture.chain.store.pruneBodiesBelow(fixture.strippable(), 1_000, Long.MAX_VALUE);
+        assertThat(stripped).isEqualTo(10);
+        assertThat(fixture.chain.store.pruneCursor()).isEqualTo(10);
+        AppMessage stub = fixture.chain.store.block(4).orElseThrow().messages().get(1);
+        assertThat(stub.getBody()).isEmpty();
+        assertThat(stub.getAuthProof()).isEmpty();
+        assertThat(fixture.chain.store.block(11).orElseThrow().messages().get(0).getBody()).isNotEmpty();
+        // The cursor's heights are stubs now; the node check skips them and the walk starts above the cursor.
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isEqualTo(10);
+        assertThat(fixture.status()).containsEntry("bodiesArchivedFrom", 1L).doesNotContainKey("bodiesNotArchived");
+        // A height above the cursor is sealed only from what the ledger still holds.
+        commit(fixture.chain, 3, 1);
+        fixture.sealer.runOnce();
+        assertThat(fixture.sealer.manifests()).extracting(StateHistorySegment.Manifest::to).contains(15L);
+    }
+
+    /** T20: rules 1 and 2 (no anchor, a sink) hold archived-through at the cursor; segments are checked as they enter. */
+    @Test
+    void theHorizonOfRulesOneAndTwoBoundsTheWalk() throws Exception {
+        Fixture fixture = fixture("horizon", SETTINGS, new MemoryHistoryStore());
+        commit(fixture.chain, 10, 2);
+        fixture.sealer.runOnce();
+        fixture.uploader.runOnce();
+
+        fixture.sealer.checkNow(); // no horizon yet: no anchor
+        assertThat(fixture.strippable()).isZero();
+        assertThat(fixture.status()).containsEntry("bodySegmentsChecked", 0);
+
+        fixture.bodies().horizon(() -> 3); // a sink delivered through 3
+        fixture.sealer.checkNow();
+        assertThat(fixture.status()).containsEntry("bodySegmentsChecked", 1)
+                .containsEntry("bodySegmentsStoreChecked", 1);
+        assertThat(fixture.strippable()).isEqualTo(5); // the tick takes min(rules, archived-through) = 3
+    }
+
+    /**
+     * T20: a body part unequal to the node's blocks (checksums intact) is refused for the run and holds stripping; a
+     * forged verified marker does not move the horizon.
+     */
+    @Test
+    void aBodyPartUnequalToTheBlocksHoldsStrippingEvenWhenMarkedVerified() throws Exception {
+        Fixture fixture = fixture("unequal", SETTINGS, new MemoryHistoryStore());
+        commit(fixture.chain, 10, 2);
+        fixture.sealer.runOnce();
+        Path first = fixture.segment(1);
+        TreeMap<Long, List<byte[]>> bodies = StateHistoryTestChain.bodyRecords(first);
+        List<byte[]> swapped = new ArrayList<>(bodies.get(3L));
+        java.util.Collections.reverse(swapped);
+        bodies.put(3L, swapped);
+        Path forged = StateHistoryTestChain.rewriteBodies(first, bodies);
+        new LocalStateHistorySource(fixture.archive()).mark(StateHistorySource.VERIFIED,
+                StateHistorySource.Kind.SEGMENT, forged.getFileName().toString(),
+                "{}".getBytes(StandardCharsets.UTF_8));
+        fixture.uploader.runOnce();
+        fixture.bodies().horizon(() -> 10);
+
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isZero();
+        assertThat(fixture.status()).containsEntry("bodySegmentsRefused", 1);
+        assertThat(String.valueOf(fixture.status().get("bodyLastError"))).contains("height 3");
+        assertThat(fixture.chain.store.pruneBodiesBelow(Math.min(10, fixture.strippable()))).isZero();
+    }
+
+    /** T20: a frame damaged after the seal is caught by the node-side check; nothing is stripped. */
+    @Test
+    void aBodyChunkDamagedAfterTheSealIsCaughtByTheNodeCheck() throws Exception {
+        Fixture fixture = fixture("after-seal", SETTINGS, new MemoryHistoryStore());
+        commit(fixture.chain, 5, 3);
+        fixture.sealer.runOnce();
+        fixture.uploader.runOnce();
+        Path chunk = fixture.segment(1).resolve("bodies-0.zst");
+        byte[] bytes = Files.readAllBytes(chunk);
+        bytes[bytes.length / 2] ^= 0x01;
+        Files.write(chunk, bytes);
+        fixture.bodies().horizon(() -> 5);
+
+        fixture.bodies().pass();
+        assertThat(fixture.strippable()).isZero();
+        assertThat(fixture.status()).containsEntry("bodySegmentsRefused", 1);
+    }
+
+    /** T20: a segment sealed before the setting was on has no body part and holds stripping (a gap of bodies). */
+    @Test
+    void aSegmentWithoutABodyPartHoldsStripping() throws Exception {
+        Path ledger = directory.resolve("no-bodies");
+        StateHistoryTestChain before = StateHistoryTestChain.open(ledger, SETTINGS.withArchiveBodies(false));
+        commit(before, 5, 2);
+        before.sealer().runOnce();
+        before.store.close();
+
+        Fixture fixture = fixture(StateHistoryTestChain.open(ledger, SETTINGS), new MemoryHistoryStore());
+        commit(fixture.chain, 5, 2);
+        fixture.sealer.runOnce();
+        fixture.uploader.runOnce();
+        fixture.bodies().horizon(() -> 10);
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isZero();
+        assertThat(fixture.bodies().published().orElseThrow().heldBy()).contains("has no body part");
+        assertThat(fixture.status()).containsEntry("bodySegmentsChecked", 0);
+    }
+
+    /**
+     * T20: a store that lost a body object since its listing is caught by the fresh store check; with two stores, one
+     * that is down holds stripping; archived-through goes down when coverage does and a stale value is ignored.
+     */
+    @Test
+    void storeProblemsHoldStrippingAndArchivedThroughGoesDown() throws Exception {
+        MemoryHistoryStore a = new MemoryHistoryStore();
+        MemoryHistoryStore b = new MemoryHistoryStore();
+        StateHistorySettings two = SETTINGS.withUpload(new StateHistorySettings.Upload(List.of("a", "b"),
+                StateHistorySettings.LocalRetention.parse("1"), 0));
+        Fixture fixture = fixture("stores", two, a, b);
+        commit(fixture.chain, 10, 2);
+        fixture.sealer.runOnce();
+        fixture.uploader.runOnce();
+        fixture.bodies().horizon(() -> 10);
+
+        // Store b loses a body object of 1-5 after it was listed: the listing still says present.
+        String lost = b.objects.keySet().stream().filter(key -> key.contains("/1-5-") && key.endsWith("bodies-0.zst"))
+                .findFirst().orElseThrow();
+        byte[] kept = b.objects.remove(lost);
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).as("a size listing alone never counts").isZero();
+        assertThat(String.valueOf(fixture.status().get("bodyLastError"))).contains("not confirmed in every store");
+
+        b.objects.put(lost, kept);
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isEqualTo(10);
+
+        // Store b goes down: coverage no longer holds, archived-through falls back to the cursor.
+        b.down.set(true);
+        fixture.uploader.relistNow();
+        assertThatThrownBy(fixture.uploader::runOnce).hasMessageContaining("store 'b'");
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isZero();
+
+        b.down.set(false);
+        fixture.uploader.runOnce();
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isEqualTo(10);
+        // Stale: older than two coverage passes, the value is ignored.
+        fixture.chain.clock.addAndGet(2 * 60_000 + 1);
+        assertThat(fixture.strippable()).isEqualTo(Long.MIN_VALUE);
+    }
+
+    /**
+     * T20: a node whose archive has no local copy (a shared store prefix) fetches the segment whole, checks it, and a
+     * store object damaged after the check loses nothing: the local copy stays (rule 4 and D7 rule 1).
+     */
+    @Test
+    void aSegmentWithNoLocalCopyIsFetchedWholeAndChecked() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("fetch", SETTINGS, store);
+        commit(fixture.chain, 10, 2);
+        fixture.sealer.runOnce();
+        fixture.uploader.runOnce();
+        Path first = fixture.segment(1);
+        String name = first.getFileName().toString();
+        StateHistorySegment.deleteTree(first);
+        fixture.bodies().horizon(() -> 10);
+
+        fixture.bodies().pass();
+        assertThat(fixture.strippable()).isEqualTo(10);
+        assertThat(fixture.status()).containsEntry("bodySegmentsFetched", 1);
+        assertThat(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name)).isDirectory();
+
+        // Damaged in the store after the check: the strip goes ahead on the checked copy, which stays.
+        String key = store.objects.keySet().stream().filter(k -> k.contains(name) && k.endsWith("bodies-0.zst"))
+                .findFirst().orElseThrow();
+        store.objects.get(key)[3] ^= 1;
+        assertThat(fixture.chain.store.pruneBodiesBelow(fixture.strippable(), 1_000, Long.MAX_VALUE)).isEqualTo(10);
+        fixture.uploader.runOnce();
+        fixture.folder.runOnce();
+        assertThat(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name)).isDirectory();
+    }
+
+    /** D7 rule 4: with the body archive, a segment above the body cursor stays locally whatever the stores hold. */
+    @Test
+    void retentionKeepsSegmentsAboveTheBodyCursor() throws Exception {
+        Fixture fixture = fixture("rule4", SETTINGS.withSnapshots(5, 2), new MemoryHistoryStore());
+        commit(fixture.chain, 21, 1);
+        fixture.sealer.runOnce();
+        StateHistoryFolder folder = fixture.folder;
+        for (int pass = 0; pass < 5; pass++) {
+            folder.runOnce();
+        }
+        fixture.uploader.runOnce();
+        fixture.uploader.runOnce();
+        for (Path snapshot : StateHistoryFolderTest.snapshots(fixture.chain)) {
+            new LocalStateHistorySource(fixture.archive()).mark(StateHistorySource.VERIFIED,
+                    StateHistorySource.Kind.SNAPSHOT, snapshot.getFileName().toString(),
+                    "{}".getBytes(StandardCharsets.UTF_8));
+        }
+        fixture.chain.clock.addAndGet(TimeUnit.DAYS.toMillis(30));
+        folder.runOnce();
+        assertThat(fixture.sealer.segmentDirectories()).as("cursor 0: every segment stays").hasSize(4);
+
+        fixture.bodies().horizon(() -> 21);
+        fixture.sealer.checkNow();
+        fixture.chain.store.pruneBodiesBelow(10, 1_000, Long.MAX_VALUE);
+        folder.runOnce();
+        List<String> left;
+        try (Stream<Path> listed = Files.list(fixture.archive().resolve(StateHistorySegment.SEGMENTS))) {
+            left = listed.map(path -> path.getFileName().toString().split("-")[0]).toList();
+        }
+        assertThat(left).as("below the cursor retention applies; above it everything stays")
+                .doesNotContain("1", "6").contains("11", "16");
+    }
+
+    /**
+     * T20: each strip stops at 1,000 blocks or its time budget; a partial strip, a crash between seal and strip, and a
+     * restart resume from the body cursor with archived-through recomputed, never trusted from before.
+     */
+    @Test
+    void theStripIsBoundedAndResumesFromTheCursorAfterARestart() throws Exception {
+        Path ledger = directory.resolve("bounded");
+        StateHistorySettings large = SETTINGS.withSealing(2_000, 1L << 30, 900);
+        Fixture fixture = fixture(StateHistoryTestChain.open(ledger, large), new MemoryHistoryStore());
+        for (int height = 0; height < 2_400; height++) {
+            fixture.chain.commit(Map.of(), StateHistoryTestChain.signedMessages(CHAIN, "payments", ++senderSeq, 1, 8));
+        }
+        fixture.sealer.runOnce(); // 1-2000
+        fixture.uploader.runOnce();
+        fixture.bodies().horizon(() -> 2_400);
+        fixture.sealer.checkNow();
+        assertThat(fixture.strippable()).isEqualTo(2_000);
+
+        assertThat(fixture.chain.store.pruneBodiesBelow(2_000, AppLedgerRuntime.BODY_STRIP_MAX_BLOCKS,
+                AppLedgerRuntime.BODY_STRIP_BUDGET_NANOS)).isLessThanOrEqualTo(1_000);
+        long afterFirst = fixture.chain.store.pruneCursor();
+        assertThat(afterFirst).isBetween(1L, 1_000L);
+        assertThat(fixture.chain.store.pruneBodiesBelow(2_000, 1_000, 0)).as("a spent budget: one block").isEqualTo(1);
+        assertThat(AppLedgerRuntime.BODY_STRIP_MAX_BLOCKS).isEqualTo(1_000);
+        assertThat(AppLedgerRuntime.BODY_STRIP_BUDGET_NANOS).isEqualTo(TimeUnit.MILLISECONDS.toNanos(250));
+
+        // Restart mid-strip: nothing of archived-through survives; the cursor does.
+        fixture.uploader.close();
+        fixture.folder.close();
+        fixture.sealer.close();
+        StateHistoryTestChain reopened = fixture.chain.reopen();
+        Fixture again = fixture(reopened, new MemoryHistoryStore[]{fixture.stores.get(0)});
+        assertThat(again.chain.store.pruneCursor()).isEqualTo(afterFirst + 1);
+        assertThat(again.bodies().strippableThrough(again.chain.clock.get())).isEqualTo(Long.MIN_VALUE);
+        again.uploader.runOnce();
+        again.bodies().horizon(() -> 2_400);
+        again.sealer.checkNow();
+        assertThat(again.strippable()).isEqualTo(2_000);
+        while (again.chain.store.pruneCursor() < 2_000) {
+            assertThat(again.chain.store.pruneBodiesBelow(again.strippable(), 1_000, Long.MAX_VALUE)).isPositive();
+        }
+        assertThat(again.chain.store.pruneCursor()).isEqualTo(2_000);
+        assertThat(again.chain.store.block(2_001).orElseThrow().messages().get(0).getBody()).isNotEmpty();
+    }
+
+    /** D11: without a store the archive is DEGRADED and nothing is strippable. */
+    @Test
+    void noStoreIsDegradedAndStripsNothing() throws Exception {
+        StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve("no-store"), SETTINGS);
+        closing.add(chain);
+        StateHistorySealer sealer = chain.sealer();
+        closing.add(sealer);
+        commit(chain, 6, 1);
+        sealer.runOnce();
+        StateHistoryBodyArchive bodies = sealer.bodies().orElseThrow();
+        bodies.horizon(() -> 6);
+        sealer.checkNow();
+        assertThat(bodies.strippableThrough(chain.clock.get())).isZero();
+        Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
+        sealer.addStatus(status, chain.store.tipHeight());
+        assertThat(status).containsEntry("state", "DEGRADED").containsEntry("bodyArchiveDegraded",
+                StateHistoryBodyArchive.NO_STORE);
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------
+
+    private void commit(StateHistoryTestChain chain, int blocks, int messages) {
+        for (int block = 0; block < blocks; block++) {
+            chain.commit(StateHistoryTestChain.payments(chain.store.tipHeight() + 1, 2, new java.util.Random(block)),
+                    StateHistoryTestChain.signedMessages(CHAIN, "payments", senderSeq + 1, messages, 40));
+            senderSeq += messages;
+        }
+    }
+
+    private Fixture fixture(String name, StateHistorySettings settings, MemoryHistoryStore... stores) {
+        return fixture(StateHistoryTestChain.withTrieRoots(directory.resolve(name), settings), stores);
+    }
+
+    private Fixture fixture(StateHistoryTestChain chain, MemoryHistoryStore... stores) {
+        closing.add(chain);
+        StateHistorySealer sealer = chain.sealer();
+        closing.add(sealer);
+        StateHistoryFolder folder = chain.store.stateHistoryFolder(chain.settings, CHAIN, chain.clock::get,
+                () -> Long.MAX_VALUE, StateHistoryFolder.Faults.NONE);
+        closing.add(folder);
+        Fixture fixture = new Fixture(chain, sealer, folder, null, List.of(stores), chain.settings);
+        if (stores.length == 0) {
+            return fixture;
+        }
+        StateHistoryUploader uploader = chain.store.stateHistoryUploader(chain.settings, CHAIN, fixture.openStores(),
+                chain.clock::get, StateHistoryUploader.Faults.NONE);
+        closing.add(uploader);
+        return new Fixture(chain, sealer, folder, uploader, List.of(stores), chain.settings);
+    }
+
+    private record Fixture(StateHistoryTestChain chain, StateHistorySealer sealer, StateHistoryFolder folder,
+                           StateHistoryUploader uploader, List<MemoryHistoryStore> stores,
+                           StateHistorySettings settings) {
+        StateHistoryBodyArchive bodies() {
+            return sealer.bodies().orElseThrow();
+        }
+
+        long strippable() {
+            return bodies().strippableThrough(chain.clock.get());
+        }
+
+        Path archive() {
+            return StateHistoryFolderTest.archive(chain);
+        }
+
+        Path segment(long from) {
+            return sealer.segmentDirectories().values().stream()
+                    .filter(path -> path.getFileName().toString().startsWith(from + "-")).findFirst().orElseThrow();
+        }
+
+        StateHistoryStores openStores() {
+            List<StateHistoryStores.Target> targets = new ArrayList<>();
+            List<String> aliases = settings.upload().stores();
+            for (int index = 0; index < stores.size(); index++) {
+                targets.add(new StateHistoryStores.Target(aliases.get(index), "memory", stores.get(index)));
+            }
+            return new StateHistoryStores(targets, NAMESPACE);
+        }
+
+        Map<String, Object> status() {
+            long tip = chain.store.tipHeight();
+            Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(tip));
+            sealer.addStatus(status, tip);
+            return status;
+        }
+    }
+}

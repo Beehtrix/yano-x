@@ -204,16 +204,14 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
             return;
         }
         if (tier != Tier.PRUNE_HISTORY && (bodiesPrunedThrough > 0 || historyPrunedThrough > 0)) {
-            if (tier == Tier.ARCHIVE && historyPrunedThrough == 0) {
-                throw new IllegalStateException("App-chain '" + chainId + "': storage tier archive without "
-                        + StateHistorySettings.ARCHIVE_BODIES + " promises every block body, and this store's bodies "
-                        + "through height " + bodiesPrunedThrough + " were stripped into a state history archive; set "
-                        + StateHistorySettings.ARCHIVE_BODIES + "=true, or start it as prune-history");
-            }
+            // ADR-076 D11: a store whose bodies only were stripped can start an archive node with the body archive.
+            String bodiesOnly = tier == Tier.ARCHIVE && historyPrunedThrough == 0
+                    ? "; if a state history archive holds them, set " + StateHistorySettings.ARCHIVE_BODIES + "=true"
+                    : "";
             throw new IllegalStateException("App-chain '" + chainId + "': storage tier " + tier.wire()
                     + " promises history this store has pruned (block bodies through " + bodiesPrunedThrough
                     + ", message ids and outcome records through " + historyPrunedThrough
-                    + "); restore from an archive or keep the lower tier");
+                    + "); restore from an archive or keep the lower tier" + bodiesOnly);
         }
     }
 
