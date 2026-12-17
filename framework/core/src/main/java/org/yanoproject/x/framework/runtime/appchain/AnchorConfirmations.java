@@ -43,27 +43,37 @@ public final class AnchorConfirmations {
     }
 
     /**
-     * The journal's confirmation of the anchor at exactly {@code height}, if it is still on L1's canonical chain as far
-     * as this node knows: an entry without an L1 block hash is not reported as confirmed. Empty for a missing or
-     * unreadable journal.
+     * The journal's newest confirmation of the anchor at exactly {@code height}, if it is still on L1's canonical chain
+     * as far as this node knows: an entry without an L1 block hash is not reported as confirmed. Several entries share
+     * a height when a script-anchor heartbeat re-anchors it in a new transaction, which spends the thread output of
+     * the one before; the latest canonical one wins. Empty for a missing or unreadable journal.
      */
     public static Optional<Confirmation> confirmedAt(byte[] encoded, long height) {
         if (height <= 0) {
             return Optional.empty();
         }
-        return readable(encoded).stream()
-                .filter(value -> value.toHeight() == height && value.l1BlockHash() != null)
-                .findFirst();
+        Confirmation found = null;
+        for (Confirmation value : readable(encoded)) {
+            if (value.toHeight() == height && value.l1BlockHash() != null) {
+                found = value;
+            }
+        }
+        return Optional.ofNullable(found);
     }
 
     /**
-     * The newest confirmation of the journal that still has its L1 block hash (see {@link #confirmedAt}), or empty for
-     * none, a missing journal or an unreadable one.
+     * The newest confirmation of the journal that still has its L1 block hash (see {@link #confirmedAt}): the highest
+     * height, and of entries at that height the latest in the journal, which is oldest first. Empty for none, a missing
+     * journal or an unreadable one.
      */
     public static Optional<Confirmation> newestConfirmed(byte[] encoded) {
-        return readable(encoded).stream()
-                .filter(value -> value.l1BlockHash() != null)
-                .max(java.util.Comparator.comparingLong(Confirmation::toHeight));
+        Confirmation newest = null;
+        for (Confirmation value : readable(encoded)) {
+            if (value.l1BlockHash() != null && (newest == null || value.toHeight() >= newest.toHeight())) {
+                newest = value;
+            }
+        }
+        return Optional.ofNullable(newest);
     }
 
     /** The height of {@link #newestConfirmed}, or 0 for none. */

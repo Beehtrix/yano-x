@@ -587,10 +587,12 @@ member set tracks the chain's governance.
 Watch progress in `/status` under `anchor` (`bootstrapped`, `threadPolicyId`,
 `scriptAddress`, `walletAddress`, `cosignPending`, `lastAnchorTx`,
 `lagBlocks`), or on the `/ui/app-chain/` page's L1 Anchor card.
-`lastAnchoredHeight` is the newest anchor this node has seen;
-`canonicalAnchoredHeight` is the newest anchor confirmation still on L1's
-canonical chain, so it stays behind an anchor rolled back on L1, and
-`lagBlocks` (and `yano_appchain_anchor_lag_blocks`) counts from it. Anchors fire
+`lastAnchoredHeight` is the newest anchor this node has seen, and
+`lastAnchorTx` and `lastAnchorL1Slot` belong to it. `canonicalAnchoredHeight`
+is the newest anchor confirmation still on L1's canonical chain, so it stays
+behind an anchor rolled back on L1, and `lagBlocks` (and
+`yano_appchain_anchor_lag_blocks`) counts from it. The canonical anchor's
+transaction comes from `GET anchor/commitment`. Anchors fire
 when at least one NEW block exists and `every-blocks` accumulated since the
 last anchor (or `max-interval-minutes` elapsed). The first real advance after
 bootstrap is immediate when the app tip is non-zero; an app chain that has
