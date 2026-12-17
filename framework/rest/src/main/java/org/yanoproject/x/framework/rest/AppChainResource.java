@@ -257,8 +257,8 @@ public class AppChainResource {
     @GET
     @Operation(hidden = true)
     @Path("anchor/commitment")
-    public Response latestAnchorCommitment() {
-        return singleChain().latestAnchorCommitment();
+    public Response anchorCommitment(@QueryParam("height") String height) {
+        return singleChain().anchorCommitment(height);
     }
 
     @GET
@@ -2694,33 +2694,62 @@ public class AppChainResource {
             return Response.ok(result).build();
         }
 
+        /**
+         * The newest L1-confirmed anchor, or with {@code height} the retained one at exactly that height (ADR-076 D8:
+         * {@code appchain history prove --anchor}).
+         */
         @GET
         @Path("anchor/commitment")
-        public Response latestAnchorCommitment() {
+        public Response anchorCommitment(@QueryParam("height") String height) {
+            if (height == null) {
+                return latestAnchorCommitment();
+            }
+            long anchored;
+            try {
+                anchored = Long.parseLong(height);
+            } catch (NumberFormatException invalid) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            if (anchored <= 0) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            return gateway.anchorCommitment(anchored)
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
+                    .orElse(Response.status(Response.Status.NOT_FOUND)
+                            .entity(Map.of(
+                                    "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
+                                    "height", anchored,
+                                    "error", "No retained L1-confirmed anchor at height " + anchored))
+                            .build());
+        }
+
+        Response latestAnchorCommitment() {
             return gateway.latestAnchorCommitment()
-                    .map(commitment -> {
-                        Map<String, Object> result = new LinkedHashMap<>();
-                        result.put("chainId", commitment.chainId());
-                        result.put("mode", commitment.mode());
-                        result.put("anchoredHeight", commitment.anchoredHeight());
-                        result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
-                        result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
-                        result.put("transactionHash", commitment.transactionHash());
-                        result.put("l1Slot", commitment.l1Slot());
-                        optionalStateIdentity(gateway).ifPresent(identity -> result.put(
-                                "stateCommitment", commitmentView(identity,
-                                        commitment.anchoredHeight(), commitment.stateRoot(),
-                                        safeOldestProvableHeight(gateway))));
-                        result.put("provenance", "L1-confirmed by this node");
-                        result.put("trustWarning", "Verify the Cardano transaction and anchor "
-                                + "payload/datum independently before trusting this root");
-                        return Response.ok(result).build();
-                    })
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
                     .orElse(Response.status(Response.Status.NOT_FOUND)
                             .entity(Map.of(
                                     "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
                                     "error", "No L1-confirmed anchor is available for this chain"))
                             .build());
+        }
+
+        private Map<String, Object> anchorCommitmentView(AppAnchorCommitment commitment) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("chainId", commitment.chainId());
+            result.put("mode", commitment.mode());
+            result.put("anchoredHeight", commitment.anchoredHeight());
+            result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
+            result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
+            result.put("transactionHash", commitment.transactionHash());
+            result.put("l1Slot", commitment.l1Slot());
+            optionalStateIdentity(gateway).ifPresent(identity -> result.put(
+                    "stateCommitment", commitmentView(identity,
+                            commitment.anchoredHeight(), commitment.stateRoot(),
+                            safeOldestProvableHeight(gateway))));
+            result.put("provenance", "L1-confirmed by this node");
+            result.put("trustWarning", "Verify the Cardano transaction and anchor "
+                    + "payload/datum independently before trusting this root");
+            return result;
         }
 
         static Map<String, Object> commitmentView(
