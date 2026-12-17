@@ -174,6 +174,7 @@ final class StateHistorySealer implements AutoCloseable {
         this.faults = Objects.requireNonNull(faults, "faults");
         this.log = Objects.requireNonNull(log, "log");
         this.bodies = settings.archiveBodies() ? new StateHistoryBodyArchive(ledger, chain, directory, clockMs,
+                () -> queue.oldestQueuedRange().map(StateHistoryQueue.QueuedRange::from).orElse(Long.MAX_VALUE),
                 2 * CHECK_INTERVAL_MS, log) : null;
         queue.sealedCoverage(this::coverage);
     }
@@ -781,6 +782,8 @@ final class StateHistorySealer implements AutoCloseable {
                     blocks.appendRecord(encoded.array(), encoded.length(), height);
                     if (bodies != null) {
                         if (height <= bodyCursor) {
+                            // An assertion: archived-through stays below the oldest queued height, so a height
+                            // still to be sealed here is never stripped.
                             throw new IllegalStateException("height " + height + " is at or below the body cursor "
                                     + bodyCursor + ": its bodies are no longer in the ledger");
                         }

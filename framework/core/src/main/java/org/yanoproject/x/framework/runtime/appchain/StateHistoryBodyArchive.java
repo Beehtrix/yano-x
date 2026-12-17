@@ -37,7 +37,10 @@ import java.util.function.LongSupplier;
  * </ul>
  * <p>The walk is contiguous from the body cursor and stops at the first height without such a segment (a gap, a
  * segment without a body part, a check that failed or is not yet made), and it only looks at segments the horizon of
- * rules 1 and 2 has reached, so the checks run as segments enter it. Nothing is persisted: after a restart
+ * rules 1 and 2 has reached, so the checks run as segments enter it. It never passes a height this node still has
+ * queued for sealing (it stops below the oldest one, whatever a store holds), and a segment that ends above this
+ * node's tip is not yet a candidate. Where a local copy covers a height only local copies are tried; a segment is
+ * fetched only for a height no local copy covers. Nothing is persisted: after a restart
  * archived-through starts at the body cursor. The value is published with its time; the retention tick ignores one
  * older than two coverage passes ({@link #strippableThrough}). Nothing here strips: the tick does, on the runtime's
  * executor.</p>
@@ -95,6 +98,8 @@ final class StateHistoryBodyArchive {
     private final Path segmentsDir;
     private final LocalStateHistorySource local;
     private final LongSupplier clockMs;
+    /** The oldest height still queued for sealing on this node; {@link Long#MAX_VALUE} when none is. */
+    private final LongSupplier oldestQueued;
     private final long maxAgeMs;
     private final Logger log;
     private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
@@ -118,15 +123,17 @@ final class StateHistoryBodyArchive {
     private volatile String lastError;
 
     /**
-     * @param maxAgeMs the age at which a published value is stale: two coverage passes
+     * @param oldestQueued the oldest height still queued for sealing on this node, {@link Long#MAX_VALUE} when none
+     * @param maxAgeMs     the age at which a published value is stale: two coverage passes
      */
     StateHistoryBodyArchive(AppLedgerStore ledger, StateHistorySegment.ChainIdentity chain, Path directory,
-                            LongSupplier clockMs, long maxAgeMs, Logger log) {
+                            LongSupplier clockMs, LongSupplier oldestQueued, long maxAgeMs, Logger log) {
         this.ledger = Objects.requireNonNull(ledger, "ledger");
         this.chain = Objects.requireNonNull(chain, "chain");
         this.segmentsDir = directory.resolve(StateHistorySegment.SEGMENTS);
         this.local = new LocalStateHistorySource(directory);
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+        this.oldestQueued = Objects.requireNonNull(oldestQueued, "oldestQueued");
         this.maxAgeMs = maxAgeMs;
         this.log = Objects.requireNonNull(log, "log");
     }
@@ -145,11 +152,12 @@ final class StateHistoryBodyArchive {
 
     /**
      * The highest height the tick may strip through by rule 3: archived-through, if it was published within two
-     * coverage passes and is above the body cursor; otherwise {@link Long#MIN_VALUE} (nothing).
+     * coverage passes and is above the body cursor; otherwise {@link Long#MIN_VALUE} (nothing). A value published
+     * after {@code nowMs} (a clock that went back) is stale too.
      */
     long strippableThrough(long nowMs) {
         Published value = published;
-        if (value == null || nowMs - value.atMs() > maxAgeMs) {
+        if (value == null || nowMs < value.atMs() || nowMs - value.atMs() > maxAgeMs) {
             return Long.MIN_VALUE;
         }
         return value.through();
@@ -173,6 +181,15 @@ final class StateHistoryBodyArchive {
         StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, manifests);
         Map<String, StateHistoryArchiveView.Segment> localSegments = new HashMap<>();
         view.segments().forEach(segment -> localSegments.put(segment.name(), segment));
+        // A segment checked earlier in this run counts only while its local copy is there: one that went is fetched
+        // and checked again, its store check included.
+        for (java.util.Iterator<String> names = nodeChecked.iterator(); names.hasNext(); ) {
+            String name = names.next();
+            if (!localSegments.containsKey(name)) {
+                names.remove();
+                storeChecked.remove(name);
+            }
+        }
         Map<String, StateHistoryArchiveView.Segment> known = new LinkedHashMap<>(localSegments);
         current.segments().forEach(segment -> known.putIfAbsent(segment.name(), segment));
         bodyRuns = runs(known.values());
@@ -182,6 +199,8 @@ final class StateHistoryBodyArchive {
         }
         long rules = horizon.getAsLong();
         long tip = ledger.tipHeight();
+        // Never past a height this node still has to seal: its seal reads that height's bodies from the ledger.
+        long sealedBelow = oldestQueued.getAsLong();
         long at = cursor;
         String heldBy = null;
         while (!stopping) {
@@ -189,14 +208,31 @@ final class StateHistoryBodyArchive {
             if (next > tip || next > rules) {
                 break;
             }
-            List<StateHistoryArchiveView.Segment> candidates = new ArrayList<>();
+            if (next >= sealedBelow) {
+                heldBy = "height " + next + " is not sealed here yet";
+                break;
+            }
+            List<StateHistoryArchiveView.Segment> localCandidates = new ArrayList<>();
+            List<StateHistoryArchiveView.Segment> storeCandidates = new ArrayList<>();
+            StateHistoryArchiveView.Segment ahead = null;
             for (StateHistoryArchiveView.Segment segment : known.values()) {
                 if (segment.from() <= next && segment.to() >= next) {
-                    candidates.add(segment);
+                    if (segment.to() > tip) {
+                        ahead = segment; // not yet: this node has not reached its end
+                    } else if (localSegments.containsKey(segment.name())) {
+                        localCandidates.add(segment);
+                    } else {
+                        storeCandidates.add(segment);
+                    }
                 }
             }
+            // A segment is fetched only for a height no local copy covers.
+            List<StateHistoryArchiveView.Segment> candidates = localCandidates.isEmpty() ? storeCandidates
+                    : localCandidates;
             if (candidates.isEmpty()) {
-                heldBy = "height " + next + " is in no sealed segment yet (a gap, or not sealed)";
+                heldBy = ahead != null
+                        ? "segment " + ahead.name() + " ends above this node's tip " + tip + ": not yet"
+                        : "height " + next + " is in no sealed segment yet (a gap, or not sealed)";
                 break;
             }
             candidates.sort(Comparator.comparingLong(StateHistoryArchiveView.Segment::to).reversed());
@@ -214,7 +250,7 @@ final class StateHistoryBodyArchive {
                 heldBy = reason;
                 break;
             }
-            at = passed.to();
+            at = Math.min(passed.to(), sealedBelow - 1);
         }
         published = new Published(cursor, Math.max(cursor, at), now, heldBy);
     }

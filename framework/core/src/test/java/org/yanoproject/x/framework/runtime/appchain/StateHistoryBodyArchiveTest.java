@@ -119,6 +119,8 @@ class StateHistoryBodyArchiveTest {
         fixture.uploader.runOnce();
         fixture.sealer.checkNow();
         assertThat(fixture.strippable()).isEqualTo(10);
+        assertThat(fixture.bodies().strippableThrough(fixture.chain.clock.get() - 1)).as("published in the future")
+                .isEqualTo(Long.MIN_VALUE);
         Map<String, Object> status = fixture.status();
         assertThat(status).containsEntry("archiveBodies", true).containsEntry("bodyCursor", 0L)
                 .containsEntry("archivedThrough", 10L).containsEntry("bodySegmentsChecked", 2)
@@ -291,6 +293,14 @@ class StateHistoryBodyArchiveTest {
         assertThat(fixture.status()).containsEntry("bodySegmentsFetched", 1);
         assertThat(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name)).isDirectory();
 
+        // A checked segment whose local copy went is fetched and checked again, its store check included.
+        StateHistorySegment.deleteTree(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name));
+        fixture.bodies().pass();
+        assertThat(fixture.strippable()).isEqualTo(10);
+        assertThat(fixture.status()).containsEntry("bodySegmentsFetched", 2).containsEntry("bodySegmentsChecked", 3)
+                .containsEntry("bodySegmentsStoreChecked", 3);
+        assertThat(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name)).isDirectory();
+
         // Damaged in the store after the check: the strip goes ahead on the checked copy, which stays.
         String key = store.objects.keySet().stream().filter(k -> k.contains(name) && k.endsWith("bodies-0.zst"))
                 .findFirst().orElseThrow();
@@ -299,6 +309,72 @@ class StateHistoryBodyArchiveTest {
         fixture.uploader.runOnce();
         fixture.folder.runOnce();
         assertThat(fixture.archive().resolve(StateHistorySegment.SEGMENTS).resolve(name)).isDirectory();
+    }
+
+    /**
+     * H11: a store segment (a peer's, on a shared prefix) over heights this node still has queued for sealing does not
+     * move archived-through, and this node's own seal of those heights then succeeds.
+     */
+    @Test
+    void aStoreSegmentOverHeightsQueuedHereDoesNotMoveArchivedThrough() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture peer = fixture("peer", SETTINGS, store);
+        commitByHeight(peer.chain, 10, 3);
+        peer.sealer.runOnce(); // 1-5, 6-10
+        peer.uploader.runOnce();
+
+        Fixture node = fixture("queued", SETTINGS, store);
+        commitByHeight(node.chain, 10, 3); // the same blocks, all still queued here
+        node.uploader.runOnce(); // lists the peer's segments
+        node.bodies().horizon(() -> 10);
+        node.sealer.checkNow();
+        assertThat(node.strippable()).isZero();
+        assertThat(node.bodies().published().orElseThrow().heldBy()).contains("height 1 is not sealed here yet");
+        assertThat(node.status()).containsEntry("bodySegmentsFetched", 0).containsEntry("bodySegmentsChecked", 0);
+        assertThat(node.chain.store.pruneCursor()).isZero();
+
+        node.sealer.runOnce();
+        assertThat(node.sealer.manifests()).extracting(StateHistorySegment.Manifest::to)
+                .containsExactlyInAnyOrder(5L, 10L);
+        node.uploader.runOnce();
+        node.sealer.checkNow();
+        assertThat(node.strippable()).isEqualTo(10);
+    }
+
+    /**
+     * T20: a joiner whose walk reaches a donor segment ending above its tip treats it as not yet, not as a refusal,
+     * and counts it once it has caught up, with no restart; never past a height it still has queued for sealing.
+     */
+    @Test
+    void aSegmentEndingAboveTheTipIsNotYetAndCountsOnceCaughtUp() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture donor = fixture("donor", SETTINGS, store);
+        commitByHeight(donor.chain, 10, 2);
+        donor.sealer.runOnce(); // 1-5, 6-10
+        donor.uploader.runOnce();
+
+        Fixture joiner = fixture("joiner", SETTINGS, store);
+        commitByHeight(joiner.chain, 7, 2);
+        // Joined from a checkpoint at height 7: those heights are not queued here.
+        joiner.chain.queue.deleteRange(1, 7);
+        joiner.chain.queue.forget(1, 7);
+        joiner.uploader.runOnce();
+        joiner.bodies().horizon(() -> 10);
+        joiner.sealer.checkNow(); // fetches 1-5; the uploader marks it held on its next pass
+        joiner.uploader.runOnce();
+        joiner.sealer.checkNow();
+        assertThat(joiner.strippable()).isEqualTo(5);
+        assertThat(joiner.bodies().published().orElseThrow().heldBy()).contains("ends above this node's tip 7");
+        assertThat(joiner.status()).containsEntry("bodySegmentsRefused", 0).containsEntry("bodySegmentsFetched", 1);
+
+        commitByHeight(joiner.chain, 3, 2); // caught up: 8-10, queued here
+        joiner.sealer.checkNow(); // fetches 6-10
+        joiner.uploader.runOnce();
+        joiner.sealer.checkNow();
+        assertThat(joiner.strippable()).as("the donor's 6-10, below the heights queued here").isEqualTo(7);
+        assertThat(joiner.bodies().published().orElseThrow().heldBy()).contains("height 8 is not sealed here yet");
+        assertThat(joiner.status()).containsEntry("bodySegmentsRefused", 0).containsEntry("bodySegmentsFetched", 2)
+                .containsEntry("bodySegmentsChecked", 2);
     }
 
     /** D7 rule 4: with the body archive, a segment above the body cursor stays locally whatever the stores hold. */
@@ -405,6 +481,16 @@ class StateHistoryBodyArchiveTest {
             chain.commit(StateHistoryTestChain.payments(chain.store.tipHeight() + 1, 2, new java.util.Random(block)),
                     StateHistoryTestChain.signedMessages(CHAIN, "payments", senderSeq + 1, messages, 40));
             senderSeq += messages;
+        }
+    }
+
+    /** Blocks that depend only on their height: two chains committing them hold the same blocks and roots. */
+    private static void commitByHeight(StateHistoryTestChain chain, int blocks, int messages) {
+        for (int block = 0; block < blocks; block++) {
+            long height = chain.store.tipHeight() + 1;
+            chain.commit(StateHistoryTestChain.payments(height, 2, new java.util.Random(height)),
+                    StateHistoryTestChain.signedMessages(CHAIN, "payments", (height - 1) * messages + 1, messages,
+                            40));
         }
     }
 
