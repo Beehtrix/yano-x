@@ -241,6 +241,143 @@ class StateHistoryImportTest {
                 > HEIGHTS - 3);
     }
 
+    /** F1: the segments over a gap are checked as one contiguous run, from one base, not one base per segment. */
+    @Test
+    void aContiguousRunIsCheckedFromOneBase() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        List<String> overlapping = new ArrayList<>();
+        try (Stream<Path> listed = Files.list(archive(replay).resolve("segments"))) {
+            for (Path segment : listed.toList()) {
+                long[] range = StateHistorySegment.parseName(segment.getFileName().toString()).orElseThrow();
+                if (range[0] <= gaps.getFirst()[1] && range[1] >= gaps.getFirst()[0]) {
+                    overlapping.add(segment.getFileName().toString());
+                }
+            }
+        }
+        assertThat(overlapping).hasSizeGreaterThan(3);
+        long heights = overlapping.stream().mapToLong(name -> {
+            long[] range = StateHistorySegment.parseName(name).orElseThrow();
+            return range[1] - range[0] + 1;
+        }).sum();
+        try (StateHistoryRebuilder rebuilder = rebuilder(StateHistorySource.layered(archive(node),
+                StateHistorySource.local(archive(replay))), trust())) {
+            assertThat(rebuilder.check(overlapping, List.of(), message -> { })).isEqualTo(heights);
+            assertThat(rebuilder.checkBasesForTesting()).isEqualTo(1);
+        }
+    }
+
+    /** Codex 5: the heights below the gap are only in the source (the node keeps them in a store): still checked. */
+    @Test
+    void aPrefixOnlyInTheSourceGivesTheBase() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        try (Stream<Path> listed = Files.list(archive(node).resolve("segments"))) {
+            for (Path segment : listed.toList()) {
+                if (StateHistorySegment.parseName(segment.getFileName().toString()).orElseThrow()[1]
+                        < gaps.getFirst()[0]) {
+                    StateHistorySegment.deleteTree(segment);
+                }
+            }
+        }
+        StateHistoryImport.Report report = StateHistoryImport.run(request(gaps), message -> { });
+        assertThat(report.segments()).isNotEmpty().allSatisfy(name ->
+                assertThat(StateHistorySegment.parseName(name).orElseThrow()[1]).isGreaterThanOrEqualTo(
+                        gaps.getFirst()[0]));
+        assertThat(report.uncovered()).isEmpty();
+    }
+
+    /** Codex 2: a chunk whose records do not start or end where its manifest entry says is refused on read. */
+    @Test
+    void aChunkWhoseRecordsDoNotSpanItsManifestRangeIsRefused() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        Path segment = replaySegmentHolding(gaps.getFirst()[0] + 5);
+        long[] range = StateHistorySegment.parseName(segment.getFileName().toString()).orElseThrow();
+        relabelChanges(segment, range[0] + 1, range[1]);
+        assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("not at " + (range[0] + 1));
+        assertThat(stagingDirectories()).isEmpty();
+
+        segment = replaySegmentHolding(gaps.getFirst()[0] + 5);
+        relabelChanges(segment, range[0], range[1] - 1);
+        assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("not at " + (range[1] - 1));
+    }
+
+    /** Codex 7: a second import on the same archive is refused while one holds the lock. */
+    @Test
+    void aSecondImportIsRefusedWhileOneHoldsTheLock() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                archive(node).resolve(StateHistoryImport.LOCK_FILE), java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock held = channel.lock()) {
+            assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                    .isInstanceOf(StateHistoryImport.Refused.class).hasMessageContaining("another import");
+        }
+        assertThat(StateHistoryImport.run(request(gaps), message -> { }).segments()).isNotEmpty();
+    }
+
+    /** Codex 8: an archive directory holding another chain's object is refused before anything is copied. */
+    @Test
+    void anArchiveHoldingAnotherChainsObjectIsRefused() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        Path donor = replaySegmentHolding(gaps.getFirst()[0]);
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(donor).orElseThrow());
+        byte[] bytes = new StateHistorySegment.Manifest(new StateHistorySegment.ChainIdentity("other-chain",
+                manifest.chain().genesisId(), manifest.chain().stateProfile()), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                manifest.files()).encode();
+        Path foreign = archive(node).resolve("segments")
+                .resolve(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        StateHistorySealerRecoveryTest.copyTree(donor, foreign);
+        Files.write(foreign.resolve(StateHistorySegment.MANIFEST), bytes);
+
+        assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                .isInstanceOf(StateHistoryImport.Refused.class).hasMessageContaining("of chain other-chain");
+        assertThat(stagingDirectories()).isEmpty();
+        assertThat(foreign).exists();
+    }
+
+    /**
+     * Codex 4: a directory of a selected object's name that is in the archive but incomplete is not taken as present;
+     * the import stops and leaves it for the operator to move away.
+     */
+    @Test
+    void anIncompleteLocalCopyStopsTheImportAndIsLeftInPlace() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        Path donor = replaySegmentHolding(gaps.getFirst()[0]);
+        Path partial = archive(node).resolve("segments").resolve(donor.getFileName());
+        StateHistorySealerRecoveryTest.copyTree(donor, partial);
+        Files.delete(partial.resolve("changes-0.zst"));
+        List<String> before = segmentNames(node);
+
+        assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                .isInstanceOf(StateHistoryImport.Refused.class).hasMessageContaining("move it out of the archive");
+        assertThat(segmentNames(node)).isEqualTo(before);
+        assertThat(partial.resolve(StateHistorySegment.MANIFEST)).exists();
+
+        StateHistorySegment.deleteTree(partial);
+        assertThat(StateHistoryImport.run(request(gaps), message -> { }).uncovered()).isEmpty();
+    }
+
+    /** Rewrites the changes chunk entry of a one-chunk segment with another range, under a matching name and id. */
+    private static void relabelChanges(Path segment, long first, long last) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            files.add(file.changes() ? new StateHistorySegment.FileEntry(file.name(), first, last, file.records(),
+                    file.rawBytes(), file.rawSha256(), file.bytes(), file.sha256()) : file);
+        }
+        assertThat(files.stream().filter(StateHistorySegment.FileEntry::changes)).hasSize(1);
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                files).encode();
+        Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        Files.move(segment, target);
+        Files.write(target.resolve(StateHistorySegment.MANIFEST), bytes);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private StateHistoryImport.Request request(List<long[]> gaps) {

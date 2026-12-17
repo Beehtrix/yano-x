@@ -607,14 +607,23 @@ public final class StateHistoryRebuilder implements AutoCloseable {
 
     // ---- check before an import (D9) ----------------------------------------------------------------------------
 
+    /** Bases acquired by {@link #check}: one per contiguous run of segments (tests). */
+    private final AtomicLong checkBases = new AtomicLong();
+
+    long checkBasesForTesting() {
+        return checkBases.get();
+    }
+
     /**
      * D9: checks archive objects before {@code appchain history import} copies them in, marking nothing. Each named
-     * snapshot must rebuild the trusted root of its height. Each named segment is replayed from its own records,
-     * height by height, on top of the state at its first height − 1 (rebuilt from the archive and checked against
-     * that height's trusted root), and every height's root must equal its trusted root. Its manifest's state roots
-     * must equal the trusted roots of {@code from − 1} and {@code to} too: they are hints for readers, but the node's
-     * start check compares the newest manifest's root with its header root (D6), so a wrong hint would stop sealing.
-     * The first failure is a refusal naming its height; a trust source without a root throws {@link TrustUnavailable}.
+     * snapshot must rebuild the trusted root of its height. The named segments, in height order, are taken in
+     * contiguous runs (each starting one above the last one's end): a run is replayed from its own records, height
+     * by height, on top of the state at its first height − 1 (rebuilt once from the archive and checked against that
+     * height's trusted root), and every height's root must equal its trusted root, so the cost grows with the heights
+     * imported, not with their square. Each segment's manifest state roots must equal the trusted roots of
+     * {@code from − 1} and {@code to} too: they are hints for readers, but the node's start check compares the
+     * newest manifest's root with its header root (D6), so a wrong hint would stop sealing. The first failure is a
+     * refusal naming its height; a trust source without a root throws {@link TrustUnavailable}.
      *
      * @return the heights checked
      */
@@ -630,20 +639,31 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
         List<StateHistoryArchiveView.Segment> segments = new ArrayList<>();
         for (String name : segmentNames) {
-            segments.add(view.segments().stream().filter(candidate -> candidate.name().equals(name)).findFirst()
-                    .orElseThrow(() -> new IOException("segment " + name + " is not readable: " + view.problems())));
+            StateHistoryArchiveView.Segment segment = view.segments().stream()
+                    .filter(candidate -> candidate.name().equals(name)).findFirst()
+                    .orElseThrow(() -> new IOException("segment " + name + " is not readable: " + view.problems()));
+            checkManifestRoots(segment);
+            segments.add(segment);
         }
-        segments.sort(java.util.Comparator.comparingLong(StateHistoryArchiveView.Segment::from));
+        segments.sort(java.util.Comparator.comparingLong(StateHistoryArchiveView.Segment::from)
+                .thenComparingLong(StateHistoryArchiveView.Segment::to));
         long checked = 0;
+        List<StateHistoryArchiveView.Segment> run = new ArrayList<>();
         for (StateHistoryArchiveView.Segment segment : segments) {
-            progress.accept("checking segment " + segment.name());
-            checked += checkSegment(view, segment, progress);
+            if (!run.isEmpty() && segment.from() != run.getLast().to() + 1) {
+                checked += checkRun(view, run, progress);
+                run = new ArrayList<>();
+            }
+            run.add(segment);
+        }
+        if (!run.isEmpty()) {
+            checked += checkRun(view, run, progress);
         }
         return checked;
     }
 
-    private long checkSegment(StateHistoryArchiveView view, StateHistoryArchiveView.Segment segment,
-                              Consumer<String> progress) throws StateHistoryRefusal, IOException {
+    /** The segment's manifest root hints against the trusted roots of {@code from − 1} and {@code to}. */
+    private void checkManifestRoots(StateHistoryArchiveView.Segment segment) throws StateHistoryRefusal, IOException {
         StateHistorySegment.Manifest manifest;
         try {
             manifest = StateHistorySegment.readManifest(segment.name(),
@@ -653,8 +673,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                     + "manifest: " + unreadable.getMessage());
         }
         long before = segment.from() - 1;
-        byte[] trustedBefore = before == 0 ? null : trustedRoot(before);
-        if (!Arrays.equals(manifest.prevStateRoot(), trustedBefore)) {
+        if (!Arrays.equals(manifest.prevStateRoot(), before == 0 ? null : trustedRoot(before))) {
             throw new StateHistoryRefusal(segment.from(), "segment " + segment.name() + "'s manifest gives a state "
                     + "root of height " + before + " that differs from the trusted one");
         }
@@ -662,14 +681,24 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             throw new StateHistoryRefusal(segment.to(), "segment " + segment.name() + "'s manifest gives a state "
                     + "root of height " + segment.to() + " that differs from the trusted one");
         }
+    }
+
+    /** Replays one contiguous run of segments from one base at its first height − 1, checking every height. */
+    private long checkRun(StateHistoryArchiveView view, List<StateHistoryArchiveView.Segment> run,
+                          Consumer<String> progress) throws StateHistoryRefusal, IOException {
+        long from = run.getFirst().from();
+        long to = run.getLast().to();
+        progress.accept("checking heights " + from + ".." + to + " (" + run.size() + " segment(s))");
+        long before = from - 1;
         Optional<Acquired> acquired = acquire(view, before);
         if (acquired.isEmpty()) {
             long after = view.newestUsable(before, List.copyOf(failedBases))
                     .map(StateHistoryArchiveView.Snapshot::height).orElse(0L);
-            throw new StateHistoryRefusal(segment.from(), "segment " + segment.name() + " cannot be checked: the "
+            throw new StateHistoryRefusal(from, "segment " + run.getFirst().name() + " cannot be checked: the "
                     + "state at height " + before + " is not in the archive (height "
                     + view.cover(after, before).gapAt() + " is in no present segment)");
         }
+        checkBases.incrementAndGet();
         Base base = acquired.get().base();
         long id = sequence.incrementAndGet();
         Path checkpoint = workDir.resolve("check-" + id);
@@ -685,17 +714,20 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                     delta.forEach(writer::add);
                 }
                 byte[] root = writer.finish();
-                if (before > 0 && !Arrays.equals(root, trustedBefore)) {
+                if (before > 0 && !Arrays.equals(root, trustedRoot(before))) {
                     throw new StateHistoryRefusal(before, "the state rebuilt at height " + before + ", below segment "
-                            + segment.name() + ", differs from the trusted state root");
+                            + run.getFirst().name() + ", differs from the trusted state root");
                 }
-                replayChecked(view, store, root, List.of(new StateHistoryArchiveView.Piece(segment, segment.from(),
-                        segment.to())), before, progress, (height, trusted) -> checked[0]++);
+                List<StateHistoryArchiveView.Piece> pieces = new ArrayList<>(run.size());
+                for (StateHistoryArchiveView.Segment segment : run) {
+                    pieces.add(new StateHistoryArchiveView.Piece(segment, segment.from(), segment.to()));
+                }
+                replayChecked(view, store, root, pieces, before, progress, (height, trusted) -> checked[0]++);
             }
         } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
             throw failure;
         } catch (Exception failure) {
-            throw new IOException("the check of segment " + segment.name() + " failed: " + failure.getMessage(),
+            throw new IOException("the check of heights " + from + ".." + to + " failed: " + failure.getMessage(),
                     failure);
         } finally {
             release(base);
