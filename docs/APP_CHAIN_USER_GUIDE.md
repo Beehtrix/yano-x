@@ -1046,7 +1046,7 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `state.proof-pruning.mark-threads` | `2` | Node-local, 1 to 16: workers that read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share |
 | `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
 | `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
-| `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured. Restart required |
+| `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured; at most 1,024. Restart required |
 | `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`, `snapshots/`, `markers/`). Restart required |
 | `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a segment once it holds this many heights; at most 100,000, so a segment's manifest stays readable from a store. Restart required |
 | `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
@@ -1700,7 +1700,7 @@ rows in between: the last write of each key wins, deletes remove the key, and
 the entries are written ordered by key, as `snapshots/<height>-<id>/` with
 ZSTD chunks of CBOR `[key, value]` entries (`part-<n>.zst`) and a
 `manifest.json` (chain identity, height, the header root as a hint, the base
-snapshot, each part's rows, first key, sizes and SHA-256s). An archive
+snapshot, each part's rows, sizes and SHA-256s). An archive
 that does not start at height 1 folds nothing until a snapshot at or below its
 start is imported; the status says so (`foldWaiting`). The folder runs below
 normal priority with one chunk in memory per stream, never delays a commit, reports a

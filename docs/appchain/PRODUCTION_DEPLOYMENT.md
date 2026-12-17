@@ -119,8 +119,9 @@ nesting).
 - A sealer thread moves queued records into segments under `storage.history.dir` (default `<ledger path>-history`),
   every 10,000 heights, 512 MiB of records or 900 seconds by default: canonical CBOR records in ZSTD chunks of at
   most 16 MiB, written and checked in pure Java with one chunk in memory at a time (no native library, any Linux
-  libc). Put the directory on a volume with room for the segments; while sealing fails (`FAILED` in the status) the queue grows up
-  to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
+  libc). An archive written before this format (Parquet) is not read and its heights show as gaps: when upgrading a
+  preview node, remove the archive directory or redeploy. Put the directory on a volume with room for the segments;
+  while sealing fails (`FAILED` in the status) the queue grows up to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
   volume holds the stop, with a warning in the log every 10 seconds.
 - The block-data column families (`app_blocks`, `app_msgs`, `app_outcomes`, `app_query_index`) are compressed with
   ZSTD in 16 KiB blocks, about 11 % smaller than Snappy. Ledgers written by earlier builds are read as they are and
