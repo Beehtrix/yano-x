@@ -259,6 +259,48 @@ class StateHistoryRuntimeTest {
                 .hasStackTraceContaining("yano.app-chain.storage.history.stores");
     }
 
+    /**
+     * D7: a file store whose directory cannot be made (here, below a regular file) does not stop the start; its puts
+     * fail, the archive shows DEGRADED, and the chain goes on.
+     */
+    @Test
+    void anUnavailableFileStoreIsAnUploadFailureNotARefusedStart() throws Exception {
+        Path blocker = Files.writeString(directory.resolve("not-a-directory"), "x");
+        Map<String, String> uploading = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "4",
+                StateHistorySettings.STORES, "disk", "state-publication-stores.file.targets.disk.directory",
+                blocker.resolve("store").toString());
+        AppLedgerRuntime runtime = runtime(directory.resolve("unavailable"), "archive", uploading,
+                registry(new org.yanoproject.x.publication.file.FilePublicationStoreFactory()));
+        try {
+            submit(runtime, 0, 10, 1);
+            await(() -> history(runtime).containsKey("uploadFailure"), 60);
+            Map<?, ?> history = history(runtime);
+            assertThat(history.get("state")).isEqualTo("DEGRADED");
+            assertThat(((Number) history.get("uploads")).longValue()).isZero();
+            long tip = runtime.tipHeight();
+            submit(runtime, 10, 14, 1);
+            assertThat(runtime.tipHeight()).isGreaterThan(tip);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private static PluginProviderRegistry registry(
+            org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory factory) {
+        return new PluginProviderRegistry() {
+            @Override
+            public <P> Optional<P> find(Class<P> kind, String selector) {
+                return kind == org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory.class
+                        && factory.type().equals(selector) ? Optional.of(kind.cast(factory)) : Optional.empty();
+            }
+
+            @Override
+            public <P> List<String> names(Class<P> kind) {
+                return List.of(factory.type());
+            }
+        };
+    }
+
     private static PluginProviderRegistry registry(String type,
                                                    org.yanoproject.x.framework.api.appchain.publication
                                                            .StatePublicationStore store) {

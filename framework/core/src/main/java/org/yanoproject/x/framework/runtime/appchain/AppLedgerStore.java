@@ -4361,20 +4361,21 @@ public final class AppLedgerStore implements AutoCloseable {
     @Override
     public void close() {
         Throwable closeFailure = null;
-        StateHistoryUploader uploader = stateHistoryUploader;
-        if (uploader != null) {
+        StateHistoryFolder folder = stateHistoryFolder;
+        if (folder != null) {
             try {
-                // The uploader stops (and closes its stores) before the other archive threads (ADR-076 D6).
-                uploader.close();
+                // The folder is joined first: its retention reads the stores back before it deletes, so it stops
+                // before the uploader closes them (ADR-076 D6, D7, H6).
+                folder.close();
             } catch (Throwable failure) {
                 closeFailure = mergeCloseFailure(closeFailure, failure);
             }
         }
-        StateHistoryFolder folder = stateHistoryFolder;
-        if (folder != null) {
+        StateHistoryUploader uploader = stateHistoryUploader;
+        if (uploader != null) {
             try {
-                // The folder is joined before the queue and the ledger close (ADR-076 D6, H6).
-                folder.close();
+                // The uploader stops and closes its stores before the sealer and the queue (ADR-076 D6).
+                uploader.close();
             } catch (Throwable failure) {
                 closeFailure = mergeCloseFailure(closeFailure, failure);
             }

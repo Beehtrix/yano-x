@@ -6,6 +6,9 @@ import org.yanoproject.x.framework.api.appchain.publication.StatePublicationStor
 import org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory;
 import org.yanoproject.x.framework.api.appchain.publication.StoreTarget;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +32,8 @@ final class StateHistoryStores implements AutoCloseable {
             Objects.requireNonNull(store, "store");
         }
     }
+
+    private static final String FILE = "file";
 
     private final List<Target> targets;
     private final String namespaceHex;
@@ -63,7 +68,7 @@ final class StateHistoryStores implements AutoCloseable {
      */
     static StateHistoryStores open(String chainId, StateHistorySettings.Upload upload,
                                    Map<String, String> pluginSettings, PluginProviderRegistry registry,
-                                   String namespaceHex) {
+                                   String namespaceHex, Path archiveDirectory) {
         Objects.requireNonNull(registry, "registry");
         String list = AnchorPublicationSettings.property(StateHistorySettings.STORES);
         List<Target> created = new ArrayList<>();
@@ -71,6 +76,10 @@ final class StateHistoryStores implements AutoCloseable {
             for (String alias : upload.stores()) {
                 AnchorPublicationSettings.Store config = AnchorPublicationConfig.store(pluginSettings, alias,
                         StateHistorySettings.STORES);
+                if (FILE.equals(config.type())) {
+                    refuseOverlap(chainId, alias, fields(pluginSettings, config).get("directory"),
+                            archiveDirectory);
+                }
                 StatePublicationStoreFactory factory = registry.find(StatePublicationStoreFactory.class,
                                 config.type())
                         .orElseThrow(() -> new IllegalArgumentException("App-chain '" + chainId + "': no "
@@ -94,6 +103,42 @@ final class StateHistoryStores implements AutoCloseable {
         } catch (RuntimeException failure) {
             created.forEach(target -> closeQuietly(target.store()));
             throw failure;
+        }
+    }
+
+    /**
+     * A file store inside the archive directory, or holding it, would count the archive's own files as their backup
+     * (and deleting one would delete both): refused, comparing real paths.
+     */
+    private static void refuseOverlap(String chainId, String alias, String directory, Path archiveDirectory) {
+        if (directory == null || directory.isBlank() || archiveDirectory == null) {
+            return;
+        }
+        Path store = real(Path.of(directory.trim()));
+        Path archive = real(archiveDirectory);
+        if (store.startsWith(archive) || archive.startsWith(store)) {
+            throw new IllegalArgumentException("App-chain '" + chainId + "': "
+                    + AnchorPublicationSettings.property(AnchorPublicationSettings.STORE_TARGETS + FILE + ".targets."
+                    + alias + ".directory") + " (" + store + ") and "
+                    + AnchorPublicationSettings.property(StateHistorySettings.DIR) + " (" + archive + ") overlap; a "
+                    + "history store must be a directory outside the archive, and the archive outside it");
+        }
+    }
+
+    /** The real path of {@code path}: its nearest existing ancestor resolved, the rest appended. */
+    static Path real(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        Path existing = absolute;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        if (existing == null) {
+            return absolute;
+        }
+        try {
+            return existing.toRealPath().resolve(existing.relativize(absolute)).normalize();
+        } catch (IOException unreadable) {
+            return absolute;
         }
     }
 

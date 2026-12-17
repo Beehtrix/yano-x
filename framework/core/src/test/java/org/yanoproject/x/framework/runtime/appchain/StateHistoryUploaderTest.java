@@ -137,7 +137,7 @@ class StateHistoryUploaderTest {
         fixture.chain.commitPayments(6, 2, new Random(3));
         fixture.sealer.runOnce();
         String segment = names(fixture, "segments").get(0);
-        assertThatThrownBy(fixture.uploader::runOnce).hasMessageContaining("not marked uploaded");
+        assertThatThrownBy(fixture.uploader::runOnce).hasMessageContaining("another SHA-256 than the local file");
         assertThat(fixture.marked(StateHistorySource.Kind.SEGMENT, segment, "a")).isFalse();
         assertThat(fixture.status()).containsEntry("state", "DEGRADED").containsKey("uploadFailure");
 
@@ -217,7 +217,10 @@ class StateHistoryUploaderTest {
         fixture.folder.runOnce(); // 10
         fixture.folder.runOnce(); // 20
         fixture.uploader.runOnce();
+        MemoryHistoryStore store = fixture.stores.get(0);
+        int reads = store.gets.get();
         fixture.folder.runOnce();
+        assertThat(store.gets.get()).as("segments awaiting verify never reach the store").isEqualTo(reads);
         List<String> segments = names(fixture, "segments");
         assertThat(segments).hasSize(5);
         Map<String, Object> status = fixture.status();
@@ -227,6 +230,7 @@ class StateHistoryUploaderTest {
 
         fixture.verify(10);
         fixture.folder.runOnce();
+        assertThat(store.gets.get()).as("each deleted segment was read back first").isGreaterThan(reads);
         assertThat(names(fixture, "segments")).containsExactlyElementsOf(segments.subList(2, 5));
         assertThat(fixture.status()).containsEntry("awaitingVerifySegments", 2L)
                 .containsEntry("deletedSegments", 2L);
@@ -320,12 +324,96 @@ class StateHistoryUploaderTest {
         assertThat(fixture.status()).containsEntry("gapCount", 0);
         String part = store.keys(PREFIX + "segments/").stream().filter(key -> !key.endsWith("manifest.json"))
                 .findFirst().orElseThrow();
-        store.objects.remove(part);
-        fixture.uploader.relistNow();
+        byte[] removed = store.objects.remove(part);
+        // Every store is listed again each interval.
+        fixture.chain.clock.addAndGet(StateHistoryUploader.RELIST_INTERVAL_MS);
         fixture.uploader.runOnce();
         Map<String, Object> status = fixture.status();
         assertThat(status).containsEntry("state", "DEGRADED");
         assertThat((Integer) status.get("gapCount")).isPositive();
+
+        // The part put back: the next listing closes the gap, with no restart.
+        store.objects.put(part, removed);
+        fixture.uploader.runOnce();
+        assertThat(fixture.status().get("gapCount")).as("not listed again before the interval").isNotEqualTo(0);
+        fixture.chain.clock.addAndGet(StateHistoryUploader.RELIST_INTERVAL_MS);
+        fixture.uploader.runOnce();
+        assertThat(fixture.status()).containsEntry("gapCount", 0).containsEntry("state", "OK");
+    }
+
+    /**
+     * D7 rule 1 at delete time (r15c): a store copy removed or damaged after its upload, with its listing unchanged,
+     * fails the read-back just before the delete, so the local copy stays and the status says why.
+     */
+    @Test
+    void aStoreCopyDamagedAfterUploadKeepsTheLocalCopy() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("damaged", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(25, 2, new Random(11));
+        fixture.sealer.runOnce();
+        fixture.folder.runOnce();
+        fixture.folder.runOnce();
+        fixture.uploader.runOnce();
+        List<String> segments = names(fixture, "segments");
+        String damagedKey = part(store, segments.get(0));
+        byte[] original = store.objects.get(damagedKey).clone();
+        byte[] damaged = original.clone();
+        damaged[damaged.length / 2] ^= 1;
+        store.objects.put(damagedKey, damaged);
+        String removedKey = part(store, segments.get(1));
+        byte[] removed = store.objects.remove(removedKey);
+        fixture.verify(20);
+
+        fixture.folder.runOnce();
+        assertThat(names(fixture, "segments")).containsExactly(segments.get(0), segments.get(1), segments.get(4));
+        Map<String, Object> status = fixture.status();
+        assertThat(status).containsEntry("heldByStoreCheck", 2L).containsEntry("state", "DEGRADED");
+        assertThat((String) status.get("storeCheckFailure")).contains(segments.get(0));
+
+        // A closed store keeps everything too.
+        store.objects.put(damagedKey, original);
+        store.objects.put(removedKey, removed);
+        store.down.set(true);
+        fixture.folder.runOnce();
+        assertThat(names(fixture, "segments")).hasSize(3);
+
+        store.down.set(false);
+        fixture.folder.runOnce();
+        assertThat(names(fixture, "segments")).containsExactly(segments.get(4));
+        assertThat(fixture.status()).containsEntry("heldByStoreCheck", 0L).doesNotContainKey("storeCheckFailure");
+    }
+
+    /** A local file that does not match its manifest is skipped and reported; the other objects are uploaded. */
+    @Test
+    void aBadLocalFileDoesNotHoldBackTheOthers() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("bad-local", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(15, 2, new Random(12));
+        fixture.sealer.runOnce();
+        List<String> segments = names(fixture, "segments");
+        Path bad;
+        try (Stream<Path> files = Files.list(fixture.archive().resolve("segments").resolve(segments.get(0)))) {
+            bad = files.filter(file -> !file.getFileName().toString().equals("manifest.json")).findFirst()
+                    .orElseThrow();
+        }
+        byte[] bytes = Files.readAllBytes(bad);
+        bytes[bytes.length / 2] ^= 1;
+        Files.write(bad, bytes);
+
+        fixture.uploader.runOnce();
+        assertThat(fixture.marked(StateHistorySource.Kind.SEGMENT, segments.get(0), "a")).isFalse();
+        assertThat(fixture.marked(StateHistorySource.Kind.SEGMENT, segments.get(1), "a")).isTrue();
+        assertThat(fixture.marked(StateHistorySource.Kind.SEGMENT, segments.get(2), "a")).isTrue();
+        assertThat(store.keys(PREFIX + "segments/" + segments.get(0) + "/"))
+                .noneMatch(key -> key.endsWith("manifest.json"));
+        Map<String, Object> status = fixture.status();
+        assertThat(status).containsEntry("uploadLocalMismatches", 1).containsEntry("state", "DEGRADED");
+        assertThat((String) status.get("uploadFailure")).contains("does not match its manifest");
+    }
+
+    private static String part(MemoryHistoryStore store, String segment) {
+        return store.keys(PREFIX + "segments/" + segment + "/").stream()
+                .filter(key -> !key.endsWith("manifest.json")).findFirst().orElseThrow();
     }
 
     /** D7: a store type that cannot list and read back (ipfs, a read-only s3 target) is refused at start. */
@@ -378,15 +466,63 @@ class StateHistoryUploaderTest {
         Map<String, String> settings = Map.of("state-publication-stores.ipfs.targets.pin.api-url",
                 "http://127.0.0.1:5001");
         assertThatThrownBy(() -> StateHistoryStores.open("c", new StateHistorySettings.Upload(List.of("pin"),
-                StateHistorySettings.LocalRetention.ALL, 0), settings, registry, NAMESPACE))
+                StateHistorySettings.LocalRetention.ALL, 0), settings, registry, NAMESPACE, directory.resolve("archive")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("yano.app-chain.storage.history.stores")
                 .hasMessageContaining("cannot list");
         assertThat(closed).isTrue();
         assertThatThrownBy(() -> StateHistoryStores.open("c", new StateHistorySettings.Upload(List.of("none"),
-                StateHistorySettings.LocalRetention.ALL, 0), settings, registry, NAMESPACE))
+                StateHistorySettings.LocalRetention.ALL, 0), settings, registry, NAMESPACE, directory.resolve("archive")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("yano.app-chain.storage.history.stores");
+    }
+
+    /**
+     * D7: a file store whose directory holds the archive directory, or lies inside it, is refused at start with
+     * both settings named; real paths are compared.
+     */
+    @Test
+    void aFileStoreOverlappingTheArchiveIsRefused() throws Exception {
+        PluginProviderRegistry registry = new PluginProviderRegistry() {
+            @Override
+            public <P> Optional<P> find(Class<P> type, String selector) {
+                StatePublicationStoreFactory file = new StatePublicationStoreFactory() {
+                    @Override
+                    public String type() {
+                        return "file";
+                    }
+
+                    @Override
+                    public StatePublicationStore create(StoreTarget target) {
+                        return new MemoryHistoryStore();
+                    }
+                };
+                return type == StatePublicationStoreFactory.class && "file".equals(selector)
+                        ? Optional.of(type.cast(file)) : Optional.empty();
+            }
+
+            @Override
+            public <P> List<String> names(Class<P> type) {
+                return List.of("file");
+            }
+        };
+        Path archive = Files.createDirectories(directory.resolve("ledger-history"));
+        Path link = Files.createSymbolicLink(directory.resolve("link"), directory);
+        StateHistorySettings.Upload upload = new StateHistorySettings.Upload(List.of("disk"),
+                StateHistorySettings.LocalRetention.ALL, 0);
+        for (Path overlapping : List.of(directory, archive.resolve("v1"), link)) {
+            assertThatThrownBy(() -> StateHistoryStores.open("c", upload,
+                    Map.of("state-publication-stores.file.targets.disk.directory", overlapping.toString()), registry,
+                    NAMESPACE, archive))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("state-publication-stores.file.targets.disk.directory")
+                    .hasMessageContaining("yano.app-chain.storage.history.dir");
+        }
+        try (StateHistoryStores stores = StateHistoryStores.open("c", upload,
+                Map.of("state-publication-stores.file.targets.disk.directory",
+                        directory.resolve("bucket").toString()), registry, NAMESPACE, archive)) {
+            assertThat(stores.targets()).hasSize(1);
+        }
     }
 
     /** {@code storage.history.stores}, {@code local-retention} and {@code upload-max-mbps} parse and validate. */
@@ -412,6 +548,10 @@ class StateHistoryUploaderTest {
                 .hasMessageContaining(StateHistorySettings.LOCAL_RETENTION);
         assertThatThrownBy(() -> StateHistorySettings.Upload.from(Map.of(StateHistorySettings.STORES, "a,a")))
                 .hasMessageContaining("twice");
+        assertThatThrownBy(() -> StateHistorySettings.from(Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "100001")))
+                .hasMessageContaining(StateHistorySettings.SEGMENT_HEIGHTS).hasMessageContaining("100000");
+        assertThat(StateHistorySettings.from(Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "100000"))
+                .segmentHeights()).isEqualTo(100_000);
         assertThatThrownBy(() -> StateHistorySettings.Upload.from(Map.of(StateHistorySettings.UPLOAD_MAX_MBPS,
                 "0"))).hasMessageContaining(StateHistorySettings.UPLOAD_MAX_MBPS);
     }

@@ -5657,7 +5657,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // before anything else of the archive runs.
                 StateHistoryStores historyStores = storageTier.history().upload().stores().isEmpty() ? null
                         : StateHistoryStores.open(config.chainId(), storageTier.history().upload(),
-                        config.pluginSettings(), pluginProviders, historyNamespaceHex());
+                        config.pluginSettings(), pluginProviders, historyNamespaceHex(),
+                        storageTier.history().directory(ledgerPath));
                 try {
                     // ADR-076 D3: this ledger's winning commits capture their write records from now on.
                     ledgerStore.enableStateHistory(storageTier.history(), config.chainId());

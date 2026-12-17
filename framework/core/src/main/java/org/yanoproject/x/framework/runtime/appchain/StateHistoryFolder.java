@@ -43,9 +43,9 @@ import java.util.function.LongSupplier;
  * between folds. The newest {@code snapshot-keep} snapshots stay; an older one that was folded here is derived data
  * and is deleted, with or without a store, unless it is the newest verified snapshot, the snapshot below it, or the
  * base of a covered interval that does not start at genesis. A local sole copy (a segment, or a snapshot not folded
- * here) is deleted only when {@code storage.history.local-retention} allows it, every configured store holds it
- * verified ({@link StoreCopies}), it is not a segment newer than the newest verified snapshot, and it is not the
- * newest segment. Coverage for the pinned bases counts the segments the stores hold, so a segment that left the local
+ * here) is deleted only when {@code storage.history.local-retention} allows it, it is not the newest segment, it
+ * is not a segment newer than the newest verified snapshot, and then, checked last, every configured store's copy
+ * reads back now equal to it, size and SHA-256 of every file ({@link StoreCopies}). Coverage for the pinned bases counts the segments the stores hold, so a segment that left the local
  * disk never turns the snapshot above it into a pinned base: the two rules use one view.</p>
  *
  * <p>Nothing here runs on, waits for, or holds a lock of the consensus, execution or commit paths (H1, H6): a
@@ -85,16 +85,35 @@ final class StateHistoryFolder implements AutoCloseable {
             }
 
             @Override
-            public boolean everyStoreHolds(StateHistorySource.Kind kind, String name) {
+            public boolean listedInEveryStore(StateHistorySource.Kind kind, String name) {
                 return false;
             }
+
+            @Override
+            public Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name,
+                                                      List<CopyFile> files) {
+                return Optional.of("no store is configured");
+            }
         };
+
+        /** One file of a local object, as its manifest records it. */
+        record CopyFile(String name, long bytes, String sha256) {
+        }
 
         /** The segments at least one store holds, for coverage. */
         java.util.Collection<StateHistoryArchiveView.Segment> segments();
 
-        /** Whether at least one store is configured and every one holds the object, verified, and works now. */
-        boolean everyStoreHolds(StateHistorySource.Kind kind, String name);
+        /**
+         * Whether at least one store is configured and every one last reported the object, with its upload marker:
+         * a cheap filter, never enough to delete.
+         */
+        boolean listedInEveryStore(StateHistorySource.Kind kind, String name);
+
+        /**
+         * Reads the object back from every store now and compares each file's size and SHA-256, and the manifest's,
+         * with the local copy. Empty when every store holds an equal copy; otherwise why not.
+         */
+        Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name, List<CopyFile> files);
     }
 
     private final StateHistoryQueue queue;
@@ -130,6 +149,10 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile long deletedSegmentBytes;
     private volatile long awaitingVerifySegments;
     private volatile long awaitingVerifyBytes;
+    private volatile long heldByStoreCheck;
+    private volatile String storeCheckFailure;
+    /** The first store check failure of the running retention pass (folder thread only). */
+    private String storeCheckFailurePass;
     private volatile long lastFoldMillis;
     private volatile long lastFoldHeight;
     private volatile long lastFoldRows;
@@ -449,6 +472,8 @@ final class StateHistoryFolder implements AutoCloseable {
         long tip = ledger.tipHeight();
         long now = clockMs.getAsLong();
         boolean changed = false;
+        long held = 0;
+        storeCheckFailurePass = null;
         for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
             if (stopping) {
                 break;
@@ -456,10 +481,18 @@ final class StateHistoryFolder implements AutoCloseable {
             if (keep.contains(snapshot.name())) {
                 continue;
             }
-            if (!snapshot.manifest().folded() && (snapshot.bad()
-                    || !soleCopyMayGo(stores, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), snapshot.height(),
-                    tip, now))) {
-                continue;
+            if (!snapshot.manifest().folded()) {
+                // A sole copy: the cheap conditions first, then every store's copy read back now.
+                if (snapshot.bad() || !retentionAllows(snapshot.height(), tip, now)
+                        || !stores.listedInEveryStore(StateHistorySource.Kind.SNAPSHOT, snapshot.name())) {
+                    continue;
+                }
+                List<StoreCopies.CopyFile> files = snapshot.manifest().parts().stream()
+                        .map(part -> new StoreCopies.CopyFile(part.name(), part.bytes(), part.sha256())).toList();
+                if (!confirmed(stores, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files)) {
+                    held++;
+                    continue;
+                }
             }
             delete(StateHistorySource.Kind.SNAPSHOT, snapshot.name());
             source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot.name());
@@ -479,44 +512,69 @@ final class StateHistoryFolder implements AutoCloseable {
                 break;
             }
             // The newest manifest stays (H5, D7): the start checks compare it with the ledger.
-            if (segment.to() >= newestSegment
-                    || !soleCopyMayGo(stores, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(), tip,
-                    now)) {
+            if (segment.to() >= newestSegment || !retentionAllows(segment.to(), tip, now)
+                    || !stores.listedInEveryStore(StateHistorySource.Kind.SEGMENT, segment.name())) {
                 continue;
             }
             long bytes = segment.files().stream().mapToLong(StateHistorySegment.FileEntry::bytes).sum();
             if (segment.to() > verifiedHeight) {
-                // Rule 2: newer than the newest verified snapshot. Only appchain history verify moves it.
+                // Rule 2, before any store is read: newer than the newest verified snapshot. Only appchain history
+                // verify moves it.
                 awaiting++;
                 awaitingBytes += bytes;
+                continue;
+            }
+            List<StoreCopies.CopyFile> files = segment.files().stream()
+                    .map(file -> new StoreCopies.CopyFile(file.name(), file.bytes(), file.sha256())).toList();
+            if (!confirmed(stores, StateHistorySource.Kind.SEGMENT, segment.name(), files)) {
+                held++;
                 continue;
             }
             delete(StateHistorySource.Kind.SEGMENT, segment.name());
             deletedSegments++;
             deletedSegmentBytes += bytes;
             changed = true;
-            log.info("State history: segment {} is held by every store and was deleted locally", segment.name());
+            log.info("State history: segment {} reads back equal from every store and was deleted locally",
+                    segment.name());
         }
         awaitingVerifySegments = awaiting;
         awaitingVerifyBytes = awaitingBytes;
+        heldByStoreCheck = held;
+        storeCheckFailure = storeCheckFailurePass;
         if (changed) {
             observe(StateHistoryArchiveView.scan(source, chain, manifests));
         }
     }
 
-    /**
-     * Rule 1 with {@code local-retention}: a local sole copy whose newest height is {@code height} may go only when
-     * the retention setting allows it and every configured store holds it, verified.
-     */
-    private boolean soleCopyMayGo(StoreCopies stores, StateHistorySource.Kind kind, String name, long height,
-                                  long tip, long now) {
+    /** Whether {@code local-retention} lets a local sole copy whose newest height is {@code height} go. */
+    private boolean retentionAllows(long height, long tip, long now) {
         StateHistorySettings.LocalRetention retention = settings.upload().localRetention();
         if (retention.kind() == StateHistorySettings.LocalRetention.Kind.ALL) {
             return false;
         }
         long blockTime = retention.kind() == StateHistorySettings.LocalRetention.Kind.AGE
                 ? ledger.block(height).map(AppBlock::timestamp).orElse(-1L) : -1;
-        return retention.allows(height, tip, blockTime, now) && stores.everyStoreHolds(kind, name);
+        return retention.allows(height, tip, blockTime, now);
+    }
+
+    /**
+     * Rule 1 at delete time (ADR-076 r15c): every store's copy is read back now and must equal the local one. A
+     * failure keeps the local copy and is reported.
+     */
+    private boolean confirmed(StoreCopies stores, StateHistorySource.Kind kind, String name,
+                              List<StoreCopies.CopyFile> files) {
+        Optional<String> problem = stores.confirmEveryStore(kind, name, files);
+        if (problem.isEmpty()) {
+            return true;
+        }
+        String reason = kind.directory() + "/" + name + " stays locally: " + problem.get();
+        if (!reason.equals(storeCheckFailure)) {
+            log.warn("State history: {}", reason);
+        }
+        if (storeCheckFailurePass == null) {
+            storeCheckFailurePass = reason;
+        }
+        return false;
     }
 
     /** Renames the object out of sight first, so a stop mid-delete never leaves a partial object under its name. */
@@ -580,6 +638,16 @@ final class StateHistoryFolder implements AutoCloseable {
         status.put("deletedSegmentBytes", deletedSegmentBytes);
         status.put("awaitingVerifySegments", awaitingVerifySegments);
         status.put("awaitingVerifyBytes", awaitingVerifyBytes);
+        status.put("heldByStoreCheck", heldByStoreCheck);
+        String checkFailure = storeCheckFailure;
+        if (checkFailure != null) {
+            // A store's copy that does not read back equal: the local copy stays, and the store needs attention.
+            status.put("storeCheckFailure", checkFailure);
+            Object state = status.get("state");
+            if ("OK".equals(state) || "LAGGING".equals(state)) {
+                status.put("state", "DEGRADED");
+            }
+        }
         String reason = waiting;
         if (reason != null) {
             status.put("foldWaiting", reason);

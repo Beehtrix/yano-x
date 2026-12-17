@@ -338,7 +338,7 @@ public final class AppChainPropertyRegistry {
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
                 "Directory of the sealed state history archive; unset, <ledger path>-history"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_HEIGHTS, PropertyType.LONG, "10000", 1L,
-                null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                100_000L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
                 "Heights after which the oldest queued state history range is sealed into a Parquet segment"));
         definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_MAX_MB, PropertyType.LONG, "512", 1L,
                 null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,

@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
@@ -72,6 +73,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         void at(Step step, String alias, String key) throws Exception;
     }
 
+    /** A local file or manifest that does not match: that object is skipped, the others are still uploaded. */
+    static final class LocalMismatchException extends IOException {
+        LocalMismatchException(String message) {
+            super(message);
+        }
+    }
+
     /** Waits between files to keep the average rate; tests observe it. */
     @FunctionalInterface
     interface Pacer {
@@ -114,6 +122,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     private final List<StoreState> states;
     private final StateHistoryArchiveView.Manifests localManifests = new StateHistoryArchiveView.Manifests();
     private final Object wakeup = new Object();
+    /** Local objects that do not match their manifests, by {@code <kind>/<name>}: skipped until they do. */
+    private final Map<String, String> localMismatches = new ConcurrentHashMap<>();
     private volatile Pacer pacer = Pacer.SLEEP;
     private volatile Thread thread;
     private volatile boolean stopping;
@@ -165,15 +175,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     void runOnce() throws Exception {
         passes++;
         StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, localManifests);
-        Set<String> localSegments = ConcurrentHashMap.newKeySet();
-        view.segments().forEach(segment -> localSegments.add(segment.name()));
         IOException first = null;
         for (StoreState state : states) {
             if (stopping) {
                 return;
             }
             try {
-                if (listingDue(state, localSegments)) {
+                if (listingDue(state)) {
                     list(state);
                 }
                 uploadAll(state, view);
@@ -204,20 +212,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         }
     }
 
-    private boolean listingDue(StoreState state, Set<String> localSegments) {
-        if (!state.listed() || state.failure != null) {
-            return true;
-        }
-        if (clockMs.getAsLong() - state.listedAtMs < RELIST_INTERVAL_MS) {
-            return false;
-        }
-        // Again only while a segment it holds is missing locally: otherwise the local copies cover it.
-        for (String name : state.segments.keySet()) {
-            if (!localSegments.contains(name)) {
-                return true;
-            }
-        }
-        return false;
+    /**
+     * A store is listed on the first pass, after a failure, and every {@link #RELIST_INTERVAL_MS}, so an object
+     * removed from it or put back there shows in coverage within one interval.
+     */
+    private boolean listingDue(StoreState state) {
+        return !state.listed() || state.failure != null
+                || clockMs.getAsLong() - state.listedAtMs >= RELIST_INTERVAL_MS;
     }
 
     private void list(StoreState state) throws IOException {
@@ -245,9 +246,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             if (stopping) {
                 return;
             }
-            List<LocalFile> files = segment.files().stream()
-                    .map(file -> new LocalFile(file.name(), file.bytes(), file.sha256())).toList();
-            if (upload(state, StateHistorySource.Kind.SEGMENT, segment.name(), files)) {
+            if (uploadOrSkip(state, StateHistorySource.Kind.SEGMENT, segment.name(), files(segment))) {
                 state.segments.put(segment.name(), segment);
             }
         }
@@ -255,12 +254,38 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             if (stopping) {
                 return;
             }
-            List<LocalFile> files = snapshot.manifest().parts().stream()
-                    .map(part -> new LocalFile(part.name(), part.bytes(), part.sha256())).toList();
-            if (upload(state, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files)) {
+            if (uploadOrSkip(state, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files(snapshot))) {
                 state.snapshots.add(snapshot.name());
             }
         }
+    }
+
+    /**
+     * {@link #upload}, except that a local file that does not match its manifest is recorded and skipped, so one bad
+     * local object does not hold back the others. A store failure still ends the pass.
+     */
+    private boolean uploadOrSkip(StoreState state, StateHistorySource.Kind kind, String name, List<LocalFile> files)
+            throws IOException {
+        String object = kind.directory() + "/" + name;
+        try {
+            boolean uploaded = upload(state, kind, name, files);
+            localMismatches.remove(object);
+            return uploaded;
+        } catch (LocalMismatchException mismatch) {
+            if (localMismatches.put(object, mismatch.getMessage()) == null) {
+                log.warn("State history: {}", mismatch.getMessage());
+            }
+            return false;
+        }
+    }
+
+    private static List<LocalFile> files(StateHistoryArchiveView.Segment segment) {
+        return segment.files().stream().map(file -> new LocalFile(file.name(), file.bytes(), file.sha256())).toList();
+    }
+
+    private static List<LocalFile> files(StateHistoryArchiveView.Snapshot snapshot) {
+        return snapshot.manifest().parts().stream()
+                .map(part -> new LocalFile(part.name(), part.bytes(), part.sha256())).toList();
     }
 
     /**
@@ -295,7 +320,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             long manifestBytes = Files.size(manifest);
             String manifestSha = StateHistorySegment.sha256Hex(manifest);
             if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
-                throw new IOException("the local manifest of " + kind.directory() + "/" + name
+                throw new LocalMismatchException("the local manifest of " + kind.directory() + "/" + name
                         + " does not match its name; it is not uploaded");
             }
             if (stopping) {
@@ -345,7 +370,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             digest = ObjectDigest.of(in, Long.MAX_VALUE);
         }
         if (digest.size() != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
-            throw new IOException("the local file " + kind.directory() + "/" + name + "/" + file
+            throw new LocalMismatchException("the local file " + kind.directory() + "/" + name + "/" + file
                     + " does not match its manifest; it is not uploaded");
         }
         StatePublicationStore.PutResult result = state.target.store().put(key, path, digest.contentHash(), size,
@@ -373,7 +398,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         }
         if (read != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
             throw new IOException("the store returns " + key + " with " + read + " bytes and another SHA-256 than "
-                    + "the local file; it is not marked uploaded");
+                    + "the local file");
         }
     }
 
@@ -440,11 +465,11 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     }
 
     /**
-     * Whether every configured store holds the object, verified: each store works now, its listing (or an upload
-     * since) has the object, and the object's upload marker for it exists.
+     * Whether every configured store last reported the object: each store works, its listing (or an upload since)
+     * has it, and its upload marker exists. Cheap and possibly stale: a filter, never enough to delete.
      */
     @Override
-    public boolean everyStoreHolds(StateHistorySource.Kind kind, String name) {
+    public boolean listedInEveryStore(StateHistorySource.Kind kind, String name) {
         if (states.isEmpty()) {
             return false;
         }
@@ -459,6 +484,42 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             }
         }
         return true;
+    }
+
+    /**
+     * D7 rule 1 at delete time: reads the manifest and every file of the object back from every store now and
+     * compares size and SHA-256 with the local copy. Empty when all match; otherwise why not. Called by the folder's
+     * retention, on its thread, just before it deletes a local sole copy.
+     */
+    @Override
+    public Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name,
+                                              List<StateHistoryFolder.StoreCopies.CopyFile> files) {
+        if (states.isEmpty()) {
+            return Optional.of("no store is configured");
+        }
+        try {
+            Path manifest = local.object(kind, name).resolve(StateHistorySegment.MANIFEST);
+            long manifestBytes = Files.size(manifest);
+            String manifestSha = StateHistorySegment.sha256Hex(manifest);
+            if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
+                return Optional.of("the local manifest of " + kind.directory() + "/" + name
+                        + " does not match its name");
+            }
+            for (StoreState state : states) {
+                if (stopping) {
+                    return Optional.of("the uploader is stopping");
+                }
+                readBack(state, state.source.key(kind, name, StateHistorySegment.MANIFEST), manifestBytes,
+                        manifestSha);
+                for (StateHistoryFolder.StoreCopies.CopyFile file : files) {
+                    readBack(state, state.source.key(kind, name, file.name()), file.bytes(), file.sha256());
+                }
+            }
+            return Optional.empty();
+        } catch (IOException | RuntimeException failure) {
+            // Includes a store that is closed or down: the local copy stays.
+            return Optional.of(StateHistoryArchiveView.describe(failure));
+        }
     }
 
     // ---- status and lifecycle (D6) ------------------------------------------------------------------------------
@@ -496,7 +557,11 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         status.put("uploadedBytes", uploadedBytes);
         status.put("lastUploadMillis", lastUploadMillis);
         status.put("uploadMaxBytesPerSecond", settings.upload().maxBytesPerSecond());
+        status.put("uploadLocalMismatches", localMismatches.size());
         String failure = uploadFailure;
+        if (failure == null && !localMismatches.isEmpty()) {
+            failure = localMismatches.values().iterator().next();
+        }
         if (failure == null) {
             for (StoreState state : states) {
                 if (state.failure != null) {

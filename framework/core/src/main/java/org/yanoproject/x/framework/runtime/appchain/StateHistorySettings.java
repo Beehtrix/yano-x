@@ -54,6 +54,11 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final long DEFAULT_MIN_FREE_MB = 4_096;
     static final long DEFAULT_MAX_RECORD_MB = 64;
     static final long DEFAULT_SEGMENT_HEIGHTS = 10_000;
+    /**
+     * At most this many heights per segment: a manifest holds a digest per height, and this keeps it well under the
+     * 64 MiB a store reader accepts for a manifest (ADR-076 D7).
+     */
+    static final long MAX_SEGMENT_HEIGHTS = 100_000;
     static final long DEFAULT_SEGMENT_MAX_MB = 512;
     static final long DEFAULT_SEGMENT_MAX_SECONDS = 900;
     static final long DEFAULT_MEMORY_LIMIT_MB = 256;
@@ -197,6 +202,10 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
         }
         if (queueMaxBytes < maxRecordBytes) {
             throw new IllegalArgumentException(QUEUE_MAX_MB + " must be at least " + MAX_RECORD_MB);
+        }
+        if (segmentHeights > MAX_SEGMENT_HEIGHTS) {
+            throw new IllegalArgumentException(SEGMENT_HEIGHTS + " must be at most " + MAX_SEGMENT_HEIGHTS
+                    + ", so a segment's manifest stays readable from a store");
         }
         if (memoryLimitBytes / RECORDS_PER_MEMORY_LIMIT < maxRecordBytes) {
             throw new IllegalArgumentException(MEMORY_LIMIT_MB + " must be at least " + RECORDS_PER_MEMORY_LIMIT
