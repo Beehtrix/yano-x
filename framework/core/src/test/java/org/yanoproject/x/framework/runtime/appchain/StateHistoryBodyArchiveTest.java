@@ -119,8 +119,6 @@ class StateHistoryBodyArchiveTest {
         fixture.uploader.runOnce();
         fixture.sealer.checkNow();
         assertThat(fixture.strippable()).isEqualTo(10);
-        assertThat(fixture.bodies().strippableThrough(fixture.chain.clock.get() - 1)).as("published in the future")
-                .isEqualTo(Long.MIN_VALUE);
         Map<String, Object> status = fixture.status();
         assertThat(status).containsEntry("archiveBodies", true).containsEntry("bodyCursor", 0L)
                 .containsEntry("archivedThrough", 10L).containsEntry("bodySegmentsChecked", 2)
@@ -267,8 +265,11 @@ class StateHistoryBodyArchiveTest {
         fixture.uploader.runOnce();
         fixture.sealer.checkNow();
         assertThat(fixture.strippable()).isEqualTo(10);
-        // Stale: older than two coverage passes, the value is ignored.
-        fixture.chain.clock.addAndGet(2 * 60_000 + 1);
+        // Stale: older than two coverage passes on the monotonic clock, the value is ignored; the wall clock plays no
+        // part in its age.
+        fixture.chain.clock.addAndGet(-TimeUnit.DAYS.toMillis(1));
+        assertThat(fixture.strippable()).isEqualTo(10);
+        fixture.nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(2 * 60_000) + 1);
         assertThat(fixture.strippable()).isEqualTo(Long.MIN_VALUE);
     }
 
@@ -377,6 +378,71 @@ class StateHistoryBodyArchiveTest {
                 .containsEntry("bodySegmentsChecked", 2);
     }
 
+    /**
+     * Two overlapping store segments over one height: a pass fetches the first, which then only waits for its store
+     * marker, and does not fetch the second for the same height.
+     */
+    @Test
+    void oneFetchPerHeightWhileTheFetchedSegmentWaits() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fives = fixture("fives", SETTINGS, store);
+        commitByHeight(fives.chain, 10, 2);
+        fives.sealer.runOnce(); // 1-5, 6-10
+        fives.uploader.runOnce();
+        Fixture fours = fixture("fours", SETTINGS.withSealing(4, 1L << 30, 900), store);
+        commitByHeight(fours.chain, 10, 2);
+        fours.sealer.runOnce(); // 1-4, 5-8
+        fours.uploader.runOnce();
+
+        Fixture node = fixture("overlap", SETTINGS, store);
+        commitByHeight(node.chain, 10, 2);
+        // Joined from a checkpoint at height 10: those heights are not queued here.
+        node.chain.queue.deleteRange(1, 10);
+        node.chain.queue.forget(1, 10);
+        node.uploader.runOnce();
+        node.bodies().horizon(() -> 10);
+        node.sealer.checkNow();
+        assertThat(node.status()).containsEntry("bodySegmentsFetched", 1).containsEntry("bodySegmentsRefused", 0);
+        assertThat(node.strippable()).isZero();
+
+        node.uploader.runOnce();
+        node.sealer.checkNow(); // 1-5 counts; height 6 fetches one segment and waits for it the same way
+        assertThat(node.strippable()).isEqualTo(5);
+        assertThat(node.status()).containsEntry("bodySegmentsFetched", 2);
+
+        node.uploader.runOnce();
+        node.sealer.checkNow();
+        assertThat(node.strippable()).isEqualTo(10);
+        assertThat(node.status()).containsEntry("bodySegmentsFetched", 2);
+    }
+
+    /**
+     * A local segment without a body part is no candidate: a store segment with a body part over the same heights is
+     * still tried.
+     */
+    @Test
+    void aStoreSegmentWithABodyPartIsTriedWhereTheLocalOneHasNone() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture peer = fixture(StateHistoryTestChain.open(directory.resolve("bodies-peer"), SETTINGS), store);
+        commitByHeight(peer.chain, 5, 2);
+        peer.sealer.runOnce(); // 1-5 with a body part
+        peer.uploader.runOnce();
+
+        Path ledger = directory.resolve("local-without-bodies");
+        StateHistoryTestChain before = StateHistoryTestChain.open(ledger, SETTINGS.withArchiveBodies(false));
+        commitByHeight(before, 5, 2);
+        before.sealer().runOnce(); // 1-5 without one
+        before.store.close();
+        Fixture node = fixture(StateHistoryTestChain.open(ledger, SETTINGS), store);
+        node.uploader.runOnce();
+        node.bodies().horizon(() -> 5);
+        node.sealer.checkNow();
+        assertThat(node.status()).containsEntry("bodySegmentsFetched", 1);
+        node.uploader.runOnce();
+        node.sealer.checkNow();
+        assertThat(node.strippable()).isEqualTo(5);
+    }
+
     /** D7 rule 4: with the body archive, a segment above the body cursor stays locally whatever the stores hold. */
     @Test
     void retentionKeepsSegmentsAboveTheBodyCursor() throws Exception {
@@ -443,7 +509,7 @@ class StateHistoryBodyArchiveTest {
         StateHistoryTestChain reopened = fixture.chain.reopen();
         Fixture again = fixture(reopened, new MemoryHistoryStore[]{fixture.stores.get(0)});
         assertThat(again.chain.store.pruneCursor()).isEqualTo(afterFirst + 1);
-        assertThat(again.bodies().strippableThrough(again.chain.clock.get())).isEqualTo(Long.MIN_VALUE);
+        assertThat(again.strippable()).isEqualTo(Long.MIN_VALUE);
         again.uploader.runOnce();
         again.bodies().horizon(() -> 2_400);
         again.sealer.checkNow();
@@ -467,7 +533,7 @@ class StateHistoryBodyArchiveTest {
         StateHistoryBodyArchive bodies = sealer.bodies().orElseThrow();
         bodies.horizon(() -> 6);
         sealer.checkNow();
-        assertThat(bodies.strippableThrough(chain.clock.get())).isZero();
+        assertThat(bodies.strippableThrough()).isZero();
         Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
         sealer.addStatus(status, chain.store.tipHeight());
         assertThat(status).containsEntry("state", "DEGRADED").containsEntry("bodyArchiveDegraded",
@@ -502,28 +568,31 @@ class StateHistoryBodyArchiveTest {
         closing.add(chain);
         StateHistorySealer sealer = chain.sealer();
         closing.add(sealer);
+        // The monotonic clock of archived-through's age, moved by the test on its own.
+        java.util.concurrent.atomic.AtomicLong nanos = new java.util.concurrent.atomic.AtomicLong(1_000_000_000L);
+        sealer.bodies().ifPresent(bodies -> bodies.nanoClock(nanos::get));
         StateHistoryFolder folder = chain.store.stateHistoryFolder(chain.settings, CHAIN, chain.clock::get,
                 () -> Long.MAX_VALUE, StateHistoryFolder.Faults.NONE);
         closing.add(folder);
-        Fixture fixture = new Fixture(chain, sealer, folder, null, List.of(stores), chain.settings);
+        Fixture fixture = new Fixture(chain, sealer, folder, null, List.of(stores), chain.settings, nanos);
         if (stores.length == 0) {
             return fixture;
         }
         StateHistoryUploader uploader = chain.store.stateHistoryUploader(chain.settings, CHAIN, fixture.openStores(),
                 chain.clock::get, StateHistoryUploader.Faults.NONE);
         closing.add(uploader);
-        return new Fixture(chain, sealer, folder, uploader, List.of(stores), chain.settings);
+        return new Fixture(chain, sealer, folder, uploader, List.of(stores), chain.settings, nanos);
     }
 
     private record Fixture(StateHistoryTestChain chain, StateHistorySealer sealer, StateHistoryFolder folder,
                            StateHistoryUploader uploader, List<MemoryHistoryStore> stores,
-                           StateHistorySettings settings) {
+                           StateHistorySettings settings, java.util.concurrent.atomic.AtomicLong nanos) {
         StateHistoryBodyArchive bodies() {
             return sealer.bodies().orElseThrow();
         }
 
         long strippable() {
-            return bodies().strippableThrough(chain.clock.get());
+            return bodies().strippableThrough();
         }
 
         Path archive() {

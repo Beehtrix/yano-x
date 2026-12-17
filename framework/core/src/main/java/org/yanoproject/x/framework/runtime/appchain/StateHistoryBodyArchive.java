@@ -41,9 +41,9 @@ import java.util.function.LongSupplier;
  * queued for sealing (it stops below the oldest one, whatever a store holds), and a segment that ends above this
  * node's tip is not yet a candidate. Where a local copy covers a height only local copies are tried; a segment is
  * fetched only for a height no local copy covers. Nothing is persisted: after a restart
- * archived-through starts at the body cursor. The value is published with its time; the retention tick ignores one
- * older than two coverage passes ({@link #strippableThrough}). Nothing here strips: the tick does, on the runtime's
- * executor.</p>
+ * archived-through starts at the body cursor. The value is published with its monotonic time; the retention tick
+ * ignores one older than two coverage passes ({@link #strippableThrough}). Nothing here strips: the tick does, on
+ * the runtime's executor.</p>
  */
 final class StateHistoryBodyArchive {
     /** What the stores hold and can fetch (the uploader); none without stores. */
@@ -86,8 +86,11 @@ final class StateHistoryBodyArchive {
         boolean configured();
     }
 
-    /** The value the retention tick reads: archived-through as of {@code atMs}, and why it stops where it does. */
-    record Published(long cursor, long through, long atMs, String heldBy) {
+    /**
+     * The value the retention tick reads: archived-through as of {@code atNanos} (monotonic, its age) and {@code atMs}
+     * (wall clock, status only), and why it stops where it does.
+     */
+    record Published(long cursor, long through, long atMs, long atNanos, String heldBy) {
     }
 
     static final String NO_STORE = "no history store is configured (storage.history.stores): with the body archive, "
@@ -100,7 +103,9 @@ final class StateHistoryBodyArchive {
     private final LongSupplier clockMs;
     /** The oldest height still queued for sealing on this node; {@link Long#MAX_VALUE} when none is. */
     private final LongSupplier oldestQueued;
-    private final long maxAgeMs;
+    private final long maxAgeNanos;
+    /** Monotonic time for a published value's age; {@link System#nanoTime} unless a test sets another. */
+    private volatile LongSupplier nanoClock = System::nanoTime;
     private final Logger log;
     private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
     private volatile Stores stores = Stores.NONE;
@@ -134,7 +139,7 @@ final class StateHistoryBodyArchive {
         this.local = new LocalStateHistorySource(directory);
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.oldestQueued = Objects.requireNonNull(oldestQueued, "oldestQueued");
-        this.maxAgeMs = maxAgeMs;
+        this.maxAgeNanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(maxAgeMs);
         this.log = Objects.requireNonNull(log, "log");
     }
 
@@ -150,14 +155,19 @@ final class StateHistoryBodyArchive {
         stopping = true;
     }
 
+    /** The monotonic clock a published value's age is measured with (tests). */
+    void nanoClock(LongSupplier nanos) {
+        this.nanoClock = Objects.requireNonNull(nanos, "nanos");
+    }
+
     /**
      * The highest height the tick may strip through by rule 3: archived-through, if it was published within two
-     * coverage passes and is above the body cursor; otherwise {@link Long#MIN_VALUE} (nothing). A value published
-     * after {@code nowMs} (a clock that went back) is stale too.
+     * coverage passes and is above the body cursor; otherwise {@link Long#MIN_VALUE} (nothing). The age is monotonic,
+     * so a wall clock that moves does not change it.
      */
-    long strippableThrough(long nowMs) {
+    long strippableThrough() {
         Published value = published;
-        if (value == null || nowMs < value.atMs() || nowMs - value.atMs() > maxAgeMs) {
+        if (value == null || nanoClock.getAsLong() - value.atNanos() > maxAgeNanos) {
             return Long.MIN_VALUE;
         }
         return value.through();
@@ -170,13 +180,14 @@ final class StateHistoryBodyArchive {
     /** Publishes "nothing archived" (a failed archive check): the tick strips nothing on this value. */
     void hold(String reason) {
         long cursor = ledger.pruneCursor();
-        published = new Published(cursor, cursor, clockMs.getAsLong(), reason);
+        published = new Published(cursor, cursor, clockMs.getAsLong(), nanoClock.getAsLong(), reason);
     }
 
     /** One recomputation of archived-through (the sealer's coverage pass). */
     void pass() throws IOException {
         long cursor = ledger.pruneCursor();
         long now = clockMs.getAsLong();
+        long nowNanos = nanoClock.getAsLong();
         Stores current = stores;
         StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, manifests);
         Map<String, StateHistoryArchiveView.Segment> localSegments = new HashMap<>();
@@ -194,7 +205,7 @@ final class StateHistoryBodyArchive {
         current.segments().forEach(segment -> known.putIfAbsent(segment.name(), segment));
         bodyRuns = runs(known.values());
         if (!current.configured()) {
-            published = new Published(cursor, cursor, now, NO_STORE);
+            published = new Published(cursor, cursor, now, nowNanos, NO_STORE);
             return;
         }
         long rules = horizon.getAsLong();
@@ -215,12 +226,17 @@ final class StateHistoryBodyArchive {
             List<StateHistoryArchiveView.Segment> localCandidates = new ArrayList<>();
             List<StateHistoryArchiveView.Segment> storeCandidates = new ArrayList<>();
             StateHistoryArchiveView.Segment ahead = null;
+            StateHistoryArchiveView.Segment withoutBodies = null;
             for (StateHistoryArchiveView.Segment segment : known.values()) {
                 if (segment.from() <= next && segment.to() >= next) {
                     if (segment.to() > tip) {
                         ahead = segment; // not yet: this node has not reached its end
                     } else if (localSegments.containsKey(segment.name())) {
-                        localCandidates.add(segment);
+                        if (segment.hasBodies()) {
+                            localCandidates.add(segment);
+                        } else {
+                            withoutBodies = segment; // a store segment with a body part may still cover the height
+                        }
                     } else {
                         storeCandidates.add(segment);
                     }
@@ -232,6 +248,7 @@ final class StateHistoryBodyArchive {
             if (candidates.isEmpty()) {
                 heldBy = ahead != null
                         ? "segment " + ahead.name() + " ends above this node's tip " + tip + ": not yet"
+                        : withoutBodies != null ? noBodyPart(withoutBodies)
                         : "height " + next + " is in no sealed segment yet (a gap, or not sealed)";
                 break;
             }
@@ -245,6 +262,10 @@ final class StateHistoryBodyArchive {
                     break;
                 }
                 reason = reason == null ? why : reason;
+                if (candidates == storeCandidates && localSegments.containsKey(candidate.name())
+                        && !refused.containsKey(candidate.name())) {
+                    break; // fetched and only waiting (its store marker or check): no second fetch for this height
+                }
             }
             if (passed == null) {
                 heldBy = reason;
@@ -252,7 +273,7 @@ final class StateHistoryBodyArchive {
             }
             at = Math.min(passed.to(), sealedBelow - 1);
         }
-        published = new Published(cursor, Math.max(cursor, at), now, heldBy);
+        published = new Published(cursor, Math.max(cursor, at), now, nowNanos, heldBy);
     }
 
     /** {@code null} when {@code segment} counts for archived-through now; otherwise why not. */
@@ -260,7 +281,7 @@ final class StateHistoryBodyArchive {
                            Map<String, StateHistoryArchiveView.Segment> localSegments, long cursor, Stores current) {
         String name = segment.name();
         if (!segment.hasBodies()) {
-            return "segment " + name + " has no body part (sealed before storage.history.archive-bodies was on)";
+            return noBodyPart(segment);
         }
         String failed = refused.get(name);
         if (failed != null) {
@@ -314,6 +335,10 @@ final class StateHistoryBodyArchive {
             storeChecks++;
         }
         return null;
+    }
+
+    private static String noBodyPart(StateHistoryArchiveView.Segment segment) {
+        return "segment " + segment.name() + " has no body part (sealed before storage.history.archive-bodies was on)";
     }
 
     /**

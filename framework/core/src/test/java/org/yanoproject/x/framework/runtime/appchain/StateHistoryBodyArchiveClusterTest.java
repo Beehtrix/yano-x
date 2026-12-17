@@ -66,7 +66,7 @@ class StateHistoryBodyArchiveClusterTest {
             long tip = archiving.tipHeight();
             bodies.horizon(() -> tip);
             sealer.checkNow();
-            long strippable = bodies.strippableThrough(clock.get());
+            long strippable = bodies.strippableThrough();
             assertThat(strippable).isGreaterThanOrEqualTo(5);
             assertThat(archiving.pruneBodiesBelow(strippable, 1_000, Long.MAX_VALUE)).isPositive();
             assertThat(archiving.pruneCursor()).isEqualTo(strippable);

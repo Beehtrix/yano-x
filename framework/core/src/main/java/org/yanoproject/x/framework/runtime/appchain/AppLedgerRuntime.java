@@ -5202,7 +5202,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (published.isEmpty()) {
             return "archived-through is not computed yet in this run";
         }
-        if (bodies.strippableThrough(System.currentTimeMillis()) == Long.MIN_VALUE) {
+        if (bodies.strippableThrough() == Long.MIN_VALUE) {
             return "archived-through is stale (the last coverage pass is older than two passes)";
         }
         if (published.get().through() <= cursor) {
@@ -6264,7 +6264,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return;
         }
         long horizon = Math.min(bodyHorizon(currentLedger).height(),
-                bodies.get().strippableThrough(System.currentTimeMillis()));
+                bodies.get().strippableThrough());
         if (horizon > currentLedger.pruneCursor()) {
             try {
                 currentLedger.pruneBodiesBelow(horizon, BODY_STRIP_MAX_BLOCKS, BODY_STRIP_BUDGET_NANOS);
