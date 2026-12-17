@@ -1,13 +1,14 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r14). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
+- **Status:** Proposed (2026-12-17, r15). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
   (`a26d20727`, Fable approved r6); r8 aligns with the M1b review; r9 records T3 and T11 (D10 changed); r10 aligns D5, D8 and H6 with the M2 implementation review; r11 records the maintainer's budget decision; r12 the DuckLake and lever-5 directions; r13 adds the optional body
   archive (D11, lever 5) and M5, r13b applies Fable's net list on its reviews; r14 replaces Parquet with CBOR records in
-  ZSTD chunks (D4, M6); see the revision history.
+  ZSTD chunks (D4, M6); r15 applies Fable's net list on its reviews (D11's record-level check, r13's sealing); see the
+  revision history.
 - **Builds on:** ADR-071 (bounded live state: the per-block entry with `parentStateRoot`, D3; storage tiers, D9; the
   anchored-version pins, I14; "blocks are the authoritative record", I10), ADR-059 §7 framework addition 14 (the
   `framework/publication` codecs, `PrehashedTrie`, the `state-publication-store` contribution kind), PR #226
@@ -328,11 +329,13 @@ give different names for the same heights; that is an overlap, which is allowed 
 
   Records of one kind are appended in order to chunks: a chunk closes before a record that would take it past
   16 MiB uncompressed, and a record larger than that is a chunk of its own (the part bound; a record is never
-  split). Each chunk is one ZSTD frame in its own file. The same records give the same chunk bytes on every node.
+  split). Each chunk is one ZSTD frame in its own file. Archives are compared per height by D2's digest, and bodies
+  per record (D11), never by chunk bytes.
 - **Manifest, per chunk:** the file name, its first and last height (snapshots: first key), the uncompressed size
-  and SHA-256 (the chunk's **content identity**, equal on every node that holds the same records) and the compressed
-  size and SHA-256 (the stored object, which may differ between compressor versions). Coverage, uploads and D7 check
-  objects by the compressed checksum; D11 and comparisons between archives use the identity.
+  and SHA-256 (the decode check, and the content's identity across recompression) and the compressed size and SHA-256
+  (the stored object, which may differ between compressor versions). Uploads, D7 and D11 check stored objects by the
+  compressed checksum. Coverage lists objects by size (D6), so a damaged object of the right size counts as present
+  until `verify` or a read finds it; that read refuses and names it (H3).
 - **Compressor.** aircompressor-v3 (§13), pure Java only (`ZstdJavaCompressor`, `ZstdJavaDecompressor`); the archive
   loads no native library. Its compressor has one level: it implements only zstd's `DFAST` strategy and always uses
   level 3 (`CompressionParameters.DEFAULT_COMPRESSION_LEVEL`). Level 9 needs native libzstd (zstd-jni, or
@@ -344,17 +347,14 @@ give different names for the same heights; that is an overlap, which is allowed 
 - **Archive start** is recorded durably in `app_meta` (`history/start`), once, in the batch of the first block
   committed in tier `archive`, whether or not that block's record is captured; it never moves. Coverage from the start
   is computed (D3, H2).
-- **Fixed, aligned segments.** Height windows are fixed: `[k·N + 1, (k+1)·N]` with N = `storage.history.segment-heights`
-  (default 1,000, r14). The sealer seals a window once the tip has passed its end, as one segment per run of covered
-  heights in it (a segment never spans a gap; the first segment starts at the archive start). **There are no early
-  seals**: `segment-max-mb` and `segment-max-seconds` are removed, and the queue (D3, with its bound) holds an open
-  window's heights, so a segment's bytes depend only on its heights. A seal reads the range under one RocksDB snapshot
-  and checks that every height has a record. It writes each stream chunk by chunk, so its memory is one chunk per stream
-  at any segment size. Then, in order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync that
-  directory, rename it to its final name, fsync `segments/`, and only then `DeleteRange` the queue range and lower the
-  byte counter. N is 1,000 rather than r1's 10,000 because the trie window must hold an open window (Q3): about 8 GB per
-  1,000 heights at 960 payments per block (§7, estimate), and the POC measured 1,000-height segments at the reference
-  loads.
+- **Sealing** (r13's rule, restored in r15). The archiver seals the oldest queued range when it reaches
+  `storage.history.segment-heights` (default 10,000), `segment-max-mb` (default 512 of encoded records) or
+  `segment-max-seconds` (default 900). It reads the range under one RocksDB snapshot and checks that every height of
+  the range has a record; a segment never spans a gap. It writes each stream chunk by chunk, so its memory is one chunk
+  per stream at any segment size, and before the rename it decodes each chunk it wrote and checks it against the
+  manifest's uncompressed SHA-256. Then, in order: write everything into `segments/.tmp-<…>/`, fsync each file, fsync
+  that directory, rename it to its final name, fsync `segments/`, and only then `DeleteRange` the queue range and lower
+  the byte counter.
 - **Recovery at start.** Temporary directories are deleted. For a complete segment whose heights are still queued (a
   crash after the rename, before the `DeleteRange`), the sealer checks its files against its manifest **and**
   recomputes each height's digest from the segment's records, one height at a time, and compares it with the
@@ -368,18 +368,21 @@ give different names for the same heights; that is an overlap, which is allowed 
   node's, D9) and the reader takes each height from one verified segment. There is no predecessor digest, so a
   repair joins without rewriting anything (H5).
 - **Unsealed heights** are in the queue. A height that is unsealed **and** already below the trie window is not
-  provable until its seal; the tool reports it as `PENDING`. While the archiver is healthy, unsealed heights are at
-  most one window plus a seal; Q3's window default is chosen to exceed that.
+  provable until its seal; the tool reports it as `PENDING`. While the archiver is healthy that is at most
+  `segment-max-seconds`; Q3's window default is chosen to exceed it. The bound holds at the normal block rate; during
+  catch-up or sealer lag a height can be `PENDING`, and status shows `LAGGING`.
 
 Rejected: an active DuckDB database file or a catalog database (r1; a second durable store to keep in step with the
 queue); a manifest chain by predecessor digest (r2; a repair could not join without rewriting an immutable manifest);
-sealed `.duckdb` files (a mutable format tied to the library's storage version); DuckLake (needs a downloaded
-extension, bloxbean/yano#137). **Parquet through DuckDB** (r1–r13, rejected in r14): a native library on the node
-(DuckDB has no musl build and crashed the JVM on Alpine arm64, T3), a memory limit to tune, and about 14 % larger write
-records at the reference loads (224–225 against 196–197 B, §1.3a). Parquet won only on the 10k-account run
-(161 against 196.5 B). **Early seals replaced by an aligned seal** (r14): a provisional segment would add a second
-segment per window to write, upload and delete. **Level 9 through native libzstd** (r14): 1.4 % smaller at the
-reference loads, at the cost of a glibc-only native library; possible later as a node-local option.
+sealed `.duckdb` files (a mutable format tied to the library's storage version); DuckLake (needs a downloaded extension,
+bloxbean/yano#137). **Parquet through DuckDB** (r1–r13, rejected in r14): a native library on the node (DuckDB has no
+musl build and crashed the JVM on Alpine arm64, T3), a memory limit to tune, and about 14 % larger write records at the
+reference loads (224–225 against 196–197 B, §1.3a). Parquet won only on the 10k-account run (161 against 196.5 B).
+**Aligned windows without early seals** (r14, withdrawn in r15): a full queue could then skip the same heights on every
+node, an idle chain's last window could not seal (so a repair could not be exported), and `PENDING` was not bounded
+during catch-up; comparing per height (D2's digest) makes equal chunk bytes unnecessary. **Level 9 through native
+libzstd** (r14): 1.4 % smaller at the reference loads, at the cost of a glibc-only native library; possible later as a
+node-local option.
 
 ### D5. Snapshots: folded from write records, in parts, with their own retention
 
@@ -426,15 +429,15 @@ reference loads, at the cost of a glibc-only native library; possible later as a
 - **Start checks and coverage**, in two parts so that nothing on the archive volume sits in front of a commit:
   1. **Before the first capture** of a runtime generation: nothing. Capture needs no check, because coverage is
      computed (D3); heights committed while the tier was not `archive` are simply absent and so are gaps.
-  2. **On the sealer thread**, without blocking capture: every manifest's chain identity is this chain's and the
-     newest manifest's last root equals the ledger's header root at its height, which is at most the tip (otherwise
-     `FAILED`; capture continues into the bounded queue, nothing is sealed, H10). Then the coverage of
-     `[history/start, tip]` is computed from the queued height ranges and the present segments. The queued ranges are
-     kept in memory, updated at commit and at seal, and rebuilt once at start with one seek per height; the queue's
-     values are never scanned for coverage. Coverage means presence, not validity: a file of the right size with
-     wrong content counts as covered until `verify` rejects it. a segment is present if its files are
-     local with their manifest sizes, or if every part is listed at its manifest size in a configured store (an upload
-     marker alone is not presence). The store is listed in full at start and afterwards only for segments missing
+  2. **On the sealer thread**, without blocking capture: every manifest's chain identity is this chain's and the newest
+     manifest's last root equals the ledger's header root at its height, which is at most the tip (otherwise `FAILED`;
+     capture continues into the bounded queue, nothing is sealed, H10). Then the coverage of `[history/start, tip]` is
+     computed from the queued height ranges and the present segments. The queued ranges are kept in memory, updated at
+     commit and at seal, and rebuilt once at start with one seek per height; the queue's values are never scanned for
+     coverage. Coverage means presence, not validity: a file of the right size with wrong content counts as covered
+     until `verify` rejects it. a segment is present if its files are local with their manifest sizes, or if every part
+     is listed at its manifest size in a configured store (an upload marker alone is not presence; sizes only, so damage
+     is found by `verify` or on read, D4). The store is listed in full at start and afterwards only for segments missing
      locally. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
      periodically; an import (D9) closes a gap by being present.
   Heights below `history/start` are outside the archive until imported.
@@ -464,7 +467,8 @@ reference loads, at the cost of a glibc-only native library; possible later as a
      records): beyond `snapshot-keep` it is deleted locally with or without a store;
   2. it is not a segment newer than the newest verified snapshot, nor that snapshot or its predecessor;
   3. it is not the base snapshot of a covered interval that does not start at genesis;
-  4. with D11 on, it is not a segment with heights above the body cursor.
+  4. with D11 on, it is not a segment with heights above the body cursor, and condition 1 for a segment is D11's
+     fresh store check (made as it entered the strip horizon), not an older upload record.
   The newest manifest and the queue are never deleted by retention (H5).
 - **Bucket-only reading.** The history tool lists manifests under the chain's prefix and assembles history by height
   (D4), so an archive can be read and rebuilt from the bucket alone (T12).
@@ -495,8 +499,12 @@ reference loads, at the cost of a glibc-only native library; possible later as a
 - **Concurrency.** `serve` answers one rebuild at a time, each from its own checkpoint fixed at one height, so its
   memory is one rebuild's; while busy it answers 503 with `Retry-After`. A public `serve` belongs behind a proxy or
   rate limit.
-- **Packaging.** The tool runs with the Yano host's jar on its classpath (RocksDB, the MPF RocksDB store,
-  aircompressor), so the distribution carries one copy of each library; the archive format adds no native library.
+- **Packaging.** The tool runs with the Yano host's jar on its classpath (RocksDB, the MPF RocksDB store), so the
+  distribution carries one copy of each; the archive format adds no native library. The host does not carry
+  `aircompressor-v3` (none in the `yano.jar` of Yano 0.1.0-pre23-a865ade, the M2 pin), so M6 ships it with Yano X, for
+  both the node plugin and `tools/lib`. Size budget: the jar is about 2.5 MB (it also bundles native libraries the
+  archive never loads), so the JVM ZIP grows by about 5 MB with the two copies; M6 records the sizes and extends
+  `verifyYanoXJvmDistribution` to check that both copies are present.
 - Proofs are byte-identical to a trie-version archive's (H4); T5 pins it on the disk path.
 - The node's history routes keep answering `STATE_PRUNED` below the window and add `storage.history.public-url`, if
   configured, so a client knows where to ask (Q8).
@@ -569,18 +577,22 @@ onboarding. Lines are at the base unless marked M2 (PR #233 head `5f98fa3a0`).
   3. **archived-through**: the highest height such that every height from the body cursor + 1 to it is in a sealed
      segment whose body part passes the node-side check below and whose objects every configured store holds, as
      checked below;
-  4. the body cursor + 1,000: a tick strips at most 1,000 blocks and stops, and the next tick continues. The tick
-     shares one single-thread executor with `proposeTick` and `catchUpTick` (`core/AppLedgerRuntime.java:5841`,
-     `:5903-5906`, `:5942`), and each stripped block is already one batch with the cursor, so stopping anywhere is
-     safe. The strip stays on that executor, not on the archiver thread.
-- **Node-side check, before any strip.** The node still holds the bodies, so it checks a segment against its own
-  blocks, not against a marker: the manifest's content identity of the body chunks (D4: uncompressed SHA-256) must equal
-  what the node computes from its own `app_blocks` for those heights, by encoding the same records into the same chunks
-  and hashing them, with no file read (r14). For a segment this node did not seal (an import, a shared store prefix), it
-  first decompresses each body chunk once and checks it against that identity. For each configured store, this node must
-  have checked the stored objects' compressed SHA-256 against the manifest, through its own verified upload (D7) or
-  through an authenticated read. A size listing never counts. `verify` and `appchain history block` keep their read-side
-  checks (Reads) but no marker gates stripping.
+  4. as far as the tick gets within its budget: it stops after 1,000 blocks or about 250 ms, checked between blocks,
+     whichever comes first, and the next tick continues. The tick shares one single-thread executor with `proposeTick`
+     and `catchUpTick` (`core/AppLedgerRuntime.java:5841`, `:5903-5906`, `:5942`), and each stripped block is already
+     one batch with the cursor, so stopping anywhere is safe. The strip stays on that executor, not on the archiver
+     thread.
+- **Node-side check, before any strip.** The node still holds the bodies, so it checks a segment against its own blocks,
+  not against a marker. Once per segment per process run, on the sealer thread, it reads the segment's local body
+  chunks, checks each chunk's compressed SHA-256 and its decoded uncompressed SHA-256 against the manifest, and compares
+  the records one by one with its own `app_blocks`, for heights above the body cursor only (below it the blocks are
+  already stubs). Nothing is persisted, and every segment is treated alike, whoever sealed it. `verify` and
+  `appchain history block` keep their read-side checks (Reads) but no marker gates stripping.
+- **Fresh store check.** When a segment first enters the horizon (rules 1 and 2 reach it), the sealer thread re-checks
+  its body objects in every configured store by compressed checksum: the store's own checksum, or an authenticated
+  read-back as the uploader does (D7). Only then does archived-through count the segment, and D7's local delete of that
+  segment uses the same fresh check. It runs once per segment as it enters, not on the tick and not on every pass. A
+  size listing never counts.
 - **Recomputed, never trusted stale.** The sealer recomputes archived-through from scratch on every coverage pass
   (D6) and publishes it with its time; the value may go down (a store lost an object, a segment was removed). The
   tick ignores a value older than two coverage passes. After a restart it starts at the body cursor. While
@@ -668,7 +680,7 @@ Rejected or deferred:
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same records. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
 | H10 | The archive seals only when its manifests match this chain and this ledger's header roots. | D6 |
-| H11 | A message body is stripped from RocksDB only when it has a checked durable copy: every height from the body cursor to its own is in a sealed segment whose body part this node has found equal to its own blocks, and whose stored objects this node has checked against the manifest's checksums in every configured store (at least one). Stripping is contiguous from the body cursor, never passes a gap, and never acts on a stale archived-through. | D7, D11 |
+| H11 | A message body is stripped from RocksDB only when it has a checked durable copy: every height from the body cursor to its own is in a sealed segment whose body chunks this node has read in this process run, checked against the manifest and found equal record by record to its own blocks, and whose stored body objects this node has freshly checked by compressed checksum in every configured store (at least one) as the segment entered the horizon. Stripping is contiguous from the body cursor, never passes a gap, and never acts on a stale archived-through. | D7, D11 |
 
 ## 7. Disk budget and sizing
 
@@ -691,9 +703,8 @@ with `local-retention: all`, everything is local and counts.
 The r2 estimate (~740 B, ~2.2 TB) assumed ZSTD gains on block data that T11 measured lower (11 %, not 15–30 %); r9
 had ~765 B and ~2.3 TB with Parquet write records; r14's format brings the total back to ~740 B.
 
-Fixed costs on top: the live trie and its window (about 8 GB for 1,000 heights at 960 payments per block, estimate;
-about 16 GB at Q3's 2,000 heights), two local snapshots (about 2 GB each at 10 M accounts plus per-block entries),
-the queue (up to its bound; an open 1,000-height window is about 0.4 GB raw at 960 payments per block).
+Fixed costs on top: the live trie and its window (about 8 GB for 1,000 heights at 960 payments per block, estimate),
+two local snapshots (about 2 GB each at 10 M accounts plus per-block entries), the queue (up to its bound).
 
 **Honest position.** D1–D10 take the archive from about 27 TB to about 2.2 TB a year, a 12× reduction. Lever 3
 would bring it to about 2.0 TB and lever 4 to about 1.8 TB. **The 1.5 TB goal (500 B per payment) is not reachable
@@ -762,11 +773,11 @@ of **history** stay local cheaply as block data and write records.
 |---|---|---|
 | T1 | Commit-path cost of the capture: bytes and ms added per committed block, and retained bytes per attempted block (view change, retry, shadow recheck), at 96, 480 and 960 payments per block. | M1 |
 | T2 | Sizes on real payment state (done in M0); repeated at ≥1 M accounts for M4's budget figure. | M0, M4 |
-| T3 | r14: codec portability, replacing the DuckDB platform test (done in M0, RESULTS §7: glibc passes, musl refused; no longer needed). The same records give byte-identical uncompressed chunks and SHA-256 on Linux x86-64 and arm64 (glibc and musl) and macOS arm64; frames written by aircompressor decode with libzstd (`zstd -d`) and frames written by libzstd at levels 3 and 9 decode with aircompressor; an oversized record makes a chunk of its own; no native library is loaded. | M0, M6 |
+| T3 | r14: codec portability, replacing the DuckDB platform test (done in M0, RESULTS §7: glibc passes, musl refused; no longer needed). A segment written on any of Linux x86-64 and arm64 (glibc and musl) and macOS arm64 reads back and passes its decode checks on the others; frames written by aircompressor decode with libzstd (`zstd -d`) and frames written by libzstd at levels 3 and 9 decode with aircompressor; an oversized record makes a chunk of its own; no native library is loaded. | M0, M6 |
 | T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). Target: an old proof within 10 minutes from a materialized base at the reference load. M2 measured 1 M accounts on a laptop and extrapolates 10 M (`adr/benchmarks/076-m2/T4.md`); the default snapshot interval is set from M4's benchmark-vm run (T10). | M2, M4 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
 | T6 | Tamper: flip a value, drop or reorder entries or records, swap a snapshot chunk, forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2 |
-| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold, mid-upload; restart yields identical segments (r14: the same ranges and uncompressed chunks; compressed bytes may differ only across compressor versions) and no uncovered height; a seal of a window holding a record larger than a chunk. H2, H5, H8 | M1, M3, M6 |
+| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold, mid-upload; restart yields identical records (ranges may differ) and no uncovered height; a seal at the maximum segment size, and a segment holding a record larger than a chunk; a chunk damaged after writing is caught by the decode check before the rename. H2, H5, H8 | M1, M3, M6 |
 | T8 | Queue bound and low space: archiver stopped; capture is suspended with a skip note in each commit batch; the gap is reported; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
 | T9 | Failure isolation: codec error (corrupt frame), archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
@@ -779,7 +790,7 @@ of **history** stay local cheaply as block data and write records.
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
 | T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, reported against goal 6 and the r11 estimates (§7), with and without write records in object storage. | M4 |
 | T19 | Lever-5 size, the first step of M5: on benchmark payment data (≥1 M accounts, recurring accounts), `app_blocks` bytes per payment with full messages and with `stripBodies` stubs (D10's ZSTD, 16 KiB blocks), header-only for comparison, and the body part's bytes per payment in the segment format; projected RocksDB per year at 3 B payments against §7's lever-5 estimate and goal 6. Runs before any D11 code. | M5 |
-| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog each tick strips at most 1,000 blocks and proposal latency is unchanged; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked; start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
+| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged; a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked; start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
 
 ## 9. Milestones
 
@@ -795,7 +806,7 @@ maintainer authorized implementation once the Fable and Codex design reviews hav
 | M3 | Store SPI `list` and authenticated `get`, upload and local retention (D7) | M2 | T7 (upload), T9 (store outage), T12; H5 |
 | M4 | `appchain history import` and the replay archive node procedure (D9); anchor trust and the full Q-A package for `prove` (D8); qualification on benchmark-vm | M6 | T8 (import), T10, T14, T18; H7 |
 | M5 | Optional body archive (D11), T19 first: `archive-bodies` and its start checks, the body part in seals, the node-side check and archived-through, the bounded strip on the existing tick, body checks in `verify` and `appchain history block`, status, `archiveUrl` on `PRUNED` | M6; T19 runs before any D11 code and projects the lever-5 row within goal 6 (≤ 1.5 TB a year); otherwise T19's figures go to the maintainer before any further work | T19, T20; H11 |
-| M6 | r14's format (D4): CBOR records in ZSTD chunks replace Parquet in place in the M1 and M2 code (sealer, recovery, folder, rebuilder, `appchain history`), aligned windows without early seals, per-chunk identity in the manifest; DuckDB, its musl guard and `memory-limit-mb`, `segment-max-mb` and `segment-max-seconds` removed from the archive; no shims (preview); the POC script and outputs committed under `adr/benchmarks/076-m0/` | M3 | T3, T7, T16, and M1's and M2's tests on the new format; H2, H6, H8 |
+| M6 | r14's format (D4): CBOR records in ZSTD chunks replace Parquet in place in the M1 and M2 code (sealer, recovery, folder, rebuilder, `appchain history`), a format-only change (M1's sealing rule and `segment-*` settings stay); per-chunk checksums in the manifest and the decode check before the rename; DuckDB, its musl guard and `memory-limit-mb` removed from the archive; `aircompressor-v3` shipped in the node plugin and `tools/lib` within the size budgets (D8); no shims (preview); the POC script and outputs committed under `adr/benchmarks/076-m0/` | M3 | T3, T7, T16, and M1's and M2's tests on the new format; H2, H6, H8 |
 
 Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`; M1 and M4 also run
 `integrationTest`.
@@ -830,7 +841,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   `prune-history` (`framework/cardano/.../AppChainSubsystem.java:951-960`): horizon rule 1 keeps them below an L1
   anchor less `retention.keep-blocks`.
 - **Strip load on the runtime executor (D11).** The retention tick shares one thread with block proposal; a tick
-  strips at most 1,000 blocks, and T20 checks proposal latency with a large backlog.
+  stops after 1,000 blocks or about 250 ms, and T20 checks proposal latency with a backlog of cold large blocks.
 
 ## 11. Related findings (out of scope)
 
@@ -856,15 +867,15 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 
 - **Q1. Default tier.** Lean: keep `archive` as the default; it now prunes trie versions but loses no history.
 - **Q2. Capture method.** **Resolved in r2: capture at commit** (D3), from M0's measurements.
-- **Q3. Default `retain-heights` on `archive`.** Lean (r14): two `segment-heights` (2,000 at the default), so an open
-  window and a seal in progress stay provable from the node while the archiver is healthy (proofs against anchors are
+- **Q3. Default `retain-heights` on `archive`.** Lean: the larger of 1,000 heights and two `segment-max-seconds` of
+  blocks, so unsealed heights stay provable from the node while the archiver is healthy (proofs against anchors are
   covered by I14; older heights come from the archive). `prune-proofs` keeps 10,000.
 - **Q4. In-process sealing and folding.** Lean: in-process with D6's limits; a separate process only if T9, T10 or T14
   show a problem.
 - **Q5. Block bodies in the archive.** **Resolved in r13: the optional D11** (maintainer, 2026-12-17): off by
   default, stub level first (header-only deferred until T19), joining from a checkpoint by default, read-back a later
   operator option (§11).
-- **Q6. Defaults** for `segment-heights` (1,000 since r14), `snapshot-every-heights` (100,000), `queue-max-mb` (16,384):
+- **Q6. Defaults** for `segment-heights` (10,000), `snapshot-every-heights` (100,000), `queue-max-mb` (16,384):
   fixed by T4 and T10.
 - **Q7. Encryption.** Lean: the bucket's encryption at rest and private access; no archive-level encryption in v1.
 - **Q8. A public history endpoint.** Lean: `appchain history serve` is the operator's choice;
@@ -877,7 +888,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
 - ZSTD: `io.airlift:aircompressor-v3:3.17` (Maven Central, the latest release when checked on 2026-12-17; targets Java
   25; pure Java `ZstdJavaCompressor`/`ZstdJavaDecompressor` only). Checked and not chosen:
   `com.github.luben:zstd-jni:1.6.0-2` (any level; native, its Linux builds link glibc, no musl build) and
-  aircompressor-v3's `ZstdNativeCompressor` (any level through a bundled glibc libzstd). M6 pins it.
+  aircompressor-v3's `ZstdNativeCompressor` (any level through a bundled glibc libzstd). M6 pins it and ships it with
+  Yano X (the Yano host does not carry it; D8).
 - r14 POC (§1.3a): libzstd 1.5.6 through python-zstandard; aircompressor-v3 3.17 on JDK 25.0.2.
 - DuckDB JDBC `org.duckdb:duckdb_jdbc:1.5.5.0` was the archive's Parquet engine in r1–r13 (M1 pinned it,
   `compileOnly`); M6 removes it from the archive.
@@ -1068,3 +1080,22 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     node-side check compares hashes computed from `app_blocks`, no file read), H6 (memory by chunk; no native
     library), §7 (~740 B and ~2.2 TB with everything local; lever 2 moot), T3 (codec portability), T6, T7, T9, T16,
     M6 (the format PR, stacked on M3; M4 and M5 stack on it), §10, §11, Q3 (two windows), Q6, §13.
+- **r15** (2026-12-17; Fable's net list on the r14 reviews, Codex findings E1–E8):
+  - D11 node-side check (E1, E3): r13b's rule restored. Once per segment per process run the node reads the local body
+    chunks, checks each chunk's compressed SHA-256 and decoded identity against the manifest, and compares record by
+    record with its own `app_blocks` above the body cursor only; nothing persisted, no case for segments it sealed.
+    The sealer decodes each chunk it wrote and checks its identity before the rename (D4).
+  - Fresh store check (E2): when a segment first enters the strip horizon the sealer thread re-checks its body objects
+    in every store by compressed checksum; D7's local delete of that segment uses the same check (D7 rule 4, H11).
+  - Sealing (E4, E6, E7): r13's rule restored (`segment-heights` 10,000, `segment-max-mb`, `segment-max-seconds`; no
+    alignment). Archives compare per height by D2's digest and bodies per record, not by chunk bytes; the uncompressed
+    SHA-256 stays as the decode check and recompression identity. D4 "Unsealed heights" notes `PENDING` and
+    `LAGGING` during catch-up or sealer lag. Q3, Q6 and T7 back to r13's text; M6 is format-only; §7 fixed costs.
+  - Tick budget (E5): 1,000 blocks or about 250 ms, checked between blocks (D11, §10); T20 measures proposal latency
+    with cold large blocks.
+  - Packaging: the host `yano.jar` (Yano 0.1.0-pre23-a865ade) has no aircompressor, so M6 ships `aircompressor-v3`
+    for the node plugin and `tools/lib`, about 5 MB in the JVM ZIP (D8, M6, §13).
+  - Wording (E8): uploads, D7 and D11 check by compressed checksum, coverage lists by size, and a damaged object is
+    found by `verify` or on read (D4, D6, H3).
+  - T20: a partial strip then a restart resumes; a damaged frame the node wrote itself; a store losing an object
+    before the strip.
