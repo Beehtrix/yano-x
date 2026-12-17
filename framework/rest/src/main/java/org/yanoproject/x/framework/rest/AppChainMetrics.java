@@ -62,7 +62,7 @@ import java.util.concurrent.TimeUnit;
  *   yano_appchain_peer_priority_queue{chain,peer} gauge (consensus/anchor priority lane; ADR-060 D2)
  *   yano_appchain_peer_held_back{chain,peer} gauge (ordinary messages waiting for agent room, in order)
  *   yano_appchain_stalled{chain}             gauge (0/1 — peer ahead, no progress)
- *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − last anchored height)
+ *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − newest canonical anchored height)
  *   yano_appchain_sink_lag_blocks{chain,sink} gauge (tip − sink cursor)
  *   yano_appchain_composite_profile_epoch{chain} gauge
  *   yano_appchain_composite_governance_proposal_state{chain} gauge

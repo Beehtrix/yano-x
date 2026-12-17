@@ -235,6 +235,19 @@ class AppChainEvidenceTest {
         assertThat(proofPackage.evidence().anchor().anchoredHeight()).isEqualTo(canonical);
         assertThat(proofPackage.evidence().anchor().txHash())
                 .isEqualTo(proofPackage.anchorReference().transactionHash());
+
+        // Status keeps the newest anchor seen and reports the canonical one beside it; the lag follows the latter.
+        Field anchorService = AppChainSubsystem.class.getDeclaredField("anchorService");
+        anchorService.setAccessible(true);
+        anchorService.set(node, new AnchorService("orphan-anchor-chain",
+                new AppChainConfig.AnchorConfig(true, "aa".repeat(32), 10, 60, 7014), ledger,
+                cbor -> "unused", () -> null, height -> null, node::tipHeight, 42, log));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> anchorStatus = (Map<String, Object>) node.status().get("anchor");
+        assertThat(anchorStatus).containsEntry("lastAnchoredHeight", orphaned)
+                .containsEntry("canonicalAnchoredHeight", canonical)
+                .containsEntry("lagBlocks", node.tipHeight() - canonical);
+        anchorService.set(node, null);
     }
 
     @Test

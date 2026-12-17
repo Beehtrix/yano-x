@@ -586,7 +586,11 @@ member set tracks the chain's governance.
 
 Watch progress in `/status` under `anchor` (`bootstrapped`, `threadPolicyId`,
 `scriptAddress`, `walletAddress`, `cosignPending`, `lastAnchorTx`,
-`lagBlocks`), or on the `/ui/app-chain/` page's L1 Anchor card. Anchors fire
+`lagBlocks`), or on the `/ui/app-chain/` page's L1 Anchor card.
+`lastAnchoredHeight` is the newest anchor this node has seen;
+`canonicalAnchoredHeight` is the newest anchor confirmation still on L1's
+canonical chain, so it stays behind an anchor rolled back on L1, and
+`lagBlocks` (and `yano_appchain_anchor_lag_blocks`) counts from it. Anchors fire
 when at least one NEW block exists and `every-blocks` accumulated since the
 last anchor (or `max-interval-minutes` elapsed). The first real advance after
 bootstrap is immediate when the app tip is non-zero; an app chain that has
@@ -725,8 +729,8 @@ Other spellings (for example `membership.anchor-handof`,
 parsing instead of silently reading as off.
 
 Every script-anchor member independently reconciles `lastAnchoredHeight`,
-`lastAnchorTx`, `lastAnchorL1Slot` and `lagBlocks` from the authenticated
-thread UTxO in its own L1 view.  These durable fields should converge across
+`canonicalAnchoredHeight`, `lastAnchorTx`, `lastAnchorL1Slot` and `lagBlocks`
+from the authenticated thread UTxO in its own L1 view.  These durable fields should converge across
 members.  The page's “Anchors Confirmed/Observed (since restart)” value is a
 node-local operational counter and may differ after restarts.
 

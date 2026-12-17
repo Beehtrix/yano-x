@@ -1630,20 +1630,24 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     protected void appendIntegrationStatus(Map<String, Object> status) {
         AnchorService currentAnchor = anchorService;
         ScriptAnchorService currentScriptAnchor = scriptAnchorService;
+        Map<String, Object> anchorStatus = null;
         if (currentAnchor != null) {
-            Map<String, Object> anchorStatus = currentAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentAnchor.lastAnchoredHeight()));
-            anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
-            status.put("anchor", anchorStatus);
+            anchorStatus = currentAnchor.status();
         } else if (currentScriptAnchor != null
                 && ((config.anchoringEnabled() && config.anchor() != null && config.anchor().scriptMode())
                         || currentScriptAnchor.bootstrapped())) {
             // Script mode (008.4): leader always; followers once they adopt
             // the anchor identity from a verified sign request
-            Map<String, Object> anchorStatus = currentScriptAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentScriptAnchor.lastAnchoredHeight()));
+            anchorStatus = currentScriptAnchor.status();
+        }
+        if (anchorStatus != null) {
+            // lastAnchoredHeight is the newest anchor seen; canonicalAnchoredHeight the newest confirmation still on
+            // L1's canonical chain, which an anchor rolled back on L1 never counts toward. The lag follows the latter.
+            AppLedgerStore currentLedger = ledger;
+            long canonical = currentLedger == null ? 0L : AnchorConfirmations.newestConfirmedHeight(
+                    currentLedger.metaBytes(AnchorConfirmations.META_KEY));
+            anchorStatus.put("canonicalAnchoredHeight", canonical);
+            anchorStatus.put("lagBlocks", Math.max(0, tipHeight() - canonical));
             anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
             status.put("anchor", anchorStatus);
         }
