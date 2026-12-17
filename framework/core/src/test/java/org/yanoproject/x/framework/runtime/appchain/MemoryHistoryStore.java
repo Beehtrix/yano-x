@@ -34,6 +34,8 @@ class MemoryHistoryStore implements StatePublicationStore {
     final AtomicInteger puts = new AtomicInteger();
     final AtomicInteger created = new AtomicInteger();
     final AtomicInteger gets = new AtomicInteger();
+    /** Every get, including those an outage refuses. */
+    final AtomicInteger getCalls = new AtomicInteger();
     volatile CountDownLatch putEntered;
     volatile CountDownLatch putRelease;
 
@@ -112,6 +114,7 @@ class MemoryHistoryStore implements StatePublicationStore {
     @Override
     public Optional<InputStream> get(String key, long maxBytes) throws IOException {
         StatePublicationStore.requireKey(key);
+        getCalls.incrementAndGet();
         outage();
         gets.incrementAndGet();
         byte[] bytes = objects.get(key);

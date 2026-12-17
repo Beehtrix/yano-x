@@ -90,11 +90,22 @@ final class StateHistoryFolder implements AutoCloseable {
             }
 
             @Override
-            public Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name,
-                                                      List<CopyFile> files) {
-                return Optional.of("no store is configured");
+            public Optional<Problem> confirmEveryStore(StateHistorySource.Kind kind, String name,
+                                                       List<CopyFile> files) {
+                return Optional.of(Problem.differs("no store is configured"));
             }
         };
+
+        /** Why a store check did not confirm: a copy that differs or is missing, or a store that did not answer. */
+        record Problem(String reason, boolean storeUnavailable) {
+            static Problem differs(String reason) {
+                return new Problem(reason, false);
+            }
+
+            static Problem unavailable(String reason) {
+                return new Problem(reason, true);
+            }
+        }
 
         /** One file of a local object, as its manifest records it. */
         record CopyFile(String name, long bytes, String sha256) {
@@ -113,7 +124,7 @@ final class StateHistoryFolder implements AutoCloseable {
          * Reads the object back from every store now and compares each file's size and SHA-256, and the manifest's,
          * with the local copy. Empty when every store holds an equal copy; otherwise why not.
          */
-        Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name, List<CopyFile> files);
+        Optional<Problem> confirmEveryStore(StateHistorySource.Kind kind, String name, List<CopyFile> files);
     }
 
     private final StateHistoryQueue queue;
@@ -153,6 +164,8 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile String storeCheckFailure;
     /** The first store check failure of the running retention pass (folder thread only). */
     private String storeCheckFailurePass;
+    /** A store did not answer in the running retention pass: no further object is checked until the next pass. */
+    private boolean storeUnavailablePass;
     private volatile long lastFoldMillis;
     private volatile long lastFoldHeight;
     private volatile long lastFoldRows;
@@ -474,6 +487,7 @@ final class StateHistoryFolder implements AutoCloseable {
         boolean changed = false;
         long held = 0;
         storeCheckFailurePass = null;
+        storeUnavailablePass = false;
         for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
             if (stopping) {
                 break;
@@ -559,15 +573,22 @@ final class StateHistoryFolder implements AutoCloseable {
 
     /**
      * Rule 1 at delete time (ADR-076 r15c): every store's copy is read back now and must equal the local one. A
-     * failure keeps the local copy and is reported.
+     * failure keeps the local copy and is reported; after a store that did not answer, the rest of the pass keeps
+     * every local copy without asking the stores again.
      */
     private boolean confirmed(StoreCopies stores, StateHistorySource.Kind kind, String name,
                               List<StoreCopies.CopyFile> files) {
-        Optional<String> problem = stores.confirmEveryStore(kind, name, files);
+        if (storeUnavailablePass) {
+            // A store failed earlier in this pass: waiting out its timeout for every eligible object would only
+            // delay folds. The local copies stay; the next pass checks again.
+            return false;
+        }
+        Optional<StoreCopies.Problem> problem = stores.confirmEveryStore(kind, name, files);
         if (problem.isEmpty()) {
             return true;
         }
-        String reason = kind.directory() + "/" + name + " stays locally: " + problem.get();
+        storeUnavailablePass = problem.get().storeUnavailable();
+        String reason = kind.directory() + "/" + name + " stays locally: " + problem.get().reason();
         if (!reason.equals(storeCheckFailure)) {
             log.warn("State history: {}", reason);
         }

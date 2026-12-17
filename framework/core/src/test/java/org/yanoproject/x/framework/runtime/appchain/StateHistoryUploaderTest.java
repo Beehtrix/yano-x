@@ -370,12 +370,15 @@ class StateHistoryUploaderTest {
         assertThat(status).containsEntry("heldByStoreCheck", 2L).containsEntry("state", "DEGRADED");
         assertThat((String) status.get("storeCheckFailure")).contains(segments.get(0));
 
-        // A closed store keeps everything too.
+        // A store that does not answer keeps everything too, and is asked once per pass, not once per object.
         store.objects.put(damagedKey, original);
         store.objects.put(removedKey, removed);
         store.down.set(true);
+        int calls = store.getCalls.get();
         fixture.folder.runOnce();
         assertThat(names(fixture, "segments")).hasSize(3);
+        assertThat(store.getCalls.get()).isEqualTo(calls + 1);
+        assertThat(fixture.status()).containsEntry("heldByStoreCheck", 2L);
 
         store.down.set(false);
         fixture.folder.runOnce();
@@ -409,6 +412,11 @@ class StateHistoryUploaderTest {
         Map<String, Object> status = fixture.status();
         assertThat(status).containsEntry("uploadLocalMismatches", 1).containsEntry("state", "DEGRADED");
         assertThat((String) status.get("uploadFailure")).contains("does not match its manifest");
+
+        // The operator removes the damaged local object: it is no longer reported.
+        StateHistorySegment.deleteTree(fixture.archive().resolve("segments").resolve(segments.get(0)));
+        fixture.uploader.runOnce();
+        assertThat(fixture.status()).containsEntry("uploadLocalMismatches", 0).doesNotContainKey("uploadFailure");
     }
 
     private static String part(MemoryHistoryStore store, String segment) {

@@ -28,7 +28,7 @@ dependencies {
     testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
     testRuntimeOnly libs.rocksdb
     testRuntimeOnly libs.duckdb.jdbc
-    // ADR-076 T12: a bucket-only archive read through the file store, as yano.jar provides it.
+    // ADR-076 T12: a bucket-only archive read through the file store, whose bundle the launcher adds.
     testRuntimeOnly project(':connectors:publication-file')
 }
 

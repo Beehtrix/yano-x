@@ -80,6 +80,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         }
     }
 
+    /** A store that answered with an object other than the local one, or none: the store works, its copy differs. */
+    static final class StoreMismatchException extends IOException {
+        StoreMismatchException(String message) {
+            super(message);
+        }
+    }
+
     /** Waits between files to keep the average rate; tests observe it. */
     @FunctionalInterface
     interface Pacer {
@@ -122,8 +129,11 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     private final List<StoreState> states;
     private final StateHistoryArchiveView.Manifests localManifests = new StateHistoryArchiveView.Manifests();
     private final Object wakeup = new Object();
-    /** Local objects that do not match their manifests, by {@code <kind>/<name>}: skipped until they do. */
-    private final Map<String, String> localMismatches = new ConcurrentHashMap<>();
+    /**
+     * Local objects that do not match their manifests, by {@code <kind>/<name>}, as the last pass found them: built
+     * during a pass and published at its end, so status reads one consistent map.
+     */
+    private volatile Map<String, String> localMismatches = Map.of();
     private volatile Pacer pacer = Pacer.SLEEP;
     private volatile Thread thread;
     private volatile boolean stopping;
@@ -175,6 +185,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     void runOnce() throws Exception {
         passes++;
         StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain, localManifests);
+        Map<String, String> mismatches = new LinkedHashMap<>();
         IOException first = null;
         for (StoreState state : states) {
             if (stopping) {
@@ -184,7 +195,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
                 if (listingDue(state)) {
                     list(state);
                 }
-                uploadAll(state, view);
+                uploadAll(state, view, mismatches);
                 if (state.failure != null) {
                     log.info("State history: store '{}' works again", state.target.alias());
                 }
@@ -199,6 +210,9 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
                 }
             }
         }
+        // What this pass found replaces the last pass's: an object repaired, removed or replaced locally is no longer
+        // reported.
+        localMismatches = java.util.Collections.unmodifiableMap(mismatches);
         backlog(view);
         if (first != null) {
             throw first;
@@ -241,12 +255,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
     private record LocalFile(String name, long bytes, String sha256) {
     }
 
-    private void uploadAll(StoreState state, StateHistoryArchiveView view) throws IOException {
+    private void uploadAll(StoreState state, StateHistoryArchiveView view, Map<String, String> mismatches)
+            throws IOException {
         for (StateHistoryArchiveView.Segment segment : view.segments()) {
             if (stopping) {
                 return;
             }
-            if (uploadOrSkip(state, StateHistorySource.Kind.SEGMENT, segment.name(), files(segment))) {
+            if (uploadOrSkip(state, StateHistorySource.Kind.SEGMENT, segment.name(), files(segment), mismatches)) {
                 state.segments.put(segment.name(), segment);
             }
         }
@@ -254,7 +269,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             if (stopping) {
                 return;
             }
-            if (uploadOrSkip(state, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files(snapshot))) {
+            if (uploadOrSkip(state, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files(snapshot),
+                    mismatches)) {
                 state.snapshots.add(snapshot.name());
             }
         }
@@ -264,15 +280,14 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
      * {@link #upload}, except that a local file that does not match its manifest is recorded and skipped, so one bad
      * local object does not hold back the others. A store failure still ends the pass.
      */
-    private boolean uploadOrSkip(StoreState state, StateHistorySource.Kind kind, String name, List<LocalFile> files)
-            throws IOException {
+    private boolean uploadOrSkip(StoreState state, StateHistorySource.Kind kind, String name, List<LocalFile> files,
+                                 Map<String, String> mismatches) throws IOException {
         String object = kind.directory() + "/" + name;
         try {
-            boolean uploaded = upload(state, kind, name, files);
-            localMismatches.remove(object);
-            return uploaded;
+            return upload(state, kind, name, files);
         } catch (LocalMismatchException mismatch) {
-            if (localMismatches.put(object, mismatch.getMessage()) == null) {
+            // Logged once: when the last pass did not find it (another store this pass may find it again).
+            if (mismatches.put(object, mismatch.getMessage()) == null && !localMismatches.containsKey(object)) {
                 log.warn("State history: {}", mismatch.getMessage());
             }
             return false;
@@ -389,7 +404,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         MessageDigest sha = sha256();
         long read = 0;
         try (InputStream in = state.target.store().get(key, size)
-                .orElseThrow(() -> new IOException("the store does not hold " + key + " after its put"))) {
+                .orElseThrow(() -> new StoreMismatchException("the store does not hold " + key))) {
             byte[] buffer = new byte[BUFFER];
             for (int n = in.read(buffer); n >= 0; n = in.read(buffer)) {
                 sha.update(buffer, 0, n);
@@ -397,8 +412,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
             }
         }
         if (read != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
-            throw new IOException("the store returns " + key + " with " + read + " bytes and another SHA-256 than "
-                    + "the local file");
+            throw new StoreMismatchException("the store returns " + key + " with " + read + " bytes and another "
+                    + "SHA-256 than the local file");
         }
     }
 
@@ -492,22 +507,22 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
      * retention, on its thread, just before it deletes a local sole copy.
      */
     @Override
-    public Optional<String> confirmEveryStore(StateHistorySource.Kind kind, String name,
-                                              List<StateHistoryFolder.StoreCopies.CopyFile> files) {
+    public Optional<StateHistoryFolder.StoreCopies.Problem> confirmEveryStore(StateHistorySource.Kind kind,
+            String name, List<StateHistoryFolder.StoreCopies.CopyFile> files) {
         if (states.isEmpty()) {
-            return Optional.of("no store is configured");
+            return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("no store is configured"));
         }
         try {
             Path manifest = local.object(kind, name).resolve(StateHistorySegment.MANIFEST);
             long manifestBytes = Files.size(manifest);
             String manifestSha = StateHistorySegment.sha256Hex(manifest);
             if (!name.endsWith("-" + manifestSha.substring(0, 16))) {
-                return Optional.of("the local manifest of " + kind.directory() + "/" + name
-                        + " does not match its name");
+                return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs("the local manifest of "
+                        + kind.directory() + "/" + name + " does not match its name"));
             }
             for (StoreState state : states) {
                 if (stopping) {
-                    return Optional.of("the uploader is stopping");
+                    return Optional.of(StateHistoryFolder.StoreCopies.Problem.unavailable("the uploader is stopping"));
                 }
                 readBack(state, state.source.key(kind, name, StateHistorySegment.MANIFEST), manifestBytes,
                         manifestSha);
@@ -516,9 +531,13 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
                 }
             }
             return Optional.empty();
+        } catch (StoreMismatchException differs) {
+            return Optional.of(StateHistoryFolder.StoreCopies.Problem.differs(differs.getMessage()));
         } catch (IOException | RuntimeException failure) {
-            // Includes a store that is closed or down: the local copy stays.
-            return Optional.of(StateHistoryArchiveView.describe(failure));
+            // A store that is down, closed or timing out (an object larger than the local one also ends here): the
+            // local copy stays, and the folder checks no further object against the stores in this pass.
+            return Optional.of(StateHistoryFolder.StoreCopies.Problem.unavailable(
+                    StateHistoryArchiveView.describe(failure)));
         }
     }
 
@@ -557,10 +576,11 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryFolder.St
         status.put("uploadedBytes", uploadedBytes);
         status.put("lastUploadMillis", lastUploadMillis);
         status.put("uploadMaxBytesPerSecond", settings.upload().maxBytesPerSecond());
-        status.put("uploadLocalMismatches", localMismatches.size());
+        Map<String, String> mismatches = localMismatches;
+        status.put("uploadLocalMismatches", mismatches.size());
         String failure = uploadFailure;
-        if (failure == null && !localMismatches.isEmpty()) {
-            failure = localMismatches.values().iterator().next();
+        if (failure == null && !mismatches.isEmpty()) {
+            failure = mismatches.values().iterator().next();
         }
         if (failure == null) {
             for (StoreState state : states) {
