@@ -25,8 +25,8 @@ dependencies {
     implementation libs.cardano.client.crypto
     implementation libs.rocksdb
     // ADR-076 D4: sealed state history segments and snapshots are canonical CBOR records in ZSTD chunks, compressed
-    // by aircompressor's pure-Java ZSTD (no native library). An ordinary dependency: the integrated yano.jar and the
-    // appchain tooling's tools/lib each carry it; it is never shaded into this module's jar.
+    // by aircompressor's pure-Java ZSTD (no native library). An ordinary dependency, carried once by the integrated
+    // yano.jar (the node and appchain history both run from it); it is never shaded into this module's jar.
     implementation libs.aircompressor.v3
     // ADR-076 D7: the history archive's uploads to a real file store.
     testImplementation project(':connectors:publication-file')

@@ -612,11 +612,6 @@ tasks.register('verifyYanoXJvmDistribution') {
                     throw new GradleException(
                             "${toolName} launcher classpath is not in tools/lib: ${classpath.isEmpty() ? 'empty' : missing}")
                 }
-                // ADR-076 D8: appchain history reads the archive's ZSTD chunks from tools/lib (the host's yano.jar
-                // does not carry the codec).
-                if (toolName == 'yano-appchain' && !classpath.any { it ==~ /aircompressor-v3-[^\/]+\.jar/ }) {
-                    throw new GradleException("yano-appchain launcher classpath lacks aircompressor-v3: ${classpath}")
-                }
             }
             def nativeEntries = archive.entries().findAll { entry ->
                 entry.name.endsWith('/yano') || entry.name.endsWith('.exe')
@@ -639,7 +634,8 @@ tasks.register('verifyYanoXJvmDistribution') {
                 throw new GradleException('Yano X JVM distribution launcher lacks the appchain command')
             }
             new ZipFile(integrated).withCloseable { jar ->
-                // ADR-076 D8: the node's state history archive codec ships with Yano X, not the host.
+                // ADR-076 D8: the state history archive codec ships with Yano X, not the host, once: in yano.jar,
+                // which the node and appchain history both run from.
                 ['META-INF/yano/plugins/org.yanoproject.x.app-ledger.json',
                  'org/yanoproject/x/framework/runtime/appchain/OrderedLogStateMachine.class',
                  'org/yanoproject/x/framework/rest/AppChainResource.class',
