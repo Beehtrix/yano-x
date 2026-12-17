@@ -194,9 +194,11 @@ final class StateHistorySegment {
                 if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
-                files.add(new FileEntry(name, number(file.path("first")), number(file.path("last")),
+                FileEntry entry = new FileEntry(name, number(file.path("first")), number(file.path("last")),
                         number(file.path("records")), number(file.path("rawBytes")), text(file, "rawSha256"),
-                        number(file.path("bytes")), text(file, "sha256")));
+                        number(file.path("bytes")), text(file, "sha256"));
+                StateHistoryChunks.checkListedSizes(name, entry.rawBytes(), entry.bytes());
+                files.add(entry);
             }
             List<HeightDigest> heights = new ArrayList<>();
             for (JsonNode height : array(root, "heights")) {

@@ -535,6 +535,10 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         for (StateHistoryArchiveView.Segment segment : view.segments()) {
             long[] range = passedBySegment.get(segment.name());
             byte[] trusted = trustedAtEnds.get(segment.to());
+            if (failed[0] >= segment.from() && failed[0] <= segment.to()) {
+                // A segment that failed this check keeps no verified marker from an earlier one.
+                source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+            }
             if (range != null && range[0] <= segment.from() && range[1] >= segment.to() && trusted != null) {
                 String stored = null;
                 for (StateHistorySegment.FileEntry file : segment.files()) {
@@ -543,7 +547,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 }
                 if (stored != null) {
                     // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one
-                    // its manifest lists: it is not marked verified, and the run does not pass.
+                    // its manifest lists: it is not marked verified (an earlier marker goes), and the run does not
+                    // pass.
+                    source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
                     if (failed[0] < 0) {
                         failed[0] = segment.from();
                         failure[0] = "segment " + segment.name() + ": " + stored;

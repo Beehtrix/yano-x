@@ -45,6 +45,8 @@ final class StateHistoryChunks {
     /** The largest chunk, in uncompressed bytes, unless one record alone is larger (ADR-076 D4). */
     static final int CHUNK_MAX_BYTES = 16 * 1024 * 1024;
     static final String SUFFIX = ".zst";
+    /** The most uncompressed bytes one chunk can have: what one Java array holds. */
+    static final long MAX_RAW_BYTES = Integer.MAX_VALUE - 16;
     private static final HexFormat HEX = HexFormat.of();
 
     private StateHistoryChunks() {
@@ -391,18 +393,44 @@ final class StateHistoryChunks {
      * file larger than any frame of {@code rawBytes} can be (checked before the file is read).
      */
     static byte[] read(Path file, String name, long rawBytes, String rawSha256, long maxRawBytes) throws IOException {
-        if (rawBytes < 0 || rawBytes > maxRawBytes || rawBytes > Integer.MAX_VALUE - 16) {
+        if (rawBytes < 0 || rawBytes > maxRawBytes || rawBytes > MAX_RAW_BYTES) {
             throw new IllegalArgumentException("chunk " + name + " lists " + rawBytes + " uncompressed bytes, above "
                     + "the " + maxRawBytes + " a chunk may hold");
         }
         long size = Files.size(file);
-        long bound = new ZstdJavaCompressor().maxCompressedLength((int) rawBytes);
-        if (bound < 0 || size > bound) {
+        long bound = maxFrameBytes(rawBytes);
+        if (size > bound) {
             throw new IllegalArgumentException("chunk " + name + " holds " + size + " bytes, more than a frame of "
                     + rawBytes + " uncompressed bytes can take");
         }
         byte[] compressed = Files.readAllBytes(file);
         return decode(compressed, name, rawBytes, rawSha256);
+    }
+
+    /** The largest frame of {@code rawBytes} uncompressed bytes; -1 when no chunk can hold that many. */
+    static long maxFrameBytes(long rawBytes) {
+        if (rawBytes < 0 || rawBytes > MAX_RAW_BYTES) {
+            return -1;
+        }
+        int bound = new ZstdJavaCompressor().maxCompressedLength((int) rawBytes);
+        return bound < 0 ? -1 : bound;
+    }
+
+    /**
+     * Refuses a manifest's chunk entry whose sizes no chunk can have: an uncompressed size above what one array holds,
+     * or a compressed size above the largest frame of that uncompressed size. Such a manifest is unreadable, and its
+     * object counts as absent.
+     */
+    static void checkListedSizes(String name, long rawBytes, long bytes) {
+        long bound = maxFrameBytes(rawBytes);
+        if (bound < 0) {
+            throw new IllegalArgumentException("manifest lists " + rawBytes + " uncompressed bytes for " + name
+                    + ", more than a chunk can hold");
+        }
+        if (bytes < 0 || bytes > bound) {
+            throw new IllegalArgumentException("manifest lists " + bytes + " bytes for " + name + ", more than a frame"
+                    + " of " + rawBytes + " uncompressed bytes can take");
+        }
     }
 
     /** Decompresses {@code compressed} and checks its identity, as {@link #read} does. */

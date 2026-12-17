@@ -299,6 +299,96 @@ class StateHistoryRebuilderTest {
                 second.getFileName().toString())).isFalse();
     }
 
+    /**
+     * A segment that fails a re-check keeps no verified marker from an earlier pass: one whose block chunk changed
+     * (same size) and one whose write-record chunk changed (same size, refused at its height) both lose it.
+     */
+    @Test
+    void aSegmentThatFailsAReCheckLosesItsVerifiedMarker() throws Exception {
+        StateHistoryTestChain chain = chain("recheck");
+        chain.commitPayments(17, 4, new Random(38));
+        chain.sealer().runOnce();
+        assertThat(rebuilder(chain, 1).verify(1, 15, message -> { }).passed()).isTrue();
+        LocalStateHistorySource source = new LocalStateHistorySource(archive(chain));
+        Path first = segment(chain, "1-5-");
+        Path second = segment(chain, "6-10-");
+        Path third = segment(chain, "11-15-");
+        for (Path segment : List.of(first, second, third)) {
+            assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT,
+                    segment.getFileName().toString())).isTrue();
+        }
+        flipMiddleByte(second.resolve("blocks-0.zst"));
+        flipMiddleByte(third.resolve("changes-0.zst"));
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(chain, 1).verify(1, 15, message -> { });
+
+        assertThat(report.passed()).isFalse();
+        assertThat(report.failedHeight()).isEqualTo(11);
+        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT,
+                first.getFileName().toString())).isTrue();
+        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT,
+                second.getFileName().toString())).isFalse();
+        assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT,
+                third.getFileName().toString())).isFalse();
+    }
+
+    /**
+     * D4: a manifest listing chunk sizes no chunk can have (compressed bytes above the largest frame of its
+     * uncompressed size, or more uncompressed bytes than one array holds) is unreadable, so its object counts as
+     * absent: verify reports the segment's heights as a gap.
+     */
+    @Test
+    void aManifestListingImpossibleChunkSizesIsUnreadable() throws Exception {
+        StateHistoryTestChain chain = chain("sizes");
+        chain.commitPayments(17, 4, new Random(39));
+        chain.sealer().runOnce();
+        fold(chain, 1);
+        Path segment = segment(chain, "6-10-");
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        long bound = StateHistoryChunks.maxFrameBytes(manifest.files().getFirst().rawBytes());
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>(manifest.files());
+        StateHistorySegment.FileEntry file = files.getFirst();
+        files.set(0, new StateHistorySegment.FileEntry(file.name(), file.first(), file.last(), file.records(),
+                file.rawBytes(), file.rawSha256(), bound + 1, file.sha256()));
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                files).encode();
+        String name = StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes);
+        assertThatThrownBy(() -> StateHistorySegment.readManifest(name, bytes))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("more than a frame");
+        Files.write(segment.resolve(StateHistorySegment.MANIFEST), bytes);
+        Files.move(segment, segment.resolveSibling(name));
+
+        Path snapshot = StateHistoryFolderTest.snapshots(chain).getFirst();
+        StateHistorySnapshot.Manifest snapshotManifest = StateHistoryFolderTest.manifest(snapshot);
+        StateHistorySnapshot.Part part = snapshotManifest.parts().getFirst();
+        byte[] snapshotBytes = new StateHistorySnapshot.Manifest(snapshotManifest.chain(), snapshotManifest.height(),
+                snapshotManifest.stateRoot(), snapshotManifest.base(), snapshotManifest.rows(),
+                List.of(new StateHistorySnapshot.Part(part.name(), part.rows(), 1L << 31, part.rawSha256(),
+                        part.bytes(), part.sha256()))).encode();
+        String snapshotName = StateHistorySnapshot.directoryName(snapshotManifest.height(), snapshotBytes);
+        assertThatThrownBy(() -> StateHistorySnapshot.readManifest(snapshotName, snapshotBytes))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("more than a chunk can hold");
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(chain, 1).verify(1, 15, message -> { });
+
+        assertThat(report.gapAt()).isEqualTo(6);
+        assertThat(report.passed()).isFalse();
+    }
+
+    private static Path segment(StateHistoryTestChain chain, String prefix) throws IOException {
+        try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+            return listed.filter(path -> path.getFileName().toString().startsWith(prefix)).findFirst().orElseThrow();
+        }
+    }
+
+    private static void flipMiddleByte(Path file) throws IOException {
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[bytes.length / 2] ^= 0x01;
+        Files.write(file, bytes);
+    }
+
     /** T16: the largest key tried, a 1 MiB value and a multi-part record: queue, chunks, fold and proof. */
     @Test
     void largeKeysValuesAndMultiPartRecordsRoundTripToAProof() throws Exception {

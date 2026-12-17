@@ -157,8 +157,10 @@ final class StateHistorySnapshot {
                 if (!StateHistoryChunks.isFile(PART, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
-                parts.add(new Part(name, number(part.path("rows")), number(part.path("rawBytes")),
-                        text(part, "rawSha256"), number(part.path("bytes")), text(part, "sha256")));
+                Part entry = new Part(name, number(part.path("rows")), number(part.path("rawBytes")),
+                        text(part, "rawSha256"), number(part.path("bytes")), text(part, "sha256"));
+                StateHistoryChunks.checkListedSizes(name, entry.rawBytes(), entry.bytes());
+                parts.add(entry);
             }
             byte[] stateRoot;
             try {
