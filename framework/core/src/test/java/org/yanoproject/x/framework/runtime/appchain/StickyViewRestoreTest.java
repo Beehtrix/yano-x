@@ -1,7 +1,9 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
+import com.bloxbean.cardano.yaci.core.util.HexUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,7 +69,9 @@ class StickyViewRestoreTest extends StickyViewClusterSupport {
         cluster.takeDown(D);
         long tip = tip();
         awaitTip(tip + 3);
-        assertThat(cluster.preparedHashes(E, tip + 2, 0)).as("E votes").isNotEmpty();
+        // Any view: tip + 2 can be a hand-back height, which B wins in view 1.
+        assertThat(cluster.preparedHashesInAnyView(E, tip + 2)).as("E votes for the committed block")
+                .contains(blockHashHex(tip + 2));
         assertBlock(tip + 3, B, (tip + 3) % K == 0 ? 1 : 0);
     }
 
@@ -110,7 +114,9 @@ class StickyViewRestoreTest extends StickyViewClusterSupport {
         cluster.startLoad(40);
         long tip = tip();
         awaitTip(tip + 3);
-        assertThat(cluster.preparedHashes(D, tip + 2, 0)).isNotEmpty();
+        // Any view, as above.
+        assertThat(cluster.preparedHashesInAnyView(D, tip + 2)).as("D votes for the committed block")
+                .contains(blockHashHex(tip + 2));
         assertSameBlocks(tip + 3);
     }
 
@@ -133,6 +139,10 @@ class StickyViewRestoreTest extends StickyViewClusterSupport {
             assertThat(families(member)).as("metadata families of %d", member)
                     .allMatch(family -> known.stream().anyMatch(family::startsWith));
         }
+    }
+
+    private String blockHashHex(long height) {
+        return HexUtil.encodeHexString(AppBlockCodec.blockHash(block(height)));
     }
 
     /** {@code member}'s metadata keys with heights and keys abstracted away. */
