@@ -319,7 +319,10 @@ final class HistoryCommand {
             throw CliException.failure("Refused at height " + refused.height() + ": " + refused.getMessage()
                     + ". Nothing was imported.");
         } catch (StateHistoryImport.Refused refused) {
-            throw CliException.failure("Refused: " + refused.getMessage() + ". Nothing was imported.");
+            // Raised during the renames it can follow objects already installed (each checked): say what to do.
+            String message = refused.getMessage();
+            throw CliException.failure("Refused: " + message
+                    + (message.contains("run import again") ? "" : ". Run import again."));
         } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
             throw trustUnavailable(unavailable);
         } finally {

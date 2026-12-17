@@ -588,7 +588,8 @@ class HistoryCommandTest {
             assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
                     .isEqualTo(CliException.FAILURE);
         }
-        assertThat(err.toString()).contains("another import is running").contains("Nothing was imported");
+        assertThat(err.toString()).contains("another import is running").contains("Run import again")
+                .doesNotContain("Nothing was imported");
         assertThat(names(nodeArchive.resolve("segments"))).isEqualTo(before);
     }
 
