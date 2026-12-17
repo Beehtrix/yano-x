@@ -1,6 +1,6 @@
 # ADR-076 — State history archive: per-block write records in compressed CBOR chunks, proofs rebuilt on demand
 
-- **Status:** Proposed (2026-12-17, r15b). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3
+- **Status:** Proposed (2026-12-17, r15d). Implementation in progress: M1 is PR #232, M2 is PR #233 (stacked on it), M3 is PR #234 (stacked on M2), M6
   in progress. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
@@ -437,8 +437,8 @@ node-local option.
      coverage. Coverage means presence, not validity: a file of the right size with wrong content counts as covered
      until `verify` rejects it. a segment is present if its files are local with their manifest sizes, or if every part
      is listed at its manifest size in a configured store (an upload marker alone is not presence; sizes only, so damage
-     is found by `verify` or on read, D4). The store is listed in full at start and afterwards only for segments missing
-     locally. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
+     is found by `verify` or on read, D4). Each store is listed in full at start and then at a fixed interval (M3: every
+     10 minutes), so a lost or restored object is noticed without a restart. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
      periodically; an import (D9) closes a gap by being present.
   Heights below `history/start` are outside the archive until imported.
 - **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), start, newest
@@ -1111,3 +1111,5 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   segment with no local copy whole into the local archive first, then checks it like a local one, so a node joined
   through a shared prefix can strip and keeps a local copy until D7 allows the delete (F2; Codex G1); D8
   states that Central gains a POM dependency and no bytes; D4's `segment-max-mb` unit is queued record bytes.
+- **r15d** (2026-12-17; M3 implementation review): D6 lists each store at a fixed interval, not only for segments
+  missing locally, so a store that loses or regains an object is noticed without a restart.
