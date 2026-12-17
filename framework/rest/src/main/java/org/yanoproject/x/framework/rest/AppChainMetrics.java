@@ -663,6 +663,49 @@ public class AppChainMetrics {
                 .tag("chain", chain)
                 .description("Segments sealed by this runtime generation")
                 .register(registry);
+        // ADR-076 D7: upload to object stores and local retention.
+        Gauge.builder("yano.appchain.storage.history.upload.backlog.objects", history,
+                        h -> h.number("uploadBacklogObjects"))
+                .tag("chain", chain)
+                .description("Segments and snapshots not yet uploaded to a history store, counted once per store")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.upload.backlog.bytes", history,
+                        h -> h.number("uploadBacklogBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes not yet uploaded to a history store, counted once per store")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.uploads", history, h -> h.number("uploads"))
+                .tag("chain", chain)
+                .description("Objects uploaded and verified by this runtime generation")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.uploaded.bytes", history,
+                        h -> h.number("uploadedBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes uploaded and verified by this runtime generation")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.upload.failing", history,
+                        h -> h.text("uploadFailure").isEmpty() ? 0d : 1d)
+                .tag("chain", chain)
+                .description("1 while an upload to a history store fails")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.awaiting.verify.segments", history,
+                        h -> h.number("awaitingVerifySegments"))
+                .tag("chain", chain)
+                .description("Local segments every store holds that stay until a newer snapshot is verified")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.awaiting.verify.bytes", history,
+                        h -> h.number("awaitingVerifyBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes of local segments that stay until a newer snapshot is verified")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.deleted.segments", history,
+                        h -> h.number("deletedSegments"))
+                .tag("chain", chain)
+                .description("Local segments deleted by retention once every store held them")
+                .register(registry);
     }
 
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {

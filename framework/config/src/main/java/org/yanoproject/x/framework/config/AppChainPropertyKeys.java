@@ -103,6 +103,18 @@ public final class AppChainPropertyKeys {
      */
     public static final String STORAGE_HISTORY_PUBLIC_URL = "yano.app-chain.storage.history.public-url";
     /**
+     * ADR-076 D7: aliases of {@code state-publication-stores.<type>.targets.<alias>} targets the state history archive
+     * is uploaded to; only stores that list and read back ({@code s3} with credentials, {@code file}). Node-local.
+     */
+    public static final String STORAGE_HISTORY_STORES = "yano.app-chain.storage.history.stores";
+    /**
+     * ADR-076 D7: when a local sole copy (segment, snapshot not folded here) may be deleted once every store holds it:
+     * {@code all} (never, the default), a height count, or a duration such as {@code 30d}. Node-local.
+     */
+    public static final String STORAGE_HISTORY_LOCAL_RETENTION = "yano.app-chain.storage.history.local-retention";
+    /** ADR-076 D7: the uploader's average rate in megabits per second; unset, no limit. Node-local. */
+    public static final String STORAGE_HISTORY_UPLOAD_MAX_MBPS = "yano.app-chain.storage.history.upload-max-mbps";
+    /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.
      */

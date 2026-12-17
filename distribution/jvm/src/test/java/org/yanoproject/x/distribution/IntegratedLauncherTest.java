@@ -104,6 +104,45 @@ class IntegratedLauncherTest {
                 .endsWith("args=history verify --archive rel/archive\n");
     }
 
+    /**
+     * ADR-076 D7: the s3 and file store bundles, installed or optional, follow yano.jar on the history classpath, so
+     * {@code --store s3} and {@code --store-dir} find their providers through ServiceLoader.
+     */
+    @Test
+    void historyPutsTheStoreBundlesOnTheClasspath() throws Exception {
+        String services = "META-INF/services/org.yanoproject.x.framework.api.appchain.publication."
+                + "StatePublicationStoreFactory";
+        stubJar(root.resolve("tools/lib/yano-appchain-cli.jar"), "org.yanoproject.x.appchain.cli", "AppChainCli",
+                "try { var found = AppChainCli.class.getClassLoader().getResources(\"" + services + "\");"
+                        + " while (found.hasMoreElements()) { try (var in = found.nextElement().openStream()) {"
+                        + " System.out.println(\"provider=\" + new String(in.readAllBytes()).trim()); } } }"
+                        + " catch (Exception e) { throw new RuntimeException(e); }");
+        Files.writeString(root.resolve("yano.jar"), "");
+        serviceJar(root.resolve("plugins/yano-x-publication-file-bundle-1.0.jar"), services,
+                "org.yanoproject.x.publication.file.FilePublicationStoreFactory");
+        serviceJar(root.resolve("optional-plugins/yano-x-objectstore-s3-bundle-1.0.jar"), services,
+                "org.yanoproject.x.objectstore.s3.publication.S3PublicationStoreFactory");
+        serviceJar(root.resolve("plugins/yano-x-ipfs-bundle-1.0.jar"), services,
+                "org.yanoproject.x.ipfs.IpfsPublicationStoreFactory");
+
+        Result result = run(root, Map.of(), "appchain", "history", "verify", "--store-dir", "bucket");
+
+        assertThat(result.exitCode()).as(result.stderr()).isZero();
+        assertThat(result.stdout())
+                .contains("provider=org.yanoproject.x.publication.file.FilePublicationStoreFactory")
+                .contains("provider=org.yanoproject.x.objectstore.s3.publication.S3PublicationStoreFactory")
+                .doesNotContain("Ipfs");
+    }
+
+    private static void serviceJar(Path jar, String entry, String provider) throws IOException {
+        Files.createDirectories(jar.getParent());
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new java.util.jar.JarEntry(entry));
+            out.write((provider + "\n").getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+    }
+
     @Test
     void historyWithoutTheNodeJarFails() throws Exception {
         Files.createDirectories(root.resolve("tools/lib"));

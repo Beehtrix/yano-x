@@ -441,7 +441,7 @@ class StateHistoryRebuilderTest {
         StateHistorySettings capped = new StateHistorySettings(SETTINGS.queueMaxBytes(), SETTINGS.minFreeBytes(),
                 limit, java.util.Optional.empty(), SETTINGS.segmentHeights(), SETTINGS.segmentMaxBytes(),
                 SETTINGS.segmentMaxSeconds(), SETTINGS.memoryLimitBytes(), SETTINGS.snapshotEveryHeights(),
-                SETTINGS.snapshotKeep(), java.util.Optional.empty());
+                SETTINGS.snapshotKeep(), java.util.Optional.empty(), SETTINGS.upload());
         StateHistoryTestChain exact = StateHistoryTestChain.withTrieRoots(directory.resolve("exact"), capped);
         closing.add(exact);
         exact.commit(puts);

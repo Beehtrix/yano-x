@@ -38,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HistoryCommandTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
+    private static final String NAMESPACE = "cd".repeat(32);
 
     @TempDir
     Path directory;
@@ -61,6 +62,8 @@ class HistoryCommandTest {
             if (path.equals(chain + "/state/identity")) {
                 body = Map.of("genesisId", archive.genesisIdHex(), "profile", archive.stateProfile(),
                         "proofEncodingId", "mpf-proof-wire");
+            } else if (path.equals(chain + "/status")) {
+                body = Map.of("storage", Map.of("history", Map.of("storeNamespace", NAMESPACE)));
             } else if (path.equals(chain + "/tip")) {
                 body = Map.of("height", archive.tipHeight());
             } else if (path.equals(chain + "/blocks")) {
@@ -234,6 +237,105 @@ class HistoryCommandTest {
             assertThat(JSON.readTree(busy.body()).path("code").asText()).isEqualTo("BUSY");
             server.releaseRebuildForTesting();
             assertThat(get(url).statusCode()).isEqualTo(200);
+        }
+    }
+
+    /**
+     * T12 (ADR-076 D7): with the local archive gone, verify and prove work from a bucket alone (a file store here),
+     * the namespace given or read from the trusted node; with a partial local archive the two are layered and
+     * markers stay local.
+     */
+    @Test
+    void verifyAndProveWorkFromTheStoreAlone() throws Exception {
+        Path bucket = directory.resolve("bucket");
+        Path prefix = bucket.resolve("v1/" + NAMESPACE + "/history");
+        copyTree(archive.directory().resolve("segments"), prefix.resolve("segments"));
+        copyTree(archive.directory().resolve("snapshots"), prefix.resolve("snapshots"));
+        String trust = "http://127.0.0.1:" + node.getAddress().getPort();
+        List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
+                trust, "--memory-mb", "64", "--work", directory.resolve("work").toString());
+
+        out.reset();
+        assertThat(runRaw(storeOnly, "verify", "--namespace", NAMESPACE)).as(err.toString()).isZero();
+        assertThat(out.toString()).contains("20 heights verified");
+        out.reset();
+        assertThat(runRaw(storeOnly, "prove", "--height", "13", "--key-text", "acct/1")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(answer.path("stateRoot").asText()).isEqualTo(HEX.formatHex(archive.roots().get(13L)));
+        try (var left = Files.list(directory.resolve("work"))) {
+            assertThat(left.toList()).as("fetched files are deleted").isEmpty();
+        }
+
+        // Layered: the local archive lost its segments below 11; markers go to the local archive.
+        Path local = archive.directory();
+        try (var segments = Files.list(local.resolve("segments"))) {
+            for (Path segment : segments.toList()) {
+                if (Long.parseLong(segment.getFileName().toString().split("-")[0]) < 11) {
+                    deleteTree(segment);
+                }
+            }
+        }
+        deleteTree(local.resolve("markers"));
+        out.reset();
+        List<String> layered = new ArrayList<>(storeOnly);
+        layered.addAll(List.of("--archive", local.toString()));
+        assertThat(runRaw(layered, "verify")).as(err.toString()).isZero();
+        assertThat(out.toString()).contains("20 heights verified").contains("Segments verified: 4");
+        try (var markers = Files.list(local.resolve("markers/verified/segments"))) {
+            assertThat(markers.count()).isEqualTo(4);
+        }
+
+        // A part removed from the bucket while the local copy is gone is a gap.
+        try (var segments = Files.list(prefix.resolve("segments"))) {
+            Path first = segments.filter(path -> path.getFileName().toString().startsWith("1-")).findFirst()
+                    .orElseThrow();
+            try (var files = Files.list(first)) {
+                Files.delete(files.filter(file -> !file.getFileName().toString().equals("manifest.json"))
+                        .findFirst().orElseThrow());
+            }
+        }
+        err.reset();
+        assertThat(runRaw(layered, "prove", "--height", "3", "--key-text", "acct/1")).isNotZero();
+
+        // A store type that is not on the class path, and a store without a namespace, are refused.
+        err.reset();
+        assertThat(runRaw(List.of("--store", "nowhere", "--chain", archive.chainId(), "--trust", trust), "verify"))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(err.toString()).contains("No store type 'nowhere'");
+        err.reset();
+        assertThat(runRaw(storeOnly, "verify", "--namespace", "nothex")).isEqualTo(CliException.USAGE);
+    }
+
+    private int runRaw(List<String> common, String... arguments) {
+        List<String> all = new ArrayList<>(List.of("history"));
+        all.addAll(List.of(arguments));
+        all.addAll(common);
+        return AppChainCli.run(all.toArray(String[]::new),
+                new Terminal(null, new PrintStream(out, true, StandardCharsets.UTF_8), false),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+    }
+
+    private static void copyTree(Path from, Path to) throws Exception {
+        try (var paths = Files.walk(from)) {
+            for (Path path : paths.toList()) {
+                Path target = to.resolve(from.relativize(path).toString());
+                if (Files.isDirectory(path)) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.copy(path, target);
+                }
+            }
+        }
+    }
+
+    private static void deleteTree(Path root) throws Exception {
+        if (!Files.exists(root)) {
+            return;
+        }
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
         }
     }
 

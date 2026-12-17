@@ -101,7 +101,7 @@ final class PublicationTestStores {
                 Optional<String> reported = backing.ipfs ? Optional.of(backing.reportedCid != null
                         ? backing.reportedCid : UnixFsCid.toText(cid)) : Optional.empty();
                 return new PutResult(previous == null ? PutResult.Outcome.CREATED : PutResult.Outcome.ALREADY_PRESENT,
-                        reported);
+                        reported, Optional.empty());
             }
 
             @Override

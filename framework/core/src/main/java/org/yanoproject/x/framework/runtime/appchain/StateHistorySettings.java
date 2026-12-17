@@ -1,8 +1,15 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * The state history archive's node-local settings (ADR-076 D3, D4): restart-required, never part of consensus
@@ -23,11 +30,12 @@ import java.util.Optional;
  *                             rule keeps them (D5, D7)
  * @param publicUrl            where an {@code appchain history serve} for this chain answers, advertised with
  *                             {@code STATE_PRUNED} (D8, Q8); empty when none
+ * @param upload               the stores the archive is uploaded to and when local copies may go (D7)
  */
 record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
                             long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds,
                             long memoryLimitBytes, long snapshotEveryHeights, int snapshotKeep,
-                            Optional<String> publicUrl) {
+                            Optional<String> publicUrl, Upload upload) {
     static final String QUEUE_MAX_MB = "storage.history.queue-max-mb";
     static final String MIN_FREE_MB = "storage.history.min-free-mb";
     static final String MAX_RECORD_MB = "storage.history.max-record-mb";
@@ -39,10 +47,18 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final String SNAPSHOT_EVERY_HEIGHTS = "storage.history.snapshot-every-heights";
     static final String SNAPSHOT_KEEP = "storage.history.snapshot-keep";
     static final String PUBLIC_URL = "storage.history.public-url";
+    static final String STORES = "storage.history.stores";
+    static final String LOCAL_RETENTION = "storage.history.local-retention";
+    static final String UPLOAD_MAX_MBPS = "storage.history.upload-max-mbps";
     static final long DEFAULT_QUEUE_MAX_MB = 16_384;
     static final long DEFAULT_MIN_FREE_MB = 4_096;
     static final long DEFAULT_MAX_RECORD_MB = 64;
     static final long DEFAULT_SEGMENT_HEIGHTS = 10_000;
+    /**
+     * At most this many heights per segment: a manifest holds a digest per height, and this keeps it well under the
+     * 64 MiB a store reader accepts for a manifest (ADR-076 D7).
+     */
+    static final long MAX_SEGMENT_HEIGHTS = 100_000;
     static final long DEFAULT_SEGMENT_MAX_MB = 512;
     static final long DEFAULT_SEGMENT_MAX_SECONDS = 900;
     static final long DEFAULT_MEMORY_LIMIT_MB = 256;
@@ -57,6 +73,126 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final long RECORDS_PER_MEMORY_LIMIT = 4;
     static final StateHistorySettings DEFAULTS = new StateHistorySettings(
             mib(DEFAULT_QUEUE_MAX_MB), mib(DEFAULT_MIN_FREE_MB), mib(DEFAULT_MAX_RECORD_MB), Optional.empty());
+    /** A store alias: it names a marker directory, so it is a plain name. */
+    private static final Pattern ALIAS = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,63}");
+
+    /**
+     * When a local copy that is the archive's only copy (a segment, a snapshot not folded here) may be deleted once
+     * every configured store holds it (ADR-076 D7): never ({@code all}), once its newest height is at least
+     * {@code heights} below the tip, or once the block at its newest height is older than {@code age}.
+     */
+    record LocalRetention(Kind kind, long heights, Duration age) {
+        enum Kind { ALL, HEIGHTS, AGE }
+
+        static final LocalRetention ALL = new LocalRetention(Kind.ALL, 0, Duration.ZERO);
+
+        LocalRetention {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(age, "age");
+            if (kind == Kind.HEIGHTS && heights < 1 || kind == Kind.AGE && (age.isNegative() || age.isZero())) {
+                throw new IllegalArgumentException(LOCAL_RETENTION + " must be all, a positive height count or a "
+                        + "positive duration");
+            }
+        }
+
+        /**
+         * Whether an object whose newest height is {@code height} is old enough to leave the local disk.
+         *
+         * @param blockTimeMs the block time of {@code height}, or -1 when unknown (then it is not old enough)
+         */
+        boolean allows(long height, long tip, long blockTimeMs, long nowMs) {
+            return switch (kind) {
+                case ALL -> false;
+                case HEIGHTS -> tip - height >= heights;
+                case AGE -> blockTimeMs >= 0 && nowMs - blockTimeMs >= age.toMillis();
+            };
+        }
+
+        /** As configured: {@code all}, a height count or a duration. */
+        String describe() {
+            return switch (kind) {
+                case ALL -> "all";
+                case HEIGHTS -> Long.toString(heights);
+                case AGE -> age.toString();
+            };
+        }
+
+        static LocalRetention parse(String value) {
+            if (value == null || value.isBlank()) {
+                return ALL;
+            }
+            String trimmed = value.trim().toLowerCase(Locale.ROOT);
+            if (trimmed.equals("all")) {
+                return ALL;
+            }
+            try {
+                if (trimmed.matches("\\d+")) {
+                    return new LocalRetention(Kind.HEIGHTS, Long.parseLong(trimmed), Duration.ZERO);
+                }
+                if (trimmed.matches("\\d+[smhd]")) {
+                    long amount = Long.parseLong(trimmed.substring(0, trimmed.length() - 1));
+                    Duration age = switch (trimmed.charAt(trimmed.length() - 1)) {
+                        case 's' -> Duration.ofSeconds(amount);
+                        case 'm' -> Duration.ofMinutes(amount);
+                        case 'h' -> Duration.ofHours(amount);
+                        default -> Duration.ofDays(amount);
+                    };
+                    return new LocalRetention(Kind.AGE, 0, age);
+                }
+                if (trimmed.startsWith("p")) {
+                    return new LocalRetention(Kind.AGE, 0, Duration.parse(trimmed.toUpperCase(Locale.ROOT)));
+                }
+            } catch (ArithmeticException | NumberFormatException | java.time.format.DateTimeParseException invalid) {
+                // Refused below with the setting's name.
+            }
+            throw new IllegalArgumentException(LOCAL_RETENTION + " must be all, a height count such as 100000, or "
+                    + "a duration such as 30d, 12h or P30D; got '" + value + "'");
+        }
+    }
+
+    /**
+     * Upload to object stores (ADR-076 D7).
+     *
+     * @param stores            aliases of {@code state-publication-stores.<type>.targets.<alias>} targets, in
+     *                          configuration order; empty for none
+     * @param localRetention    when a local sole copy may go once every store holds it
+     * @param maxBytesPerSecond the uploader's average rate; 0 for no limit
+     */
+    record Upload(List<String> stores, LocalRetention localRetention, long maxBytesPerSecond) {
+        static final Upload NONE = new Upload(List.of(), LocalRetention.ALL, 0);
+
+        Upload {
+            stores = List.copyOf(stores);
+            Objects.requireNonNull(localRetention, "localRetention");
+            if (maxBytesPerSecond < 0) {
+                throw new IllegalArgumentException(UPLOAD_MAX_MBPS + " must be positive");
+            }
+            for (String alias : stores) {
+                if (!ALIAS.matcher(alias).matches()) {
+                    throw new IllegalArgumentException(STORES + " names '" + alias + "': a store alias is letters, "
+                            + "digits, '-' and '_' (at most 64)");
+                }
+            }
+            if (new LinkedHashSet<>(stores).size() != stores.size()) {
+                throw new IllegalArgumentException(STORES + " names a store twice");
+            }
+        }
+
+        static Upload from(Map<String, String> settings) {
+            List<String> stores = new ArrayList<>();
+            String listed = settings.get(STORES);
+            if (listed != null) {
+                for (String alias : listed.split(",")) {
+                    if (!alias.isBlank()) {
+                        stores.add(alias.trim());
+                    }
+                }
+            }
+            long mbps = parse(settings, UPLOAD_MAX_MBPS, 0, 1);
+            // Megabits per second: 125,000 bytes each.
+            return new Upload(stores, LocalRetention.parse(settings.get(LOCAL_RETENTION)), mbps * 125_000);
+        }
+    }
 
     StateHistorySettings {
         if (queueMaxBytes <= 0 || minFreeBytes < 0 || maxRecordBytes <= 0 || segmentHeights <= 0
@@ -67,6 +203,10 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
         if (queueMaxBytes < maxRecordBytes) {
             throw new IllegalArgumentException(QUEUE_MAX_MB + " must be at least " + MAX_RECORD_MB);
         }
+        if (segmentHeights > MAX_SEGMENT_HEIGHTS) {
+            throw new IllegalArgumentException(SEGMENT_HEIGHTS + " must be at most " + MAX_SEGMENT_HEIGHTS
+                    + ", so a segment's manifest stays readable from a store");
+        }
         if (memoryLimitBytes / RECORDS_PER_MEMORY_LIMIT < maxRecordBytes) {
             throw new IllegalArgumentException(MEMORY_LIMIT_MB + " must be at least " + RECORDS_PER_MEMORY_LIMIT
                     + " times " + MAX_RECORD_MB);
@@ -74,13 +214,14 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
         dir = dir.map(String::trim).filter(value -> !value.isEmpty());
         publicUrl = publicUrl.map(String::trim).filter(value -> !value.isEmpty());
         publicUrl.ifPresent(StateHistorySettings::requireHttpUrl);
+        Objects.requireNonNull(upload, "upload");
     }
 
     /** The queue bounds, directory and sealing settings with the default snapshot settings and no public URL. */
     StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
                          long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds, long memoryLimitBytes) {
         this(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights, segmentMaxBytes, segmentMaxSeconds,
-                memoryLimitBytes, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_KEEP, Optional.empty());
+                memoryLimitBytes, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_KEEP, Optional.empty(), Upload.NONE);
     }
 
     /** The queue bounds and directory with the default sealing settings. */
@@ -101,25 +242,33 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
                 mib(parse(settings, MEMORY_LIMIT_MB, DEFAULT_MEMORY_LIMIT_MB, MIN_MEMORY_LIMIT_MB)),
                 parse(settings, SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, 1),
                 Math.toIntExact(Math.min(Integer.MAX_VALUE, parse(settings, SNAPSHOT_KEEP, DEFAULT_SNAPSHOT_KEEP, 1))),
-                Optional.ofNullable(settings.get(PUBLIC_URL)));
+                Optional.ofNullable(settings.get(PUBLIC_URL)),
+                Upload.from(settings));
     }
 
     /** These settings with other sealing thresholds (tests). */
     StateHistorySettings withSealing(long heights, long maxBytes, long maxSeconds) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, heights, maxBytes, maxSeconds,
-                memoryLimitBytes, snapshotEveryHeights, snapshotKeep, publicUrl);
+                memoryLimitBytes, snapshotEveryHeights, snapshotKeep, publicUrl, upload);
     }
 
     /** These settings with other snapshot settings (tests). */
     StateHistorySettings withSnapshots(long everyHeights, int keep) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
-                segmentMaxBytes, segmentMaxSeconds, memoryLimitBytes, everyHeights, keep, publicUrl);
+                segmentMaxBytes, segmentMaxSeconds, memoryLimitBytes, everyHeights, keep, publicUrl, upload);
     }
 
     /** These settings with another DuckDB memory limit (tests). */
     StateHistorySettings withMemoryLimit(long bytes) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
-                segmentMaxBytes, segmentMaxSeconds, bytes, snapshotEveryHeights, snapshotKeep, publicUrl);
+                segmentMaxBytes, segmentMaxSeconds, bytes, snapshotEveryHeights, snapshotKeep, publicUrl, upload);
+    }
+
+    /** These settings with other upload settings (tests). */
+    StateHistorySettings withUpload(Upload other) {
+        return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
+                segmentMaxBytes, segmentMaxSeconds, memoryLimitBytes, snapshotEveryHeights, snapshotKeep, publicUrl,
+                other);
     }
 
     private static void requireHttpUrl(String url) {

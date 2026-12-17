@@ -482,6 +482,16 @@ tasks.register('verifyYanoXJvmDistribution') {
                                 + "default=${actualDefaultPluginFiles.sort()}, "
                                 + "optional=${actualOptionalPluginFiles.sort()}")
             }
+            // ADR-076 D7: the launcher's appchain history puts these store bundles on its classpath by name, so
+            // --store s3 and --store-dir find their providers.
+            ['yano-x-objectstore-s3-bundle-', 'yano-x-publication-file-bundle-'].each { storeBundle ->
+                if (!(actualDefaultPluginFiles + actualOptionalPluginFiles).any { name ->
+                    name.startsWith(storeBundle) && name.endsWith('.jar')
+                }) {
+                    throw new GradleException("Yano X JVM distribution has no ${storeBundle}*.jar in plugins/ or "
+                            + 'optional-plugins/, which appchain history loads its stores from')
+                }
+            }
             def manifestEntry = archive.getEntry(
                     "${root}/yano-x-distribution-v1.json")
             if (archive.getEntry("${root}/LICENSE") == null) {

@@ -30,6 +30,8 @@ dependencies {
     // native library, in one class loader. Without it the sealer reports a seal failure and capture goes on.
     compileOnly libs.duckdb.jdbc
     testImplementation libs.duckdb.jdbc
+    // ADR-076 D7: the history archive's uploads to a real file store.
+    testImplementation project(':connectors:publication-file')
     implementation libs.jackson.databind
     compileOnly libs.netty
     testImplementation libs.netty

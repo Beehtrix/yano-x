@@ -135,6 +135,8 @@ final class StateHistorySealer implements AutoCloseable {
     /** Summaries of readable manifests by directory name; a manifest that could not be read is read again. */
     private final Map<String, Known> summaries = new HashMap<>();
     private volatile Fsync fsync = Fsync.DEFAULT;
+    /** Heights of the segments the configured stores hold (ADR-076 D6, D7); none without stores. */
+    private volatile java.util.function.Supplier<List<long[]>> storeCoverage = List::of;
     /** The first existing ancestor of the archive directory when the sealer was made; directories below it are ours. */
     private final Path anchor;
     private boolean anchorParentWarned;
@@ -220,7 +222,11 @@ final class StateHistorySealer implements AutoCloseable {
         nextCheckMs = clockMs.getAsLong() + CHECK_INTERVAL_MS;
     }
 
-    /** Heights in present segments of this chain, for coverage. */
+    /**
+     * Heights in present segments of this chain, for coverage: local ones, and those a configured store holds with
+     * every file at its manifest size (D6), so a segment deleted locally after upload stays covered while a store has
+     * it.
+     */
     List<long[]> coverage() {
         List<long[]> ranges = new ArrayList<>();
         for (Known known : segments) {
@@ -228,7 +234,13 @@ final class StateHistorySealer implements AutoCloseable {
                 ranges.add(new long[]{known.from(), known.to()});
             }
         }
+        ranges.addAll(storeCoverage.get());
         return ranges;
+    }
+
+    /** Adds the heights of segments the configured stores hold to coverage (the uploader provides them). */
+    void storeCoverage(java.util.function.Supplier<List<long[]>> ranges) {
+        this.storeCoverage = Objects.requireNonNull(ranges, "ranges");
     }
 
     /** The newest sealed height among present segments of this chain; 0 when there is none. */
@@ -264,7 +276,7 @@ final class StateHistorySealer implements AutoCloseable {
         Optional<StateHistoryQueue.QueuedRange> oldest = queue.oldestQueuedRange();
         long now = clockMs.getAsLong();
         status.put("oldestQueuedAgeMs", oldest.map(range -> Math.max(0, now - range.firstQueuedMs())).orElse(0L));
-        status.put("segments", coverage().size());
+        status.put("segments", (int) segments.stream().filter(this::counts).count());
         status.put("seals", seals);
         status.put("lastSealMillis", lastSealMillis);
         status.put("lastSealBytes", lastSealBytes);

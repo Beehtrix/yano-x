@@ -223,6 +223,115 @@ class StateHistoryRuntimeTest {
     }
 
     /**
+     * ADR-076 D7: with {@code storage.history.stores} the runtime starts an uploader that puts sealed segments under
+     * the chain's namespace and reports each store; a store that cannot list is refused at start, naming the setting.
+     */
+    @Test
+    void theRuntimeUploadsToItsStoresAndRefusesOneThatCannotList() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Map<String, String> uploading = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "4",
+                StateHistorySettings.STORES, "a", "state-publication-stores.memory.targets.a.note", "test");
+        AppLedgerRuntime runtime = runtime(directory.resolve("uploading"), "archive", uploading,
+                registry("memory", store));
+        try {
+            submit(runtime, 0, 10, 1);
+            await(() -> ((Number) history(runtime).get("uploads")).longValue() >= 1, 60);
+            Map<?, ?> history = history(runtime);
+            String namespace = (String) history.get("storeNamespace");
+            assertThat(namespace).matches("[0-9a-f]{64}");
+            assertThat(history.get("storeKeyPrefix")).isEqualTo("v1/" + namespace + "/history/");
+            assertThat(store.keys("v1/" + namespace + "/history/segments/")).isNotEmpty();
+            assertThat((List<?>) history.get("stores")).singleElement()
+                    .satisfies(entry -> assertThat(((Map<?, ?>) entry).get("alias")).isEqualTo("a"));
+            assertThat(history.get("localRetention")).isEqualTo("all");
+        } finally {
+            runtime.close();
+        }
+
+        MemoryHistoryStore unlisted = new MemoryHistoryStore() {
+            @Override
+            public boolean canList() {
+                return false;
+            }
+        };
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> runtime(directory.resolve("refused"), "archive",
+                        uploading, registry("memory", unlisted)))
+                .hasStackTraceContaining("yano.app-chain.storage.history.stores");
+    }
+
+    /**
+     * D7: a file store whose directory cannot be made (here, below a regular file) does not stop the start; its puts
+     * fail, the archive shows DEGRADED, and the chain goes on.
+     */
+    @Test
+    void anUnavailableFileStoreIsAnUploadFailureNotARefusedStart() throws Exception {
+        Path blocker = Files.writeString(directory.resolve("not-a-directory"), "x");
+        Map<String, String> uploading = Map.of(StateHistorySettings.SEGMENT_HEIGHTS, "4",
+                StateHistorySettings.STORES, "disk", "state-publication-stores.file.targets.disk.directory",
+                blocker.resolve("store").toString());
+        AppLedgerRuntime runtime = runtime(directory.resolve("unavailable"), "archive", uploading,
+                registry(new org.yanoproject.x.publication.file.FilePublicationStoreFactory()));
+        try {
+            submit(runtime, 0, 10, 1);
+            await(() -> history(runtime).containsKey("uploadFailure"), 60);
+            Map<?, ?> history = history(runtime);
+            assertThat(history.get("state")).isEqualTo("DEGRADED");
+            assertThat(((Number) history.get("uploads")).longValue()).isZero();
+            long tip = runtime.tipHeight();
+            submit(runtime, 10, 14, 1);
+            assertThat(runtime.tipHeight()).isGreaterThan(tip);
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private static PluginProviderRegistry registry(
+            org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory factory) {
+        return new PluginProviderRegistry() {
+            @Override
+            public <P> Optional<P> find(Class<P> kind, String selector) {
+                return kind == org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory.class
+                        && factory.type().equals(selector) ? Optional.of(kind.cast(factory)) : Optional.empty();
+            }
+
+            @Override
+            public <P> List<String> names(Class<P> kind) {
+                return List.of(factory.type());
+            }
+        };
+    }
+
+    private static PluginProviderRegistry registry(String type,
+                                                   org.yanoproject.x.framework.api.appchain.publication
+                                                           .StatePublicationStore store) {
+        org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory factory =
+                new org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory() {
+                    @Override
+                    public String type() {
+                        return type;
+                    }
+
+                    @Override
+                    public org.yanoproject.x.framework.api.appchain.publication.StatePublicationStore create(
+                            org.yanoproject.x.framework.api.appchain.publication.StoreTarget target) {
+                        return store;
+                    }
+                };
+        return new PluginProviderRegistry() {
+            @Override
+            public <P> Optional<P> find(Class<P> kind, String selector) {
+                return kind == org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory.class
+                        && type.equals(selector) ? Optional.of(kind.cast(factory)) : Optional.empty();
+            }
+
+            @Override
+            public <P> List<String> names(Class<P> kind) {
+                return List.of(type);
+            }
+        };
+    }
+
+    /**
      * T5 (H4): the runtime's folder thread folds snapshots, and for random heights and keys the archive tool's proof
      * bytes equal the proof of the node itself, which retains every trie version ({@code archive}).
      */
@@ -342,6 +451,11 @@ class StateHistoryRuntimeTest {
     }
 
     private AppLedgerRuntime runtime(Path base, String tier, Map<String, String> extra) {
+        return runtime(base, tier, extra, PluginProviderRegistry.empty());
+    }
+
+    private AppLedgerRuntime runtime(Path base, String tier, Map<String, String> extra,
+                                     PluginProviderRegistry registry) {
         Map<String, String> settings = new HashMap<>(extra);
         settings.put(AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id());
         settings.put(StorageTierSettings.TIER, tier);
@@ -358,7 +472,7 @@ class StateHistoryRuntimeTest {
                 .pluginSettings(settings)
                 .build();
         AppLedgerRuntime runtime = new AppLedgerRuntime(config, 424242, null, new Writes(), base.toString(),
-                PluginProviderRegistry.empty(), LoggerFactory.getLogger(getClass()));
+                registry, LoggerFactory.getLogger(getClass()));
         runtime.start();
         return runtime;
     }

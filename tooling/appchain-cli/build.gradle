@@ -14,6 +14,10 @@ dependencies {
     implementation(project(':framework:core')) {
         transitive = false
     }
+    // ADR-076 D7: the store SPI the history archive is read through; yano.jar provides it at run time.
+    compileOnly(project(':framework:api')) {
+        transitive = false
+    }
     runtimeOnly libs.slf4j.nop
     // Tests encode host topic state the way a node serves it.
     testImplementation(project(':framework:api')) {
@@ -24,6 +28,8 @@ dependencies {
     testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
     testRuntimeOnly libs.rocksdb
     testRuntimeOnly libs.duckdb.jdbc
+    // ADR-076 T12: a bucket-only archive read through the file store, whose bundle the launcher adds.
+    testRuntimeOnly project(':connectors:publication-file')
 }
 
 application {

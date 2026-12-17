@@ -137,16 +137,49 @@ nesting).
   a fold waits for `min-free-mb` free there. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.
-- Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` after each fold, for
-  example daily, with `--from` one above the newest verified snapshot's height (the default replays from height
-  1): it checks every height and snapshot against your node's roots and marks them verified (retention keeps the
-  newest verified snapshot). It exits non-zero when nothing was checked. Advance the scheduled `--from` only after
-  a run that exited 0; after a failure, run the same range again. `appchain history serve` answers
+- Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` on a schedule, for
+  example daily, with `--from` one above the last height the last passing run checked (the default replays from
+  height 1); see [verifying the archive on a schedule](#verifying-the-archive-on-a-schedule). It checks every
+  height and snapshot against your node's roots and marks them verified (retention keeps the newest verified
+  snapshot). It exits non-zero when nothing was checked. The node never verifies its own archive.
+  `appchain history serve` answers
   historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
   `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process with
   DuckDB limited to `--memory-mb` (default 256) per query and its scratch RocksDB on `--work`; a cold query
   materializes its base snapshot on disk (about the live state's size), later ones reuse it. Like sealing, it
   needs a glibc Linux or macOS for DuckDB.
+- `storage.history.stores` names `state-publication-stores` targets to upload the archive to, for example
+  `stores=archive` with `state-publication-stores.s3.targets.archive.endpoint`, `.bucket`, `.access-key-file` and
+  `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the
+  key needs `s3:PutObject`, `s3:GetObject` and `s3:ListBucket` on the bucket) or a `file` target with a
+  `directory`; an `ipfs` or read-only `s3` target stops the start with a message naming
+  `storage.history.stores`, and so does a `file` target whose directory holds the archive directory or lies inside
+  it. A `file` target's directory is made by the first upload, so a volume missing at start shows as an upload
+  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status).
+  An uploader thread sends one object at a time, files first and the manifest last, verifies each file (the
+  store's SHA-256, or a read-back) and only then writes `markers/uploaded/<alias>/`. A store that fails is retried
+  with backoff up to 5 minutes; the status shows `DEGRADED` with `uploadFailure`, while commits, sealing and
+  serving go on and nothing is deleted locally. A local file that does not match its manifest is skipped and
+  reported (`uploadLocalMismatches`, `DEGRADED`) while the other objects go on uploading. Every store is listed
+  again every 10 minutes, so an object removed from or put back into a store shows in coverage within that time.
+  `storage.history.upload-max-mbps` caps the average upload rate in megabits per second (bytes sent plus bytes
+  read back).
+- Local deletion follows one rule. A folded snapshot beyond `snapshot-keep` is derived data and goes, with or
+  without a store. A segment, or a snapshot not folded here, is the only copy until a store holds it; it goes
+  only when `storage.history.local-retention` (`all` by default: never; or a number of heights, or a duration such
+  as `30d`) allows it, it is not the newest segment, it is at or below the newest verified snapshot, and, checked
+  last and immediately before the delete, every store in `stores` returns the manifest and every file with the
+  local copy's size and SHA-256. Without stores none of these is ever deleted. Segments held back only by the
+  verified-snapshot condition show as `awaitingVerifySegments` and `awaitingVerifyBytes` in the status (metrics
+  `yano_appchain_storage_history_awaiting_verify_*`), and never cause a store read: if they grow, verify has not
+  run. A store copy that does not read back equal keeps the local copy and shows as `heldByStoreCheck` and
+  `storeCheckFailure` (`DEGRADED`). A height whose only copy is in a store stays covered; if a store loses a part
+  that no local copy backs, it becomes a gap and the archive `DEGRADED`. Plan the archive volume for the segments
+  of `local-retention` plus those not yet verified.
+- If a verified snapshot is later marked bad and the segments it was folded from are no longer local, the folder
+  cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
+  `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
+  `prove` with the store options and without `--archive` to read from the store alone.
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
@@ -157,6 +190,68 @@ nesting).
 
 In a scaled-down run of 300,000 payments, trie-version pruning held the trie flat, while keeping every trie version grew it
 linearly. See [sizing and performance](deployment/sizing.md#storage) for the measured figures and their conditions.
+
+### Verifying the archive on a schedule
+
+Local deletion waits for `appchain history verify`: no segment above the newest verified snapshot is deleted,
+and the node never runs verify itself. Run it from the operator's side on a timer, each run starting one above
+the last height the previous passing run checked, so it replays from the snapshot below and checks only what is
+new. The script keeps that height in a file and advances it only after a run that exited 0; after a failure the
+next run checks the same range again. A run when nothing was sealed since the last one exits 1 with
+`Nothing checked` and changes nothing.
+
+```sh
+#!/bin/sh
+# /usr/local/bin/yano-history-verify: verify what was sealed since the last passing run.
+set -u
+STATE=/var/lib/yano/history-verified-through        # last height a passing run checked
+FROM=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+if ! OUT=$(/opt/yano/yano.sh appchain history verify --archive /var/lib/yano/<chain-id>-history \
+        --chain <chain-id> --trust http://127.0.0.1:<port> --from "$FROM" 2>&1); then
+    printf '%s\n' "$OUT" >&2
+    exit 1
+fi
+printf '%s\n' "$OUT"
+TO=$(printf '%s\n' "$OUT" | sed -n 's/^Checked heights [0-9]*\.\.\([0-9]*\) .*/\1/p' | tail -n 1)
+[ -n "$TO" ] && printf '%s\n' "$TO" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+```
+
+Add `--api-key` if your node requires one, and the `--store` options to read from the bucket what the local
+archive no longer holds. With systemd, a oneshot service and a daily timer:
+
+```ini
+# /etc/systemd/system/yano-history-verify.service
+[Unit]
+Description=Verify the Yano X state history archive against the node's roots
+
+[Service]
+Type=oneshot
+User=yano
+ExecStart=/usr/local/bin/yano-history-verify
+Nice=10
+
+# /etc/systemd/system/yano-history-verify.timer
+[Unit]
+Description=Daily state history verify
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl enable --now yano-history-verify.timer`; `systemctl status yano-history-verify` shows
+the last run. With cron, `flock` keeps two runs from overlapping:
+
+```cron
+# /etc/cron.d/yano-history-verify
+30 3 * * * yano flock -n /run/lock/yano-history-verify.lock /usr/local/bin/yano-history-verify >> /var/log/yano/history-verify.log 2>&1
+```
+
+Alert when the timer's last run failed, and on `awaitingVerifyBytes` that keeps growing.
 
 ## 3. Keys and signing
 

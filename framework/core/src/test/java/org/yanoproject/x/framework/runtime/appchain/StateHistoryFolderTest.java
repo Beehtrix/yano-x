@@ -127,18 +127,18 @@ class StateHistoryFolderTest {
         for (int pass = 0; pass < 5; pass++) {
             folder.runOnce(); // 20, 25, 30, 35, 40
         }
-        // Newest two (35, 40), the newest verified (15) and the base it names (10, not its copy).
-        assertThat(names(chain)).containsExactly(ten, fifteen, name(chain, 35), name(chain, 40));
-        assertThat(names(chain)).doesNotContain(copy);
+        // Newest two (35, 40), the newest verified (15) and the base it names (10). The copy was not folded here:
+        // it is a sole copy, which stays while no store holds it (D7 rule 1).
+        assertThat(names(chain)).containsExactlyInAnyOrder(ten, copy, fifteen, name(chain, 35), name(chain, 40));
         Map<String, Object> status = new LinkedHashMap<>();
         folder.addStatus(status);
-        assertThat(status).containsEntry("newestSnapshotHeight", 40L).containsEntry("snapshots", 4);
+        assertThat(status).containsEntry("newestSnapshotHeight", 40L).containsEntry("snapshots", 5);
 
-        // Once 40 is verified, 10 and 15 go; 35 is 40's base.
+        // Once 40 is verified, 10 and 15 go; 35 is 40's base; the copy stays.
         source.mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, name(chain, 40),
                 "{}".getBytes(StandardCharsets.UTF_8));
         folder.runOnce();
-        assertThat(heights(chain)).containsExactly(35L, 40L);
+        assertThat(names(chain)).containsExactlyInAnyOrder(copy, name(chain, 35), name(chain, 40));
         assertThat(source.marked(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, fifteen)).isFalse();
     }
 
