@@ -1,6 +1,7 @@
 package org.yanoproject.x.framework.cardano;
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.metaPutBytes;
 import org.yanoproject.x.framework.cardano.AppChainSubsystem;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 
@@ -216,9 +217,9 @@ class AppChainEvidenceTest {
         ledger.metaPutAll(Map.of("anchor_last_height", orphaned, "anchor_last_slot", 200L),
                 Map.of("anchor_last_block_hash", orphanedHash,
                         "anchor_last_tx", "bb".repeat(32).getBytes(StandardCharsets.UTF_8)));
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
-                new AnchorService.Confirmation(1, canonical, "aa".repeat(32), 100L, canonicalHash, l1BlockHash),
-                new AnchorService.Confirmation(canonical + 1, orphaned, "bb".repeat(32), 200L, orphanedHash,
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                new AnchorConfirmations.Confirmation(1, canonical, "aa".repeat(32), 100L, canonicalHash, l1BlockHash),
+                new AnchorConfirmations.Confirmation(canonical + 1, orphaned, "bb".repeat(32), 200L, orphanedHash,
                         null))));
 
         byte[] target = HexUtil.decodeHexString(ids[0]);
@@ -291,8 +292,8 @@ class AppChainEvidenceTest {
         // The newest anchor reported is the newest confirmation of the journal still on L1's canonical chain.
         byte[] l1BlockHash = new byte[32];
         Arrays.fill(l1BlockHash, (byte) 0x11);
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
-                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                new AnchorConfirmations.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
                         l1BlockHash))));
 
         EvidenceBundle bundle = node.evidence(targetIdBytes).orElseThrow();
@@ -311,13 +312,13 @@ class AppChainEvidenceTest {
         assertThat(commitment.l1Slot()).isEqualTo(12_345L);
 
         // Orphaned by an L1 rollback (reconciled without its L1 block hash): not reported, whatever anchor_last_* says.
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
-                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                new AnchorConfirmations.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, anchoredBlockHash,
                         null))));
         assertThat(node.latestAnchorCommitment()).isEmpty();
         // A journal entry whose block hash is not the ledger's block is not reported either.
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(List.of(
-                new AnchorService.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, new byte[32],
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                new AnchorConfirmations.Confirmation(1, anchoredHeight, "de".repeat(32), 12_345L, new byte[32],
                         l1BlockHash))));
         assertThat(node.latestAnchorCommitment()).isEmpty();
     }

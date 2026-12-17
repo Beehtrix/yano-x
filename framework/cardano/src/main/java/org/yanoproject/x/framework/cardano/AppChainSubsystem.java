@@ -37,6 +37,7 @@ import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.cardano.api.effects.AppChainEffectContext;
 import org.yanoproject.x.framework.cardano.api.effects.AppEffectExecutorFactory;
 import org.yanoproject.x.framework.cardano.api.events.AppChainAnchoredEvent;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
@@ -581,7 +582,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null || height <= 0) return Optional.empty();
         // An orphaned (rolled back) confirmation keeps its journal entry without an L1 block hash: not confirmed.
-        AnchorService.Confirmation confirmation = AnchorService.confirmedAt(currentLedger, height).orElse(null);
+        AnchorConfirmations.Confirmation confirmation = AnchorService.confirmedAt(currentLedger, height).orElse(null);
         if (confirmation == null) return Optional.empty();
         AppBlock block = currentLedger.block(height).orElse(null);
         if (block == null || !config.chainId().equals(block.chainId())) return Optional.empty();
@@ -848,7 +849,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
          */
         @Override
         public boolean hasL1DerivedState() {
-            byte[] anchorHistory = ledgerStore.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+            byte[] anchorHistory = ledgerStore.metaBytes(AnchorConfirmations.META_KEY);
             return ledgerStore.tipHeight() > 0 || (anchorHistory != null && anchorHistory.length > 0)
                     || !ledgerStore.epochSpoolScan(new byte[0], 1).isEmpty();
         }

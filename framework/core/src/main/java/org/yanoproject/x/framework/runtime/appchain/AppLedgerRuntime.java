@@ -6147,7 +6147,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     /**
      * The {@code prune-history} tier's history pruning (ADR-071 D9, E4.4): block bodies, message ids, the id index
-     * and the outcome records below the anchored height less {@code retention.keep-blocks}.
+     * and the outcome records below the anchored height less {@code retention.keep-blocks}. The anchored height is
+     * the newest confirmation still on L1's canonical chain as this node knows it ({@link AnchorConfirmations}), so an
+     * anchor rolled back on L1 never lets the node prune what only that anchor covered.
      */
     private void retentionTick() {
         generationUseOrNoop(this::retentionTickWithinGeneration);
@@ -6168,7 +6170,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (!running.get() || currentLedger == null || !storageTier.prunesHistory()) {
             return;
         }
-        long anchored = currentLedger.metaLong("anchor_last_height", 0L);
+        long anchored = AnchorConfirmations.newestConfirmedHeight(
+                currentLedger.metaBytes(AnchorConfirmations.META_KEY));
         long horizon = anchored - config.retentionKeepBlocks();
         // Never prune ahead of a sink that hasn't delivered those blocks yet —
         // otherwise the sink would later deliver bodies already stripped (data

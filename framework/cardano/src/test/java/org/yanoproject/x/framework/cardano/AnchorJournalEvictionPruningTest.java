@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 
 import java.nio.charset.StandardCharsets;
@@ -56,9 +57,9 @@ class AnchorJournalEvictionPruningTest {
         }
         // 256 later confirmations (heartbeats at 12) push the anchor at 6 out of the journal; none is L1-stable.
         withStore(store -> {
-            List<AnchorService.Confirmation> history = new ArrayList<>(AnchorService.ConfirmationHistory.decode(
-                    store.metaBytes(AnchorService.META_ANCHOR_HISTORY)));
-            for (int index = 0; index < AnchorService.ConfirmationHistory.MAX_ENTRIES; index++) {
+            List<AnchorConfirmations.Confirmation> history = new ArrayList<>(AnchorConfirmations.decode(
+                    store.metaBytes(AnchorConfirmations.META_KEY)));
+            for (int index = 0; index < AnchorConfirmations.MAX_ENTRIES; index++) {
                 history = AnchorService.appendToHistory(store, history, confirmation(12, 101 + index), 0);
             }
             journal(store, history);
@@ -109,15 +110,15 @@ class AnchorJournalEvictionPruningTest {
         }
     }
 
-    private static void journal(AppLedgerStore store, List<AnchorService.Confirmation> history) {
-        store.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(history)));
+    private static void journal(AppLedgerStore store, List<AnchorConfirmations.Confirmation> history) {
+        store.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY,
+                AnchorConfirmations.encode(history)));
     }
 
-    private static AnchorService.Confirmation confirmation(long height, long slot) {
+    private static AnchorConfirmations.Confirmation confirmation(long height, long slot) {
         byte[] l1Hash = new byte[32];
         Arrays.fill(l1Hash, (byte) (slot % 251 + 1));
-        return new AnchorService.Confirmation(height, height, "tx-" + slot, slot, new byte[32], l1Hash);
+        return new AnchorConfirmations.Confirmation(height, height, "tx-" + slot, slot, new byte[32], l1Hash);
     }
 
     private AppChainSubsystem node(AppChainConfig config) {
