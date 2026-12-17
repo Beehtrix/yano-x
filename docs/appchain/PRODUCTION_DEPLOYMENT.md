@@ -176,6 +176,16 @@ nesting).
   cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
   `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
   `prove` with the store options and without `--archive` to read from the store alone.
+- A gap (capture suspended, heights below the archive's start, a range lost locally and in every store) keeps the
+  archive `DEGRADED` until it is filled from a **replay archive node**: a separate, non-member node with its own key
+  and node directory, configured for the chain in tier `archive`, started from an empty store or from a ledger
+  snapshot at or below the gap's first height − 1 (never from an archive snapshot), with `peers` that keep every
+  block above that height. It catches up through certified catch-up and seals the same records. Once its
+  `newestSealedHeight` is past the gap, run `yano.sh appchain history import --archive <dir> --from <replay node's
+  archive dir> --chain <id> --trust <your node>` (or the store options instead of `--from`). It copies the segments
+  and snapshots that overlap the gaps your node reports, after checking every height they hold against your node's
+  roots, and installs nothing if any check fails; the gap closes at the node's next archive check, without a restart.
+  Then run `verify` and retire the replay node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how

@@ -1763,6 +1763,36 @@ again. The production guide has a systemd timer and a cron recipe. It exits 1 wh
 less than an explicit `--to` asked for. An archive that does not start at
 height 1 cannot be verified until it holds a snapshot at or below its start.
 
+**The proof package.** `prove` prints the full ADR-071 Q-A package, which a
+verifier checks without trusting the archive or the tool:
+
+- `trustedRoot`: a root at a height A at or above H. By default it is the
+  certified header of your node's tip (`source: certified-header`, with its
+  `block` and `finalityCertificate`). With `--anchor <height>` or
+  `--anchor latest` it is an L1 anchor your node confirmed
+  (`source: l1-anchor`, with the anchor's `mode`, `blockHash`,
+  `transactionHash` and `l1Slot`): check that Cardano transaction and its
+  anchor datum yourself before trusting the root. The anchor must be at or
+  above H and its root must equal your node's header root at its height;
+  otherwise the command refuses. A height with no confirmed anchor is refused
+  with `No anchor` (the node keeps its last 256 confirmed anchors).
+- `nextEntry`: when A is above H, the MPF proof of the per-block entry
+  `entry(H+1)` under `trustedRoot.stateRoot`, its CBOR value and its
+  `parentStateRoot`, which is the state root of H. It comes from your node at
+  height A (`provenBy: node`) or, when A is outside the node's trie-version
+  window, from a second rebuild at A from the archive (`provenBy: archive`);
+  both give the same bytes. When A equals H there is no `nextEntry`: the
+  trusted root is the state root of H.
+- `stateRoot`, `key`, `presence`, `valueHex` and `proofWireHex`: the key's MPF
+  proof under the state root of H.
+
+The tool checks the package as a verifier would before printing it: the entry
+proof with the release-matched verifier against the trusted root, and the
+entry's `parentStateRoot` against the root it rebuilt for H. On Cardano,
+`HistoricalStateOnChainVerifier` checks the same chain against an anchor
+reference input (see the proof lab). `state` and `serve` answer with the state
+proof alone.
+
 **Object stores.** With `storage.history.stores` the node uploads each sealed
 segment and snapshot to every store named, under
 `v1/<namespace>/history/segments/<from>-<to>-<id>/` and
@@ -1818,6 +1848,53 @@ of a public one. Set `storage.history.public-url` on the node to point clients
 at it. A query holds one chunk in memory at a time; scratch space
 goes to a directory of the tool's own under `--work` (default the system
 temporary directory), deleted on exit.
+
+**Filling a gap: a replay archive node and `import`.** A gap (capture
+suspended when the queue or the disk was full, heights below the archive's
+start, a range lost locally and in every store) is listed under
+`storage.history.gaps`, and the archive stays `DEGRADED` until it is filled.
+The node never rewrites its own archive to fill one. Instead:
+
+1. Start a **replay archive node**: a separate node with its own node key and
+   node directory, configured for the same chain in tier `archive`, with
+   `storage.history.dir` on a volume of its own. It is not a member and is not
+   added to the member set; it only catches up. Start it from an empty store
+   (it replays from genesis) or from a ledger snapshot (§14.3) taken at or
+   below the gap's first height − 1, never from an archive snapshot, which
+   lacks the ledger metadata a replay needs. Point its `peers` at nodes that
+   keep every block above that height (`archive` or `prune-proofs`). It
+   catches up through certified catch-up and the normal commit path, so it
+   captures and seals the same records your node would have.
+2. Wait until its `storage.history.newestSealedHeight` is past the gap's last
+   height.
+3. On the archive node's host, import from its archive directory, or from the
+   store it uploads to:
+
+```bash
+./yano.sh appchain history import --archive <your node's storage.history.dir> \
+    --from <replay node's storage.history.dir> --chain <chain-id> --trust http://127.0.0.1:<port>
+./yano.sh appchain history import --archive <dir> --store-dir /mnt/replay-store \
+    --chain <chain-id> --trust http://127.0.0.1:<port>      # or --store s3 --store-setting ...
+```
+
+`import` reads the gaps from your node's status (and the heights below its
+archive start), and selects the source's segments that overlap them and its
+snapshots inside them, of this chain, at or below the node's tip. It copies
+each into a staging directory inside the archive (`.import-…`, which nothing
+else reads), checks every file against its manifest by size and SHA-256,
+rebuilds the state below each segment from the archive, replays the segment
+height by height, and compares every height's root, and the manifest's root
+hints, with your node's header roots; a snapshot must rebuild its height's
+root. Only when every object passes are they renamed into `segments/` and
+`snapshots/` under their own names; any failure names the height and installs
+nothing (exit 1). It writes nothing else: no marker and nothing of the node's
+ledger. The node's coverage counts the new segments because they are present,
+so the gap closes at the node's next archive check without a restart. Run
+`appchain history verify` afterwards to mark them verified. If a gap is still
+not covered (the replay node has not sealed past it, or its archive lacks the
+heights), `import` names it and exits 1; run it again later. One import runs
+at a time on an archive; a staging directory left by an interrupted one is
+deleted when the next starts. Retire the replay node once the gap is closed.
 
 The tier is checked against the store at startup: a node that stripped bodies
 or dropped message ids or outcome records does not restart as `archive` or

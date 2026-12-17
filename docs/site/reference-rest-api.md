@@ -61,7 +61,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
 | `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the start of this node's trie-version window. Anchored versions it keeps below that still have proofs. |
-| `GET /anchor/commitment` | Read | The anchor commitment for this chain. |
+| `GET /anchor/commitment` | Read | The newest L1-confirmed anchor of this chain: `anchoredHeight`, `stateRoot`, `blockHash`, `transactionHash`, `l1Slot` and its provenance. `?height=<h>` answers the retained one at exactly that height (the node keeps its last 256 confirmed anchors); `404` `CONFIRMED_ANCHOR_UNAVAILABLE` when there is none. |
 
 ### Messages
 
