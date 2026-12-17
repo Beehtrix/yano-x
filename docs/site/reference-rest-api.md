@@ -267,6 +267,21 @@ one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
 `free-space-sample-stale`, `record-too-large`, `encoding-failed`,
 `no-write-record` or `internal`.
 
+Uploads to object stores (`storage.history.stores`) and local deletion add:
+`storeNamespace` (the chain's namespace in a store; its objects are under
+`v1/<storeNamespace>/history/`), `stores` (empty without stores; else one entry
+per store with `alias`, `type`, `state` `OK`, `FAILING` or `NOT_LISTED`,
+`segments` and `snapshots` it holds, `listedAtMs`, `uploads`, `uploadedBytes`
+and `lastError`), `storeKeyPrefix`, `uploadBacklogObjects` and
+`uploadBacklogBytes` (not yet uploaded, counted once per store), `uploads`,
+`uploadedBytes`, `lastUploadMillis`, `uploadMaxBytesPerSecond`,
+`uploadFailure` (the archive is then `DEGRADED`), `localRetention`,
+`deletedSegments`, `deletedSegmentBytes`, and `awaitingVerifySegments` with
+`awaitingVerifyBytes`: segments every store holds and `local-retention` lets
+go, kept only because no snapshot at or above them is verified yet. When these
+grow, run `appchain history verify`. A height whose only copy is in a store
+counts as covered; a part removed from a store, with no local copy, is a gap.
+
 ## Submission semantics
 
 **The node signs with its own member key.** The REST caller is trusted local

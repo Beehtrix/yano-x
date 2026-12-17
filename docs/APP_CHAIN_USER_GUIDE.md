@@ -1053,7 +1053,10 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
 | `storage.history.memory-limit-mb` | `256` | Node-local, `archive` only: DuckDB's memory limit for each seal and each snapshot fold; at least 64 and at least 4 times `max-record-mb`. A segment's Parquet part holds at most an eighth of it (and at most 64 MiB), a snapshot's part at most an eighth of it (and at most 512 MiB). Restart required |
 | `storage.history.snapshot-every-heights` | `100000` | Node-local, `archive` only: a snapshot of the whole state is folded from sealed segments at every multiple of this height. Restart required |
-| `storage.history.snapshot-keep` | `2` | Node-local, `archive` only: snapshots kept; an older one folded here is deleted, except the newest verified one and the one below it. A snapshot not folded here is never deleted. Restart required |
+| `storage.history.snapshot-keep` | `2` | Node-local, `archive` only: snapshots kept; an older one folded here is deleted, except the newest verified one and the one below it. A snapshot not folded here is a sole copy and follows `local-retention`. Restart required |
+| `storage.history.stores` | none | Node-local, `archive` only: comma-separated aliases of `state-publication-stores.<type>.targets.<alias>` targets the archive is uploaded to, each file verified. Only an `s3` target with write credentials or a `file` target qualifies; any other stops the start. Restart required |
+| `storage.history.local-retention` | `all` | Node-local, `archive` only: `all`, a number of heights, or a duration (`30d`, `12h`, `P30D`). How long a segment (or a snapshot not folded here) stays locally once every store holds it. Never deletes without stores, the newest segment, or a segment above the newest verified snapshot. Restart required |
+| `storage.history.upload-max-mbps` | none | Node-local, `archive` only: the uploader's average rate in megabits per second; unset, no limit. Restart required |
 | `storage.history.public-url` | none | Node-local: `http(s)` URL of an `appchain history serve` for this chain; `410 STATE_PRUNED` answers name it as `archiveUrl`. Restart required |
 | `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
@@ -1750,12 +1753,47 @@ writes `markers/verified/` for the segments and snapshots that passed (removing
 an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
 folder never folds from a bad snapshot. It stops at the first height that
 fails. By default it replays from height 1, which takes longer as the chain
-grows: for scheduled runs pass `--from` one above the newest verified
-snapshot's height, so each run replays from that snapshot and checks what is
-new. Advance a scheduled `--from` only after a run that exited 0; after a
-failure, run the same range again. It exits 1 when nothing was checked, or
+grows: for scheduled runs pass `--from` one above the last height the last
+passing run checked (it prints `Checked heights <from>..<to>`), so each run
+replays from the snapshot below and checks what is new. Advance a scheduled
+`--from` only after a run that exited 0; after a failure, run the same range
+again. The production guide has a systemd timer and a cron recipe. It exits 1 when nothing was checked, or
 less than an explicit `--to` asked for. An archive that does not start at
 height 1 cannot be verified until it holds a snapshot at or below its start.
+
+**Object stores.** With `storage.history.stores` the node uploads each sealed
+segment and snapshot to every store named, under
+`v1/<namespace>/history/segments/<from>-<to>-<id>/` and
+`…/snapshots/<height>-<id>/` (`<namespace>` is `storeNamespace` in the
+status), files first and the manifest last, one object at a time on a thread of
+its own. Each file is verified (the store's SHA-256, or a read-back) before
+`markers/uploaded/<alias>/` records it; an object already in the store with the
+same bytes counts as uploaded. A store that fails is retried with backoff and
+the archive shows `DEGRADED`; commits, sealing and serving go on. Once every
+store holds a segment, `local-retention` lets the node delete it locally, but
+only when a snapshot at or above it is verified: the node never verifies its
+own archive, so run `verify` on a schedule (see the production guide). A
+height whose only copy is in a store stays covered.
+
+The tool reads from a store as well, or from a store alone after the local
+copies are gone. The store takes the fields of the node's
+`state-publication-stores.<type>.targets.<alias>.*` settings:
+
+```bash
+./yano.sh appchain history verify --store s3 --store-setting endpoint=https://s3.example.org \
+    --store-setting bucket=yano-archive --store-setting access-key-file=/etc/yano/s3-access \
+    --store-setting secret-key-file=/etc/yano/s3-secret \
+    --chain <chain-id> --trust http://127.0.0.1:<port> --from 200001
+./yano.sh appchain history prove --store-dir /mnt/archive-copy --archive <dir> \
+    --chain <chain-id> --trust http://127.0.0.1:<port> --height 120 --key-text acct/42
+```
+
+`--namespace` defaults to `storeNamespace` from the trusted node's status. With
+`--archive` as well, the directory is read first and the store fills in what it
+lacks; markers are written to the directory. Without it, markers are kept for
+the run only. Files fetched from the store go to `--work` and are deleted on
+exit; `--cache-mb` (default 4096) bounds them. The same trust rules apply: the
+store is never trusted, every answer is checked against your node's roots.
 
 `serve` answers
 `GET /api/v1/app-chain/chains/<chain-id>/state/proof/<keyHex>?height=<h>` with
@@ -2039,7 +2077,13 @@ in the status): `yano_appchain_storage_history_queue_bytes`, `_queue_heights`,
 `_seal_lag_heights`, `_lagging` (0/1), `_failed` (0/1), `_seal_last_millis`
 and `_seal_last_bytes` (gauges), and `_captured_total`, `_skipped_total`,
 `_stage_nanos_total` and `_seals_total` (counters). Alert on `_failed`, on
-`_lagging` that persists, and on `_gap_heights` above 0.
+`_lagging` that persists, and on `_gap_heights` above 0. With
+`storage.history.stores`: `_upload_backlog_objects`, `_upload_backlog_bytes`,
+`_upload_failing` (0/1), `_awaiting_verify_segments` and
+`_awaiting_verify_bytes` (gauges), and `_uploads_total`,
+`_uploaded_bytes_total` and `_deleted_segments_total` (counters). Alert on
+`_upload_failing` that persists; a rising `_awaiting_verify_bytes` means
+`appchain history verify` has not run since those segments were uploaded.
 Effects add `yano_appchain_effects_open`, `queue_depth`, `in_flight`,
 `runtime_status{status}`, `result_backlog`,
 `result_backlog_by_type{type}`, `oldest_pending_age_blocks`, and
