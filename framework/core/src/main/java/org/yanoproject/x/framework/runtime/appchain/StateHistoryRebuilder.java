@@ -252,13 +252,15 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     /**
      * The newest usable base for {@code height} and the pieces from it, materialized or reused; empty when the archive
      * cannot reach the height. A snapshot base that does not match its trusted root is never used again by this
-     * instance, and the next older one is tried.
+     * instance, and the next older one is tried. A snapshot refused for a missing or damaged entry part is skipped by
+     * this query only: the part can be restored while the instance runs ({@code appchain history import}).
      */
     private Optional<Acquired> acquire(StateHistoryArchiveView view, long height)
             throws StateHistoryRefusal, IOException {
         StateHistoryRefusal refusedHere = null;
+        List<String> skipped = new ArrayList<>();
         while (true) {
-            Optional<Candidate> candidate = candidate(view, height);
+            Optional<Candidate> candidate = candidate(view, height, skipped);
             if (candidate.isEmpty()) {
                 if (refusedHere != null) {
                     // Every base this query tried was refused: the refusal names why (a damaged entry part, say).
@@ -273,7 +275,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 base = base(view, chosen);
             } catch (StateHistoryRefusal refused) {
                 if (chosen.snapshot() != null) {
-                    failedBases.add(chosen.snapshot().name());
+                    (refused.entryPart() != null ? skipped : failedBases).add(chosen.snapshot().name());
                     refusedHere = refusedHere == null ? refused : refusedHere;
                     continue;
                 }
@@ -285,8 +287,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
     }
 
-    private Optional<Candidate> candidate(StateHistoryArchiveView view, long height) {
-        List<String> excluded = List.copyOf(failedBases);
+    private Optional<Candidate> candidate(StateHistoryArchiveView view, long height, List<String> skipped) {
+        List<String> excluded = new ArrayList<>(failedBases);
+        excluded.addAll(skipped);
         Optional<StateHistoryArchiveView.Snapshot> snapshot = view.newestUsable(height, excluded);
         if (snapshot.isPresent()) {
             StateHistoryArchiveView.Cover cover = view.cover(snapshot.get().height(), height);

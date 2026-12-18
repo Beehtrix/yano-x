@@ -100,6 +100,12 @@ public final class StateHistoryImport {
 
     /** Runs one import; a refusal names the first height that did not match, and nothing is installed then. */
     public static Report run(Request request, Consumer<String> progress) throws StateHistoryRefusal, IOException {
+        return run(request, progress, StateHistorySealer.Fsync.DEFAULT);
+    }
+
+    /** {@link #run(Request, Consumer)} with the fsync of the install's directories given (tests record the order). */
+    static Report run(Request request, Consumer<String> progress, StateHistorySealer.Fsync fsync)
+            throws StateHistoryRefusal, IOException {
         Path lockFile = request.archive().resolve(LOCK_FILE);
         try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
             FileLock lock = tryLock(channel);
@@ -108,7 +114,7 @@ public final class StateHistoryImport {
                         + "); run this one after it ends");
             }
             try (lock) {
-                return locked(request, progress);
+                return locked(request, progress, fsync);
             }
         }
     }
@@ -122,7 +128,8 @@ public final class StateHistoryImport {
         }
     }
 
-    private static Report locked(Request request, Consumer<String> progress) throws StateHistoryRefusal, IOException {
+    private static Report locked(Request request, Consumer<String> progress, StateHistorySealer.Fsync fsync)
+            throws StateHistoryRefusal, IOException {
         StateHistorySegment.ChainIdentity chain = new StateHistorySegment.ChainIdentity(request.chainId(),
                 request.genesisIdHex(), request.stateProfile());
         List<String> restored = new ArrayList<>();
@@ -206,13 +213,15 @@ public final class StateHistoryImport {
             List<String> importedSegments = new ArrayList<>();
             List<String> importedSnapshots = new ArrayList<>();
             // r16a: the entry parts get their names and entries/ is fsynced before any snapshot directory is renamed.
-            if (!stagedEntryParts.isEmpty()) {
+            // The fsync runs even when nothing is staged: a rerun after a crash between the parts' renames and the
+            // fsync finds them present and stages none.
+            if (!snapshots.isEmpty()) {
                 Path entries = entriesDirectory(request.archive());
                 for (Map.Entry<String, Path> part : stagedEntryParts.entrySet()) {
                     Files.move(part.getValue(), entries.resolve(part.getKey()), StandardCopyOption.ATOMIC_MOVE,
                             StandardCopyOption.REPLACE_EXISTING);
                 }
-                StateHistorySegment.fsync(entries);
+                fsync.fsync(entries);
             }
             for (Map.Entry<Path, Path> install : installs.entrySet()) {
                 Path target = install.getValue();
@@ -231,10 +240,10 @@ public final class StateHistoryImport {
                 }
                 if (!Files.isDirectory(parent)) {
                     Files.createDirectories(parent);
-                    StateHistorySegment.fsync(parent.getParent());
+                    fsync.fsync(parent.getParent());
                 }
                 Files.move(install.getKey(), target, StandardCopyOption.ATOMIC_MOVE);
-                StateHistorySegment.fsync(parent);
+                fsync.fsync(parent);
                 (kind == StateHistorySource.Kind.SEGMENT ? importedSegments : importedSnapshots).add(name);
             }
             return new Report(importedSegments, importedSnapshots, alreadyPresent, aboveTip, checked,

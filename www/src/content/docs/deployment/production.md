@@ -139,9 +139,12 @@ nesting).
   snapshots reference by path and SHA-256, and the folder never deletes them, so `entries/` grows with the chain's
   height (about 108 bytes a height compressed, 3.4 GB a year at one block a second) and every store holds one copy
   of it. A referenced part that is
-  missing or damaged holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it from local
-  segments or `appchain history import` restores it; `verify` names it and refuses the snapshots referencing it
-  without marking them bad. An archive directory or store prefix holding a snapshot written before entry parts
+  missing or has the wrong size holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it
+  from local segments or `appchain history import` restores it. A part damaged without a change of size is not
+  rewritten by the node: `verify` names it and refuses the snapshots referencing it without marking them bad, and
+  `appchain history import` restores it. If a part is lost after the local segments for its heights were deleted and
+  before any snapshot referencing it reached a store, the fold holds on `entryPartMissing` until those segments are
+  copied back into `segments/` (or imported with `appchain history import`). An archive directory or store prefix holding a snapshot written before entry parts
   (manifest version 1) is refused by name: start from fresh ones. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.

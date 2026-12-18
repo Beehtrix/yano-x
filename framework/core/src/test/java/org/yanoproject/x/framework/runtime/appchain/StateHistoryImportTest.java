@@ -422,6 +422,41 @@ class StateHistoryImportTest {
         }
     }
 
+    /**
+     * T7, r16a: a rerun of an import stopped after its entry parts got their names, before {@code entries/} was fsynced,
+     * finds the parts present and stages none; it still fsyncs {@code entries/} before renaming a snapshot directory.
+     */
+    @Test
+    void aRerunWithItsEntryPartsAlreadyInPlaceStillFsyncsEntriesBeforeTheSnapshots() throws Exception {
+        StateHistorySettings folding = REPLAY.withSnapshots(10, 10);
+        StateHistoryFolder folder = replay.store.stateHistoryFolder(folding, StateHistoryArchiveFixture.CHAIN_ID,
+                replay.clock::get, () -> Long.MAX_VALUE, StateHistoryFolder.Faults.NONE);
+        for (int pass = 0; pass < 4; pass++) {
+            folder.runOnce();
+        }
+        replay.store.stopStateHistoryFolderForTesting();
+        Path entries = Files.createDirectories(archive(node).resolve(StateHistorySnapshot.ENTRIES));
+        try (Stream<Path> listed = Files.list(archive(replay).resolve(StateHistorySnapshot.ENTRIES))) {
+            for (Path part : listed.filter(path -> StateHistorySnapshot.isEntryPartName(
+                    path.getFileName().toString())).toList()) {
+                Files.copy(part, entries.resolve(part.getFileName()));
+            }
+        }
+        List<String> fsyncs = new ArrayList<>();
+        StateHistoryImport.Report report = StateHistoryImport.run(request(node.queue.gaps(HEIGHTS)), message -> { },
+                path -> {
+                    fsyncs.add(path.toAbsolutePath().toString());
+                    StateHistorySealer.Fsync.DEFAULT.fsync(path);
+                });
+        assertThat(report.snapshots()).isNotEmpty();
+        assertThat(report.entryPartsImported()).isEmpty();
+        int entriesSynced = fsyncs.indexOf(entries.toAbsolutePath().toString());
+        int snapshotsSynced = fsyncs.indexOf(archive(node).resolve(StateHistorySnapshot.SNAPSHOTS).toAbsolutePath()
+                .toString());
+        assertThat(entriesSynced).as("entries/ fsynced").isNotNegative();
+        assertThat(snapshotsSynced).as("snapshots/ fsynced").isGreaterThan(entriesSynced);
+    }
+
     private static void relabelChanges(Path segment, long first, long last) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());

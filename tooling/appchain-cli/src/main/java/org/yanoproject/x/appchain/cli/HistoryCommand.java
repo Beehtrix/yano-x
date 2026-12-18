@@ -258,8 +258,8 @@ final class HistoryCommand {
             for (String refused : report.snapshotsRefused()) {
                 // A damaged or missing file (a shared entry part): restore it, nothing is marked bad.
                 terminal.warn("Snapshot " + refused + "; its verified marker is removed. Restore the file with "
-                        + "appchain history import --from <store | dir> (or let the node rewrite it from its "
-                        + "segments), then verify again");
+                        + "appchain history import --from <store | dir> (the node rewrites from its segments only a "
+                        + "missing part or one of the wrong size), then verify again");
             }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());

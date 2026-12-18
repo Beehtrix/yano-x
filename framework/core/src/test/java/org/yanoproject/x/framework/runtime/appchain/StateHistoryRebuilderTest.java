@@ -674,6 +674,39 @@ class StateHistoryRebuilderTest {
     // ---- per-block entry parts (ADR-076 D5 r16, D8, M8) -----------------------------------------------------------
 
     /**
+     * T12, r16a: a query skips a snapshot refused for a damaged entry part for that query only; once the part is
+     * restored, the same instance (a long-running {@code history serve}) answers from that snapshot again.
+     */
+    @Test
+    void aSnapshotRefusedForAnEntryPartIsUsedAgainOnceThePartIsRestored() throws Exception {
+        StateHistoryTestChain chain = chain("restored-part");
+        chain.commitPayments(33, 3, new Random(62));
+        chain.sealer().runOnce();
+        fold(chain, 3);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, 2);
+        byte[] key = chain.records.values().iterator().next().getFirst().key();
+        StateHistoryRebuilder.Answer before = rebuilder.state(29, key);
+        assertThat(before.baseHeight()).as(before.status() + ": " + before.detail()).isEqualTo(20);
+        rebuilder.close();
+        rebuilder = rebuilder(chain, 2);
+        Path part = archive(chain).resolve(StateHistoryFolderTest.manifest(StateHistoryFolderTest.snapshots(chain)
+                .getLast()).entryParts().getFirst().path());
+        byte[] original = Files.readAllBytes(part);
+        byte[] flipped = original.clone();
+        flipped[flipped.length / 2] ^= 0x01;
+        write(part, flipped);
+        StateHistoryRebuilder.Answer damaged = rebuilder.state(29, key);
+        assertThat(damaged.baseHeight()).isZero();
+        assertThat(damaged.stateRoot()).isEqualTo(chain.root(29));
+
+        write(part, original);
+        StateHistoryRebuilder.Answer restored = rebuilder.state(29, key);
+        assertThat(restored.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+        assertThat(restored.baseHeight()).isEqualTo(20);
+        assertThat(restored.proofWire()).isEqualTo(chain.trieAt(29).getProofWire(key).orElseThrow());
+    }
+
+    /**
      * T6, r16a: a shared entry part damaged, truncated, deleted or swapped for another part's bytes makes verify refuse
      * every snapshot that references it, naming the part, and mark none bad; each refused snapshot loses its
      * verified marker. Restored in place, the next verify marks them verified again.

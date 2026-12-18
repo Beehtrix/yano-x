@@ -1717,11 +1717,12 @@ reference. A snapshot's own bytes therefore stay near the size of the live
 state however old the chain is. Every height's write record must hold exactly
 one put of its own per-block entry; a fold, `verify` or `import` that reads
 one that does not refuses that height. The folder never deletes a local entry
-part. One that a snapshot references and that is missing or fails its
-checksum holds the next fold (`entryPartMissing` in the status, `DEGRADED`)
-until the folder rewrites it from local segments or `import` restores it; a
-`verify` that meets it refuses the snapshots referencing it and names the part,
-without marking them bad. An archive written before entry parts (snapshot
+part. One that a snapshot references and that is missing or has the wrong
+size holds the next fold (`entryPartMissing` in the status, `DEGRADED`)
+until the folder rewrites it from local segments or `import` restores it. A
+part damaged without a change of size is not rewritten by the node: a `verify`
+that meets it refuses the snapshots referencing it and names the part, without
+marking them bad, and `import` restores it. An archive written before entry parts (snapshot
 manifest version 1) is refused with `FAILED`, naming the snapshot: start
 from a fresh archive directory and store prefix. An archive
 that does not start at height 1 folds nothing until a snapshot at or below its
