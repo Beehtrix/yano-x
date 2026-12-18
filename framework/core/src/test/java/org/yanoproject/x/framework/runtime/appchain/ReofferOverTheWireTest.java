@@ -1,6 +1,7 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.client.crypto.KeyGenUtil;
+import com.bloxbean.cardano.yaci.core.network.server.AgentFactory;
 import com.bloxbean.cardano.yaci.core.network.server.NodeServer;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.bloxbean.cardano.yaci.events.impl.SimpleEventBus;
@@ -25,7 +26,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,6 +50,8 @@ class ReofferOverTheWireTest {
     Path directory;
 
     private final List<AutoCloseable> closing = new ArrayList<>();
+    /** Inbound sessions each node's server opened: a reconnect opens a new one (and replays I's cache into it). */
+    private final Map<Integer, AtomicInteger> sessions = new ConcurrentHashMap<>();
 
     @AfterEach
     void close() throws Exception {
@@ -86,6 +91,9 @@ class ReofferOverTheWireTest {
         awaitTrue("B's full pool dropped the last two copies", () -> drops(backup).getOrDefault("pool_full", 0L)
                 == 2);
         assertThat(burst).as("nothing finalized before the view change").noneMatch(id -> isFinal(backup, id));
+        // Recovery must ride this same I-to-B session: a reconnect would replay I's cache into a fresh server agent.
+        int sessionsAtDrop = sessions.get(portB).get();
+        assertThat(sessionsAtDrop).isPositive();
         // Released: the timeout votes are sent again, in fresh envelopes, a round timeout later.
         backup.withholdConsensusForTesting(Set.of());
         ingress.withholdConsensusForTesting(Set.of());
@@ -109,6 +117,8 @@ class ReofferOverTheWireTest {
             assertThat(finalizedBodies(ingress, body)).as("applied once on I: a%d", index).isEqualTo(1);
         }
         assertThat(((Map<?, ?>) ingress.status().get("ownMessages")).get("resequenced")).isEqualTo(0L);
+        assertThat(sessions.get(portB).get()).as("no new session from I to B: the re-offer came on the same one")
+                .isEqualTo(sessionsAtDrop);
     }
 
     private AppLedgerRuntime start(byte[] seed, Set<String> members, String fixed, int port, int peerPort,
@@ -129,7 +139,15 @@ class ReofferOverTheWireTest {
                 LoggerFactory.getLogger(ReofferOverTheWireTest.class));
         runtime.start();
         closing.add(runtime::close);
-        NodeServer server = NodeServer.appOnly(port, MAGIC, runtime.serverAgentFactories());
+        AtomicInteger opened = sessions.computeIfAbsent(port, ignored -> new AtomicInteger());
+        List<AgentFactory> factories = runtime.serverAgentFactories();
+        AgentFactory gossip = factories.getFirst(); // one protocol-100 server agent per inbound session
+        List<AgentFactory> counted = new ArrayList<>(factories);
+        counted.set(0, () -> {
+            opened.incrementAndGet();
+            return gossip.createAgent();
+        });
+        NodeServer server = NodeServer.appOnly(port, MAGIC, counted);
         Thread thread = Thread.ofPlatform().daemon().name("reoffer-wire-server-" + port).start(server::start);
         closing.add(() -> {
             server.shutdown();
