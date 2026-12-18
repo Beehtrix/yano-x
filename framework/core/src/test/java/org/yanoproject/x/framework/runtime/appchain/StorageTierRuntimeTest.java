@@ -41,9 +41,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * ADR-071 T13 (D9, I10, I13) through the runtime: a {@code prune-history} node answers typed {@code STATE_PRUNED}/
- * {@code PRUNED} below its windows, {@code prune-proofs} answers Q-B and Q-C for any height and serves catch-up
- * from genesis, {@code archive} answers
- * everything, and a node restored from a snapshot replays an archive's blocks and regenerates the same roots,
+ * {@code PRUNED} below its windows, {@code prune-proofs} and {@code archive} (ADR-076 D1) answer Q-B and Q-C for any
+ * height and serve catch-up from genesis, and a node restored from a snapshot replays an archive's blocks and regenerates the same roots,
  * entries and outcome records.
  */
 @Timeout(120)
@@ -75,6 +74,11 @@ class StorageTierRuntimeTest {
             assertThat(three.messages()).isEmpty();
             assertThat(three.stateRoot()).isEqualTo(rootAtThree);
             assertThat(runtime.stateValue(FinalizedBlockMessageRootIndex.blockKey(3))).isPresent();
+            // The proof package reads the block once: a pruned message has none, never a package without its message.
+            assertThat(runtime.messageProofPackage(ids.get(2))).isEmpty();
+            var retained = runtime.messageProofPackage(ids.get(7)).orElseThrow();
+            assertThat(retained.suppliedMessage().getMessageId()).isEqualTo(ids.get(7));
+            assertThat(retained.messageInclusionProof().blockHeight()).isEqualTo(8L);
 
             assertThat(outcome(runtime, 3, OptionalLong.empty())).isEqualTo(OutcomeProofLookup.Status.PRUNED);
             assertThat(outcome(runtime, 3, OptionalLong.of(3))).isEqualTo(OutcomeProofLookup.Status.PRUNED);
@@ -149,24 +153,29 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * ADR-076 D1: an archive node prunes trie versions like {@code prune-proofs} and keeps every block body, message id
+     * and outcome record; the retention tick drops no block data.
+     */
     @Test
-    void anArchiveNodeAnswersEverything() throws Exception {
+    void anArchiveNodeKeepsAllBlockDataAndPrunesTrieVersions() throws Exception {
         AppLedgerRuntime runtime = runtime(directory.resolve("archive"), "archive");
         try {
             List<byte[]> ids = oneMessagePerBlock(runtime, BLOCKS);
-            runtime.ledger.metaPutLong("anchor_last_height", 10);
-            runtime.retentionTickForTesting();
-            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(11)).hasMessageContaining("archive");
+            prune(runtime, 10, 11);
 
             for (int height = 1; height <= BLOCKS; height++) {
                 assertThat(runtime.messageHeight(ids.get(height - 1))).hasValue((long) height);
                 assertThat(runtime.block(height).orElseThrow().messages().get(0).getBody()).isNotEmpty();
-                assertThat(runtime.stateRetained(height)).isTrue();
                 assertThat(outcome(runtime, height, OptionalLong.of(height)))
                         .isEqualTo(OutcomeProofLookup.Status.AVAILABLE);
             }
+            assertThat(runtime.stateRetained(3)).as("trie versions below the window are pruned").isFalse();
+            assertThat(runtime.stateRetained(11)).isTrue();
+            assertThat(runtime.ledger.blockBytesRange(1, BLOCKS)).as("catch-up from height 1").hasSize(BLOCKS);
             Map<?, ?> storage = (Map<?, ?>) runtime.status().get("storage");
             assertThat(((Number) storage.get("bodiesPrunedThrough")).longValue()).isZero();
+            assertThat(((Number) storage.get("historyPrunedThrough")).longValue()).isZero();
             assertThat((List<?>) storage.get("warnings")).isEmpty();
         } finally {
             runtime.close();
@@ -338,7 +347,7 @@ class StorageTierRuntimeTest {
         AppLedgerRuntime runtime = runtime(directory.resolve("overtaken"), "prune-history");
         try {
             oneMessagePerBlock(runtime, BLOCKS);
-            runtime.ledger.metaPutLong("anchor_last_height", 10);
+            confirmAnchors(runtime, canonical(runtime, 10));
             java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
             runtime.ledger.afterHistoryCursorReadForTesting = () -> {
                 if (once.getAndSet(false)) {
@@ -353,11 +362,54 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * Retention follows the newest anchor confirmation still on L1's canonical chain: with the newest anchor rolled
+     * back on L1 (its confirmation reconciled without an L1 block hash, while {@code anchor_last_height} still names
+     * it), the node prunes only below the canonical confirmation less keep-blocks.
+     */
+    @Test
+    void retentionDoesNotPrunePastAnAnchorRolledBackOnL1() throws Exception {
+        AppLedgerRuntime runtime = runtime(directory.resolve("rolled-back-anchor"), "prune-history");
+        try {
+            oneMessagePerBlock(runtime, BLOCKS);
+            AnchorConfirmations.Confirmation orphaned = canonical(runtime, 10);
+            confirmAnchors(runtime, canonical(runtime, 6), new AnchorConfirmations.Confirmation(
+                    orphaned.fromHeight(), orphaned.toHeight(), orphaned.txHash(), orphaned.l1Slot(),
+                    orphaned.blockHash(), null));
+            runtime.ledger.metaPutLong("anchor_last_height", 10);
+
+            runtime.retentionTickForTesting();
+
+            // keep-blocks 4 below the canonical anchor at 6: heights through 1 go, not through 5.
+            assertThat(runtime.historyRetainedFrom()).isEqualTo(3);
+            assertThat(runtime.ledger.pruneCursor()).isEqualTo(2);
+
+            confirmAnchors(runtime);
+            runtime.retentionTickForTesting();
+            assertThat(runtime.historyRetainedFrom()).as("no confirmed anchor prunes nothing more").isEqualTo(3);
+        } finally {
+            runtime.close();
+        }
+    }
+
     private static void prune(AppLedgerRuntime runtime, long anchorHeight, long retainFrom) {
         // keep-blocks 4: in the prune-history tier, bodies, ids and outcomes below the anchor minus 4 go.
-        runtime.ledger.metaPutLong("anchor_last_height", anchorHeight);
+        confirmAnchors(runtime, canonical(runtime, anchorHeight));
         runtime.retentionTickForTesting();
         runtime.pruneStateProofsBefore(retainFrom);
+    }
+
+    /** A confirmation of the anchor at {@code height} that is on L1's canonical chain. */
+    private static AnchorConfirmations.Confirmation canonical(AppLedgerRuntime runtime, long height) {
+        byte[] l1BlockHash = new byte[32];
+        Arrays.fill(l1BlockHash, (byte) height);
+        return new AnchorConfirmations.Confirmation(1, height, "%064x".formatted(height), 100 + height,
+                AppBlockCodec.blockHash(runtime.block(height).orElseThrow()), l1BlockHash);
+    }
+
+    private static void confirmAnchors(AppLedgerRuntime runtime, AnchorConfirmations.Confirmation... confirmations) {
+        runtime.ledger.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY,
+                AnchorConfirmations.encode(List.of(confirmations))));
     }
 
     private static OutcomeProofLookup.Status outcome(AppLedgerRuntime runtime, int height, OptionalLong at) {

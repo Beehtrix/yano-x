@@ -770,9 +770,9 @@ class CompactProposalClusterTest {
         compactCluster();
         cluster.start();
         put(1, 3, A, B, C);
-        // C takes no part; B's first prepare never reaches A, so nothing finalizes before B restarts.
+        // C takes no part and no prepare is delivered, so no quorum forms and nothing finalizes before B restarts.
         cluster.dropRule = (from, to, envelope) -> from == C || to == C
-                || from == B && ConsensusCodec.TOPIC_PREPARE.equals(envelope.getTopic());
+                || ConsensusCodec.TOPIC_PREPARE.equals(envelope.getTopic());
         cluster.engines[A].proposeTick();
         await("B prepared", () -> !cluster.preparedHashes(B, 1, 0).isEmpty());
         cluster.restart(B);
@@ -799,7 +799,7 @@ class CompactProposalClusterTest {
         cluster.start();
         put(1, 3, A, B, C);
         cluster.dropRule = (from, to, envelope) -> from == C || to == C
-                || from == B && ConsensusCodec.TOPIC_PREPARE.equals(envelope.getTopic());
+                || ConsensusCodec.TOPIC_PREPARE.equals(envelope.getTopic());
         cluster.engines[A].proposeTick();
         await("B prepared", () -> !cluster.preparedHashes(B, 1, 0).isEmpty());
         cluster.stop(B);

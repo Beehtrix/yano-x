@@ -20,7 +20,7 @@ import static org.yanoproject.x.framework.runtime.appchain.EngineCluster.await;
 @Timeout(300)
 class StickyViewGovernanceTest extends StickyViewClusterSupport {
 
-    private static final long WIDE_K = 64;
+    private static final long WIDE_K = 1 << 20;
     private static final long LAG = 3;
 
     /** A governed removal of s taking effect at h gives s(h) = F (D4): F leads view 0 at h. */
@@ -59,6 +59,42 @@ class StickyViewGovernanceTest extends StickyViewClusterSupport {
         assertThat(cluster.groups[C].membersAt(activation)).hasSize(5).contains(addedKey);
         assertBlock(activation, B, activation % WIDE_K == 0 ? 1 : 0);
         assertBlock(activation + 1, B, (activation + 1) % WIDE_K == 0 ? 1 : 0);
+    }
+
+    /**
+     * A node outside the genesis members follows until a governed add of its key activates, then votes: it signs no
+     * timeout before its epoch starts, and prepares and commits from its first height on.
+     */
+    @Test
+    void aLateJoinerVotesOnceItsEpochActivates() throws Exception {
+        EngineCluster created = cluster(5, 3);
+        created.handBackInterval(WIDE_K);
+        created.governed = true;
+        int joiner = 4;
+        created.members.remove(created.signers.get(joiner).publicKeyHex());
+        run(created);
+        cluster.startLoad(40);
+        awaitTip(3);
+        long activation = approve(GovernedMembership.OP_ADD, joiner);
+        awaitTip(activation);
+        assertThat(cluster.groups[C].membersAt(activation)).contains(key(joiner));
+
+        // It follows by catch-up until then, so its first votes come once it holds the live tip.
+        EngineCluster.await("the joiner prepares and commits from its epoch on", 60_000, () -> {
+            List<EngineCluster.Sent> sends = joinerSends(joiner);
+            return sends.stream().anyMatch(sent -> sent.tipAtSend() + 1 >= activation
+                    && ConsensusCodec.TOPIC_PREPARE.equals(sent.envelope().getTopic()))
+                    && sends.stream().anyMatch(sent -> sent.tipAtSend() + 1 >= activation
+                    && ConsensusCodec.TOPIC_COMMIT.equals(sent.envelope().getTopic()));
+        });
+        // A guard, not proof: no timeout was due before activation in this scenario, so this holds without the
+        // broadcastTimeout membership check too.
+        assertThat(joinerSends(joiner)).as("no timeout before its epoch").noneMatch(sent ->
+                sent.tipAtSend() + 1 < activation && ConsensusCodec.TOPIC_TIMEOUT.equals(sent.envelope().getTopic()));
+    }
+
+    private List<EngineCluster.Sent> joinerSends(int joiner) {
+        return cluster.sentSince(0).stream().filter(sent -> sent.from() == joiner).toList();
     }
 
     /** A governed removal of F stays void, judged against the committed F (D9). */

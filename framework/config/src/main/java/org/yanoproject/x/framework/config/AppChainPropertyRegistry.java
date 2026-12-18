@@ -324,14 +324,67 @@ public final class AppChainPropertyRegistry {
         definitions.add(plain(AppChainPropertyKeys.STORAGE_ARCHIVE_PEERS, PropertyType.STRING_LIST, null,
                 PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
                 "Archive nodes holding this chain's full history"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_QUEUE_MAX_MB, PropertyType.LONG, "16384", 1L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Bound in MiB of the state history archive's queued write records (archive tier, MPF); past it new "
+                        + "heights are not captured"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MIN_FREE_MB, PropertyType.LONG, "4096", 0L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Free space in MiB the ledger volume keeps besides an admitted state history write record"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_MAX_RECORD_MB, PropertyType.LONG, "64", 1L, 1024L,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Largest state history write record in MiB that is captured; a larger one is not"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_DIR, PropertyType.STRING, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Directory of the sealed state history archive; unset, <ledger path>-history"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_HEIGHTS, PropertyType.LONG, "10000", 1L,
+                100_000L, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Heights after which the oldest queued state history range is sealed into a segment"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_MAX_MB, PropertyType.LONG, "512", 1L,
+                null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "MiB of queued write records after which the oldest range is sealed; a segment holds at most this "
+                        + "much"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SEGMENT_MAX_SECONDS, PropertyType.LONG, "900",
+                1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Seconds a queued state history range waits before it is sealed"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS, PropertyType.LONG,
+                "100000", 1L, null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Heights between two snapshots folded from the state history archive's segments"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_SNAPSHOT_KEEP, PropertyType.LONG, "2", 1L, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Newest state history snapshots kept locally; older folded snapshots are deleted"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_PUBLIC_URL, PropertyType.STRING, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "URL of an appchain history serve for this chain, advertised with STATE_PRUNED"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_STORES, PropertyType.STRING_LIST, null,
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Aliases of state-publication-stores targets the state history archive is uploaded to (s3 with "
+                        + "credentials or file); unset, none"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_LOCAL_RETENTION, PropertyType.STRING, "all",
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "When a local segment may be deleted once every history store holds it: all (never), a height "
+                        + "count, or a duration such as 30d"));
+        definitions.add(bounded(AppChainPropertyKeys.STORAGE_HISTORY_UPLOAD_MAX_MBPS, PropertyType.LONG, null, 1L,
+                null, PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED,
+                "Average upload rate of the state history archive in megabits per second; unset, no limit"));
+        definitions.add(plain(AppChainPropertyKeys.STORAGE_HISTORY_ARCHIVE_BODIES, PropertyType.BOOLEAN, "false",
+                PropertyScope.NODE_LOCAL, ChangePolicy.RESTART_REQUIRED, true,
+                "Archive old message bodies in the state history archive and strip them from the ledger once every "
+                        + "history store holds a checked copy (archive tier only; cannot be turned off after a strip)"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_RETAIN_HEIGHTS,
-                PropertyType.LONG, "10000", 1L, null, PropertyScope.NODE_LOCAL,
+                PropertyType.LONG, null, 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
-                "Contiguous finalized-height horizon retained for proof generation"));
+                "Contiguous finalized-height horizon retained for proof generation; unset, 2000 in the archive tier "
+                        + "and 10000 in the prune tiers"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_INTERVAL_SECONDS,
                 PropertyType.LONG, "3600", 1L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,
                 "Interval between MPF trie-version pruning passes"));
+        definitions.add(bounded(AppChainPropertyKeys.STATE_PROOF_PRUNING_MARK_THREADS,
+                PropertyType.INTEGER, "2", 1L, 16L, PropertyScope.NODE_LOCAL,
+                ChangePolicy.RESTART_REQUIRED,
+                "Workers that mark retained trie nodes in a pruning pass; more workers mark faster and raise "
+                        + "random-read IOPS"));
         definitions.add(bounded(AppChainPropertyKeys.STATE_MPF_NODE_CACHE_MAX_BYTES,
                 PropertyType.LONG, "268435456", 0L, null, PropertyScope.NODE_LOCAL,
                 ChangePolicy.RESTART_REQUIRED,

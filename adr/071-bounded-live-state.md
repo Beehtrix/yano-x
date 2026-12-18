@@ -472,6 +472,23 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   cannot find an archive peer configured for the chain (Q8, resolved).
 - A tier is never raised in place: at startup `archive` refuses a store with any pruning (trie watermark, body or
   history cursor), `prune-proofs` one with a body or history cursor above 0, and `prune-history` accepts any store.
+- **Trie-version pruning runs in the background (r4.7).** A pass holds the exclusive state lock only briefly at its
+  start: it fixes the retained heights at the tip, advances the watermark and the pins, and starts recording the
+  node keys later blocks write. It then marks the retained roots and sweeps unmarked nodes with no state lock held,
+  in short delete steps that skip every node a block wrote since the pass began. Admission reads and proofs do not
+  wait for it; a block waits at most for the one delete step in progress (milliseconds; the lock is fair). The mark
+  phase reads nodes with parallel workers (`state.proof-pruning.mark-threads`, node-local, 1 to 16, default 2),
+  because its random node reads wait on the disk: more workers mark faster and raise the disk's random-read IOPS. It
+  never reads or marks a node twice, and a failure in any worker fails the pass before anything is deleted. A pass uses up to 256 MiB of native cache for its temporary marks. A pass with nothing
+  below height 1 completes without a sweep.
+- **A stop ends a pass; the next start runs one soon (r4.9).** A runtime stop interrupts a running pass: the mark
+  or the sweep ends within a step, which is not a failure (pruning is not degraded). Everything it deleted is
+  unreachable from the retained roots, the watermark has already moved, and the next pass marks again and completes
+  the sweep: there is no checkpoint and the mark does not resume, so a pass completes only if the node stays up for
+  one whole pass. A completed pass records when it ended (node-local meta, in the same synced write as its completed
+  watermark); a start schedules its first pass one `interval-seconds` after that, at least `min(60 s,
+  interval-seconds)` after the start and at most one interval, so restarts neither postpone pruning nor repeat a
+  recent pass.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
 - Body pruning (`AppLedgerStore.pruneBodiesBelow`, `:955`) already keeps ids, header fields and certificates; it is
@@ -940,3 +957,10 @@ showcase contracts and `integrationTest`; M1, M1b and M3a run `cryptoTest`.
     new: it prunes trie versions only, keeps every block and serves catch-up from genesis. `prune-history` is r2's
     `pruned`. The archive-peer warning applies to `prune-history` only. The startup refusal of a raised tier follows
     the new set (D9). Q-A to Q-C, the node table and T13 use the new names.
+- **r4.7** (2026-12-15; implementation alignment): D9 says how trie-version pruning runs. It no longer holds the
+  exclusive state lock across the mark phase; it takes it briefly at the start of a pass and sweeps in short steps.
+- **r4.8** (2026-12-16; implementation alignment): D9 says the mark phase reads nodes with parallel workers, set by
+  `state.proof-pruning.mark-threads`.
+- **r4.9** (2026-12-18; implementation alignment): D9 says a stop ends a running pass without failing it, that the
+  mark does not resume across restarts (a node must stay up for one whole pass), and that a start schedules its first
+  pass one interval after the last completed pass.

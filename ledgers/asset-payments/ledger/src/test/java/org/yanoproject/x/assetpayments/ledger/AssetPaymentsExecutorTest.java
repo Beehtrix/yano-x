@@ -158,15 +158,17 @@ class AssetPaymentsExecutorTest {
             payments.add(ledger.chain.owner(wallets.get(i), ledger.transfer(wallets.get(i), USDM, wallets.getFirst(),
                     i)));
         }
+        // The workers run on the applying thread, so they claim every speculable task before it commits the first:
+        // on a pool, a worker that starts late leaves the tasks it has not claimed to run in order unspeculated.
+        ledger.ledger.executorPool = Runnable::run;
         long[] before = executions(ledger.ledger);
         ledger.block(payments.toArray(Message[]::new));
         long[] after = executions(ledger.ledger);
         long inOrder = after[0] - before[0];
         long reexecuted = after[1] - before[1];
         assertThat(reexecuted).as("merchant credits conflict").isPositive();
-        // With predicted keys all but the first payment would be predicted dependent, never speculated; without,
-        // only a task the applying thread reaches before a worker claims it runs in order unspeculated.
-        assertThat(inOrder - reexecuted).as("in order without a speculation first").isLessThan(payments.size() / 2);
+        // With predicted keys all but the first payment would be predicted dependent, never speculated.
+        assertThat(inOrder - reexecuted).as("in order without a speculation first").isZero();
         assertThat(counters(ledger.ledger)).containsEntry("intents.accepted.TRANSFER", (long) payments.size());
         assertThat(ledger.ledger.parityBlocks).isEqualTo(ledger.ledger.height);
     }

@@ -36,7 +36,8 @@ import static org.yanoproject.x.assetpayments.ledger.PaymentsHarness.*;
 /**
  * ADR-067 V2: real payments blocks through the production commit path (FxKernel, MPF) with
  * {@code execution.parallel.mode} {@code off} at {@code threads = 0} and {@code on} at 2, 4 and 8 threads, compared at
- * every height (state root, which commits the block's receipts as its outcome root; effects; probed leaves), across a
+ * every height (state root, which commits the block's receipts as its outcome root; effects; probed leaves; the
+ * ADR-076 write-record digest), across a
  * restart, for several seeds. The generators are those of ADR-067 §11 V2: distinct senders; a merchant receiving 10%,
  * 40% and 90% of the payments; long chains from one sender; duplicated intents; a registration followed by payments
  * to the new account; session grants up to and past their limits; a session revocation and owner rotations; a
@@ -331,6 +332,9 @@ class AssetPaymentsExecutorParityTest {
                     .restartAtHeight(7)
                     .run();
             assertThat(result.deterministic()).as("seed " + seed + ": " + result.describeDivergence()).isTrue();
+            // ADR-076 T13: every run, serial and under the executor, recorded the same write-record digests.
+            assertThat(result.outcomesPerRun().getFirst().values())
+                    .allSatisfy(outcome -> assertThat(outcome.stateChangeDigest()).isNotEmpty());
             Map<String, String> last = result.outcomesPerRun().getFirst().get((long) BLOCKS).stateValues();
             // The generators did what they say.
             assertThat(PaymentsRecords.decodeU64s(HexFormat.of().parseHex(last.get("claims")), 1)[0]).isPositive();

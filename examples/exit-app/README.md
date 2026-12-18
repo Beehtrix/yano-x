@@ -284,6 +284,9 @@ Errors have the form `{"error": {"code", "message"}}`:
 | 502 | `L1_UNAVAILABLE` | L1 could not be read. |
 | 503 | `BUSY` | Too many requests at once. |
 
+For a body over the limit, the server answers 413 on the declared `Content-Length` and closes the connection, so a
+client still uploading the body may see the connection close before it reads the reply.
+
 | Method, path | Body | Returns |
 |---|---|---|
 | `GET /api/manifest` | – | The manifest's fields, plus `builderVersion`, `trustLabel`, `dataAvailabilityLabel {mode, label, meaning, checkpointIntervalBlocks, notices?}`, `proofSources {snapshot, nodes, published, publishedStatus?}`, `l1 {networkId, tipSlot, tipTimeMs}`, `nodes`, `vaults [{kind, index?, unit, vaultId}]` (one entry per dedicated vault, open-vault lane and CIP-113 vault), `programmableLogicBaseScriptHash` (null without CIP-113), and `allowLists {scriptOutputAddresses, smartWalletPaymentScriptHashes, forcedInboxPolicyId, forcedInboxAddress, exitModeThreadAddress, withdrawalScriptHashes}`. The addresses are hex. |

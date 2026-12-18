@@ -25,7 +25,8 @@ import java.util.stream.Stream;
 /**
  * Signed snapshot manifest (ADR app-layer/008.1 I1.7): binds a RocksDB
  * checkpoint to a specific certified tip — chain id, genesis/profile identity,
- * height, tip block hash, state root, membership epochs, last confirmed anchor,
+ * height, tip block hash, state root, membership epochs, last confirmed anchor (the newest confirmation of the
+ * checkpoint's anchor confirmation journal still on L1's canonical chain, {@link AnchorConfirmations}),
  * and a sha256 of every file — signed by the snapshotting member's key. Restore verification runs
  * BEFORE the DB is opened (RocksDB mutates files on open); the opened ledger is
  * then bound to the manifest, and only after that binding succeeds does a marker
@@ -56,10 +57,15 @@ final class SnapshotManifest {
     private SnapshotManifest() {
     }
 
-    /** Write the manifest + detached signature into a freshly created snapshot dir. */
+    /**
+     * Write the manifest + detached signature into a freshly created snapshot dir.
+     *
+     * @param anchorConfirmations the checkpoint's anchor confirmation journal ({@link AnchorConfirmations#META_KEY}),
+     *                            or null when it has none
+     */
     static void write(Path snapshotDir, String chainId, long height, byte[] tipBlockHash,
-                      byte[] stateRoot, byte[] memberEpochsBytes, String lastAnchorTx,
-                      long lastAnchorToHeight, List<String> columnFamilies,
+                      byte[] stateRoot, byte[] memberEpochsBytes, byte[] anchorConfirmations,
+                      List<String> columnFamilies,
                       StateCommitmentIdentity stateIdentity, SignerProvider signer) {
         try {
             Map<String, Object> manifest = new LinkedHashMap<>();
@@ -71,7 +77,8 @@ final class SnapshotManifest {
             // instead of a bare RocksDB error.
             // 4 (ADR-059 addition 15): adds app_outcomes, the outcome records and their lookup index.
             // 5 (ADR-071 D5): adds app_envelope_dedupe_v1, the E2 dedupe set a restored node checks replays against.
-            manifest.put("ledgerFormat", 5);
+            // 6 (ADR-076 D3): adds app_state_changes, the queue of write records for the state history archive.
+            manifest.put("ledgerFormat", 6);
             manifest.put("columnFamilies", List.copyOf(columnFamilies));
             manifest.put("chainId", chainId);
             manifest.put("height", height);
@@ -85,10 +92,10 @@ final class SnapshotManifest {
                     HexUtil.encodeHexString(stateIdentity.genesisId()));
             manifest.put("memberEpochsHash", HexUtil.encodeHexString(
                     Blake2bUtil.blake2bHash256(memberEpochsBytes != null ? memberEpochsBytes : new byte[0])));
-            if (lastAnchorTx != null && !lastAnchorTx.isBlank()) {
-                manifest.put("lastAnchorTx", lastAnchorTx);
-                manifest.put("lastAnchorToHeight", lastAnchorToHeight);
-            }
+            AnchorConfirmations.newestConfirmed(anchorConfirmations).ifPresent(anchor -> {
+                manifest.put("lastAnchorTx", anchor.txHash());
+                manifest.put("lastAnchorToHeight", anchor.toHeight());
+            });
             manifest.put("files", hashFiles(snapshotDir));
             manifest.put("createdAtMillis", System.currentTimeMillis());
             manifest.put("signerKey", signer.publicKeyHex());
@@ -206,12 +213,11 @@ final class SnapshotManifest {
      * ledger's tip must be exactly the snapshot the manifest attests.
      *
      * @param tipBlockChainId chain id recorded in the stored tip block, or null for an empty ledger
-     * @param lastAnchorTx    the ledger's last confirmed anchor tx, or null when none
+     * @param anchorConfirmations the ledger's anchor confirmation journal, or null when it has none
      */
     static void verifyPostOpen(JsonNode manifest, long tipHeight, byte[] tipBlockHash,
                                String tipBlockChainId, byte[] stateRoot, byte[] memberEpochsBytes,
-                               String lastAnchorTx, long lastAnchorToHeight,
-                               StateCommitmentIdentity stateIdentity) {
+                               byte[] anchorConfirmations, StateCommitmentIdentity stateIdentity) {
         long height = requireLong(manifest, "height");
         if (tipHeight != height) {
             throw new IllegalStateException("Restored ledger tip " + tipHeight
@@ -223,7 +229,7 @@ final class SnapshotManifest {
         if (!epochsHash.equals(manifest.path("memberEpochsHash").asText(""))) {
             throw new IllegalStateException("Restored membership epochs do not match the manifest");
         }
-        verifyLastAnchor(manifest, lastAnchorTx, lastAnchorToHeight);
+        verifyLastAnchor(manifest, AnchorConfirmations.newestConfirmed(anchorConfirmations).orElse(null));
         // Empty values encode an absent hash or root, as the writer does for an empty ledger
         String blockHashHex = tipBlockHash != null ? HexUtil.encodeHexString(tipBlockHash) : "";
         if (!blockHashHex.equals(manifest.path("blockHash").asText(""))) {
@@ -257,12 +263,11 @@ final class SnapshotManifest {
     }
 
     /** The anchor pair is present exactly when {@link #write} would have written it. */
-    private static void verifyLastAnchor(JsonNode manifest, String lastAnchorTx, long lastAnchorToHeight) {
-        boolean expected = lastAnchorTx != null && !lastAnchorTx.isBlank();
-        boolean matches = expected
+    private static void verifyLastAnchor(JsonNode manifest, AnchorConfirmations.Confirmation anchor) {
+        boolean matches = anchor != null
                 ? manifest.path("lastAnchorTx").isTextual()
-                        && lastAnchorTx.equals(manifest.path("lastAnchorTx").textValue())
-                        && requireLong(manifest, "lastAnchorToHeight") == lastAnchorToHeight
+                        && anchor.txHash().equals(manifest.path("lastAnchorTx").textValue())
+                        && requireLong(manifest, "lastAnchorToHeight") == anchor.toHeight()
                 : !manifest.has("lastAnchorTx") && !manifest.has("lastAnchorToHeight");
         if (!matches) {
             throw new IllegalStateException("Restored last anchor does not match the manifest");

@@ -29,17 +29,22 @@ import org.yanoproject.x.framework.config.AppChainConfigParser;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -161,6 +166,14 @@ class AcceptedMessageLossTest {
             CountDownLatch proposerFull = new CountDownLatch(1);
             cluster.toProposer.holdUntil(m -> Arrays.equals(m.getBody(), bodyOne), proposerFull);
             long tip = awaitNextBlock(proposer.runtime, () -> proposer.runtime.submit(TOPIC, new byte[] {'w'}));
+            // The block is readable just before its message leaves the proposer's pool, whose four slots the burst
+            // below must fill.
+            awaitTrue("w left the proposer's pool", () -> proposer.runtime.pendingMessagesForTesting().isEmpty());
+            // No block commits (and frees a slot) until the full pool has dropped m1: the proposer's consensus traffic
+            // to the follower, whose votes every block needs, waits for that drop.
+            CountDownLatch m1Dropped = new CountDownLatch(1);
+            cluster.toFollower.holdUntil(
+                    m -> m.getTopic().startsWith(AppChainSystemTopics.CONSENSUS_DIFFUSION_PREFIX), m1Dropped);
             String idOne = follower.runtime.submit(TOPIC, bodyOne);
             for (int index = 0; index < 4; index++) {
                 proposer.runtime.submit(TOPIC, new byte[] {'p', (byte) index});
@@ -169,8 +182,11 @@ class AcceptedMessageLossTest {
             proposerFull.countDown();
             awaitTrue("the proposer's full pool dropped m1", () -> drops(proposer.runtime).getOrDefault(
                     "pool_full", 0L) >= 1);
+            m1Dropped.countDown();
+            // Room means the burst has left the proposer's pool, not only that its block is readable: m2's one relayed
+            // copy would be dropped too, and nothing from this sender would finalize to show m1 orphaned.
             awaitTrue("the burst finalized and the pool has room again", () -> proposer.runtime.tipHeight() > tip
-                    && follower.runtime.tipHeight() > tip);
+                    && follower.runtime.tipHeight() > tip && proposer.runtime.pendingMessagesForTesting().isEmpty());
 
             String idTwo = follower.runtime.submit(TOPIC, new byte[] {'m', '2'});
             awaitTrue("m2 final on both", () -> isFinal(proposer.runtime, idTwo) && isFinal(follower.runtime, idTwo));
@@ -223,6 +239,326 @@ class AcceptedMessageLossTest {
             assertThat(finalizedBodies(node.runtime, new byte[] {'l'})).isEqualTo(1);
             assertThat(resequenced(node.runtime)).isEqualTo(1L);
         }
+    }
+
+    /**
+     * I1.2b: the old id of a re-sequenced message still resolves to its finalized copy after the message's expiry.
+     * The benchmark audit read the accepted ids after their TTL: the expiry sweep had dropped every alias, so the old
+     * ids of copies that were finalized and executed answered a plain 404, the same as an unknown id.
+     */
+    @Test
+    void aliasOfAFinalizedCopyOutlivesTheMessageExpiry() throws Exception {
+        try (Node node = proposer("orphan-alias-expiry", 67, builder -> { })) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(67)));
+            long expiresAt = System.currentTimeMillis() / 1000 + 600;
+            AppMessage lost = signed(key, "orphan-alias-expiry", 1_000, new byte[] {'l'}, expiresAt);
+            node.runtime.ownPendingForTesting().track(lost, null);
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("lost re-sequenced and final", () -> node.runtime.pendingMessageStatus(hex(
+                    lost.getMessageIdHex())).map(status -> isFinal(node.runtime, status.currentMessageId()))
+                    .orElse(false));
+            String again = node.runtime.pendingMessageStatus(hex(lost.getMessageIdHex())).orElseThrow()
+                    .currentMessageId();
+
+            // The runtime's periodic sweep, run once past the message's expiry.
+            node.runtime.ownPendingForTesting().sweepExpired(expiresAt + 1);
+
+            assertThat(node.runtime.pendingMessageStatus(hex(lost.getMessageIdHex())))
+                    .as("the old id still names the finalized copy")
+                    .hasValueSatisfying(status -> {
+                        assertThat(status.state()).isEqualTo(PendingMessageStatus.State.RESEQUENCED);
+                        assertThat(status.currentMessageId()).isEqualTo(again);
+                    });
+            assertThat(isFinal(node.runtime, again)).isTrue();
+        }
+    }
+
+    /**
+     * Zero loss of 202-accepted messages, end to end on three members: overload, a view change and the expiry sweep.
+     * F goes down; a burst at the ingress I gets 202s up to its local limit and 429s after it. The backup B's full
+     * pool drops the relayed copies of the last two 202s, and B, leading after the view change, finalizes the rest.
+     * I's next messages, finalized by B, orphan those two: I sequences them again; the first new copy is lost on the
+     * way to B as well, is orphaned in turn and sequenced a second time. After the sweep runs past every expiry, each
+     * id I answered 202 for resolves to a message finalized exactly once, directly or through its current id.
+     * Fails without aliases that outlive the expiry: the old ids of the re-sequenced copies answer as unknown.
+     */
+    @Test
+    void everyAcceptedMessageEndsFinalThroughOverloadViewChangeAndExpiry() throws Exception {
+        try (Mesh mesh = new Mesh("zero-loss", 74)) {
+            AppLedgerRuntime ingress = mesh.ingress().runtime;
+            AppLedgerRuntime backup = mesh.backup().runtime;
+            Overload overload = overloadThroughAViewChange(mesh);
+            Map<String, byte[]> accepted = overload.accepted();
+            List<byte[]> refused = overload.refused();
+            AppMessage firstOrphan = overload.firstOrphan();
+            // The first new copy of the first orphan is lost on its way to B, as in B's full pool.
+            AtomicReference<AppMessage> lostCopy = new AtomicReference<>();
+            mesh.dropToBackup(message -> Arrays.equals(message.getBody(), firstOrphan.getBody())
+                    && message.getSenderSeq() != firstOrphan.getSenderSeq() && lostCopy.compareAndSet(null, message));
+
+            // More load: B finalizes I's later seqs, which orphans the two.
+            for (int index = 0; index < 4; index++) {
+                byte[] body = {'b', (byte) index};
+                accepted.put(ingress.submit(TOPIC, body), body);
+            }
+            awaitTrue("every 202 resolves to a message finalized on I and B", () -> accepted.keySet().stream()
+                    .allMatch(id -> finalizedAs(ingress, id) != null && isFinal(backup, finalizedAs(ingress, id))));
+            awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
+            assertThat(lostCopy.get()).as("the first new copy was lost on its way to B").isNotNull();
+            assertThat(resequenced(ingress)).as("two orphans, the first of them twice").isEqualTo(3L);
+            assertThat(drops(ingress)).containsEntry("own_orphaned", 3L).doesNotContainKeys("own_dropped_stale",
+                    "own_expired");
+
+            // The expiry sweep, run past every accepted message's expiry.
+            long lastExpiry = accepted.keySet().stream().mapToLong(id -> finalizedMessage(ingress,
+                    finalizedAs(ingress, id)).getExpiresAt()).max().orElseThrow();
+            ingress.ownPendingForTesting().sweepExpired(lastExpiry + 1);
+
+            for (Map.Entry<String, byte[]> entry : accepted.entrySet()) {
+                String id = entry.getKey();
+                String finalId = finalizedAs(ingress, id);
+                assertThat(finalId).as("202 id %s resolves to a finalized message after the sweep", id).isNotNull();
+                assertThat(finalizedMessage(ingress, finalId).getBody()).isEqualTo(entry.getValue());
+                assertThat(isFinal(backup, finalId)).as("finalized on B too").isTrue();
+                assertThat(finalizedBodies(ingress, entry.getValue())).as("applied once: %s", id).isEqualTo(1);
+                assertThat(finalizedBodies(backup, entry.getValue())).as("applied once on B: %s", id).isEqualTo(1);
+            }
+            // The first orphan went through two copies: its id and the lost copy's both name the second copy.
+            String lostId = lostCopy.get().getMessageIdHex();
+            String secondCopy = finalizedAs(ingress, firstOrphan.getMessageIdHex());
+            assertThat(isFinal(ingress, lostId)).isFalse();
+            assertThat(finalizedAs(ingress, lostId)).isEqualTo(secondCopy);
+            assertThat(secondCopy).isNotIn(firstOrphan.getMessageIdHex(), lostId);
+            for (byte[] body : refused) {
+                assertThat(finalizedBodies(ingress, body)).as("a 429 is never applied").isZero();
+            }
+        }
+    }
+
+    /**
+     * I1.2b re-offer, on a busy chain with a quiet ingress: B's own traffic keeps blocks coming, so I's round is never
+     * overdue, and I submits nothing more, so nothing raises its floor above its two pending messages. B's full pool
+     * dropped their only copies. The re-offer pass sends the same envelopes again: both are finalized under their
+     * original ids, once, with nothing sequenced again. Fails without the pass: they stay pending until
+     * their expiry.
+     */
+    @Test
+    void quietIngressReoffersItsPendingMessagesOnABusyChain() throws Exception {
+        try (Mesh mesh = new Mesh("reoffer-busy", 74)) {
+            AppLedgerRuntime ingress = mesh.ingress().runtime;
+            AppLedgerRuntime backup = mesh.backup().runtime;
+            Overload overload = overloadThroughAViewChange(mesh);
+            List<AppMessage> tail = List.of(overload.firstOrphan(), overload.secondOrphan());
+            for (int index = 0; index < 5; index++) {
+                byte[] body = {'o', (byte) index};
+                awaitNextBlock(backup, () -> backup.submit(TOPIC, body));
+            }
+            for (AppMessage message : tail) {
+                assertThat(ingress.pendingMessageStatus(message.getMessageId())).hasValueSatisfying(status ->
+                        assertThat(status.state()).isEqualTo(PendingMessageStatus.State.PENDING));
+                assertThat(ids(backup.pendingMessagesForTesting())).doesNotContain(message.getMessageIdHex());
+                assertThat(isFinal(ingress, message.getMessageIdHex())).isFalse();
+            }
+            assertThat(resequenced(ingress)).isZero();
+
+            ingress.reofferOwnPending(); // the first pass marks what is pending now
+            ingress.reofferOwnPending(); // the next offers what was pending a full pass ago
+
+            awaitTrue("both final on I and B under their original ids", () -> tail.stream().allMatch(message ->
+                    isFinal(ingress, message.getMessageIdHex()) && isFinal(backup, message.getMessageIdHex())));
+            awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
+            assertThat(resequenced(ingress)).isZero();
+            assertThat(ingress.ownPendingForTesting().aliasCount()).isZero();
+            assertThat(drops(ingress)).doesNotContainKeys("own_expired", "own_orphaned", "own_dropped_stale");
+            assertAppliedOnce(overload, ingress, backup);
+        }
+    }
+
+    /**
+     * A re-offered copy of a message the receiver still pools is a duplicate there: its pool is unchanged and the body
+     * is finalized once. A pass after finality offers nothing.
+     */
+    @Test
+    void reofferedCopyOfAPooledMessageIsADuplicate() throws Exception {
+        try (Mesh mesh = new Mesh("reoffer-pooled", 74)) {
+            AppLedgerRuntime ingress = mesh.ingress().runtime;
+            AppLedgerRuntime backup = mesh.backup().runtime;
+            String warmUp = ingress.submit(TOPIC, new byte[] {'w'});
+            awaitTrue("warm-up final under F", () -> isFinal(ingress, warmUp) && isFinal(backup, warmUp));
+            // F goes down, and the view change is held: B holds both copies pooled.
+            mesh.holdViewChange(true);
+            mesh.isolate(Mesh.FIXED);
+            List<String> pending = List.of(ingress.submit(TOPIC, new byte[] {'p', 1}),
+                    ingress.submit(TOPIC, new byte[] {'p', 2}));
+            awaitTrue("B pooled both", () -> ids(backup.pendingMessagesForTesting()).containsAll(pending));
+            int poolSize = backup.pendingMessagesForTesting().size();
+            long duplicates = duplicates(backup);
+
+            ingress.reofferOwnPending();
+            ingress.reofferOwnPending();
+            awaitTrue("both offered to B twice", () -> pending.stream()
+                    .allMatch(id -> mesh.deliveredToBackup(id) == 2));
+            awaitTrue("B counted the copies as duplicates", () -> duplicates(backup) >= duplicates + 2);
+            assertThat(pending).as("nothing finalized before the view change").noneMatch(id -> isFinal(backup, id));
+            assertThat(backup.pendingMessagesForTesting()).as("B's pool is unchanged").hasSize(poolSize);
+            mesh.holdViewChange(false);
+
+            awaitTrue("both final after the view change", () -> pending.stream()
+                    .allMatch(id -> isFinal(ingress, id) && isFinal(backup, id)));
+            awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
+            ingress.reofferOwnPending();
+            ingress.reofferOwnPending();
+            awaitNextBlock(backup, () -> backup.submit(TOPIC, new byte[] {'z'}));
+            assertThat(pending).as("a pass after finality offers nothing")
+                    .allMatch(id -> mesh.deliveredToBackup(id) == 2);
+            for (byte[] body : List.of(new byte[] {'p', 1}, new byte[] {'p', 2})) {
+                assertThat(finalizedBodies(ingress, body)).isEqualTo(1);
+                assertThat(finalizedBodies(backup, body)).isEqualTo(1);
+            }
+            assertThat(resequenced(ingress)).isZero();
+        }
+    }
+
+    /**
+     * The idle chain: after the drop nothing else is submitted. I's round becomes overdue and I votes for a view
+     * change, but B (no pooled work) does not, and with F down one vote is short of the threshold: the timeout does
+     * not finalize the two by itself. The re-offer pass does: B pools and proposes them; I, having timed out that
+     * view, does not sign its commit, so B times out too and the next view carries the prepared block. They are
+     * finalized under their original ids, nothing sequenced again.
+     */
+    @Test
+    void idleChainFinalizesTheReofferedMessages() throws Exception {
+        try (Mesh mesh = new Mesh("reoffer-idle", 74)) {
+            AppLedgerRuntime ingress = mesh.ingress().runtime;
+            AppLedgerRuntime backup = mesh.backup().runtime;
+            Overload overload = overloadThroughAViewChange(mesh);
+            List<AppMessage> tail = List.of(overload.firstOrphan(), overload.secondOrphan());
+            int timeoutVotes = mesh.timeoutVotesFromIngress();
+            awaitTrue("I's round is overdue: it votes for a view change, alone",
+                    () -> mesh.timeoutVotesFromIngress() > timeoutVotes);
+            long tip = ingress.tipHeight();
+            assertThat(tail).as("the timeout alone finalizes nothing")
+                    .noneMatch(message -> isFinal(ingress, message.getMessageIdHex()));
+
+            ingress.reofferOwnPending();
+            ingress.reofferOwnPending();
+
+            awaitTrue("both final on I and B under their original ids", () -> tail.stream().allMatch(message ->
+                    isFinal(ingress, message.getMessageIdHex()) && isFinal(backup, message.getMessageIdHex())));
+            awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
+            AppBlock block = ingress.block(ingress.messageHeight(overload.firstOrphan().getMessageId())
+                    .orElseThrow()).orElseThrow();
+            LoggerFactory.getLogger(AcceptedMessageLossTest.class).info("Idle chain: I voted alone at tip {}; the "
+                    + "re-offered messages were finalized at height {} view {} by member {}", tip, block.height(),
+                    block.view(), mesh.memberOf(block.proposer()));
+            assertThat(resequenced(ingress)).isZero();
+            assertThat(drops(ingress)).doesNotContainKeys("own_expired", "own_orphaned", "own_dropped_stale");
+            assertAppliedOnce(overload, ingress, backup);
+        }
+    }
+
+    /** Every 202 of {@code overload} finalized under its own id, once on each node; no 429 body applied. */
+    private static void assertAppliedOnce(Overload overload, AppLedgerRuntime... nodes) {
+        for (Map.Entry<String, byte[]> entry : overload.accepted().entrySet()) {
+            for (AppLedgerRuntime node : nodes) {
+                assertThat(isFinal(node, entry.getKey())).as("final under its own id: %s", entry.getKey()).isTrue();
+                assertThat(finalizedBodies(node, entry.getValue())).as("applied once: %s", entry.getKey())
+                        .isEqualTo(1);
+            }
+        }
+        for (byte[] body : overload.refused()) {
+            for (AppLedgerRuntime node : nodes) {
+                assertThat(finalizedBodies(node, body)).as("a 429 is never applied").isZero();
+            }
+        }
+    }
+
+    private static long duplicates(AppLedgerRuntime runtime) {
+        return ((Number) runtime.status().get("duplicates")).longValue();
+    }
+
+    /** What {@link #overloadThroughAViewChange} leaves: every 202 (id to body), the burst's ids, the 429 bodies. */
+    private record Overload(Map<String, byte[]> accepted, List<String> burst, List<byte[]> refused,
+                            AppMessage firstOrphan, AppMessage secondOrphan) {
+    }
+
+    /**
+     * A warm-up message final under F; then F goes down and, with the view change held, a burst of twelve overloads
+     * I's admission: 202 up to its local limit of eight, 429 after it. B's full pool drops the relayed copies of the
+     * last two 202s ({@code firstOrphan}, {@code secondOrphan}); after the view change B leads and finalizes the first
+     * six. The two stay pending on I, absent from B's pool.
+     */
+    private static Overload overloadThroughAViewChange(Mesh mesh) throws InterruptedException {
+        AppLedgerRuntime ingress = mesh.ingress().runtime;
+        AppLedgerRuntime backup = mesh.backup().runtime;
+        Map<String, byte[]> accepted = new LinkedHashMap<>(); // 202: id -> body
+        String warmUp = ingress.submit(TOPIC, new byte[] {'w'});
+        accepted.put(warmUp, new byte[] {'w'});
+        awaitTrue("warm-up final under F", () -> isFinal(ingress, warmUp) && isFinal(backup, warmUp));
+        long tip = ingress.tipHeight();
+        assertThat(mesh.memberOf(ingress.block(tip).orElseThrow().proposer())).isEqualTo(Mesh.FIXED);
+
+        // F goes down, and the view change is held until B's pool has dropped two copies: nothing is finalized
+        // meanwhile, so the burst overloads I's admission.
+        mesh.holdViewChange(true);
+        mesh.isolate(Mesh.FIXED);
+        List<byte[]> refused = new ArrayList<>();
+        List<String> burst = new ArrayList<>();
+        for (int index = 0; index < 12; index++) {
+            byte[] body = {'a', (byte) index};
+            try {
+                String id = ingress.submit(TOPIC, body);
+                accepted.put(id, body);
+                burst.add(id);
+            } catch (PoolFullException overloaded) {
+                refused.add(body); // 429
+            }
+        }
+        assertThat(burst).as("202 up to the local limit").hasSize(Mesh.INGRESS_LOCAL_LIMIT);
+        assertThat(refused).as("429 after it").hasSize(12 - Mesh.INGRESS_LOCAL_LIMIT);
+        awaitTrue("B's full pool dropped the relayed copies of the last two 202s",
+                () -> drops(backup).getOrDefault("pool_full", 0L) == 2);
+        assertThat(burst).as("B's pool still holds six: nothing of the burst finalized yet")
+                .noneMatch(id -> isFinal(backup, id));
+        AppMessage firstOrphan = pooled(ingress, burst.get(6));
+        AppMessage secondOrphan = pooled(ingress, burst.get(7));
+
+        // View change: B leads and finalizes what its pool holds. The two dropped copies stay pending on I.
+        mesh.holdViewChange(false);
+        awaitTrue("B finalizes the first six after the view change",
+                () -> burst.subList(0, 6).stream().allMatch(id -> isFinal(ingress, id)));
+        AppBlock afterViewChange = ingress.block(ingress.messageHeight(hex(burst.get(0))).orElseThrow())
+                .orElseThrow();
+        assertThat(mesh.memberOf(afterViewChange.proposer())).isEqualTo(Mesh.BACKUP);
+        assertThat(afterViewChange.view()).as("proposed after a view change").isPositive();
+        assertThat(isFinal(ingress, firstOrphan.getMessageIdHex())).isFalse();
+        assertThat(isFinal(ingress, secondOrphan.getMessageIdHex())).isFalse();
+        return new Overload(accepted, burst, refused, firstOrphan, secondOrphan);
+    }
+
+    /**
+     * The id {@code accepted} ends as: itself once finalized, or the copy its current id leads to (as a client follows
+     * {@code currentMessageId}, at most four hops). Null while it is not finalized under either.
+     */
+    private static String finalizedAs(AppLedgerRuntime runtime, String accepted) {
+        String id = accepted;
+        for (int hop = 0; hop <= 4; hop++) {
+            if (isFinal(runtime, id)) {
+                return id;
+            }
+            Optional<PendingMessageStatus> status = runtime.pendingMessageStatus(hex(id));
+            if (status.isEmpty() || status.get().currentMessageId().equals(id)) {
+                return null;
+            }
+            id = status.get().currentMessageId();
+        }
+        return null;
+    }
+
+    private static AppMessage pooled(AppLedgerRuntime runtime, String id) {
+        return runtime.pendingMessagesForTesting().stream().filter(m -> m.getMessageIdHex().equals(id)).findFirst()
+                .orElseThrow();
     }
 
     /**
@@ -302,6 +638,8 @@ class AcceptedMessageLossTest {
             assertThat(drops(node.runtime)).containsEntry("stale_seq", 1L);
 
             node.runtime.stop();
+            // The ledger closes after stop() returns; restarting before that hits its RocksDB lock.
+            assertThat(node.runtime.awaitStopped(java.time.Duration.ofSeconds(30))).isTrue();
             node.runtime.start();
             AppMessage admitted = signed(peer, "floor-restart", 76, new byte[] {2});
             node.runtime.onInboundMessages(List.of(admitted));
@@ -603,6 +941,162 @@ class AcceptedMessageLossTest {
                 follower.close();
             } finally {
                 proposer.close();
+            }
+        }
+    }
+
+    /**
+     * Three members linked in process, every direction one FIFO link. Sorted by key they are F (the fixed proposer),
+     * B (the backup: F's successor, so it leads view 1 once F is down) and I (the ingress). B's pool holds six
+     * messages, so it drops relayed copies under a burst; I's local submission limit is eight.
+     */
+    private final class Mesh implements AutoCloseable {
+        static final int FIXED = 0;
+        static final int BACKUP = 1;
+        static final int INGRESS = 2;
+        static final int INGRESS_LOCAL_LIMIT = 8;
+
+        private final String[] keys = new String[3];
+        private final Node[] nodes = new Node[3];
+        private final ExecutorService[][] links = new ExecutorService[3][3];
+        private final Set<Integer> isolated = ConcurrentHashMap.newKeySet();
+        private volatile Predicate<AppMessage> dropToBackup = message -> false;
+        /** While set, timeout votes are lost on every link: no view change can complete. */
+        private volatile boolean holdViewChange;
+        private final Map<String, Integer> deliveredToBackup = new ConcurrentHashMap<>();
+        private final java.util.concurrent.atomic.AtomicInteger timeoutVotesFromIngress =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        Mesh(String chainId, int fill) {
+            List<byte[]> seeds = new ArrayList<>(List.of(seed(fill), seed(fill + 1), seed(fill + 2)));
+            seeds.sort(Comparator.comparing(AcceptedMessageLossTest::publicKeyHex));
+            for (int member = 0; member < 3; member++) {
+                keys[member] = publicKeyHex(seeds.get(member));
+                for (int to = 0; to < 3; to++) {
+                    links[member][to] = Executors.newSingleThreadExecutor();
+                }
+            }
+            for (int member = 0; member < 3; member++) {
+                Map<String, String> settings = new HashMap<>(Map.of(AppLedgerOperatingProfile.SETTING,
+                        AppLedgerOperatingProfile.STANDALONE.id(), "consensus.round-timeout-ms", "2000"));
+                if (member == INGRESS) {
+                    settings.put(AppLedgerRuntime.LOCAL_SUBMIT_LIMIT_PERCENT_SETTING, "50");
+                }
+                List<AppChainConfig.AppPeer> peers = new ArrayList<>();
+                Set<String> endpoints = new HashSet<>();
+                for (int other = 0; other < 3; other++) {
+                    if (other != member) {
+                        peers.add(new AppChainConfig.AppPeer("m" + other, 1));
+                        endpoints.add("m" + other + ":1");
+                    }
+                }
+                AppChainConfig config = baseConfig(chainId, seeds.get(member)).memberKeysHex(Set.of(keys))
+                        .proposerKeyHex(keys[FIXED]).threshold(2).blockIntervalMs(200).maxBlockMessages(4)
+                        .poolMaxMessages(member == BACKUP ? 6 : member == INGRESS ? 16 : 10_000).peers(peers)
+                        .pluginSettings(settings).build();
+                nodes[member] = new Node(config, directory.resolve(chainId + "-" + member).toString(), null, null);
+                nodes[member].runtime.wireSharedTransport(new Port(chainId, member, endpoints), endpoints);
+            }
+            for (Node node : nodes) {
+                node.start();
+            }
+        }
+
+        Node backup() {
+            return nodes[BACKUP];
+        }
+
+        Node ingress() {
+            return nodes[INGRESS];
+        }
+
+        int memberOf(byte[] proposer) {
+            return Arrays.asList(keys).indexOf(HexFormat.of().formatHex(proposer));
+        }
+
+        /** Cut a member off: nothing it sends or is sent arrives. */
+        void isolate(int member) {
+            isolated.add(member);
+        }
+
+        /** Timeout votes (view-change requests) I sent to B. */
+        int timeoutVotesFromIngress() {
+            return timeoutVotesFromIngress.get();
+        }
+
+        /** How many copies of {@code id} I put on its link to B. */
+        int deliveredToBackup(String id) {
+            return deliveredToBackup.getOrDefault(id, 0);
+        }
+
+        /** Hold or release view changes; a released vote is sent again, in a fresh envelope, a round timeout later. */
+        void holdViewChange(boolean hold) {
+            this.holdViewChange = hold;
+        }
+
+        void dropToBackup(Predicate<AppMessage> predicate) {
+            this.dropToBackup = predicate;
+        }
+
+        @Override
+        public void close() {
+            try {
+                for (int member = 2; member >= 0; member--) {
+                    if (nodes[member] != null) {
+                        nodes[member].close();
+                    }
+                }
+            } finally {
+                for (ExecutorService[] row : links) {
+                    for (ExecutorService link : row) {
+                        link.shutdownNow();
+                    }
+                }
+            }
+        }
+
+        /** One member's side of the mesh. */
+        private final class Port extends SharedAppTransport {
+            private final int from;
+
+            Port(String chainId, int from, Set<String> endpoints) {
+                super(AppMsgSubmissionConfig.builder().chainIds(Set.of(chainId)).build(), endpoints,
+                        LoggerFactory.getLogger("in-process-mesh"));
+                this.from = from;
+            }
+
+            @Override
+            boolean isUp(String endpointKey) {
+                return true;
+            }
+
+            @Override
+            AgentOffer.Result enqueue(String endpointKey, AppMessage message) {
+                int to = Integer.parseInt(endpointKey.substring(1, endpointKey.indexOf(':')));
+                if (isolated.contains(from) || isolated.contains(to)
+                        || holdViewChange && ConsensusCodec.TOPIC_TIMEOUT.equals(message.getTopic())
+                        || from == INGRESS && to == BACKUP && dropToBackup.test(message)) {
+                    return AgentOffer.Result.ACCEPTED; // lost on the way
+                }
+                if (from == INGRESS && to == BACKUP) {
+                    deliveredToBackup.merge(message.getMessageIdHex(), 1, Integer::sum);
+                    if (ConsensusCodec.TOPIC_TIMEOUT.equals(message.getTopic())) {
+                        timeoutVotesFromIngress.incrementAndGet();
+                    }
+                }
+                AppLedgerRuntime receiver = nodes[to].runtime;
+                try {
+                    links[from][to].execute(() -> receiver.onInboundMessages(List.of(message)));
+                } catch (RejectedExecutionException closing) {
+                    // the mesh is closing
+                }
+                return AgentOffer.Result.ACCEPTED;
+            }
+
+            @Override
+            boolean requestCatchUp(String endpointKey, String chainId, long fromHeight, long toHeight,
+                                   AppPeerClient.CatchUpHandler handler) {
+                return false;
             }
         }
     }

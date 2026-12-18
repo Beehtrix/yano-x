@@ -739,10 +739,12 @@ class AppChainEngineIdentityValidationTest {
         AppLedgerStore ledger = new AppLedgerStore(directory.resolve("ledger").toString(), logger);
         CountDownLatch voted = new CountDownLatch(1);
         AtomicLong votes = new AtomicLong();
+        AtomicReference<byte[]> votedHash = new AtomicReference<>();
         AppChainEngine engine = new AppChainEngine(config, ledger, new AppMsgPool(10), new NoOpMachine(),
                 follower, new MemberGroup(members, 1), new AlwaysSequencer(), 60_000, 10,
                 config.blockMaxBytes(), (topic, body) -> {
                     if (ConsensusCodec.TOPIC_PREPARE.equals(topic)) {
+                        votedHash.set(CertifiedConsensusCodec.decodeVote(body).blockHash());
                         votes.incrementAndGet();
                         voted.countDown();
                     }
@@ -757,11 +759,15 @@ class AppChainEngineIdentityValidationTest {
             engine.onCertifiedBlocks(List.of(AppBlockCodec.serialize(certify(valid, proposer))));
             awaitTip(ledger, 1);
             assertThat(ledger.block(1).orElseThrow().l1Slot()).isZero();
-            AppBlock next = nextBlock(valid, System.currentTimeMillis(), proposer.publicKey(), ledger);
+            // Stamped as the proposer does: block 1 may be up to 1 s ahead of the clock, and a child never precedes it.
+            AppBlock next = nextBlock(valid, Math.max(System.currentTimeMillis(), valid.timestamp()),
+                    proposer.publicKey(), ledger);
             engine.onConsensusMessage(proposal(proposer, withL1(next), 1));
             engine.onConsensusMessage(proposal(proposer, next, 2));
             assertThat(voted.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(votes.get()).isEqualTo(1);
+            // The one vote is for the valid proposal, not the L1-linked one delivered first.
+            assertThat(votedHash.get()).isEqualTo(AppBlockCodec.blockHash(next));
         } finally {
             engine.close();
             engine.closeCompletion().toCompletableFuture().get(5, TimeUnit.SECONDS);

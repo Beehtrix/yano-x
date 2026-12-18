@@ -20,9 +20,37 @@ class AppChainMembershipResourceTest {
     void quorumRejectionCarriesItsStableCode() {
         AppChainResource.ChainScopedResource resource = resource();
         String key = "aa".repeat(32);
-        assertCoded(resource.addMember(new AppChainResource.ChainScopedResource.MemberRequest(key)));
-        assertCoded(resource.removeMember(new AppChainResource.ChainScopedResource.MemberRequest(key)));
+        assertCoded(resource.addMember(new AppChainResource.ChainScopedResource.MemberRequest(key, null)));
+        assertCoded(resource.removeMember(new AppChainResource.ChainScopedResource.MemberRequest(key, null)));
         assertCoded(resource.setThreshold(new AppChainResource.ChainScopedResource.ThresholdRequest(2)));
+    }
+
+    /** A member change's optional threshold reaches the gateway; absent, it is 0 (keep the current one). */
+    @Test
+    void memberChangeCarriesItsOptionalThreshold() {
+        java.util.List<String> calls = new java.util.ArrayList<>();
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "addMember", "removeMember" -> {
+                        calls.add(method.getName() + ":" + args[1]);
+                        yield null;
+                    }
+                    case "chainId" -> "chain";
+                    case "members" -> Set.of();
+                    case "effectiveThreshold" -> 2;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        AppChainResource.ChainScopedResource resource = new AppChainResource.ChainScopedResource(gateway);
+        String key = "aa".repeat(32);
+        try (Response response = resource.addMember(
+                new AppChainResource.ChainScopedResource.MemberRequest(key, 2))) {
+            assertEquals(200, response.getStatus());
+        }
+        try (Response response = resource.removeMember(
+                new AppChainResource.ChainScopedResource.MemberRequest(key, null))) {
+            assertEquals(200, response.getStatus());
+        }
+        assertEquals(java.util.List.of("addMember:2", "removeMember:0"), calls);
     }
 
     /** ADR-059 D8b: the handoff cancel is reachable next to the other governance endpoints. */

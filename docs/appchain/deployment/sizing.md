@@ -71,21 +71,37 @@ Each node's storage tier
 ([configuration reference](../../site/reference-configuration.md#storage-tiers))
 decides how much history it keeps:
 
-- `archive`, the default, keeps every trie version, block body, message id and
-  outcome record. Its disk grows with every update. Plan for the unpruned
-  figure above.
-- `prune-proofs` keeps trie versions only in a window behind the tip, plus
-  anchored versions, so the trie no longer grows with every update, only with
-  the live state. It keeps every block body,
-  message id and outcome record, so that history still grows.
+- `archive`, the default, keeps trie versions only in a window behind the tip
+  (2,000 heights by default), plus anchored versions, so the trie no longer
+  grows with every update, only with the live state. The trie history it no
+  longer keeps was about 8.4 KB per payment on the 250-million-payment
+  benchmark's archive node (ADR-076 §1.1). It keeps
+  every block body, message id and outcome record, so that history still
+  grows. It also queues each block's state write record for the state history
+  archive: about 425 B per payment raw in the same M0 measurement, and about
+  197 B once sealed into the archive's ZSTD chunks (ADR-076 §1.3a). The queue is
+  bounded by `storage.history.queue-max-mb` (default 16,384 MiB). The archive
+  directory also holds folded snapshots of the whole state, each about the live
+  state's size compressed, `snapshot-keep` (default 2) of them plus the newest
+  verified one and its base, and the oldest one when the archive does not
+  start at height 1. With `storage.history.stores` and a
+  `local-retention`, segments every store holds leave the local disk once a
+  snapshot above them is verified; without stores the archive only grows.
+  `appchain history` needs scratch disk for
+  the snapshots it materializes as tries (about the live state's size each,
+  `--bases`, default 2); it holds one chunk (at most 16 MiB, or one larger
+  record) in memory at a time.
+- `prune-proofs` keeps the same, with a 10,000-height default window and no
+  write records.
 - `prune-history` also keeps block bodies, message ids and outcome records only
   for `retention.keep-blocks` below the last anchored height.
 
-A scaled-down local run measured the difference:
+A scaled-down local run measured the difference between keeping every trie
+version and `prune-history`:
 300,000 payments in 3,000 blocks of 100, a trie window of 300 heights,
 `keep-blocks` 300, a 2 GB heap and the default node cache.
 
-| | `archive` | `prune-history` |
+| | Every trie version kept | `prune-history` |
 |---|---:|---:|
 | MPF trie nodes at the end | 956.4 MB, growing linearly | 106.5 MB, about flat from height 600 on |
 | MPF trie nodes per payment | 2,983 B | 353 B |
@@ -93,12 +109,12 @@ A scaled-down local run measured the difference:
 | Blocks | 100.9 MB | 39.0 MB |
 | Outcome records and lookup | 48.6 MB | 22.0 MB |
 
-`prune-proofs` bounds the trie the same way, but keeps every block. Its
-whole-store figure, and the full-size runs at 250 million payments, are not
-recorded yet. The whole-store figure includes the write-ahead log and files
-waiting for compaction, so it moves in a sawtooth. The pruning passes cost
-time too: a pass took 16 to 44 seconds in a 500,000-payment run with a
-100-height window.
+`archive` and `prune-proofs` bound the trie the same way, but keep every
+block. Their whole-store figures, and the full-size runs at 250 million
+payments, are not recorded yet. The whole-store figure includes the
+write-ahead log and files waiting for compaction, so it moves in a sawtooth.
+The pruning passes cost time too: a pass took 16 to 44 seconds in a
+500,000-payment run with a 100-height window.
 
 ## What limits throughput
 
@@ -156,8 +172,9 @@ under systemd.
    several payments ledgers, each with its own members and limits.
 3. **Nodes.** The recommended tier above, with the reference 2 GB heap or more.
 4. **Storage.** At the unpruned figure, 250 million × 6.2 KB ≈ 1.55 TB per
-   node per month. That is not sustainable for long on every node: run most
-   nodes in a pruning tier, and keep an `archive` node for the full history.
+   node per month. Every tier prunes trie versions, so no node keeps that
+   figure: run most nodes in `prune-proofs` or `prune-history`, and keep an
+   `archive` node for the full block history.
    The full-size run per tier is not recorded yet, so measure before you
    commit to a disk figure.
 

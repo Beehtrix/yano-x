@@ -8,11 +8,33 @@ dependencies {
     implementation project(':tooling:appchain-gateway')
     implementation libs.jackson.databind
     implementation libs.jackson.dataformat.yaml
+    // ADR-076 D8: appchain history rebuilds state with the framework's archive reader and a disk-backed MPF trie
+    // over RocksDB. RocksDB, the MPF RocksDB store and the archive's pure-Java ZSTD codec (aircompressor-v3, through
+    // framework:core) come from the JVM distribution's yano.jar, which the launcher always puts on the classpath for
+    // history; they are not shipped twice.
+    implementation(project(':framework:core')) {
+        transitive = false
+    }
+    // ADR-076 D7: the store SPI the history archive is read through; yano.jar provides it at run time.
+    compileOnly(project(':framework:api')) {
+        transitive = false
+    }
+    // ADR-076 D8: prove checks its Q-A package's entry proof with the release-matched verifier, which devtools
+    // already brings (through sdk:client); declared here because the tool calls it.
+    implementation(project(':framework:proof-verifier')) {
+        transitive = false
+    }
     runtimeOnly libs.slf4j.nop
     // Tests encode host topic state the way a node serves it.
     testImplementation(project(':framework:api')) {
         transitive = false
     }
+    // A state history archive written by the real capture, sealer and folder, and what yano.jar provides.
+    testImplementation testFixtures(project(':framework:core'))
+    testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
+    testRuntimeOnly libs.rocksdb
+    // ADR-076 T12: a bucket-only archive read through the file store, whose bundle the launcher adds.
+    testRuntimeOnly project(':connectors:publication-file')
 }
 
 application {

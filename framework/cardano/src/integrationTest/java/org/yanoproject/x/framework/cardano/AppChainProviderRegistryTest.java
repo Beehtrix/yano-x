@@ -9,6 +9,7 @@ import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures
 
 import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
+import com.bloxbean.cardano.yaci.events.api.EventBus;
 import com.bloxbean.cardano.yaci.events.impl.SimpleEventBus;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
@@ -35,6 +36,7 @@ import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSinkFactory;
 import org.yanoproject.api.plugin.PluginActivationException;
 import org.yanoproject.runtime.kernel.SubsystemHealth;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
@@ -70,6 +72,25 @@ class AppChainProviderRegistryTest {
 
     @TempDir
     Path tempDir;
+
+    private final List<AppChainSubsystem> created = new ArrayList<>();
+
+    // stop() and a failed start() return before the runtime's deferred cleanup finishes; wait for it so the
+    // temporary directory is not deleted while that cleanup still writes there. Some tests make it fail on purpose.
+    @AfterEach
+    void awaitRuntimeCleanup() {
+        List<String> pending = new ArrayList<>();
+        for (AppChainSubsystem subsystem : created) {
+            try {
+                subsystem.stop();
+                if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pending.add(subsystem.toString());
+            } catch (RuntimeException | Error cleanupFailure) {
+                if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
+                LOG.debug("cleanup of {} failed as its test arranged", subsystem, cleanupFailure);
+            }
+        }
+        assertThat(pending).as("runtime cleanup still pending after 30 s").isEmpty();
+    }
 
     @Test
     void allSixTypedProvidersResolveThroughOneRegistryWithFreshChainOutputs() {
@@ -123,6 +144,7 @@ class AppChainProviderRegistryTest {
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("effect executor factory 'broken'")
                 .hasRootCauseMessage("factory boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = builtInSubsystem(
                 "effect-failure", base, registry, Map.of());
@@ -249,6 +271,8 @@ class AppChainProviderRegistryTest {
         subsystem.start();
         subsystem.stop();
         awaitValue(closes, 1);
+        // The failed cleanup completes after stop() returns; a start before then reports that it is still draining.
+        assertThatThrownBy(() -> subsystem.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(subsystem::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
@@ -541,14 +565,13 @@ class AppChainProviderRegistryTest {
         AppChainConfig config = baseConfig("state-init-activation")
                 .stateMachineId("broken-machine")
                 .build();
-        AppChainSubsystem failed = new AppChainSubsystem(
-                config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem failed = newSubsystem(config, new SimpleEventBus(), base, registry);
 
         assertThatThrownBy(failed::start)
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("state machine 'broken-machine'")
                 .hasRootCauseMessage("state init boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = subsystem(
                 baseConfig("state-init-activation").build(), base, new TestRegistry());
@@ -583,15 +606,14 @@ class AppChainProviderRegistryTest {
                         "observers.audit.type", "broken-observer",
                         "observation.l1-network-genesis-id", "01".repeat(32)))
                 .build();
-        AppChainSubsystem failed = new AppChainSubsystem(
-                config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem failed = newSubsystem(config, new SimpleEventBus(), base, registry);
         failed.wireL1Chain(new L1TestChain().reader(), null);
 
         assertThatThrownBy(failed::start)
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("L1 observer 'broken-observer'")
                 .hasRootCauseMessage("observer factory boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = subsystem(
                 baseConfig("observer-activation").build(), base, new TestRegistry());
@@ -863,6 +885,8 @@ class AppChainProviderRegistryTest {
         assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
         assertThat(closes).hasValue(2);
         subsystem.stop();
+        // The ledger closes after stop() returns; reopening before that hits its RocksDB lock.
+        assertThat(subsystem.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         try (AppLedgerStore reopened = openStore(
                 base.resolve(chainId).toString(), LOG)) {
@@ -1060,6 +1084,9 @@ class AppChainProviderRegistryTest {
                 .anyMatch(message -> message.contains("Invalid effects.executor.* settings"))
                 .contains("ordinary sink close");
         assertThat(closes).hasValue(2);
+        // The failed cleanup can complete after start() has thrown; a start before then reports that it is still
+        // draining.
+        assertThatThrownBy(() -> failed.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(failed::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
@@ -1104,6 +1131,10 @@ class AppChainProviderRegistryTest {
                 .hasMessageContaining("Invalid effects.executor.* settings");
         assertThat(failure.getSuppressed())
                 .anyMatch(suppressed -> suppressed.getMessage().contains("ordinary sink close"));
+        // The rollback's sink close failure also fails the deferred cleanup; wait for it before reusing the path.
+        assertThatThrownBy(() -> failed.awaitStopped(Duration.ofSeconds(30)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("ordinary sink close");
 
         AppChainSubsystem replacement = builtInSubsystem(
                 "ordinary-close", base, new TestRegistry(), Map.of());
@@ -1124,6 +1155,13 @@ class AppChainProviderRegistryTest {
         assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
     }
 
+    // A failed start() can return while the engine thread is still exiting; the ledger closes when it has. A
+    // replacement on the same path must wait for that (as the host does) or RocksDB reports the lock as held.
+    private static void awaitFailedStartCleanup(AppChainSubsystem failed) {
+        assertThat(failed.awaitStopped(Duration.ofSeconds(30)))
+                .as("failed start released its ledger within 30 s").isTrue();
+    }
+
     private AppChainSubsystem subsystem(String chainId, Path base,
                                         PluginProviderRegistry registry,
                                         Map<String, String> settings) {
@@ -1137,8 +1175,7 @@ class AppChainProviderRegistryTest {
                 .pluginSettings(settings)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, new SimpleEventBus(), null,
-                base.toString(), null, registry, LOG);
+        AppChainSubsystem subsystem = newSubsystem(config, new SimpleEventBus(), base, registry);
         subsystem.wireL1Chain(new L1TestChain().reader(), null);
         return subsystem;
     }
@@ -1148,8 +1185,15 @@ class AppChainProviderRegistryTest {
             Path base,
             PluginProviderRegistry registry
     ) {
-        return new AppChainSubsystem(config, 42, null, null,
+        return newSubsystem(config, null, base, registry);
+    }
+
+    private AppChainSubsystem newSubsystem(AppChainConfig config, EventBus eventBus, Path base,
+                                           PluginProviderRegistry registry) {
+        AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, eventBus, null,
                 base.toString(), null, registry, LOG);
+        created.add(subsystem);
+        return subsystem;
     }
 
     private static AppChainConfig.Builder baseConfig(String chainId) {
@@ -1172,8 +1216,7 @@ class AppChainProviderRegistryTest {
                 .pluginSettings(settings)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
-        return new AppChainSubsystem(config, 42, null, null,
-                base.toString(), null, registry, LOG);
+        return newSubsystem(config, null, base, registry);
     }
 
     private static Map<String, String> configuredSettings() {

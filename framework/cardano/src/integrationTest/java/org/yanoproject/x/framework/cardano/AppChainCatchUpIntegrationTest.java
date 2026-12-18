@@ -17,6 +17,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+import java.util.ArrayList;
+import java.time.Duration;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -51,10 +54,14 @@ class AppChainCatchUpIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        List<String> pendingCleanup = new ArrayList<>();
         for (AppChainSubsystem subsystem : subsystems) {
             try {
                 subsystem.stop();
-            } catch (Exception ignored) {
+                // stop() returns before the deferred ledger close; @TempDir must not be deleted under it.
+                if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pendingCleanup.add(subsystem.toString());
+            } catch (Exception cleanupFailure) {
+                if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
             }
         }
         for (NodeServer server : servers) {
@@ -63,6 +70,7 @@ class AppChainCatchUpIntegrationTest {
             } catch (Exception ignored) {
             }
         }
+        assertThat(pendingCleanup).as("runtime cleanup still pending after 30 s").isEmpty();
     }
 
     @Test

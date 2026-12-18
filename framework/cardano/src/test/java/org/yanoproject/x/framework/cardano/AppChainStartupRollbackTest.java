@@ -13,11 +13,15 @@ import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSink;
 import org.yanoproject.x.framework.api.appchain.sink.FinalizedStreamSinkFactory;
 import org.yanoproject.runtime.kernel.SubsystemHealth;
 import org.yanoproject.runtime.plugins.PluginProviderRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.ArrayList;
+import java.time.Duration;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -42,6 +46,33 @@ class AppChainStartupRollbackTest {
 
     @TempDir
     Path tempDir;
+
+    // stop() and a failed start() return before the runtime's deferred cleanup finishes; wait for it so the
+    // temporary directory is not deleted while that cleanup still writes there. Some tests make it fail on purpose.
+    private static final List<AppChainSubsystem> CREATED = new CopyOnWriteArrayList<>();
+
+    private static AppChainSubsystem track(AppChainSubsystem subsystem) {
+        CREATED.add(subsystem);
+        return subsystem;
+    }
+
+    @AfterEach
+    void awaitRuntimeCleanup() {
+        List<String> pending = new ArrayList<>();
+        try {
+            for (AppChainSubsystem subsystem : CREATED) {
+                try {
+                    subsystem.stop();
+                    if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pending.add(subsystem.toString());
+                } catch (RuntimeException | Error cleanupFailure) {
+                    if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
+                }
+            }
+        } finally {
+            CREATED.clear();
+        }
+        assertThat(pending).as("runtime cleanup still pending after 30 s").isEmpty();
+    }
 
     @Test
     void fatalSinkRollbackCloseWinsAfterRemainingResourcesAreScheduled() throws Exception {
@@ -85,7 +116,7 @@ class AppChainStartupRollbackTest {
     }
 
     @Test
-    void failedStartReleasesLedgerSoSamePathCanReopenImmediately() {
+    void failedStartReleasesLedgerSoSamePathCanReopen() {
         Path ledgerBase = tempDir.resolve("ledger");
         AppChainSubsystem failed = subsystem(ledgerBase, Map.of(
                 "observers.deposits.type", "address-deposit",
@@ -99,6 +130,9 @@ class AppChainStartupRollbackTest {
                 .hasMessageContaining("L1 observers require l1.stability-depth > 0");
         assertThat(Files.isDirectory(ledgerBase.resolve(CHAIN_ID))).isTrue();
         assertThat(failed.health().status()).isEqualTo(SubsystemHealth.Status.DOWN);
+        // start() can throw while the engine thread is still exiting; the ledger closes once it has (awaitStopped,
+        // which the host's restart readiness also waits for).
+        assertThat(failed.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         // A leaked RocksDB handle would fail here with a LOCK acquisition error.
         AppChainSubsystem replacement = subsystem(ledgerBase, Map.of());
@@ -112,7 +146,7 @@ class AppChainStartupRollbackTest {
     }
 
     @Test
-    void normalStopAllowsSameSubsystemToRestart() throws InterruptedException {
+    void normalStopAllowsSameSubsystemToRestart() {
         AppChainSubsystem subsystem = subsystem(tempDir.resolve("restart-ledger"), Map.of());
         try {
             subsystem.start();
@@ -121,7 +155,8 @@ class AppChainStartupRollbackTest {
             subsystem.stop();
             assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.DOWN);
 
-            startAfterCleanup(subsystem);
+            assertThat(subsystem.awaitStopped(Duration.ofSeconds(30))).isTrue();
+            subsystem.start();
             assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
             assertThat(subsystem.tipHeight()).isZero();
         } finally {
@@ -129,28 +164,11 @@ class AppChainStartupRollbackTest {
         }
     }
 
-    // stop() returns before the runtime's deferred cleanup has finished (the host waits for it through
-    // AppLedgerManager.awaitStopped); until then start() refuses with "still draining", so retry that refusal only.
-    private static void startAfterCleanup(AppChainSubsystem subsystem) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-        while (true) {
-            try {
-                subsystem.start();
-                return;
-            } catch (IllegalStateException e) {
-                if (!String.valueOf(e.getMessage()).contains("still draining") || System.nanoTime() > deadline) {
-                    throw e;
-                }
-                Thread.sleep(10);
-            }
-        }
-    }
-
     private static AppChainSubsystem subsystem(Path ledgerBase, Map<String, String> settings) {
         AppChainConfig config = config(settings);
-        return new AppChainSubsystem(config, 42, null, null,
+        return track(new AppChainSubsystem(config, 42, null, null,
                 ledgerBase.toString(), null,
-                LoggerFactory.getLogger(AppChainStartupRollbackTest.class));
+                LoggerFactory.getLogger(AppChainStartupRollbackTest.class)));
     }
 
     private static AppChainSubsystem subsystem(
@@ -159,9 +177,9 @@ class AppChainStartupRollbackTest {
             PluginProviderRegistry registry
     ) {
         AppChainConfig config = config(settings);
-        return new AppChainSubsystem(config, 42, null, null,
+        return track(new AppChainSubsystem(config, 42, null, null,
                 ledgerBase.toString(), null, registry,
-                LoggerFactory.getLogger(AppChainStartupRollbackTest.class));
+                LoggerFactory.getLogger(AppChainStartupRollbackTest.class)));
     }
 
     private static AppChainConfig config(Map<String, String> settings) {

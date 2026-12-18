@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.rocksdb.WriteBatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
@@ -38,7 +37,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.commitBlock;
+import org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures;
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.metaPutBytes;
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.openStore;
 
@@ -212,9 +211,7 @@ class AppChainTipCertificateViewTest {
                     signatures.apply(digest)));
             byte[] hash = AppBlockCodec.blockHash(recertified);
             assertThat(hash).isEqualTo(AppBlockCodec.blockHash(block));
-            try (WriteBatch batch = new WriteBatch()) {
-                commitBlock(store, recertified, hash, block.stateRoot(), batch);
-            }
+            AppLedgerTestFixtures.rewriteTipBlock(store, recertified);
             return recertified;
         } finally {
             store.close();

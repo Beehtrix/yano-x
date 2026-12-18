@@ -5,6 +5,8 @@ import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.signer;
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.verifySnapshotPostOpen;
 import org.yanoproject.x.framework.cardano.AppChainSubsystem;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
+import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
 
 
@@ -129,7 +131,6 @@ class AppChainSnapshotTest {
                 sourceRoot,
                 null,
                 null,
-                0L,
                 wrongIdentity))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("state commitment identity");
@@ -475,6 +476,54 @@ class AppChainSnapshotTest {
         assertThat(ledgerDir.resolve(".manifest-verified-v2")).doesNotExist();
     }
 
+    /**
+     * The manifest names the newest anchor confirmation still on L1's canonical chain: with the newest anchor rolled
+     * back on L1 (reconciled without its L1 block hash, while {@code anchor_last_*} still names it) it names the
+     * canonical one, and a restore binds to it.
+     */
+    @Test
+    void snapshotManifest_namesTheNewestCanonicalAnchor() throws Exception {
+        AppChainConfig config = startSourceAndFinalize();
+        long first = source.tipHeight();
+        String id = source.submit("t", "more".getBytes(StandardCharsets.UTF_8));
+        awaitTrue("second block", () -> source.messageHeight(HexUtil.decodeHexString(id))
+                .map(height -> height > first).orElse(false));
+        long second = source.messageHeight(HexUtil.decodeHexString(id)).orElseThrow();
+        AppLedgerStore ledger = ledgerOf(source);
+        ledger.metaPutAll(Map.of("anchor_last_height", second), Map.of(
+                "anchor_last_tx", "bb".repeat(32).getBytes(StandardCharsets.UTF_8),
+                AnchorConfirmations.META_KEY, AnchorConfirmations.encode(List.of(
+                        new AnchorConfirmations.Confirmation(1, first, "aa".repeat(32), 100,
+                                AppBlockCodec.blockHash(source.block(first).orElseThrow()), new byte[32]),
+                        new AnchorConfirmations.Confirmation(first + 1, second, "bb".repeat(32), 200,
+                                AppBlockCodec.blockHash(source.block(second).orElseThrow()), null)))));
+
+        Path snapshotDir = tempDir.resolve("snapshot-canonical");
+        source.snapshot(snapshotDir.toString());
+        var manifest = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                Files.readAllBytes(snapshotDir.resolve("snapshot-manifest.json")));
+        assertThat(manifest.path("lastAnchorTx").asText()).isEqualTo("aa".repeat(32));
+        assertThat(manifest.path("lastAnchorToHeight").asLong()).isEqualTo(first);
+
+        Path restoreBase = tempDir.resolve("restore-canonical");
+        restore(snapshotDir, restoreBase.resolve("snap-chain"));
+        AppChainSubsystem restored = new AppChainSubsystem(config, 42, null, null,
+                restoreBase.toString(), null, log);
+        try {
+            restored.start();
+            assertThat(restoreBase.resolve("snap-chain").resolve(".manifest-verified-v2")).exists();
+        } finally {
+            restored.close();
+        }
+    }
+
+    private static AppLedgerStore ledgerOf(AppChainSubsystem subsystem) throws ReflectiveOperationException {
+        java.lang.reflect.Field field = org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime.class
+                .getDeclaredField("ledger");
+        field.setAccessible(true);
+        return (AppLedgerStore) field.get(subsystem);
+    }
+
     @Test
     void emptyLedgerSnapshot_bindsMembership() throws Exception {
         AppChainConfig config = sourceConfig("snap-chain");
@@ -618,7 +667,7 @@ class AppChainSnapshotTest {
         try {
             String id = foreign.submit("t", "foreign".getBytes(StandardCharsets.UTF_8));
             awaitTrue("foreign finalized", () -> foreign.messageHeight(HexUtil.decodeHexString(id)).isPresent());
-            foreign.addMember(pubD);
+            foreign.addMember(pubD, 2);
             foreignHeight = foreign.snapshot(foreignSnapshot.toString());
         } finally {
             foreign.close();
@@ -668,30 +717,32 @@ class AppChainSnapshotTest {
         java.math.BigInteger wrap = java.math.BigInteger.ONE.shiftLeft(64);
         StateCommitmentIdentity identity = ledgerStateIdentity(source);
         String anchorTx = "ab".repeat(32);
+        byte[] journal = AnchorConfirmations.encode(List.of(
+                new AnchorConfirmations.Confirmation(1, 1, anchorTx, 100, new byte[32], new byte[32])));
 
         // Baseline: the manifest as written binds
-        verifySnapshotPostOpen(manifest, height, blockHash, "snap-chain", root, null, null, 0L,
+        verifySnapshotPostOpen(manifest, height, blockHash, "snap-chain", root, null, null,
                 identity);
 
         // A height that narrows to the tip only after wrapping is refused
         var wrappedHeight = manifest.deepCopy().put("height", wrap.add(java.math.BigInteger.valueOf(height)));
         assertThatThrownBy(() -> verifySnapshotPostOpen(wrappedHeight, height, blockHash, "snap-chain",
-                root, null, null, 0L, identity))
+                root, null, null, identity))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("'height'");
         var textHeight = manifest.deepCopy().put("height", Long.toString(height));
         assertThatThrownBy(() -> verifySnapshotPostOpen(textHeight, height, blockHash, "snap-chain",
-                root, null, null, 0L, identity))
+                root, null, null, identity))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("'height'");
 
         // Same for the anchor height
         var anchored = manifest.deepCopy().put("lastAnchorTx", anchorTx).put("lastAnchorToHeight", 1L);
-        verifySnapshotPostOpen(anchored, height, blockHash, "snap-chain", root, null, anchorTx, 1L,
+        verifySnapshotPostOpen(anchored, height, blockHash, "snap-chain", root, null, journal,
                 identity);
         var wrappedAnchor = anchored.deepCopy().put("lastAnchorToHeight", wrap.add(java.math.BigInteger.ONE));
         assertThatThrownBy(() -> verifySnapshotPostOpen(wrappedAnchor, height, blockHash, "snap-chain",
-                root, null, anchorTx, 1L, identity))
+                root, null, journal, identity))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("'lastAnchorToHeight'");
     }
