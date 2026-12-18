@@ -38,7 +38,8 @@ import java.util.function.LongSupplier;
  * <p>The walk is contiguous from the body cursor and stops at the first height without such a segment (a gap, a
  * segment without a body part, a check that failed or is not yet made), and it only looks at segments the horizon of
  * rules 1 and 2 has reached, so the checks run as segments enter it; a pass checks new segments for at most
- * {@link #PASS_BUDGET_NANOS} (at least one), and the next pass continues where it stopped. It never passes a height
+ * {@link #PASS_BUDGET_NANOS} (at least one), weighed once per height so each height's candidates are all tried in
+ * one pass, and the next pass continues where it stopped. It never passes a height
  * this node still has queued for sealing (it stops below the oldest one, whatever a store holds), and a segment that
  * ends above this node's tip is not yet a candidate. Where a local copy covers a height only local copies are tried;
  * a segment is fetched only for a height no local copy covers. Nothing is persisted: after a restart
@@ -223,7 +224,6 @@ final class StateHistoryBodyArchive {
         long at = cursor;
         String heldBy = null;
         boolean checked = false;
-        walk:
         while (!stopping) {
             long next = at + 1;
             if (next > tip || next > rules) {
@@ -262,18 +262,18 @@ final class StateHistoryBodyArchive {
                         : "height " + next + " is in no sealed segment yet (a gap, or not sealed)";
                 break;
             }
+            // The budget is weighed once per height, so every candidate of a height is tried in the same pass.
+            boolean unchecked = candidates.stream().anyMatch(candidate -> !nodeChecked.contains(candidate.name())
+                    || !storeChecked.contains(candidate.name()));
+            if (unchecked && checked && nanoClock.getAsLong() - nowNanos > PASS_BUDGET_NANOS) {
+                heldBy = "this coverage pass's time budget is spent at height " + next + "; the next pass continues";
+                break;
+            }
+            checked |= unchecked;
             candidates.sort(Comparator.comparingLong(StateHistoryArchiveView.Segment::to).reversed());
             String reason = null;
             StateHistoryArchiveView.Segment passed = null;
             for (StateHistoryArchiveView.Segment candidate : candidates) {
-                boolean unchecked = !nodeChecked.contains(candidate.name())
-                        || !storeChecked.contains(candidate.name());
-                if (unchecked && checked && nanoClock.getAsLong() - nowNanos > PASS_BUDGET_NANOS) {
-                    heldBy = "this coverage pass's time budget is spent at height " + next + "; the next pass "
-                            + "continues";
-                    break walk;
-                }
-                checked |= unchecked;
                 String why = qualify(candidate, localSegments, cursor, current);
                 if (why == null) {
                     passed = candidate;

@@ -548,6 +548,42 @@ class StateHistoryBodyArchiveTest {
     }
 
     /**
+     * N8: the budget is weighed once per height, so a candidate that keeps failing does not keep a later candidate of
+     * the same height from being tried once the budget is spent.
+     */
+    @Test
+    void aSpentBudgetStillTriesEveryCandidateOfTheHeight() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fives = fixture("fives", SETTINGS, store);
+        commitByHeight(fives.chain, 10, 2);
+        fives.sealer.runOnce(); // 1-5, 6-10
+        fives.uploader.runOnce();
+        Fixture fours = fixture("fours", SETTINGS.withSealing(4, 1L << 30, 900), store);
+        commitByHeight(fours.chain, 10, 2);
+        fours.sealer.runOnce(); // 1-4, 5-8
+        fours.uploader.runOnce();
+        // 1-5, tried first for height 1, cannot be fetched.
+        String damaged = fives.segment(1).getFileName().toString();
+        String key = store.objects.keySet().stream().filter(k -> k.contains(damaged) && k.endsWith("bodies-0.zst"))
+                .findFirst().orElseThrow();
+        store.objects.get(key)[3] ^= 1;
+
+        Fixture node = fixture("spent", SETTINGS, store);
+        commitByHeight(node.chain, 10, 2);
+        // Joined from a checkpoint at height 10: those heights are not queued here.
+        node.chain.queue.deleteRange(1, 10);
+        node.chain.queue.forget(1, 10);
+        node.uploader.runOnce();
+        node.bodies().horizon(() -> 10);
+        node.bodies().nanoClock(() -> node.nanos().addAndGet(StateHistoryBodyArchive.PASS_BUDGET_NANOS + 1));
+        node.sealer.checkNow(); // 1-5 fails; 1-4 is fetched in the same pass
+        node.uploader.runOnce();
+        node.sealer.checkNow();
+        assertThat(node.strippable()).isEqualTo(4);
+        assertThat(node.bodies().published().orElseThrow().heldBy()).contains("time budget is spent at height 5");
+    }
+
+    /**
      * T20's latency clause: with a cold backlog of large blocks, each strip tick on the runtime's single-thread
      * executor stops at 1,000 blocks or about 250 ms, and a proposal sharing that executor waits at most for one
      * tick; the median proposal waits as long as without strips.
