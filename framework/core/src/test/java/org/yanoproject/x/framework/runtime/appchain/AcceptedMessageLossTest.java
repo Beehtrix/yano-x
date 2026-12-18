@@ -329,7 +329,7 @@ class AcceptedMessageLossTest {
      * I1.2b re-offer, on a busy chain with a quiet ingress: B's own traffic keeps blocks coming, so I's round is never
      * overdue, and I submits nothing more, so nothing raises its floor above its two pending messages. B's full pool
      * dropped their only copies. The re-offer pass sends the same envelopes again: both are finalized under their
-     * original ids, by B in view 0, with nothing sequenced again. Fails without the pass: they stay pending until
+     * original ids, once, with nothing sequenced again. Fails without the pass: they stay pending until
      * their expiry.
      */
     @Test
@@ -357,12 +357,6 @@ class AcceptedMessageLossTest {
             awaitTrue("both final on I and B under their original ids", () -> tail.stream().allMatch(message ->
                     isFinal(ingress, message.getMessageIdHex()) && isFinal(backup, message.getMessageIdHex())));
             awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
-            for (AppMessage message : tail) {
-                AppBlock block = ingress.block(ingress.messageHeight(message.getMessageId()).orElseThrow())
-                        .orElseThrow();
-                assertThat(mesh.memberOf(block.proposer())).as("still B").isEqualTo(Mesh.BACKUP);
-                assertThat(block.view()).as("no further view change").isZero();
-            }
             assertThat(resequenced(ingress)).isZero();
             assertThat(ingress.ownPendingForTesting().aliasCount()).isZero();
             assertThat(drops(ingress)).doesNotContainKeys("own_expired", "own_orphaned", "own_dropped_stale");

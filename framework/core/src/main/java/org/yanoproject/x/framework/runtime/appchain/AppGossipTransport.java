@@ -23,6 +23,13 @@ final class AppGossipTransport {
     static final int PRIORITY_BLOCKS_IN_FLIGHT = 4;
     /** Below this many envelopes a reply is validated on the calling (event-loop) thread. */
     static final int PARALLEL_VALIDATION_THRESHOLD = 32;
+    /**
+     * The server agent's per-session processed-id cache, at its minimum (Yaci treats anything below 1 as 1). The
+     * runtime's seen-id set is the dedup, and it lets a copy its full pool dropped in again (ADR-060 D5); a larger
+     * agent cache would acknowledge that id unread when the same session offers it again (a re-offer, a locked
+     * proposal's re-gossip). The cost is a body pulled again when a session re-announces an id.
+     */
+    static final int PROCESSED_ID_CACHE = 1;
 
     private AppGossipTransport() {
     }
@@ -56,6 +63,7 @@ final class AppGossipTransport {
                 .maxPendingMessages(pending)
                 .maxPendingPriorityMessages(priority)
                 .maxPendingPriorityBytes(priorityBytes)
+                .processedMessageIdCacheSize(PROCESSED_ID_CACHE)
                 .priority(message -> AppChainSystemTopics.isPriorityDiffusion(message.getTopic()));
     }
 

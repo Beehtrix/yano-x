@@ -420,8 +420,12 @@ Submission notes:
   `GET /messages/{id}` answers **410** `DROPPED_STALE` and you can resubmit
   it. While a message is still pending above the node's floor, the node
   re-offers the same envelope, under the same id, to its peers on its periodic
-  sweep (every 30 s, after one full interval pending); a peer that already
-  holds it counts a duplicate. 202 is not finality: wait for the message (or for payments the
+  sweep (every 30 s, after one full interval pending): a peer whose full pool
+  dropped the first copy admits it, and a peer that still holds it, or has
+  finalized it, counts a duplicate. The re-offer is best effort and reaches
+  this node's direct peers only, so with a fixed proposer connect every member
+  directly to the proposer; a message that is still not final expires at its
+  TTL. 202 is not finality: wait for the message (or for payments the
   receipt by intent id). Before resubmitting a message that is not final
   within its TTL, look it up by its idempotency key, not by its message id.
 - **Replay protection (sender-seq)**: every envelope carries a per-sender
