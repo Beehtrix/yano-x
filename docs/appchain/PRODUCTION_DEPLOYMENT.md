@@ -134,7 +134,8 @@ nesting).
   a fold waits for `min-free-mb` free there. The per-block entries (one per height, never changed) are not part of
   each snapshot: every fold appends only its own interval's entries to `entries/` as shared parts that later
   snapshots reference by path and SHA-256, and the folder never deletes them, so `entries/` grows with the chain's
-  height (compressed, roughly 100 bytes a height) and every store holds one copy of it. A referenced part that is
+  height (about 108 bytes a height compressed, 3.4 GB a year at one block a second) and every store holds one copy
+  of it. A referenced part that is
   missing or damaged holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it from local
   segments or `appchain history import` restores it; `verify` names it and refuses the snapshots referencing it
   without marking them bad. An archive directory or store prefix holding a snapshot written before entry parts
