@@ -30,7 +30,7 @@
   validator, and it moves old historical proofs to a rebuild path. The risk is availability of history and
   interference with throughput, not safety of funds or finality.
 
-**Notation.** D1–D11 are decisions, H1–H11 invariants, T1–T23 tests, M0–M8 milestones, Q1–Q9 open questions. `core/`
+**Notation.** D1–D11 are decisions, H1–H11 invariants, T1–T23 tests, M0–M8 milestones, Q1–Q12 open questions. `core/`
 is `framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/`, `pub/` is
 `framework/publication/src/main/java/org/yanoproject/x/framework/publication/`. "Write record H" is the set of
 application state writes of block H (D2). All settings named here are node-local, restart-required, and never part of
@@ -145,8 +145,9 @@ every frame decoded back and compared). The script and outputs are not yet in th
 - **Every snapshot holds every height's per-block entry.** The kernel writes one entry per block and never changes or
   deletes it (ADR-071 D1; `entryKey(H)` is a 40-byte prefix plus `u64be(H)`,
   `framework/api/.../transition/FinalizedBlockMessageRootIndex.java:20-24`). One entry costs about 106 B in D4's codec
-  (**estimate**: a synthetic entry of three 32-byte hashes and a 48-byte key, CBOR and ZSTD-3). A snapshot at height H
-  is therefore about the account part (174 MB at 1 M accounts, measured in the M4 qualification) plus 106 B × H.
+  (r16's **estimate**: a synthetic entry of three 32-byte hashes and a 48-byte key, CBOR and ZSTD-3); M8 measured
+  107.6 B per height (T22, r16b). A snapshot at height H is therefore about the account part (r16 took 174 MB at
+  1 M accounts from the M4 qualification; M8 measured 104.8 MB in T22's payment shape, r16b) plus 107.6 B × H.
 - **The bucket keeps every snapshot.** The uploader copies every snapshot to every store (M5:
   `StateHistoryUploader.java:29-31`, `:268-272`), and a store has no delete (`StatePublicationStore.java:14`). So r15h's
   snapshot bytes in a store grow with the square of chain age. At 1 M accounts and one block a second (31.5 M heights a
@@ -157,7 +158,8 @@ every frame decoded back and compared). The script and outputs are not yet in th
   | 100,000 (default) | ~0.58 TB | ~2.7 TB | ~10 TB | ~53 TB |
   | 5,000 | ~11.6 TB | ~54 TB | ~200 TB | ~1,070 TB |
 
-  §7 did not count this. r15h's D5 already noted that "a later optimisation can keep them in their own append-only
+  The table uses r16's figures (174 MB, 106 B); with M8's measured ones (104.8 MB, 107.6 B; r16b) each cell moves
+  by about 2 % at most, because the entry term dominates. §7 did not count this. r15h's D5 already noted that "a later optimisation can keep them in their own append-only
   parts"; r16 makes it a decision (D5, M8).
 - **Old proofs are slow (qualification T4/Q6, 96/s, 1 M accounts, run under contention; report
   `bench250-work/adr076-qual/REPORT.md`).** Materializing a base took 251–474 s. A proof above a base took 0.6 s at
@@ -166,8 +168,12 @@ every frame decoded back and compared). The script and outputs are not yet in th
   per-block entries, so at year 5 (about 158 M entries) a cold old-balance proof takes more than an hour whatever
   the snapshot interval: about 1.3 hours at M0's on-heap rate (about 20 minutes per 40 M entries), and about 11–21
   hours at the disk path's rate measured above (251–474 s for about 1 M entries, under contention). `verify` checks a
-  snapshot by the same materialization (the qualification's "about 7 minutes" per snapshot at 1 M accounts), and so
-  does import's check of a base, so both grow with chain age too (r16a).
+  snapshot by the same materialization, and so does import's check of a base, so both grow with chain age too
+  (r16a).
+- **M8 measured it (r16b, T4).** Materializing the snapshot at 10 M heights (11,000,100 entries at 1 M accounts) took
+  4,100 s (68 minutes), 372.7 µs an entry; at 3,000,100 entries it was 154.9 µs (contended). The cost per entry rises
+  with the entry count. At 372.7 µs a year-5 snapshot (157.7 M heights, about 158.7 M entries) takes at least
+  16.4 hours to `verify`, above D5's trigger of about 14 hours: **D5's trigger has fired** (Q10).
 
 ## 2. Goals and non-goals
 
@@ -303,7 +309,7 @@ set that cannot express "all keys").
   lease, no gate, no watermark in the pruner.
 - **Bound: when the queue is full, new heights are not captured.** The node keeps an exact byte counter of queued
   record bytes: rebuilt from the column family at start, charged when a record is staged, uncharged if that commit's
-  durable write fails, and lowered at seal. It is an admission bound, not a correctness input. A record of size `r` is admitted only if
+  durable write fails, and lowered at seal and by a drop (below). It is an admission bound, not a correctness input. A record of size `r` is admitted only if
   `counter + r ≤ storage.history.queue-max-mb` (default 16,384) and the ledger volume's free space is at least
   `storage.history.min-free-mb` (default 4,096) plus `r`, from a sample no older than five seconds; a stale or
   unavailable sample counts as low space. Otherwise the commit batch writes no record; it opens or extends a
@@ -316,6 +322,15 @@ set that cannot express "all keys").
   or in a sealed segment that is present (D6); every other height is a **gap**. Skip notes only explain gaps, so a lost
   segment or a lost repair becomes a gap by itself, and an import closes one by being present: no record has to be
   written or edited for coverage to be right, and no writer can race another.
+- **Dropping unreadable queued records (r16b, PR #249).** A queued record that cannot be read stops sealing at its
+  height on every pass. An operator drops queued heights whose write record cannot be read with
+  `POST …/admin/history/drop-unreadable {from,to}` (privileged; an admin route, because the node holds the RocksDB
+  lock). A height is unreadable when its own parts, read one by one until a part is absent or its read reports
+  corruption, are none or do not decode whole; a damaged neighbour never makes a height unreadable. A range with a
+  readable or unqueued height is refused. Drops run one at a time. One synced batch deletes the range and writes the
+  skip note `dropped-unreadable`, and the byte counter drops by the bytes deleted; the range is then a gap that status
+  reports as `DEGRADED` (D6), also after a restart, until `appchain history import` fills it (D9). The drop repairs
+  records only: corruption in RocksDB's own files means restoring the ledger.
 - **Write stalls.** `app_state_changes` shares the ledger's WAL and write path. Its write volume is about 5 % of the
   bytes each block already writes. Its L0 and pending-compaction stall triggers (`level0_slowdown/stop_writes_trigger`,
   `soft/hard_pending_compaction_bytes_limit`) are disabled so that this column family alone can never stop the
@@ -377,8 +392,10 @@ give different names for the same heights; that is an overlap, which is allowed 
   and SHA-256 (the decode check, and the content's identity across recompression) and the compressed size and SHA-256
   (the stored object, which may differ between compressor versions). A snapshot manifest also lists, in height order,
   every entry part the snapshot uses, by path (`entries/<name>`, relative to the archive root or the store prefix), first
-  and last height, row count and the same sizes and checksums (r16). That list repeats in every later manifest, so a
-  manifest grows with its snapshot's height (§7, r16a). Uploads, D7 and D11 check stored objects by the
+  and last height, row count and the same sizes and checksums (r16). A snapshot manifest's `rows` counts its
+  state-part rows only; each entry part carries its own row count (r16b). That list repeats in every later manifest,
+  so a manifest grows with its snapshot's height, about 285 B per listed entry part (§7, r16a; measured in T23,
+  r16b), and must stay under the bucket reader's 64 MiB manifest read cap (D5). Uploads, D7 and D11 check stored objects by the
   compressed checksum. Coverage lists objects by size (D6), so a damaged object of the right size counts as present
   until `verify` or a read finds it; that read refuses and names it (H3).
 - **Compressor.** aircompressor-v3 (§13), pure Java only (`ZstdJavaCompressor`, `ZstdJavaDecompressor`); the archive
@@ -453,7 +470,8 @@ node-local option.
   parts, which are written once and referenced by every later snapshot's manifest (D4). Below, `blockKey(H)` is
   `entryKey(H)`: `FinalizedBlockMessageRootIndex.KEY_PREFIX` followed by `u64be(H)` (ADR-071 D1, §1.5).
   - **Fold.** Before reusing `snapshot(S₁)`'s entry-part list, the fold checks that each listed part exists at its
-    manifest size (r16a); otherwise it waits, as for a gap, and reports the part. Each height's write record is
+    manifest size (r16a); a missing or wrong-size part is rewritten from the local segments when they hold its
+    heights (below), otherwise the fold waits, as for a gap, and reports the part (r16b). Each height's write record is
     checked as it is read (r16a): it holds exactly one write to a key with the entry prefix
     (`FinalizedBlockMessageRootIndex.KEY_PREFIX`; not all of `~yano/`, which also holds mutable framework keys such as
     `~yano/obs/…`), and that write is a put of `blockKey(H)` for its own height H; anything else fails the fold (an
@@ -473,37 +491,56 @@ node-local option.
     does across parts today (M5: `StateHistoryArchiveView.java:518-521`). The trie, the root and the proofs are those
     of the whole snapshot, which still verifies as a whole against `stateRoot(S)`; `verify` checks every file the
     manifest lists, referenced entry parts included, by compressed size and SHA-256 before it writes a verified marker.
-  - **Local entry parts are never deleted (r16a).** They take about 3.3 GB a year of chain age in all, so retention
-    leaves them: no reference counting, no collection. Stores never delete either (D7).
+  - **Local entry parts are never deleted (r16a).** They take about 3.39 GB a year of chain age in all (T23, r16b),
+    so retention leaves them: no reference counting, no collection. Stores never delete either (D7).
   - **A damaged entry part is a damaged file, not a `bad` snapshot (r16a).** A referenced part that is missing, has
     the wrong size or fails its checksum makes `verify` refuse each snapshot that references it and name the part.
     `verify` lists every readable manifest for this, also one whose parts are missing (M5's scan leaves such a
     snapshot out of its list, `StateHistoryArchiveView.java:182-190`). The part is restored in place, by name and
-    SHA-256: the folder rewrites it from the local segments `from..to` when they are present and the result matches
-    the manifest's compressed SHA-256. If the segments are absent, or the rewrite does not match (another compressor
-    version), status names the part and the operator runs `appchain history import --from <store | dir>`, which
-    restores it (D9; M8 work). Every snapshot that references it is then whole again. When `verify` refuses a snapshot
+    SHA-256. The folder rewrites only a missing or wrong-size part (r16b), from the local segments `from..to` when
+    they are present and the result matches the manifest's compressed SHA-256. Damage that keeps the size is caught
+    by `verify` (or a read) and restored by import. If the segments are absent, or the rewrite does not match (another
+    compressor version), status names the part and the operator runs `appchain history import --from <store | dir>`,
+    which restores it (D9; M8, PR #255). A part lost after its local segments were deleted (D7), before any snapshot that
+    references it reached a store, holds the fold until the segments are copied back (r16b). Every snapshot that
+    references it is then whole again. When `verify` refuses a snapshot
     for a damaged part it removes that snapshot's `verified` marker; pins are unaffected (they depend on `bad` only);
     the next successful `verify` writes it again. `bad` stays for root mismatches only. A pinned base with a damaged
     part stays pinned, and its healthy parts are kept.
-  - **Cost.** A fold writes the entries of its own interval (about 10.6 MB at 100,000 heights) instead of all of
-    them. Snapshot payload bytes in a store become about (snapshots × account part) + 3.3 GB of entries a year; the
-    manifests, which repeat the part list, add a small term that grows with chain age (§7).
-- The account part is about 195 B per live account (r14 format, 1 M accounts; Parquet was 237 B; 174 MB measured at
-  1 M accounts in the M4 qualification): about 2 GB at 10 M accounts.
+  - **Refusal scope (r16b).** A rebuild (D8) skips a snapshot refused for an entry part for that query only, so a
+    long-running `serve` uses it again once the part is restored; a snapshot whose root does not match is excluded
+    for the rest of that `serve` instance's life (H3).
+  - **Cost.** A fold writes the entries of its own interval instead of all of them: 10.76 MB at 100,000 heights
+    (107.6 B a height, T22, r16b). At the default interval that is **two** entry parts a fold (99,864 rows and 136
+    rows): 100,000 entries of about 168 B raw exceed D4's 16 MiB chunk bound. At 5,000 a fold writes one. Snapshot
+    payload bytes in a store become about (snapshots × account part) + 3.39 GB of entries a year (T23); the manifests,
+    which repeat the part list, add a term that grows with chain age (§7).
+  - **Manifest bound (r16b).** A manifest lists every entry part since genesis, about 285 B each: it grows by about
+    570 B a snapshot at the default interval (two parts) and 282 B at 5,000 (one part), measured in T23 as
+    2,414 + 570 · *i* and 600 + 282 · *i* bytes for snapshot *i*. Snapshots since genesis × bytes per snapshot must
+    stay under the bucket reader's 64 MiB manifest read cap (M5: `StoreStateHistorySource.java:36`). At year 10 the
+    largest manifest is 1.8 MB at the default and 17.8 MB at 5,000.
+- The account part is about 195 B per live account (r14 format on M0's payment state, 1 M accounts; Parquet was
+  237 B): about 2 GB at 10 M accounts. M8 measured 104.8 MB at 1 M accounts in T22's payment shape (36-byte keys,
+  100-byte values), against the 174 MB of the M4 qualification that r16 used (r16b).
 - **Interval (r16, maintainer): `snapshot-every-heights` stays 100,000.** An old-balance proof is an offline, rare
   auditor operation. It takes minutes to hours, depending on chain age (materialization grows with the per-block
   entries) and on the distance from the nearest snapshot (§1.5, T4). Payment and message inclusion proofs are
   unaffected: they come from block data in milliseconds. Operators who want faster old proofs lower the interval;
-  each extra snapshot costs one account part in every store (at 1 M accounts about 0.55 TB a year at 10,000 and
-  1.1 TB at 5,000), a fold (13–34 s in the qualification) and one `verify` of it. `verify` and import's check
-  materialize the snapshot, so their time grows with chain age like a cold proof's (§1.5): about 7 minutes per
-  snapshot at 1 M accounts early on, hours per snapshot after some years. M8 measures both at two chain ages. **Trigger
-  (r16a):** if M8's projected per-snapshot `verify` at year 5 exceeds half the snapshot interval (about 14 hours at
-  the default and one block a second), a revision follows. It is judged on M8's uncontended figure, not the contended
-  11–21 hours of §1.5, and firing it does not block M8's merge. The candidate is an incremental verify (advance the
-  verified `S₁` trie by the write records `S₁+1..S₂` and compare with `stateRoot(S₂)`), with two open points: it does
-  not read `S₂`'s own files, and it needs a persistent base that advances.
+  each extra snapshot costs one account part in every store (at 1 M accounts, with T22's 104.8 MB part, about
+  0.33 TB a year at 10,000 and 0.66 TB at 5,000; r16b), a fold (13–34 s in the qualification; 3.7 s each in T23's
+  run A) and one `verify` of it, and at 5,000 the manifests grow fastest (§7, Q11). `verify` and import's check
+  materialize the snapshot, so their time grows with chain age like a cold proof's (§1.5): M8 measured 68 minutes
+  for the snapshot at 10 M heights at 1 M accounts (T4, r16b), and the cost per entry rises with the entry count.
+  **Trigger (r16a):** if M8's projected per-snapshot `verify` at year 5 exceeds half the snapshot interval (about
+  14 hours at the default and one block a second), a revision follows. It is judged on M8's uncontended figure, not
+  the contended 11–21 hours of §1.5, and firing it does not block M8's merge. The candidate is an incremental verify
+  (advance the verified `S₁` trie by the write records `S₁+1..S₂` and compare with `stateRoot(S₂)`), with two open
+  points: it does not read `S₂`'s own files, and it needs a persistent base that advances. **The trigger has fired
+  (r16b, M8's T4):** 372.7 µs an entry at 11,000,100 entries (run alone among the benchmark's own runs; other builds
+  shared the machine), so a year-5 snapshot (about 158.7 M entries) takes at least 16.4 hours to `verify`, above
+  about 14 hours; the figure is a lower bound, since the cost per entry rose 2.4 times from 3 M to 11 M entries.
+  Scheduling that revision is a maintainer decision (Q10); this revision does not design it.
 - **Retention** (`storage.history.snapshot-keep`, default 2): see D7's deletion rule. Write records preserve "nothing
   lost"; snapshots only shorten rebuilds, except the **base** of a covered interval that does not start at genesis,
   which is pinned. The pin is computed from coverage (every usable snapshot that present segments do not reach from
@@ -535,7 +572,7 @@ node-local option.
      until `verify` rejects it. a segment is present if its files are local with their manifest sizes, or if every part
      is listed at its manifest size in a configured store (an upload marker alone is not presence; sizes only, so damage
      is found by `verify` or on read, D4). Each store is listed in full at start and then at a fixed interval (M3: every
-     10 minutes), so a lost or restored object is noticed without a restart. Any gap sets status `DEGRADED` and is reported with its skip note, if any. The computation repeats
+     10 minutes), so a lost or restored object is noticed without a restart. Any gap sets status `DEGRADED` and is reported with its skip note, if any (for example D3's `dropped-unreadable`, r16b). The computation repeats
      periodically; an import (D9) closes a gap by being present.
   Heights below `history/start` are outside the archive until imported.
 - **Status.** `/status` gains `storage.history`: state (`OK`, `LAGGING`, `DEGRADED`, `FAILED`, `OFF`), start, newest
@@ -578,7 +615,9 @@ node-local option.
      strip only; the local delete uses condition 1's check, made at delete time.)
   The newest manifest, the queue and local entry parts (D5, r16a) are never deleted by retention (H5). Condition 1's
   checks of a snapshot cover every file its manifest lists, referenced entry parts included, so each store alone can
-  serve it.
+  serve it. A local entry part is rebuilt from local segments only (D5): a part lost after its segments were deleted
+  locally, before any snapshot that references it reached a store, holds the fold until the segments are copied back
+  (r16b).
 - **Bucket-only reading.** The history tool lists manifests under the chain's prefix and assembles history by height
   (D4), so an archive can be read and rebuilt from the bucket alone (T12).
 
@@ -593,7 +632,9 @@ node-local option.
   - `appchain history verify [--from --to] --trust …`: every height's root checked against the trusted header root of
     that height, every snapshot (writes the verified markers, D5);
   - `appchain history block --height H --trust …`: block H with its archived messages (D11);
-  - `appchain history serve --trust …`: the same queries over read-only HTTP;
+  - `appchain history serve --trust …`: the same queries over read-only HTTP; a proof answer is `prove`'s Q-A
+    package, and `&anchor=<height>|latest` selects an L1 anchor as `--anchor` does (400 for a bad value, 404 for no
+    anchor, 409 for a refusal) (r16b, PR #249);
   - `appchain history import` (D9).
   The source is a local directory or a store (plus a local cache).
 - **Rebuild.** A disk-backed MPF (CCL `MpfTrie` over a temporary RocksDB node store), not `PrehashedTrie`. For height
@@ -605,13 +646,17 @@ node-local option.
   and is paid once per base while the LRU keeps it; folding the delta grows with the write records `S+1..H`; applying
   it grows with the keys the delta changes: the live keys touched since S, one per-block entry put per height, and
   the net deletes (r16a).
-- **Deletes of keys absent from the base are skipped (r16).** In `TrieWriter.add` only (M5:
+- **Deletes of keys absent from the base are skipped (r16) (withdrawn in r16b).** M8's T4 re-run showed no
+  demonstrated gain: the skip was slower at +1, +1,000 and +10,000 heights above the base and 1.5 % faster at
+  +99,999, in runs whose two materializations of the same base differed by 48 % (109.5 s and 73.8 s), so the numbers
+  show no gain and no loss. As this bullet required, the skip is dropped: `TrieWriter` is unchanged and the rebuilder
+  applies the net delta as before (PR #255). The r16 text follows for the record. In `TrieWriter.add` only (M5:
   `StateHistoryRebuilder.java:1052-1056`, which applies the net delta above a base for a query and for the check
   before an import, `:412-416` and `:890-892`), a delete is first looked up in the checkpoint and dropped if the key
   is absent. **Correctness:** the
   net delta holds one entry per key, its final value or a delete, so when a key is looked up the checkpoint still holds
   the base's value for it; if the base lacks the key, the state at H lacks it with or without the delete, and the MPF
-  root depends only on the final key/value set, so the root and every proof are unchanged (H3, H4). **Saving:** in the
+  root depends only on the final key/value set, so the root and every proof would be unchanged. **Saving:** in the
   payments workload every payment's replay-window marker is created and deleted five minutes later (§1.3), so in a
   delta longer than that almost every marker is a net delete of a key the base lacks. Each net delete still costs a
   lookup; the saving is the trie writes avoided for absent keys: in the pinned CCL (0.8.0-pre9) a delete of an absent
@@ -661,9 +706,11 @@ node-local option.
   computation (D6) no longer reports the gap. An imported snapshot brings every entry part it references that the
   archive lacks (a part already there under its name, with the same checksum, counts as present); they are staged and
   checked with it and installed before its directory, and `entries/` is fsynced after their renames and before the
-  directory's rename (D5, r16a). Import applies D5's single-put check to every record it checks, so a record the
+  directory's rename (D5, r16a). Whenever import installs a snapshot it fsyncs `entries/` before any snapshot
+  rename, whether or not it staged parts, so a rerun after a crash between the parts' renames and that fsync still
+  makes them durable first (r16b, PR #255). Import applies D5's single-put check to every record it checks, so a record the
   fold would reject is never installed.
-- **Restoring entry parts (M8 work; today's import does not do it).** With or without a gap, `appchain history
+- **Restoring entry parts (M8 work, PR #255; the import before M8 does not do it).** With or without a gap, `appchain history
   import --from <store | dir>` also restores every entry part that a local manifest references and that is missing
   or fails its checksum: fetched by name, checked against the local manifest's size and SHA-256, installed in place.
   T6 runs this through the CLI.
@@ -748,6 +795,11 @@ onboarding. Lines are at the base unless marked M2 (PR #233 head `5f98fa3a0`).
   `archive-bodies` is on, D7 never deletes a local segment with heights above the body cursor. The rule is contiguous
   and a segment never spans a gap, so a gap (D9) or a segment without a body part (sealed before the setting was on)
   holds stripping there.
+- **Pass budget (r16b, PR #249).** A coverage pass spends at most 15 s on segments it has not checked yet (fetching and
+  checking new segments in the strip horizon, above), always making at least one check, so a large backlog never holds the
+  sealer thread for minutes. The budget is weighed once per height, before its candidates, so all candidate segments
+  of a height are tried in the same pass. The pass publishes the archived-through it reached, and the next pass
+  continues from the memoized checks.
 - **Stores.** With no store configured, or a store list emptied after a strip, the node starts, strips nothing and
   reports `DEGRADED` with the reason. Two independent stores are recommended, not required: after a strip a single
   store holds the only copy of those bodies, so it should have bucket versioning or object lock. A `file` store on
@@ -822,13 +874,13 @@ Rejected or deferred:
 | ID | Invariant | Constrains |
 |---|---|---|
 | H1 | No consensus, execution, admission, validity or vote decision reads the archive or its queue. The commit path's only archive work is one read-free append of the block's write record to its batch; no archive failure blocks or delays a commit. | D3, D6 |
-| H2 | A height is removed from the queue only after a segment holding it is durable (files, directory entry and parent fsynced) and matches it; coverage of `[start, tip]` is computed from the queue and present segments, so every committed height from the start that is in neither is reported as a gap. | D3, D4, D6 |
-| H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. | D5, D8 |
+| H2 | A height is removed from the queue only after a segment holding it is durable (files, directory entry and parent fsynced) and matches it, or by an operator's drop of heights whose record cannot be read, which leaves a noted gap (D3, r16b); coverage of `[start, tip]` is computed from the queue and present segments, so every committed height from the start that is in neither is reported as a gap. | D3, D4, D6 |
+| H3 | `prove`, `state` and `serve` answer for height H only after the rebuilt root equals a trusted `stateRoot(H)`; `verify` reports a height verified only after its root equals that height's trusted header root. Any mismatch is a refusal naming the height. A snapshot refused for a damaged entry part is skipped for that query only; one whose root does not match is excluded for the rest of the `serve` instance's life (D5, r16b). | D5, D8 |
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name, and an entry part once it has its name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy, a needed base, or an entry part (local entry parts are never deleted). | D4, D5, D7 |
 | H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by one chunk per stream being read or written (16 MiB uncompressed, or one record larger than that, at most `max-record-mb`) plus its compressed form, and a fold's temporary RocksDB caches (about 48 MB native); the sealer and the folder keep only a small summary per segment in memory, never per-height digests; a scan keeps a small summary per snapshot (name, height, markers, sizes), never its entry-part list, which is read from the one manifest in use (r16a, M8). The archive loads no native library of its own. | D3, D4, D5, D6 |
 | H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments, which with D11 needs a full-body peer until read-back exists (M7), except on a static-membership chain for a gap at or below its latest admin-API membership change, which cannot be refilled by replay and is refilled only by importing segments captured earlier, from another archive node or a store (D1's two nodes; D9). | D2, D5, D9, D11 |
-| H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same records. | D3, D4 |
+| H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment (or, after an operator's drop, D3, in a noted gap); resuming produces the same records. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
 | H10 | The archive seals only when its manifests match this chain and this ledger's header roots. | D6 |
 | H11 | A message body is stripped from RocksDB only when it has a checked durable copy: every height from the body cursor to its own is in a sealed segment whose body chunks this node has read in this process run, checked against the manifest and found equal record by record to its own blocks, and whose stored body objects this node has freshly checked by compressed checksum in every configured store (at least one) as the segment entered the horizon. Stripping is contiguous from the body cursor, never passes a gap, and never acts on a stale archived-through. | D7, D11 |
@@ -855,9 +907,9 @@ The r2 estimate (~740 B, ~2.2 TB) assumed ZSTD gains on block data that T11 meas
 had ~765 B and ~2.3 TB with Parquet write records; r14's format brings the total back to ~740 B.
 
 Fixed costs on top: the live trie and its window (about 8 GB for 1,000 heights at 960 payments per block, estimate),
-two local snapshots' account parts (174 MB each at 1 M accounts, measured; about 2 GB at 10 M) plus the per-block
-entry parts they share (about 3.3 GB per year of chain age in all; r15h held 106 B × H in each snapshot, about
-33 GB each at year 10), the queue (up to its bound).
+two local snapshots' account parts (104.8 MB each at 1 M accounts, measured in T22, r16b; about 2 GB at 10 M) plus
+the per-block entry parts they share (about 3.39 GB per year of chain age in all, T23; r15h held 107.6 B × H in each
+snapshot, about 34 GB each at year 10), the queue (up to its bound).
 
 **Honest position.** D1–D10 take the archive from about 27 TB to about 2.2 TB a year, a 12× reduction. Lever 3
 would bring it to about 2.0 TB and lever 4 to about 1.8 TB. **The 1.5 TB goal (500 B per payment) is not reachable
@@ -915,26 +967,38 @@ blocks, about 784 B against 746 B (~2.35 TB a year). Write records measured 209.
 and 201.8 B at 100 per block (§1.3a's 197.4 B was at 100 per block). Under lever 5 each store grows by about 525 B per
 payment, ~1.58 TB a year (bodies 0.95 TB, write records 0.63 TB). T18 measures the total on a cluster.
 
-**Snapshots in the stores (r16).** The figures above leave out snapshots, which every store also keeps (§1.5). Bytes
-each store gains from snapshots, at one block a second (31.5 M heights a year), with the account part measured at
-1 M accounts (174 MB) and taken as 195 B per account at 10 M, and 106 B per per-block entry (estimate):
+**Snapshots in the stores (r16; measured in r16b).** The figures above leave out snapshots, which every store also
+keeps (§1.5). Bytes each store gains from snapshots, at one block a second (31.5 M heights a year). The r15h column
+is r16's arithmetic (account part 174 MB at 1 M accounts, 195 B per account at 10 M, 106 B per per-block entry); M8's
+measured figures (104.8 MB, 107.6 B; T22) move it by about 2 % at most. The r16b column uses M8's figures:
 
-| Accounts, `snapshot-every-heights` | r15h: year 1 / year 3 / year 10 (total after 10 years) | r16: every year |
+| Accounts, `snapshot-every-heights` | r15h: year 1 / year 3 / year 10 (total after 10 years) | r16b payload: every year |
 |---|---|---:|
-| 1 M, 100,000 (default) | ~0.58 / ~2.7 / ~10 TB (~53 TB) | ~0.06 TB |
-| 1 M, 10,000 | ~5.8 / ~27 / ~100 TB (~530 TB) | ~0.55 TB |
-| 1 M, 5,000 | ~11.6 / ~54 / ~200 TB (~1,070 TB) | ~1.1 TB |
-| 10 M, 100,000 (default) | ~1.1 / ~3.3 / ~10.6 TB (~59 TB) | ~0.6 TB |
+| 1 M, 100,000 (default) | ~0.58 / ~2.7 / ~10 TB (~53 TB) | 0.036 TB (36.4 GB, T23 measured) |
+| 1 M, 10,000 | ~5.8 / ~27 / ~100 TB (~530 TB) | ~0.33 TB (computed from T22's part) |
+| 1 M, 5,000 | ~11.6 / ~54 / ~200 TB (~1,070 TB) | 0.66 TB (664 GB, T23 extrapolated) |
+| 10 M, 100,000 (default) | ~1.1 / ~3.3 / ~10.6 TB (~59 TB) | ~0.6 TB (estimate, 195 B per account) |
 
-r16's figure is (snapshots a year × account part) + 3.3 GB of entry parts: at the default 315 × 174 MB ≈ 55 GB plus
-3.3 GB. Its **payload** is flat with chain age; r15h's grows with its square. The manifests are not flat (r16a):
-manifest i lists every entry part below it, so their total grows with the square of the snapshot count. At the
-default that is negligible (about 5 M part descriptors in ten years, around 1 GB); at 5,000 it is hundreds of GB over
-ten years (about 2 billion descriptors; their two hex SHA-256 fields alone are about 254 GB), and one manifest reaches
-roughly 16 MB at year 10 (estimate), under the bucket reader's 64 MiB manifest cap (M5:
-`StoreStateHistorySource.java:36`). A scan keeps a small summary per snapshot (name, height, markers, sizes), never
-its entry-part list; the list is read from the one manifest in use (H6; M8 work). M8 re-measures the payload and the manifests separately on a long synthetic chain
-(T23).
+The payload is (snapshots a year × account part) + 3.39 GB of entry parts (T23): at the default 315 × 104.8 MB ≈
+33.0 GB plus 3.39 GB, 36.4 GB a year; at 5,000, 664 GB. r16 had 0.06 TB and 1.1 TB with the 174 MB part. Its
+**payload** is flat with chain age; r15h's grows with its square. The manifests are not flat (r16a): manifest *i*
+lists every entry part below it, about 285 B each, so their total grows with the square of the snapshot count. T23
+measured them (r16b; the 5,000 column is extrapolated from 10,000 accounts and 2 M heights):
+
+| | 100,000 (default) | 5,000 |
+|---|---:|---:|
+| Entry parts per fold | 2 | 1 |
+| Manifest of snapshot *i* (bytes, fitted) | 2,414 + 570 · *i* | 600 + 282 · *i* |
+| Largest manifest at year 10 | 1.8 MB | 17.8 MB |
+| Manifests written in year 10 alone | 0.5 GB | 106 GB |
+| **Manifests, ten years in all** | **2.8 GB** | **560 GB** |
+
+At the default the two entry parts per fold (D5) double r16a's descriptor count: about 2.8 GB in ten years, not
+about 1 GB. At 5,000 it is hundreds of GB over ten years, as r16a expected (Q11). Both largest manifests pass the
+bucket reader's 64 MiB manifest read cap (M5: `StoreStateHistorySource.java:36`); D5 states the bound (snapshots
+since genesis × bytes per snapshot under 64 MiB). A scan keeps a small summary per snapshot (name, height, markers,
+sizes), never its entry-part list; the list is read from the one manifest in use (H6). T23 measured peak heap at a
+cold start and a store scan of 649–692 MB, garbage included, under an 8 GB maximum, with 15–19 MB live after a GC.
 
 All rows grow linearly because an `archive` node keeps every block. The second row leaves out the write records
 (~197 B per payment), which are in the bucket. All rows leave out the fixed costs above; in the second row the
@@ -957,12 +1021,12 @@ of **history** stay local cheaply as block data and write records.
 | T1 | Commit-path cost of the capture: bytes and ms added per committed block, and retained bytes per attempted block (view change, retry, shadow recheck), at 96, 480 and 960 payments per block. | M1 |
 | T2 | Sizes on real payment state (done in M0); repeated at ≥1 M accounts for M4's budget figure. | M0, M4 |
 | T3 | r14: codec portability, replacing the DuckDB platform test (done in M0, RESULTS §7: glibc passes, musl refused; no longer needed). A segment written on any of Linux x86-64 and arm64 (glibc and musl) and macOS arm64 reads back and passes its decode checks on the others; frames written by aircompressor decode with libzstd (`zstd -d`) and frames written by libzstd at levels 3 and 9 decode with aircompressor; an oversized record makes a chunk of its own; no native library is loaded. | M0, M6 |
-| T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). M2 measured 1 M accounts on a laptop and extrapolates 10 M (`adr/benchmarks/076-m2/T4.md`); the M4 qualification measured materialization at 251–474 s and proofs from +1 to +999 heights above a base, under contention (§1.5). r16 sets no time target: an old-balance proof is an offline, rare auditor operation of minutes to hours, and the default interval stays 100,000 (D5). M8 re-runs T4 uncontended with D8's skip of absent deletes, at +1, +1,000, +10,000 and +99,999 heights above a base, separating the avoided writes from the lookups and per-height entry puts; it records materialization and per-snapshot `verify` time at two chain ages and projects `verify` at year 5 against D5's trigger. | M2, M4, M8 |
+| T4 | Rebuild on the disk path, timed separately: snapshot materialization (once per base; M0's on-heap rate suggests about 20 minutes for 40 M entries), checkpoint, net-delta fold and apply, prove; at 1 M and 10 M accounts (10 M may be extrapolated from 1 M). M2 measured 1 M accounts on a laptop and extrapolates 10 M (`adr/benchmarks/076-m2/T4.md`); the M4 qualification measured materialization at 251–474 s and proofs from +1 to +999 heights above a base, under contention (§1.5). r16 sets no time target: an old-balance proof is an offline, rare auditor operation of minutes to hours, and the default interval stays 100,000 (D5). M8 re-runs T4 at +1, +1,000, +10,000 and +99,999 heights above a base; it records materialization and per-snapshot `verify` time at two chain ages and projects `verify` at year 5 against D5's trigger. **M8 measured (r16b, `adr/benchmarks/076-m8/T22-T23-T4.md`):** materialization 154.9 µs an entry at 3,000,100 entries (465 s, contended) and 372.7 µs at 11,000,100 entries (4,100 s, 68 minutes; alone among the benchmark's own runs), rising with the entry count; projected year-5 `verify` at least 16.4 hours, so D5's trigger fired (Q10). Queries above a base at 100,000 (1 M accounts, contended, plain apply): 4 ms at +1, 1,298 ms at +1,000, 12,904 ms at +10,000 and 128,520 ms at +99,999, after a cold materialization of the base's 1,100,100 entries (73.8 s and 109.5 s in two runs). The skip of absent deletes showed no demonstrated gain and is withdrawn (D8, r16b); the query runs were not repeated uncontended. | M2, M4, M8 |
 | T5 | Proof identity on the disk path: random heights and keys, tool proof equals the trie-version proof byte for byte. H4 | M2 |
-| T6 | Tamper: flip a value, drop or reorder entries or records, swap a snapshot chunk, damage, truncate, delete or swap a shared entry part (`verify` lists every readable manifest, refuses each snapshot that references the part and names it, marks none `bad`; restoring the part in place, from the segments by the folder or by `appchain history import --from <store | dir>` run through the CLI (fetched by name, checked against the local manifest's size and SHA-256), makes them whole again; the refused snapshot's `verified` marker is removed and the next successful `verify` writes it again; a record that fails the single-put check is refused by `verify` and import; a pinned base stays pinned and keeps its healthy parts), an imported snapshot with a mutable key moved into an entry part or an entry part with a missing, extra or out-of-range height (refused by the stream checks), forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2, M8 |
-| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold (also between a fold's entry parts and its snapshot directory, and before `entries/` is fsynced: a published snapshot never references a lost part name, and the fold redone reuses the parts already written), mid-import of entry parts, mid-upload; restart yields identical records (ranges may differ) and no uncovered height; a seal at the maximum segment size, and a segment holding a record larger than a chunk; a chunk damaged after writing is caught by the decode check before the rename. H2, H5, H8 | M1, M3, M6, M8 |
+| T6 | Tamper: flip a value, drop or reorder entries or records, swap a snapshot chunk, damage, truncate, delete or swap a shared entry part (`verify` lists every readable manifest, refuses each snapshot that references the part and names it, marks none `bad`; restoring the part in place, from the segments by the folder (a missing or wrong-size part only) or by `appchain history import --from <store | dir>` run through the CLI (fetched by name, checked against the local manifest's size and SHA-256; also same-size damage), makes them whole again; a query skips a snapshot refused for a part for that query only, and a running `serve` uses it again once the part is restored (r16b); the refused snapshot's `verified` marker is removed and the next successful `verify` writes it again; a record that fails the single-put check is refused by `verify` and import; a pinned base stays pinned and keeps its healthy parts), an imported snapshot with a mutable key moved into an entry part or an entry part with a missing, extra or out-of-range height (refused by the stream checks), forge a block-row root that converges later (C8); every case refuses with the failing height. H3 | M2, M8 |
+| T7 | Crash and power-loss injection at every seal step (each fsync, the directory rename, the parent fsync, before and after `DeleteRange`, and during recovery), a forged older segment overlapping queued heights (ignored, queue kept), serialization failure mid-record (gap, no partial record), mid-fold (also between a fold's entry parts and its snapshot directory, and before `entries/` is fsynced: a published snapshot never references a lost part name, and the fold redone reuses the parts already written), mid-import of entry parts (a rerun with the parts already in place still fsyncs `entries/` before any snapshot rename, r16b), mid-upload; restart yields identical records (ranges may differ) and no uncovered height; a seal at the maximum segment size, and a segment holding a record larger than a chunk; a chunk damaged after writing is caught by the decode check before the rename. H2, H5, H8 | M1, M3, M6, M8 |
 | T8 | Queue bound and low space: archiver stopped; capture is suspended with a skip note in each commit batch; the gap is reported; status `DEGRADED`; the node keeps finalizing; capture resumes; a replay archive node's overlapping segments imported close the gap; `verify` passes. H2, H7 | M1, M4 |
-| T9 | Failure isolation: codec error (corrupt frame), archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
+| T9 | Failure isolation: codec error (corrupt frame), an unreadable queued record (sealing stops at its height; `drop-unreadable` turns it into a noted gap, sealing goes on, and a range with a readable height is refused; r16b, PR #249), archive volume full or unresponsive at start, ledger volume near full (admission with the record's size, stale space sample), store outage, archive directory removed, runtime stop during a seal or fold, queue full for hours (commit latency unchanged, no write stall); the node keeps finalizing and serving. H1, H6 | M1, M3 |
 | T10 | Throughput A/B on benchmark-vm with at least 1 M accounts (10 M if the run fits): `archive` against `prune-proofs` at 96/s, 480/s and 960/s (par8), each covering a seal and a fold; throughput and p95 within 3 %. Report the peak queue lag during a fold. H1 | M4 |
 | T11 | D10 dictionary compression in RocksDB on benchmark data: ratio, compaction CPU. Done: RESULTS §8 (dictionary dropped; plain ZSTD 16 KiB adopted). | M0 |
 | T12 | Upload and retention: idempotent re-upload, interrupted upload, checksum mismatch, retention never deletes a fold input; entry parts uploaded once per store and before the manifests that reference them; an entry part lost by the store after its upload is put again before any later manifest (marker and listing); retention never deletes a local entry part; local directory deleted, then `verify` and `prove` from a private bucket only. H5, H7 | M3, M8 |
@@ -973,10 +1037,10 @@ of **history** stay local cheaply as block data and write records.
 | T17 | Start checks: archive of another chain, newest sealed height above tip, root mismatch; each `FAILED`, nothing appended. Coverage: tier switched away and back, archive directory lost, archive directory restored from an older copy, a middle segment deleted, an imported repair deleted, a remote part deleted after local retention; each is reported as a gap and `DEGRADED`, and an import closes it. H2, H10 | M1 |
 | T18 | Budget: the archive node's local disk per payment at ≥1 M accounts with the actual capture schema, reported against goal 6 and the r11 estimates (§7), with and without write records in object storage. | M4 |
 | T19 | Lever-5 size, the first step of M5: on benchmark payment data (≥1 M accounts, recurring accounts), `app_blocks` bytes per payment with full messages and with `stripBodies` stubs (D10's ZSTD, 16 KiB blocks), header-only for comparison, and the body part's bytes per payment in the segment format; projected RocksDB per year at 3 B payments against §7's lever-5 estimate and goal 6. Runs before any D11 code. | M5 |
-| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged; a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked, including through a shared store prefix with no local body chunks (the segment is fetched whole first, and a store object damaged after the node-side check and before the strip loses nothing: the fetched local copy remains and D7 rule 1 refuses the delete); start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
+| T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged (r16b, PR #249: measured by `adr076T20Benchmark`, not part of `test`: every tick strips at most 1,000 blocks in about 250 ms; a proposal waits at most one tick to start, and its median wait is unchanged; commit time is gated by its median only); a coverage pass stops at its 15 s budget and the next continues (r16b); a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked, including through a shared store prefix with no local body chunks (the segment is fetched whole first, and a store object damaged after the node-side check and before the strip loses nothing: the fetched local copy remains and D7 rule 1 refuses the delete); start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
 | T21 | Read-back (M7): on a chain where every node strips bodies and no full-body peer exists, a node replays from genesis with bodies taken from the archive (local or a bucket) and records the same digest for every height as a full-body replay (H9); a tampered, missing or reordered archived body refuses that height and nothing is committed for it; read-back off by default and a node without it behaves as in M5. H7, H11 | M7 |
-| T22 | Snapshot growth (D5, r16): on a synthetic chain of at least 1 M heights over a fixed account set, folded snapshot after snapshot, the bytes a fold writes and a snapshot's own bytes (state parts plus its new entry parts) do not grow with old heights; every snapshot materializes to its `stateRoot(S)`; a write record with no write to a key with the entry prefix (`FinalizedBlockMessageRootIndex.KEY_PREFIX`), two of them, a mutable `~yano/` key outside that prefix in an entry part (refused), a delete of one, or a put of another height's `blockKey` (also one repeating the same value) fails the fold; a referenced part missing before a fold holds the fold; local entry parts survive every retention pass; applying the net delta with and without D8's skip of absent deletes gives the same root and byte-identical proofs. H3, H4, H5 | M8 |
-| T23 | Bucket cost (§7, r16): a long synthetic chain (at least 10 M heights at 1 M accounts, folded at the default interval and at 5,000) uploaded to a local MinIO; the payload bytes in the store match §7's r16 arithmetic (one account part per snapshot plus each height's entry once) and r15h's growth is gone; manifest bytes are measured separately and projected to ten years at both intervals, and the largest manifest is checked against the bucket reader's 64 MiB cap; peak heap is recorded at cold start and at a relist (per-snapshot summaries only, H6). | M8 |
+| T22 | Snapshot growth (D5, r16): on a synthetic chain of at least 1 M heights over a fixed account set, folded snapshot after snapshot, the bytes a fold writes and a snapshot's own bytes (state parts plus its new entry parts) do not grow with old heights; every snapshot materializes to its `stateRoot(S)`; a write record with no write to a key with the entry prefix (`FinalizedBlockMessageRootIndex.KEY_PREFIX`), two of them, a mutable `~yano/` key outside that prefix in an entry part (refused), a delete of one, or a put of another height's `blockKey` (also one repeating the same value) fails the fold; a referenced part missing before a fold holds the fold; local entry parts survive every retention pass. (r16's last clause, the same root and proofs with and without D8's skip of absent deletes, is withdrawn in r16b with the skip.) **M8 measured (r16b):** 100 folds at 1 M accounts to 10 M heights; each fold's own bytes stayed at 115.6 MB (state parts 104.8 MB within 0.01 %, entry parts 10.76 MB in two parts), while the entry parts it references grew to 200 parts and 1,075,738,351 B; at 5,000, 400 folds at 10,000 accounts each wrote 1.05 MB of state parts and one entry part of about 537 KB; 107.6 B a height. H3, H5 | M8 |
+| T23 | Bucket cost (§7, r16): a long synthetic chain (at least 10 M heights at 1 M accounts, folded at the default interval and at 5,000) uploaded to a local MinIO; the payload bytes in the store match §7's r16 arithmetic (one account part per snapshot plus each height's entry once) and r15h's growth is gone; manifest bytes are measured separately and projected to ten years at both intervals, and the largest manifest is checked against the bucket reader's 64 MiB cap; peak heap is recorded at cold start and at a relist (per-snapshot summaries only, H6). **M8 measured (r16b):** a directory store with create-only puts stood in for MinIO (none was available; payload and manifest bytes do not depend on the store type); the 5,000 run used 10,000 accounts and 2 M heights, extrapolated to 1 M accounts. Payload 36.4 GB a year at the default and 664 GB at 5,000; manifests 2,414 + 570 · *i* and 600 + 282 · *i* bytes, 2.8 GB and 560 GB over ten years, largest 1.8 MB and 17.8 MB (cap passes); peak heap 649–692 MB garbage included, 15–19 MB live (§7). | M8 |
 
 ## 9. Milestones
 
@@ -994,7 +1058,7 @@ maintainer authorized implementation once the Fable and Codex design reviews hav
 | M5 | Optional body archive (D11), T19 first: `archive-bodies` and its start checks, the body part in seals, the node-side check and archived-through, the bounded strip on the existing tick, body checks in `verify` and `appchain history block`, status, `archiveUrl` on `PRUNED` | M6; T19 runs before any D11 code and projects the lever-5 row within goal 6 (≤ 1.5 TB a year); otherwise T19's figures go to the maintainer before any further work | T19, T20; H11 |
 | M6 | r14's format (D4): CBOR records in ZSTD chunks replace Parquet in place in the M1 and M2 code (sealer, recovery, folder, rebuilder, `appchain history`), a format-only change (M1's sealing rule and `segment-*` settings stay); per-chunk checksums in the manifest and the decode check before the rename; DuckDB, its musl guard and `memory-limit-mb` removed from the archive; `aircompressor-v3` shipped in the node plugin and `tools/lib` within the size budgets (D8); no shims (preview); the POC script and outputs committed under `adr/benchmarks/076-m0/` | M3 | T3, T7, T16, and M1's and M2's tests on the new format; H2, H6, H8 |
 | M7 | Optional read-back (maintainer option A, D11): a node replaying from genesis past a strip horizon takes stripped bodies from the archive, each checked against the trusted stubs of its height and by id and signature, through the normal certified commit path; off by default, option C (checkpoint join) stays the default; no archive reads on a validator's API or catch-up serving path; designed in its ADR revision before code | M5 | T21; H7, H9, H11 |
-| M8 | Append-only per-block entry parts in snapshots (r16, r16a; D4, D5): the fold checks each height's single `blockKey(H)` put, writes only its own interval's entries as shared entry parts, fsyncs `entries/` before publishing, and references the earlier parts by path and SHA-256 after checking they exist; the reader checks each stream, then merges state and entry parts; local entry parts are never deleted; upload sends each entry part once per store (marker and listing); `verify` lists every readable manifest, names a damaged part and removes the refused snapshot's `verified` marker; the single-put check in fold, `verify` and import's check; import installs referenced parts and, with or without a gap, restores missing or damaged referenced entry parts in place; scans keep per-snapshot summaries, not entry-part lists (H6); D8's skip of deletes of keys absent from the base (dropped if T4 shows no gain). Preview rule (r16a): M8 starts from a fresh archive directory and store prefix, and a pre-M8 snapshot manifest is refused at start, by name; no migration of pinned bases | r16a design reviews clean (Fable and Codex, no open P0 or P1); M5 | T22 (a later snapshot's bytes do not grow with old heights), T23 (bucket cost, payload and manifests, re-measured on a long synthetic chain), T4 re-run uncontended with materialization and per-snapshot `verify` at two chain ages against D5's trigger, T6, T7 and T12 on shared parts; H3, H4, H5 |
+| M8 | Append-only per-block entry parts in snapshots (r16, r16a; D4, D5): the fold checks each height's single `blockKey(H)` put, writes only its own interval's entries as shared entry parts, fsyncs `entries/` before publishing, and references the earlier parts by path and SHA-256 after checking they exist; the reader checks each stream, then merges state and entry parts; local entry parts are never deleted; upload sends each entry part once per store (marker and listing); `verify` lists every readable manifest, names a damaged part and removes the refused snapshot's `verified` marker; the single-put check in fold, `verify` and import's check; import installs referenced parts and, with or without a gap, restores missing or damaged referenced entry parts in place; scans keep per-snapshot summaries, not entry-part lists (H6); D8's skip of deletes of keys absent from the base (dropped if T4 shows no gain; withdrawn in r16b: T4 showed no gain). Preview rule (r16a): M8 starts from a fresh archive directory and store prefix, and a pre-M8 snapshot manifest is refused at start, by name; no migration of pinned bases | r16a design reviews clean (Fable and Codex, no open P0 or P1); M5 | T22 (a later snapshot's bytes do not grow with old heights), T23 (bucket cost, payload and manifests, re-measured on a long synthetic chain), T4 re-run uncontended with materialization and per-snapshot `verify` at two chain ages against D5's trigger (r16b: measured in PR #255; the trigger fired, Q10; the query runs were contended), T6, T7 and T12 on shared parts; H3, H4, H5 |
 
 Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`; M1 and M4 also run
 `integrationTest`.
@@ -1013,15 +1077,19 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   static-membership chain, a gap at or below the latest admin-API membership change cannot be refilled by replay; it
   is refilled only by importing segments captured earlier, from another archive node or a store (D1's two nodes, D9).
 - **Slow old proofs and `verify` (r16).** An old-balance proof takes minutes to hours: materialization grows with the
-  per-block entries (at year 5 about 1.3 hours at M0's rate, about 11–21 hours at the contended disk rate) and the
-  delta with the distance from the base, up to 100,000 heights at the default (§1.5, T4). `verify` and import's check
-  use the same materialization and grow the same way; D5's trigger asks for a revision (incremental verify) if M8
-  projects a per-snapshot `verify` above half the interval at year 5. Accepted: it is an offline, rare auditor operation; inclusion proofs come from block data in
-  milliseconds. Mitigation: `serve` keeps materialized bases (D8), D8 skips deletes of keys absent from the base, and an
-  operator can lower `snapshot-every-heights` at one account part per snapshot in every store (§7).
+  per-block entries (at year 5 about 1.3 hours at M0's rate, about 11–21 hours at the contended disk rate, and at
+  least 16.4 hours at M8's measured 372.7 µs an entry, r16b) and the delta with the distance from the base, up to
+  100,000 heights at the default (§1.5, T4). `verify` and import's check use the same materialization and grow the
+  same way (68 minutes for the snapshot at 10 M heights, T4). D5's trigger asks for a revision (incremental verify)
+  if M8 projects a per-snapshot `verify` above half the interval at year 5; M8's projection fired it (r16b), and
+  scheduling the revision is open (Q10). Accepted: it is an offline, rare auditor operation; inclusion proofs come
+  from block data in milliseconds. Mitigation: `serve` keeps materialized bases (D8), and an operator can lower
+  `snapshot-every-heights` at one account part per snapshot in every store (§7). (r16's skip of absent deletes is
+  withdrawn in r16b: no demonstrated gain, D8.)
 - **Snapshot bytes in the stores (r16).** Without shared entry parts they grow with the square of chain age (about
-  10 TB in year 10 at the default, §1.5). M8 makes them about 0.06 TB a year at 1 M accounts; until M8 ships, a
-  long-lived chain with a store accumulates r15h's growth (preview: no production chain runs yet).
+  10 TB in year 10 at the default, §1.5). M8 makes the payload 0.036 TB a year at 1 M accounts (36.4 GB, T23,
+  r16b); the manifests add about 2.8 GB over ten years at the default and about 560 GB at 5,000 (§7, Q11). Until M8
+  ships, a long-lived chain with a store accumulates r15h's growth (preview: no production chain runs yet).
 - **Budget.** About 2.2 TB a year with everything local (r14); levers 3 and 4 are not taken (r11). With write records in
   object storage the node's disk is about 1.6 TB a year of block data. A lower slope needs old bodies out of RocksDB
   (lever 5, the optional D11: about 0.78 TB a year, measured by T19). §7 states the levers and the decision.
@@ -1040,7 +1108,8 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   `prune-history` (`framework/cardano/.../AppChainSubsystem.java:951-960`): horizon rule 1 keeps them below an L1
   anchor less `retention.keep-blocks`.
 - **Strip load on the runtime executor (D11).** The retention tick shares one thread with block proposal; a tick
-  stops after 1,000 blocks or about 250 ms, and T20 checks proposal latency with a backlog of cold large blocks.
+  stops after 1,000 blocks or about 250 ms, and T20 checks proposal latency with a backlog of cold large blocks
+  (measured in PR #249: a proposal waits at most one tick to start, its median wait unchanged; r16b).
 
 ## 11. Related findings (out of scope)
 
@@ -1059,8 +1128,6 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   trusted stubs) is an operator option the maintainer approved; it is milestone M7 after M5, off by default, with
   archive reads kept off the validator's serving paths (D11). Until then, from-genesis replay on a chain where every
   body holder strips needs a peer that keeps every body (accepted for M5).
-- The existing `LiveStateCostBenchmark` T16 fixture no longer funds its wallets on this base (gateway readiness facts
-  must be applied first); M0's harness does this. Fix in M1.
 
 ## 12. Open questions
 
@@ -1082,6 +1149,24 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   `storage.history.public-url` only advertises it.
 - **Q9. Optional query index** (budget lever 3). **Resolved in r11: the index stays** (maintainer); lever 4 is not
   taken either (§7).
+
+**Points needing a maintainer decision (r16b, from M8, PR #255).**
+
+- **Q10. Scheduling D5's incremental verify.** D5's trigger has fired. Evidence (T4,
+  `adr/benchmarks/076-m8/T22-T23-T4.md`): materialization costs 372.7 µs an entry at 11,000,100 entries (the
+  snapshot at 10 M heights, 1 M accounts, 4,100 s, 68 minutes), up from 154.9 µs at 3,000,100 entries. Year 5 at one
+  block a second is 157.7 M heights, about 158.7 M entries, so a per-snapshot `verify` takes at least 16.4 hours,
+  above half the default interval (about 14 hours); the figure is a lower bound, since the cost per entry still
+  rises with the entry count. Per D5 this does not block M8. When to schedule the revision D5 names is open; this
+  ADR does not design it.
+- **Q11. The 5,000 interval.** Its manifests total about 560 GB over ten years and grow with the square of chain
+  age (106 GB in year 10 alone; largest manifest 17.8 MB, under the 64 MiB cap; §7, T23). Open: a stronger warning
+  for low intervals, or a floor on `snapshot-every-heights`.
+- **Q12. Commit throughput and meta-column tombstones (pre-existing, outside this ADR).** In M8's benchmark, each
+  ledger commit's range deletes of consensus records left tombstones in the meta column family, and commit throughput
+  fell from about 1,000 to about 170 heights a second within 100,000 heights, until the benchmark compacted that
+  column family every 10,000 heights. It is not caused by the archive. Open: a separate investigation of the hot
+  commit path.
 
 ## 13. Pinned references
 
@@ -1378,3 +1463,42 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     per-snapshot summaries, never entry-part lists, and T23 records peak heap (H6, §7, T23; M8 work); a gap at or
     below the latest admin-API membership change on a static-membership chain is refilled only by importing earlier
     segments (D9, H7, §10).
+- **r16b** (2026-12-18; follow-ups from PR #249 at `2cebb98ef` and M8's measurements from PR #255 at `fb382e1d9`,
+  `adr/benchmarks/076-m8/T22-T23-T4.md`; text only):
+  - PR #249 → D3, D6, H2, H8, T9: `POST …/admin/history/drop-unreadable {from,to}` (privileged) drops queued heights
+    whose own parts are none or do not decode whole (a damaged neighbour never counts), one drop at a time, in one
+    synced batch with the skip note `dropped-unreadable`; the range is a `DEGRADED` gap until import fills it; RocksDB
+    file damage still means restoring the ledger.
+  - PR #249 → D11, T20: a coverage pass spends at most 15 s on unchecked segments, at least one check, the budget
+    weighed once per height before its candidates; the next pass continues from the memoized checks.
+  - PR #249 → D8: `serve` returns `prove`'s Q-A package; `&anchor=<height>|latest` (400, 404, 409).
+  - PR #249 → T20, §10: measured by `adr076T20Benchmark`, not part of `test`; ticks of at most 1,000 blocks in about
+    250 ms, a proposal waits at most one tick, median wait unchanged, commit time gated by its median only.
+  - PR #249 → §11: the `LiveStateCostBenchmark` T16 fixture bullet is removed (fixed). The D9 static-membership
+    caveat from the PR #244 review was already in r16a's D9 and is unchanged.
+  - M8 → D8, T4, T22, §10, M8: D8's skip of absent deletes is withdrawn (kept, marked): the skip was slower at +1,
+    +1,000 and +10,000 and 1.5 % faster at +99,999, in runs whose identical base materializations differed by 48 %;
+    `TrieWriter` is unchanged. T22's last clause and T4's "with D8's skip" are removed; the skip bullet no longer
+    cites H3 and H4, and T22 now cites H3 and H5.
+  - M8 → D4, D5, §7: at 100,000 a fold writes two entry parts (100,000 entries of about 168 B raw exceed the 16 MiB
+    chunk bound); a manifest grows about 285 B a part, 570 B a snapshot at the default and 282 B at 5,000; ten years
+    of manifests are about 2.8 GB at the default (not about 1 GB) and 560 GB at 5,000; D5 states the 64 MiB manifest
+    read cap as a bound. The manifest's `rows` counts state-part rows only (D4).
+  - M8 → §1.5, D5, §7, §10: the account part measured 104.8 MB (not 174 MB) and a per-block entry 107.6 B (estimate
+    ~106 B); the payload is 0.036 TB a year at the default and 0.66 TB at 5,000 (not 0.06 and 1.1); entry parts
+    3.39 GB a year.
+  - M8 → §1.5, D5, §10, T4, Q10: D5's trigger fired (372.7 µs an entry at 11 M entries; year-5 `verify` at least
+    16.4 hours, above about 14 hours); `verify` of the 10 M-height snapshot took 68 minutes, replacing "about 7
+    minutes per snapshot early on". Scheduling the incremental verify is open (Q10), not designed here.
+  - M8 → D5, D7, T6: the folder rewrites only a missing or wrong-size part; same-size damage is caught by `verify`
+    and restored by import; a part lost after its local segments were deleted, before any snapshot referencing it
+    reached a store, holds the fold until the segments are copied back.
+  - M8 → D5, H3, T6: a snapshot refused for an entry part is skipped for that query only; a root mismatch excludes it
+    for the `serve` instance's life.
+  - M8 → D9, T7: import fsyncs `entries/` before any snapshot rename whenever it installs a snapshot, whether or not
+    it staged parts.
+  - M8 → T22, T23, §7: results recorded (a directory store stood in for MinIO; the 5,000 run extrapolated from
+    10,000 accounts); peak heap recorded (H6).
+  - §12: points needing a maintainer decision added as Q10 (schedule D5's incremental verify), Q11 (a stronger
+    warning or a floor for the 5,000 interval) and Q12 (commit throughput and meta-column tombstones, pre-existing,
+    a separate investigation).
