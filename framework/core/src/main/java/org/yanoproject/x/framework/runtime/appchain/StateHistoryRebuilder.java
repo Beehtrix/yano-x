@@ -134,9 +134,10 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      *                         marker removed
      * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
      * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
-     * @param segmentsRefused local segments in range left out of the archive, incomplete or unreadable, each with
-     *                        the reason naming it: a longer segment may cover their heights, but a damaged local copy
-     *                        never passes. Segments only a store lists are not counted: an upload may be in progress
+     * @param segmentsRefused segments in range refused for a file, each with the reason naming it: a local segment
+     *                        left out of the archive (incomplete or unreadable; one only a store lists is not counted,
+     *                        its upload may be in progress), or a present segment that did not pass by replay (another
+     *                        segment covered its heights) whose files do not all match its manifest
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
                                List<String> snapshotsVerified, List<String> snapshotsBad,
@@ -591,28 +592,35 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 // A segment that failed this check keeps no verified marker from an earlier one.
                 source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
             }
-            if (range != null && range[0] <= segment.from() && range[1] >= segment.to() && trusted != null) {
-                String stored = null;
-                for (StateHistorySegment.FileEntry file : segment.files()) {
-                    stored = stored != null ? stored : storedDiffers(StateHistorySource.Kind.SEGMENT, segment.name(),
-                            file.name(), file.bytes(), file.sha256());
-                }
-                if (stored != null) {
-                    // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one
-                    // its manifest lists: it is not marked verified (an earlier marker goes), and the run does not
-                    // pass.
-                    source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
-                    if (failed[0] < 0) {
-                        failed[0] = segment.from();
-                        failure[0] = "segment " + segment.name() + ": " + stored;
-                    }
-                    continue;
-                }
-                // The root recorded is the trusted root the segment's last height was compared with.
-                mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
-                        trusted);
-                segmentsVerified.add(segment.name());
+            boolean passed = range != null && range[0] <= segment.from() && range[1] >= segment.to()
+                    && trusted != null;
+            // Every segment in range has its files checked, also one the cover passed over (an overlapping segment
+            // reaches further) or used only in part: a damaged file never hides behind another segment.
+            if (!passed && (segment.to() < first || segment.from() > last)) {
+                continue;
             }
+            String stored = storedProblem(segment);
+            if (!passed) {
+                if (stored != null) {
+                    source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                    segmentsRefused.add(segment.name() + ": " + stored);
+                }
+                continue;
+            }
+            if (stored != null) {
+                // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one its
+                // manifest lists: it is not marked verified (an earlier marker goes), and the run does not pass.
+                source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                if (failed[0] < 0) {
+                    failed[0] = segment.from();
+                    failure[0] = "segment " + segment.name() + ": " + stored;
+                }
+                continue;
+            }
+            // The root recorded is the trusted root the segment's last height was compared with.
+            mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
+                    trusted);
+            segmentsVerified.add(segment.name());
         }
         long gapAt = cover.complete() ? -1 : cover.gapAt();
         if (failure[0] == null && gapAt >= 0) {
@@ -1010,6 +1018,22 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             base.store.close();
         }
+    }
+
+    /** The first file of {@code segment} that is missing, unreadable or differs from its manifest; null when none. */
+    private String storedProblem(StateHistoryArchiveView.Segment segment) {
+        for (StateHistorySegment.FileEntry file : segment.files()) {
+            try {
+                String differs = storedDiffers(StateHistorySource.Kind.SEGMENT, segment.name(), file.name(),
+                        file.bytes(), file.sha256());
+                if (differs != null) {
+                    return differs;
+                }
+            } catch (IOException unreadable) {
+                return file.name() + " cannot be read: " + unreadable.getMessage();
+            }
+        }
+        return null;
     }
 
     /**

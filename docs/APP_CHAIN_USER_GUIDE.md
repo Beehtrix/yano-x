@@ -1877,12 +1877,14 @@ an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
 folder never folds from a bad snapshot. A snapshot refused because an entry
 part it references is missing or damaged is not marked bad: its `verified`
 marker is removed, the part is named and the run exits 1; restore the part
-(`import`, below) and run `verify` again. A segment in the local archive
-directory whose files are missing, of another size or unreadable is named and
-the run exits 1, even when another segment covers its heights; move it out of
-the archive and import it again if nothing else covers them. A segment only a
-store lists that way is reported as ignored (its upload may still be in
-progress). It stops at the first height that fails. By default it replays from height 1, which takes longer as the chain
+(`import`, below) and run `verify` again. Every segment in range has each of
+its files checked against its manifest by size and SHA-256, also one another
+segment covers. A segment whose file is missing, of another size, unreadable
+or different is named and the run exits 1; move it out of the archive and
+import it again if nothing else covers its heights. A segment only a store
+lists with a file missing or of another size is reported as ignored (its
+upload may still be in progress). It stops at the first height that fails.
+By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the last height the last
 passing run checked (it prints `Checked heights <from>..<to>`), so each run
 replays from the snapshot below and checks what is new. Advance a scheduled

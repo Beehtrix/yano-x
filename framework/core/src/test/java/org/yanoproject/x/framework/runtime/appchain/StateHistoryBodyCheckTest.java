@@ -150,6 +150,30 @@ class StateHistoryBodyCheckTest {
         assertThat(rebuilder.verify(11, 15, progress -> { }).segmentsRefused()).isEmpty();
     }
 
+    /**
+     * A shadowed segment supplies no replay piece, so its state-change chunk is never replayed: a change to it at the
+     * same size is still found, by the check of every file of every segment in range, and the segment is refused.
+     */
+    @Test
+    void aDamagedChangesChunkOfAShadowedSegmentIsRefused() throws Exception {
+        Overlap overlap = overlap("shadowed-changes");
+        StateHistorySegment.FileEntry changes = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(overlap.bodySegment()).orElseThrow()).files().stream()
+                .filter(StateHistorySegment.FileEntry::changes).findFirst().orElseThrow();
+        Path changesFile = overlap.bodySegment().resolve(changes.name());
+        byte[] content = Files.readAllBytes(changesFile);
+        content[content.length / 2] ^= 1;
+        Files.write(changesFile, content);
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), StateHistorySource.local(
+                overlap.archive())).verify(1, 15, progress -> { });
+        assertThat(report.failedHeight()).as("the covering segment rebuilds every root").isEqualTo(-1);
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString()
+                .startsWith(overlap.bodySegment().getFileName() + ": " + changes.name())
+                .contains("SHA-256");
+    }
+
     /** A segment a store lists before its upload completes is incomplete there: verify does not refuse it. */
     @Test
     void aSegmentAStoreListsIncompleteIsNotRefused() throws Exception {
