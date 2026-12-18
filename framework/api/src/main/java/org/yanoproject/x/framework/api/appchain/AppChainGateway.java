@@ -636,6 +636,20 @@ public interface AppChainGateway {
     }
 
     /**
+     * The state history archive's queue repair (ADR-076 D3, D6, admin action): drops the queued heights
+     * {@code from..to}, each of whose write record cannot be read, so the sealer seals the rest. They become a gap
+     * with a {@code dropped-unreadable} skip note, which {@code storage.history} reports as {@code DEGRADED} until
+     * {@code appchain history import} fills it.
+     * @return the dropped range and the skip note's reason
+     * @throws UnsupportedOperationException if this node keeps no state history archive
+     * @throws IllegalArgumentException      if the range is invalid or not all queued
+     * @throws IllegalStateException         if a height of the range reads (nothing is dropped)
+     */
+    default java.util.Map<String, Object> dropUnreadableHistory(long from, long to) {
+        throw new UnsupportedOperationException("This node keeps no state history archive");
+    }
+
+    /**
      * Bootstrap the script anchor (ADR app-layer/008.4, admin action): mint
      * the one-shot state-thread NFT and lock the initial datum at the anchor
      * validator. Only valid on the anchor leader with {@code anchor.mode:

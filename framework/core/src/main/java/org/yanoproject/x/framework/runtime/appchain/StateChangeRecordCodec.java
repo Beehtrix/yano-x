@@ -1,8 +1,8 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import org.yanoproject.x.framework.api.appchain.codec.CanonicalCborWriter;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -21,8 +21,9 @@ import java.util.Objects;
  *   entry  = keyLength:u32 ‖ key ‖ tag:u8 ‖ [valueLength:u32 ‖ value]   ; tag 0 = delete (no value), 1 = put
  * </pre>
  *
- * <p>Entries are in the order the candidate's map yields them; the reader must not depend on it (the archiver sorts
- * by key). The record may hold no-ops: a put of an unchanged value, a delete of an absent key. The encoded record is
+ * <p>Entries are in the order the candidate's map yields them, so this encoding is not canonical; the reader must not
+ * depend on it. The sealer sorts each record by key and re-encodes it canonically for the archive
+ * ({@link StateHistoryChunks}). The record may hold no-ops: a put of an unchanged value, a delete of an absent key. The encoded record is
  * split into parts of at most {@link #PART_BYTES} bytes, stored under {@code u64be(height) ‖ u32be(part)}; a part
  * boundary may fall anywhere, inside an entry included, and every part but the last is exactly {@link #PART_BYTES}
  * long. The size is computed exactly before anything is encoded.</p>
@@ -139,34 +140,29 @@ final class StateChangeRecordCodec {
         return out.part;
     }
 
-    /** Decodes a record from its parts, in part order. */
+    /**
+     * Decodes a record from its parts, in part order, reading across part boundaries: the parts are not first copied
+     * into one buffer, so a record's decode holds its parts and its entries, not a third full copy.
+     */
     static List<Entry> decode(List<byte[]> parts) {
-        int total = 0;
-        for (byte[] part : parts) {
-            total = Math.addExact(total, part.length);
-        }
-        ByteBuffer in = ByteBuffer.allocate(total);
-        parts.forEach(in::put);
-        in.flip();
-        if (in.remaining() < HEADER_BYTES || in.get() != VERSION) {
+        PartReader in = new PartReader(parts);
+        if (in.remaining() < HEADER_BYTES || in.u8() != VERSION) {
             throw new IllegalArgumentException("not a version " + VERSION + " write record");
         }
-        long count = Integer.toUnsignedLong(in.getInt());
+        long count = in.u32();
         List<Entry> entries = new ArrayList<>((int) Math.min(count, 1 << 16));
         for (long index = 0; index < count; index++) {
-            byte[] key = new byte[in.getInt()];
-            in.get(key);
-            byte tag = in.get();
+            byte[] key = in.bytes(in.u32());
+            int tag = in.u8();
             byte[] value = null;
             if (tag == TAG_PUT) {
-                value = new byte[in.getInt()];
-                in.get(value);
+                value = in.bytes(in.u32());
             } else if (tag != TAG_DELETE) {
                 throw new IllegalArgumentException("unknown write record tag " + tag);
             }
             entries.add(new Entry(key, value));
         }
-        if (in.hasRemaining()) {
+        if (in.remaining() > 0) {
             throw new IllegalArgumentException("trailing bytes after a write record");
         }
         return entries;
@@ -179,20 +175,8 @@ final class StateChangeRecordCodec {
     static byte[] digest(List<Entry> entries) {
         List<Entry> sorted = new ArrayList<>(entries);
         sorted.sort(Comparator.comparing(Entry::key, Arrays::compareUnsigned));
-        ByteArrayOutputStream cbor = new ByteArrayOutputStream();
-        header(cbor, 4, sorted.size());
-        for (Entry entry : sorted) {
-            header(cbor, 4, 2);
-            header(cbor, 2, entry.key().length);
-            cbor.writeBytes(entry.key());
-            if (entry.value() == null) {
-                cbor.write(0xf6);
-            } else {
-                header(cbor, 2, entry.value().length);
-                cbor.writeBytes(entry.value());
-            }
-        }
-        return Blake2bUtil.blake2bHash256(cbor.toByteArray());
+        return Blake2bUtil.blake2bHash256(CanonicalCborWriter.encode(cbor -> StateHistoryChunks.writeEntries(cbor,
+                sorted)));
     }
 
     /** The queue key of part {@code part} of height {@code height}'s record. */
@@ -206,30 +190,6 @@ final class StateChangeRecordCodec {
 
     static int part(byte[] key) {
         return ByteBuffer.wrap(key, 8, 4).getInt();
-    }
-
-    private static void header(ByteArrayOutputStream out, int major, long length) {
-        int type = major << 5;
-        if (length < 24) {
-            out.write(type | (int) length);
-        } else if (length < 0x100) {
-            out.write(type | 24);
-            out.write((int) length);
-        } else if (length < 0x10000) {
-            out.write(type | 25);
-            out.write((int) (length >>> 8));
-            out.write((int) length);
-        } else if (length < 0x1_0000_0000L) {
-            out.write(type | 26);
-            for (int shift = 24; shift >= 0; shift -= 8) {
-                out.write((int) (length >>> shift));
-            }
-        } else {
-            out.write(type | 27);
-            for (int shift = 56; shift >= 0; shift -= 8) {
-                out.write((int) (length >>> shift));
-            }
-        }
     }
 
     /** Fills one buffer and hands it to the sink each time it is full, then once for the rest. */
@@ -280,6 +240,71 @@ final class StateChangeRecordCodec {
             if (position > 0 || part == 0) {
                 sink.accept(part++, buffer, position);
                 position = 0;
+            }
+        }
+    }
+
+    /** Reads a record's parts in order as one sequence of bytes, without joining them. */
+    private static final class PartReader {
+        private final List<byte[]> parts;
+        private int part;
+        private int offset;
+        private long remaining;
+
+        private PartReader(List<byte[]> parts) {
+            this.parts = parts;
+            for (byte[] bytes : parts) {
+                remaining += bytes.length;
+            }
+        }
+
+        long remaining() {
+            return remaining;
+        }
+
+        int u8() {
+            need(1);
+            byte[] current = current();
+            remaining--;
+            return current[offset++] & 0xFF;
+        }
+
+        long u32() {
+            long value = 0;
+            for (int index = 0; index < 4; index++) {
+                value = value << 8 | u8();
+            }
+            return value;
+        }
+
+        byte[] bytes(long length) {
+            need(length);
+            byte[] out = new byte[(int) length];
+            int filled = 0;
+            while (filled < out.length) {
+                byte[] current = current();
+                int count = Math.min(current.length - offset, out.length - filled);
+                System.arraycopy(current, offset, out, filled, count);
+                offset += count;
+                filled += count;
+            }
+            remaining -= length;
+            return out;
+        }
+
+        private byte[] current() {
+            byte[] current = parts.get(part);
+            while (offset == current.length) {
+                current = parts.get(++part);
+                offset = 0;
+            }
+            return current;
+        }
+
+        private void need(long length) {
+            if (length > remaining || length > Integer.MAX_VALUE - 8) {
+                throw new IllegalArgumentException("write record truncated: " + length + " bytes needed, "
+                        + remaining + " left");
             }
         }
     }

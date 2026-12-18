@@ -50,6 +50,7 @@ import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
 import org.yanoproject.x.framework.publication.PublicationPointerV1;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
@@ -179,7 +180,7 @@ final class ScriptAnchorService {
     private static final String META_ANCHOR_TX = "anchor_last_tx";
     private static final String META_ANCHOR_SLOT = "anchor_last_slot";
     private static final String META_ANCHOR_FROM = "anchor_last_from_height";
-    private static final String META_ANCHOR_HISTORY = "anchor_confirmation_history_v1";
+    private static final String META_ANCHOR_HISTORY = AnchorConfirmations.META_KEY;
     // Script-anchor identity meta (008.4)
     private static final String META_SCRIPT_POLICY_ID = "anchor_script_policy_id";
     private static final String META_SCRIPT_HASH = "anchor_script_hash";
@@ -2437,10 +2438,10 @@ final class ScriptAnchorService {
                 return;
             }
             long fromHeight = observed.datumHeight() > 0 ? 1L : 0L;
-            AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+            AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                     fromHeight, observed.datumHeight(), observed.txHash(), observed.l1Slot(),
                     anchoredBlockHash, observed.l1BlockHash());
-            List<AnchorService.Confirmation> history = historyWith(confirmation);
+            List<AnchorConfirmations.Confirmation> history = historyWith(confirmation);
             Map<String, Long> longs = new LinkedHashMap<>();
             longs.put(META_SCRIPT_BOOTSTRAP_SLOT, observed.l1Slot());
             longs.put(META_SCRIPT_IDENTITY_ADOPTED, 0L);
@@ -2459,7 +2460,7 @@ final class ScriptAnchorService {
             bytes.put(META_SCRIPT_CANDIDATE_BASE_TX, new byte[0]);
             bytes.put(META_ANCHOR_BLOCK_HASH, anchoredBlockHash);
             bytes.put(META_ANCHOR_TX, observed.txHash().getBytes(StandardCharsets.UTF_8));
-            bytes.put(META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(history));
+            bytes.put(META_ANCHOR_HISTORY, AnchorConfirmations.encode(history));
             bytes.put(META_SCRIPT_OBSERVED_BOOTSTRAP, new byte[0]);
             ledger.metaPutAll(longs, bytes);
 
@@ -2496,7 +2497,7 @@ final class ScriptAnchorService {
             if (!observed.sameAs(loadObservedSubmit())) {
                 return null;
             }
-            AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+            AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                     observed.fromHeight(), observed.toHeight(), observed.txHash(), observed.l1Slot(),
                     anchoredBlockHash, observed.l1BlockHash());
             // An anchor v2 heartbeat re-anchors the already anchored height: it is journaled
@@ -2593,13 +2594,13 @@ final class ScriptAnchorService {
         return AppBlockCodec.blockHash(anchoredBlock);
     }
 
-    private void persistConfirmation(AnchorService.Confirmation confirmation,
-                                     List<AnchorService.Confirmation> history) {
+    private void persistConfirmation(AnchorConfirmations.Confirmation confirmation,
+                                     List<AnchorConfirmations.Confirmation> history) {
         persistConfirmation(confirmation, history, Map.of(), Map.of());
     }
 
-    private void persistConfirmation(AnchorService.Confirmation confirmation,
-                                     List<AnchorService.Confirmation> history,
+    private void persistConfirmation(AnchorConfirmations.Confirmation confirmation,
+                                     List<AnchorConfirmations.Confirmation> history,
                                      Map<String, Long> extraLongs,
                                      Map<String, byte[]> extraBytes) {
         Map<String, byte[]> byteValues = new LinkedHashMap<>();
@@ -2607,7 +2608,7 @@ final class ScriptAnchorService {
         byteValues.put(META_ANCHOR_TX,
                 confirmation.txHash().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         byteValues.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(history));
+                AnchorConfirmations.encode(history));
         byteValues.putAll(extraBytes);
         Map<String, Long> longValues = new LinkedHashMap<>();
         longValues.put(META_LAST_ANCHORED, confirmation.toHeight());
@@ -2773,10 +2774,10 @@ final class ScriptAnchorService {
                 }
                 long fromHeight = advances && persistedHeight > 0L
                         ? persistedHeight + 1L : (observedHeight > 0L ? 1L : 0L);
-                AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+                AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                         fromHeight, observedHeight, observedTx, inclusionSlot,
                         expectedBlockHash, inclusionHash.clone());
-                List<AnchorService.Confirmation> history = advances
+                List<AnchorConfirmations.Confirmation> history = advances
                         ? historyWith(confirmation)
                         : canonicalHistoryThrough(confirmation);
                 boolean promotesCandidate = !authoritativeIdentity;
@@ -2848,7 +2849,7 @@ final class ScriptAnchorService {
     private AnchorService.ConfirmedAnchor recordObservedHeartbeat(Utxo anchorUtxo, long height,
                                                                   String txHash, long inclusionSlot,
                                                                   byte[] blockHash, byte[] inclusionHash) {
-        AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+        AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                 height, height, txHash, inclusionSlot, blockHash, inclusionHash.clone());
         PendingSubmit submit = pendingSubmit;
         boolean completesLocalSubmit = leader && submit != null
@@ -2911,11 +2912,11 @@ final class ScriptAnchorService {
         bytes.put(META_SCRIPT_ADOPTION_TX, new byte[0]);
     }
 
-    private List<AnchorService.Confirmation> canonicalHistoryThrough(
-            AnchorService.Confirmation current) {
-        List<AnchorService.Confirmation> history = loadHistory();
+    private List<AnchorConfirmations.Confirmation> canonicalHistoryThrough(
+            AnchorConfirmations.Confirmation current) {
+        List<AnchorConfirmations.Confirmation> history = loadHistory();
         for (int i = 0; i < history.size(); i++) {
-            AnchorService.Confirmation item = history.get(i);
+            AnchorConfirmations.Confirmation item = history.get(i);
             if (item.toHeight() == current.toHeight()
                     && item.l1Slot() == current.l1Slot()
                     && item.txHash().equals(current.txHash())) {
@@ -3041,7 +3042,7 @@ final class ScriptAnchorService {
      */
     Consumer<WriteBatch> reconcile(BiPredicate<Long, byte[]> canonicalAtSlot) {
         synchronized (anchorLock) {
-            List<AnchorService.Confirmation> history = loadHistory();
+            List<AnchorConfirmations.Confirmation> history = loadHistory();
             String bootstrapTx = ledger.metaString(META_SCRIPT_BOOTSTRAP_TX);
             boolean deadIdentity = history.stream().anyMatch(confirmation -> confirmation.txHash().equals(bootstrapTx)
                     && confirmation.l1BlockHash() != null
@@ -3124,7 +3125,7 @@ final class ScriptAnchorService {
         bytes.put(META_ANCHOR_BLOCK_HASH, new byte[0]);
         bytes.put(META_ANCHOR_TX, new byte[0]);
         bytes.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(List.of()));
+                AnchorConfirmations.encode(List.of()));
         bytes.put(AnchorService.META_ANCHOR_EARLIER_HEIGHTS, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_BOOTSTRAP, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_SUBMIT, new byte[0]);
@@ -3136,13 +3137,13 @@ final class ScriptAnchorService {
             return false;
         }
         String rolledBackTx = ledger.metaString(META_ANCHOR_TX);
-        List<AnchorService.Confirmation> retained = new ArrayList<>();
-        for (AnchorService.Confirmation confirmation : loadHistory()) {
+        List<AnchorConfirmations.Confirmation> retained = new ArrayList<>();
+        for (AnchorConfirmations.Confirmation confirmation : loadHistory()) {
             if (confirmation.l1Slot() <= rollbackToSlot) {
                 retained.add(confirmation);
             }
         }
-        AnchorService.Confirmation survivor = retained.isEmpty() ? null : retained.getLast();
+        AnchorConfirmations.Confirmation survivor = retained.isEmpty() ? null : retained.getLast();
         Map<String, Long> longs = new LinkedHashMap<>();
         Map<String, byte[]> bytes = new LinkedHashMap<>();
         longs.put(META_LAST_ANCHORED, survivor != null ? survivor.toHeight() : 0L);
@@ -3153,7 +3154,7 @@ final class ScriptAnchorService {
         bytes.put(META_ANCHOR_TX, (survivor != null ? survivor.txHash() : "")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         bytes.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(retained));
+                AnchorConfirmations.encode(retained));
         ledger.metaPutAll(longs, bytes);
         lastAnchorTxHash = survivor != null ? survivor.txHash() : null;
         lastAnchoredL1Slot = survivor != null ? survivor.l1Slot() : 0L;
@@ -3163,17 +3164,17 @@ final class ScriptAnchorService {
         return true;
     }
 
-    private List<AnchorService.Confirmation> historyWith(AnchorService.Confirmation next) {
+    private List<AnchorConfirmations.Confirmation> historyWith(AnchorConfirmations.Confirmation next) {
         return AnchorService.appendToHistory(ledger, loadHistory(), next, stableAnchoredHeight.getAsLong());
     }
 
-    private List<AnchorService.Confirmation> loadHistory() {
+    private List<AnchorConfirmations.Confirmation> loadHistory() {
         byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
         if (encoded == null || encoded.length == 0) {
             return List.of();
         }
         try {
-            return AnchorService.ConfirmationHistory.decode(encoded);
+            return AnchorConfirmations.decode(encoded);
         } catch (Throwable failure) {
             recordFailure("confirmation history", failure);
             return List.of();

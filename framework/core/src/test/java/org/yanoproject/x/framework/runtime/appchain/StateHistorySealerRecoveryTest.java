@@ -189,8 +189,122 @@ class StateHistorySealerRecoveryTest {
     }
 
     /**
-     * D4: recovery requires each height's keys strictly ascending. A segment whose rows of one height are reordered has
-     * the same digests (the digest sorts the keys) but is not canonical: it is deleted and the range sealed anew.
+     * The queue counter is an admission bound: a drop debits exactly the bytes it deletes, so dropping a small record
+     * beside a large readable one leaves the counter at the bytes still held, not below them.
+     */
+    @Test
+    void droppingASmallRecordBesideALargeOneDebitsOnlyItsBytes() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(26));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 9; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: about 9 MiB, readable
+        chain.queue.damagePartForTesting(5, 0);
+
+        chain.queue.dropUnreadable(5, 5);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 4}, new long[]{6, 6});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+    }
+
+    /**
+     * ADR-076 D6: "unreadable" is judged from the height's own parts, so a damaged table block holding the next height
+     * does not make a readable height droppable. (Damage in a table file is a restore: RocksDB may then refuse writes.)
+     */
+    @Test
+    void aDamagedNeighbourBlockDoesNotMakeAReadableHeightDroppable() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(23));
+        byte[] marker = new byte[64 * 1024];
+        new Random(24).nextBytes(marker); // incompressible, so its bytes are in the table file as they are
+        chain.commit(Map.of("marker".getBytes(), marker)); // height 6, in a table block of its own
+        chain.commitPayments(1, 10, new Random(25));
+        chain.queue.flushForTesting();
+        damageTableBytes(chain.ledgerPath, java.util.Arrays.copyOfRange(marker, 4_096, 4_160));
+
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 5)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5 reads");
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 6)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5 reads");
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 7});
+    }
+
+    /** Inverts one byte inside {@code needle} in the table file that holds it. */
+    private static void damageTableBytes(Path ledger, byte[] needle) throws Exception {
+        List<Path> tables;
+        try (java.util.stream.Stream<Path> files = Files.walk(ledger)) {
+            tables = files.filter(file -> file.toString().endsWith(".sst")).toList();
+        }
+        for (Path table : tables) {
+            byte[] bytes = Files.readAllBytes(table);
+            for (int at = 0; at + needle.length <= bytes.length; at++) {
+                if (java.util.Arrays.equals(bytes, at, at + needle.length, needle, 0, needle.length)) {
+                    try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(table.toFile(), "rw")) {
+                        file.seek(at + needle.length / 2);
+                        file.write(~bytes[at + needle.length / 2]);
+                    }
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("no table file holds the marker");
+    }
+
+    /**
+     * D3, D6: a queued record that cannot be read stops sealing at its height for good. The operator drops it, and
+     * only it: a range with a readable height or a height not queued is refused. The dropped heights stay a gap with a
+     * skip note ({@code DEGRADED}, also after a restart) until an import fills it, and the sealer seals the rest.
+     */
+    @Test
+    void anUnreadableQueuedHeightIsDroppedAsANotedGapAndSealingGoesOn() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(21));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 5; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: a record of two parts
+        chain.commitPayments(8, 10, new Random(22));
+        chain.queue.damagePartForTesting(6, 0);
+        StateHistorySealer sealer = chain.sealer();
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("not a version 1 write record");
+        assertThatThrownBy(sealer::runOnce).as("stuck").hasMessageContaining("not a version 1 write record");
+
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 6)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5");
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(6, 15)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 14});
+
+        StateHistoryQueue.SkipNote note = chain.queue.dropUnreadable(6, 6);
+        assertThat(note).isEqualTo(new StateHistoryQueue.SkipNote(6, 6, "dropped-unreadable"));
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 5}, new long[]{7, 14});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+
+        chain.clock.addAndGet(901_000); // the range below the gap is due by age
+        sealer.runOnce();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::from).contains(1L, 7L);
+        assertThat(sealer.manifests()).noneMatch(manifest -> manifest.from() <= 6 && manifest.to() >= 6);
+        assertDroppedGap(status(chain, sealer));
+
+        StateHistoryTestChain restarted = restart(chain);
+        StateHistorySealer again = restarted.sealer();
+        again.checkNow(); // the segments present after the restart
+        assertDroppedGap(status(restarted, again));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertDroppedGap(Map<String, Object> status) {
+        assertThat(status).containsEntry("state", "DEGRADED").containsEntry("gapHeights", 1L);
+        Map<String, Object> gap = ((List<Map<String, Object>>) status.get("gaps")).get(0);
+        assertThat(gap).containsEntry("from", 6L).containsEntry("to", 6L);
+        assertThat((List<Map<String, Object>>) gap.get("skipNotes")).containsExactly(
+                Map.of("from", 6L, "to", 6L, "reason", "dropped-unreadable"));
+    }
+
+    /**
+     * D4: recovery requires each height's keys strictly ascending. A segment whose rows of one height are reordered is
+     * not canonical: it is deleted and the range sealed anew.
      */
     @Test
     void aSegmentWithKeysOutOfOrderIsDiscarded() throws Exception {
@@ -214,7 +328,52 @@ class StateHistorySealerRecoveryTest {
         Map<String, Object> status = status(chain, sealer);
         assertThat(status).containsEntry("discardedSegments", 1L);
         assertThat(status.get("lastError").toString()).contains(reordered.getFileName().toString())
-                .contains("at height 2 (its keys are not strictly ascending)");
+                .contains("at height 2 (").contains("holds keys out of order");
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 6));
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+    }
+
+    /**
+     * D4: readers pick chunks by the manifest's first and last heights, so recovery requires each write-record chunk's
+     * listed range and record count to be the decoded ones. A segment whose manifest lists a shorter range for its
+     * chunk (all files and digests intact) is deleted and the range sealed anew.
+     */
+    @Test
+    void aSegmentWhoseChunkRangeDiffersFromItsManifestIsDiscarded() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(6, 10, new Random(16));
+        Map<Long, byte[]> digests = digests(chain);
+        boolean[] armed = {true};
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (step == StateHistorySealer.Step.SEGMENTS_FSYNCED && armed[0]) {
+                armed[0] = false;
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path original = sealer.segmentDirectories().values().iterator().next();
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(original).orElseThrow());
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            files.add(!file.changes() ? file : new StateHistorySegment.FileEntry(file.name(), file.first(),
+                    file.last() - 1, file.records() - 1, file.rawBytes(), file.rawSha256(), file.bytes(),
+                    file.sha256()));
+        }
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                files).encode();
+        Files.write(original.resolve(StateHistorySegment.MANIFEST), bytes);
+        Path forged = original.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        Files.move(original, forged);
+
+        sealer.runOnce();
+
+        assertThat(forged).doesNotExist();
+        Map<String, Object> status = status(chain, sealer);
+        assertThat(status).containsEntry("discardedSegments", 1L);
+        assertThat(status.get("lastError").toString()).contains(forged.getFileName().toString())
+                .contains("the manifest lists changes-0.zst as heights 1..5 in 5 records");
         assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 6));
         assertThat(chain.queue.queuedRanges()).isEmpty();
     }
@@ -224,41 +383,12 @@ class StateHistorySealerRecoveryTest {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());
         Map<Long, List<StateChangeRecordCodec.Entry>> rows = StateHistoryTestChain.segmentRows(segment);
-        List<StateHistoryParquet.BlockRow> blocks = StateHistoryTestChain.blockRows(segment);
         assertThat(rows.get(height).size()).isGreaterThan(1);
-        Path temporary = segment.resolveSibling(StateHistorySegment.TEMP_PREFIX + "forged");
-        Files.createDirectories(temporary);
-        List<String> files;
-        try (StateHistoryParquet parquet = StateHistoryParquet.open(temporary, 64L << 20,
-                segment.getParent().getParent().resolve(".test-duckdb-tmp"))) {
-            for (Map.Entry<Long, List<StateChangeRecordCodec.Entry>> entry : rows.entrySet()) {
-                List<StateChangeRecordCodec.Entry> ordered = new ArrayList<>(entry.getValue());
-                if (entry.getKey() == height) {
-                    java.util.Collections.reverse(ordered);
-                }
-                for (int ordinal = 0; ordinal < ordered.size(); ordinal++) {
-                    parquet.appendChange(new StateHistoryParquet.ChangeRow(entry.getKey(), ordinal,
-                            ordered.get(ordinal).key(), ordered.get(ordinal).value()));
-                }
-            }
-            for (StateHistoryParquet.BlockRow block : blocks) {
-                parquet.appendBlock(block);
-            }
-            files = parquet.finish();
-        }
-        List<StateHistorySegment.FileEntry> entries = new ArrayList<>();
-        for (String file : files) {
-            Path path = temporary.resolve(file);
-            entries.add(new StateHistorySegment.FileEntry(file, Files.size(path), StateHistorySegment.sha256Hex(path)));
-        }
-        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
-                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
-                entries).encode();
-        Files.write(temporary.resolve(StateHistorySegment.MANIFEST), bytes);
-        StateHistorySegment.deleteTree(segment);
-        Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
-        Files.move(temporary, target);
-        return target;
+        List<StateChangeRecordCodec.Entry> reversed = new ArrayList<>(rows.get(height));
+        java.util.Collections.reverse(reversed);
+        rows.put(height, reversed);
+        return StateHistoryTestChain.rewriteSegment(segment, rows, StateHistoryTestChain.blockRows(segment),
+                manifest.stateRoot());
     }
 
     @Test
@@ -267,7 +397,7 @@ class StateHistorySealerRecoveryTest {
         chain.commitPayments(3, 2, new Random(10));
         Path segments = SETTINGS.directory(chain.ledgerPath.toString()).resolve(StateHistorySegment.SEGMENTS);
         Path leftover = Files.createDirectories(segments.resolve(".tmp-1-123"));
-        Files.write(leftover.resolve("changes-0.parquet"), new byte[]{1, 2, 3});
+        Files.write(leftover.resolve("changes-0.zst"), new byte[]{1, 2, 3});
         StateHistorySealer sealer = chain.sealer();
 
         sealer.runOnce();

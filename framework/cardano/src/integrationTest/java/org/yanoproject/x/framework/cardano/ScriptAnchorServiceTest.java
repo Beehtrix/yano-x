@@ -26,6 +26,7 @@ import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
@@ -313,7 +314,7 @@ class ScriptAnchorServiceTest {
                 .containsEntry("anchoredCount", 0L)
                 .containsEntry("observedAnchorCount", 0L)
                 .doesNotContainKeys("lastAnchorTx", "lastAnchorL1Slot");
-        assertThat(followerLedger.metaBytes("anchor_confirmation_history_v1")).isNull();
+        assertThat(followerLedger.metaBytes(AnchorConfirmations.META_KEY)).isNull();
 
         // --- L1 confirms the advance
         String advanceHash = txHash(submitted.get(1));
@@ -369,8 +370,8 @@ class ScriptAnchorServiceTest {
                 .containsEntry("lastAnchorL1Slot", 200L)
                 .containsEntry("anchoredCount", 0L)
                 .containsEntry("observedAnchorCount", 1L);
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                followerLedger.metaBytes("anchor_confirmation_history_v1")))
+        assertThat(AnchorConfirmations.decode(
+                followerLedger.metaBytes(AnchorConfirmations.META_KEY)))
                 .singleElement()
                 .satisfies(entry -> {
                     assertThat(entry.toHeight()).isEqualTo(9L);
@@ -764,8 +765,8 @@ class ScriptAnchorServiceTest {
         restarted.tick();
         assertThat(restarted.bootstrapped()).isTrue();
         assertThat(restarted.status()).doesNotContainKey("bootstrapConfirmationObservedAtL1Slot");
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                leaderLedger.metaBytes("anchor_confirmation_history_v1")))
+        assertThat(AnchorConfirmations.decode(
+                leaderLedger.metaBytes(AnchorConfirmations.META_KEY)))
                 .singleElement()
                 .satisfies(entry -> assertThat(entry.l1BlockHash()).isEqualTo(l1Hash(100)));
 

@@ -105,8 +105,24 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
                 .map(String::trim).filter(peer -> !peer.isEmpty()).toList();
         boolean mpf = StateCommitmentProfiles.MPF.id().equals(
                 StateCommitmentIdentity.fromSettings(settings).profile().id());
+        StateHistorySettings history = StateHistorySettings.from(settings);
+        if (history.archiveBodies() && (tier != Tier.ARCHIVE || !mpf)) {
+            // ADR-076 D11: the body archive lives in the state history archive, which only archive on MPF keeps.
+            throw new IllegalArgumentException("App-chain '" + config.chainId() + "': "
+                    + StateHistorySettings.ARCHIVE_BODIES + " needs " + TIER + " archive on an MPF chain (this node: "
+                    + tier.wire() + (mpf ? "" : ", not MPF") + "); remove " + StateHistorySettings.ARCHIVE_BODIES);
+        }
         return new StorageTierSettings(tier, retainHeights, intervalSeconds, (int) markThreads, archivePeers, mpf,
-                StateHistorySettings.from(settings));
+                history);
+    }
+
+    /**
+     * Whether this node strips old message bodies into the state history archive (ADR-076 D11): the {@code archive}
+     * tier on MPF with {@code storage.history.archive-bodies}. Only {@code pruneBodiesBelow} runs, never the history
+     * prune of {@code prune-history}.
+     */
+    boolean archivesBodies() {
+        return capturesStateHistory() && history.archiveBodies();
     }
 
     /**
@@ -152,11 +168,12 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
     }
 
     /**
-     * Whether this node needs a named archive peer (Q8): a {@code prune-history} node no longer serves catch-up
-     * from genesis, while a {@code prune-proofs} node still holds every block.
+     * Whether this node needs a named archive peer (Q8): a {@code prune-history} node, or an {@code archive} node with
+     * the body archive (ADR-076 D11), no longer serves catch-up from genesis, while a {@code prune-proofs} node still
+     * holds every block.
      */
     boolean needsArchivePeer() {
-        return tier == Tier.PRUNE_HISTORY;
+        return tier == Tier.PRUNE_HISTORY || archivesBodies();
     }
 
     /** The first height of the trie-version window at {@code tipHeight}; {@code 0} before the first block. */
@@ -195,18 +212,27 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
      * Refuses a tier that promises more history than the store holds (ADR-071 D9, ADR-076 D1): {@code archive} and
      * {@code prune-proofs} need a store that never pruned bodies, message ids or outcome records (a former
      * {@code prune-history} store); a trie-version watermark is allowed, since both tiers prune trie versions.
-     * {@code prune-history} accepts any store. A tier is never raised in place: the missing history comes back only
-     * from an archive.
+     * {@code prune-history} accepts any store. ADR-076 D11: {@code archive} with {@code storage.history.archive-bodies}
+     * accepts a body cursor above 0 (its bodies are in the archive; a checkpoint of such a node starts one too), so
+     * turning the setting off after a strip is refused like any store that lacks bodies. A tier is never raised in
+     * place: the missing history comes back only from an archive.
      *
      * @param bodiesPrunedThrough  the body prune cursor ({@code 0} when no body was stripped)
      * @param historyPrunedThrough the history prune cursor ({@code 0} when no id or outcome was dropped)
      */
     void requireStoreHolds(String chainId, long bodiesPrunedThrough, long historyPrunedThrough) {
+        if (archivesBodies() && historyPrunedThrough == 0) {
+            return;
+        }
         if (tier != Tier.PRUNE_HISTORY && (bodiesPrunedThrough > 0 || historyPrunedThrough > 0)) {
+            // ADR-076 D11: a store whose bodies only were stripped can start an archive node with the body archive.
+            String bodiesOnly = tier == Tier.ARCHIVE && historyPrunedThrough == 0
+                    ? "; if a state history archive holds them, set " + StateHistorySettings.ARCHIVE_BODIES + "=true"
+                    : "";
             throw new IllegalStateException("App-chain '" + chainId + "': storage tier " + tier.wire()
                     + " promises history this store has pruned (block bodies through " + bodiesPrunedThrough
                     + ", message ids and outcome records through " + historyPrunedThrough
-                    + "); restore from an archive or keep the lower tier");
+                    + "); restore from an archive or keep the lower tier" + bodiesOnly);
         }
     }
 

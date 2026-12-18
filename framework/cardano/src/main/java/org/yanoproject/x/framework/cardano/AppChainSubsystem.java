@@ -37,6 +37,7 @@ import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.cardano.api.effects.AppChainEffectContext;
 import org.yanoproject.x.framework.cardano.api.effects.AppEffectExecutorFactory;
 import org.yanoproject.x.framework.cardano.api.events.AppChainAnchoredEvent;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
@@ -580,10 +581,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             anchorCommitmentWithinGeneration(long height) {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null || height <= 0) return Optional.empty();
-        byte[] encoded = currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded == null) return Optional.empty();
-        AnchorService.Confirmation confirmation = AnchorService.ConfirmationHistory.decode(encoded).stream()
-                .filter(value -> value.toHeight() == height).findFirst().orElse(null);
+        // An orphaned (rolled back) confirmation keeps its journal entry without an L1 block hash: not confirmed.
+        AnchorConfirmations.Confirmation confirmation = AnchorService.confirmedAt(currentLedger, height).orElse(null);
         if (confirmation == null) return Optional.empty();
         AppBlock block = currentLedger.block(height).orElse(null);
         if (block == null || !config.chainId().equals(block.chainId())) return Optional.empty();
@@ -603,30 +602,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         if (currentLedger == null) {
             return Optional.empty();
         }
-        Optional<AppLedgerStore.ConfirmedAnchorSnapshot> snapshot =
-                currentLedger.confirmedAnchorSnapshot();
-        if (snapshot.isEmpty()) {
-            return Optional.empty();
-        }
-        AppLedgerStore.ConfirmedAnchorSnapshot confirmed = snapshot.orElseThrow();
-        AppBlock anchoredBlock = confirmed.block();
-        if (!config.chainId().equals(anchoredBlock.chainId())
-                || anchoredBlock.height() != confirmed.height()) {
-            return Optional.empty();
-        }
-        byte[] calculatedHash =
-                AppBlockCodec.blockHash(anchoredBlock);
-        if (!java.util.Arrays.equals(confirmed.blockHash(), calculatedHash)) {
-            log.warn("Ignoring inconsistent confirmed anchor record for app-chain '{}' at height {}",
-                    config.chainId(), confirmed.height());
-            return Optional.empty();
-        }
-        String mode = config.anchor() != null && config.anchor().scriptMode()
-                ? AppChainConfig.AnchorConfig.MODE_SCRIPT
-                : AppChainConfig.AnchorConfig.MODE_METADATA;
-        return Optional.of(new AppAnchorCommitment(
-                config.chainId(), mode, confirmed.height(), anchoredBlock.stateRoot(), calculatedHash,
-                confirmed.transactionHash(), confirmed.l1Slot()));
+        // The newest confirmation still on L1's canonical chain as this node knows it, not the anchor_last_* record,
+        // which keeps pointing at an anchor an L1 rollback orphaned.
+        return AnchorService.newestConfirmed(currentLedger)
+                .flatMap(confirmation -> anchorCommitmentWithinGeneration(confirmation.toHeight()));
     }
 
 
@@ -870,7 +849,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
          */
         @Override
         public boolean hasL1DerivedState() {
-            byte[] anchorHistory = ledgerStore.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+            byte[] anchorHistory = ledgerStore.metaBytes(AnchorConfirmations.META_KEY);
             return ledgerStore.tipHeight() > 0 || (anchorHistory != null && anchorHistory.length > 0)
                     || !ledgerStore.epochSpoolScan(new byte[0], 1).isEmpty();
         }
@@ -951,8 +930,9 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         /**
          * Checks every L1 observation in committed app blocks (D8b rule 4). Read-only. Blocks at or below the
          * retention prune cursor had their bodies stripped by configuration, below an L1 anchor, and are treated as
-         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier
-         * could never reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
+         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier,
+         * or an archive node with the body archive (ADR-076 D11, whose body cursor is the same cursor), could never
+         * reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
          * evidence unavailable (rule 6).
          */
         private CommittedEvidence scanCommittedObservations(BiPredicate<Long, byte[]> canonicalAtSlot) {
@@ -1651,20 +1631,24 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     protected void appendIntegrationStatus(Map<String, Object> status) {
         AnchorService currentAnchor = anchorService;
         ScriptAnchorService currentScriptAnchor = scriptAnchorService;
+        Map<String, Object> anchorStatus = null;
         if (currentAnchor != null) {
-            Map<String, Object> anchorStatus = currentAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentAnchor.lastAnchoredHeight()));
-            anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
-            status.put("anchor", anchorStatus);
+            anchorStatus = currentAnchor.status();
         } else if (currentScriptAnchor != null
                 && ((config.anchoringEnabled() && config.anchor() != null && config.anchor().scriptMode())
                         || currentScriptAnchor.bootstrapped())) {
             // Script mode (008.4): leader always; followers once they adopt
             // the anchor identity from a verified sign request
-            Map<String, Object> anchorStatus = currentScriptAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentScriptAnchor.lastAnchoredHeight()));
+            anchorStatus = currentScriptAnchor.status();
+        }
+        if (anchorStatus != null) {
+            // lastAnchoredHeight is the newest anchor seen; canonicalAnchoredHeight the newest confirmation still on
+            // L1's canonical chain, which an anchor rolled back on L1 never counts toward. The lag follows the latter.
+            AppLedgerStore currentLedger = ledger;
+            long canonical = currentLedger == null ? 0L : AnchorConfirmations.newestConfirmedHeight(
+                    currentLedger.metaBytes(AnchorConfirmations.META_KEY));
+            anchorStatus.put("canonicalAnchoredHeight", canonical);
+            anchorStatus.put("lagBlocks", Math.max(0, tipHeight() - canonical));
             anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
             status.put("anchor", anchorStatus);
         }

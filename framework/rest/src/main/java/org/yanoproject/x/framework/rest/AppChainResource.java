@@ -257,8 +257,8 @@ public class AppChainResource {
     @GET
     @Operation(hidden = true)
     @Path("anchor/commitment")
-    public Response latestAnchorCommitment() {
-        return singleChain().latestAnchorCommitment();
+    public Response anchorCommitment(@QueryParam("height") String height) {
+        return singleChain().anchorCommitment(height);
     }
 
     @GET
@@ -967,9 +967,25 @@ public class AppChainResource {
                             entry.put("sender", HexUtil.encodeHexString(m.getSender()));
                             entry.put("senderSeq", m.getSenderSeq());
                             entry.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            // The stub fields a stripped block keeps (ADR-076 D11): appchain history block
+                            // checks archived messages against them.
+                            entry.put("version", m.getVersion());
+                            entry.put("chainId", m.getChainId());
+                            entry.put("expiresAt", m.getExpiresAt());
+                            entry.put("authScheme", m.getAuthScheme());
                             msgs.add(entry);
                         }
                         result.put("messages", msgs);
+                        if (b.height() < gateway.historyRetainedFrom()) {
+                            // ADR-071 D9: this node dropped the block's messages; an empty list here says nothing
+                            // about what the block held.
+                            result.put("messagesPruned", true);
+                        }
+                        if (b.height() < gateway.bodiesRetainedFrom()) {
+                            // ADR-071 D9, ADR-076 D11: the messages are stubs; their bodies were stripped here.
+                            result.put("bodiesPruned", true);
+                            withArchiveUrl(result);
+                        }
                         return Response.ok(result).build();
                     })
                     .orElse(Response.status(Response.Status.NOT_FOUND)
@@ -1003,6 +1019,10 @@ public class AppChainResource {
                     summary.put("timestamp", b.timestamp());
                     summary.put("stateRoot", HexUtil.encodeHexString(b.stateRoot()));
                     summary.put("messageCount", messageCount(b));
+                    if (b.height() < gateway.historyRetainedFrom()) {
+                        // ADR-071 D9: this node dropped the block's messages; their count is from its entry.
+                        summary.put("messagesPruned", true);
+                    }
                     summary.put("certSignatures", b.cert().signatures().size());
                     page.add(summary);
                 });
@@ -1094,12 +1114,18 @@ public class AppChainResource {
          * bodies). The id and position stay known; the content comes from an archive node.
          */
         private Response bodyPruned(String normalizedId, long height) {
-            return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
-                    "currentMessageId", normalizedId,
-                    "height", height, "bodiesRetainedFrom", gateway.bodiesRetainedFrom(),
-                    "historyRetainedFrom", gateway.historyRetainedFrom(),
-                    "error", "Message " + normalizedId + " is finalized at height " + height
-                            + ", whose message bodies were pruned on this node; an archive node serves them")).build();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", "PRUNED");
+            body.put("currentMessageId", normalizedId);
+            body.put("height", height);
+            body.put("bodiesRetainedFrom", gateway.bodiesRetainedFrom());
+            body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+            body.put("error", "Message " + normalizedId + " is finalized at height " + height
+                    + ", whose message bodies were pruned on this node; an archive node serves them");
+            // ADR-076 D11: an archive node that stripped the body into its state history archive names where
+            // appchain history serve answers for it.
+            withArchiveUrl(body);
+            return Response.status(Response.Status.GONE).entity(body).build();
         }
 
         /** ADR-071 D9: state at a height outside this node's trie-version window and not an anchored version it keeps. */
@@ -1129,12 +1155,15 @@ public class AppChainResource {
         private Optional<Response> streamPruned(long fromHeight) {
             long retainedFrom = gateway.bodiesRetainedFrom();
             if (retainedFrom > 1 && fromHeight < retainedFrom) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("code", "PRUNED");
+                body.put("bodiesRetainedFrom", retainedFrom);
+                body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+                body.put("error", "Messages before height " + retainedFrom
+                        + " were pruned on this node; stream from height " + retainedFrom + " on");
+                withArchiveUrl(body);
                 return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)
-                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", retainedFrom,
-                                "historyRetainedFrom", gateway.historyRetainedFrom(),
-                                "error", "Messages before height " + retainedFrom
-                                        + " were pruned on this node; stream from height " + retainedFrom + " on"))
-                        .build());
+                        .entity(body).build());
             }
             return Optional.empty();
         }
@@ -1738,6 +1767,31 @@ public class AppChainResource {
                 boolean wasActive = gateway.clearPublicationOverride();
                 return Response.ok(Map.of("chainId", gateway.chainId(), "overrideWasActive", wasActive)).build();
             } catch (UnsupportedOperationException e) {
+                throw jsonError(Response.Status.CONFLICT, e.getMessage());
+            }
+        }
+
+        /**
+         * ADR-076: drops queued state history heights whose write record cannot be read, {@code {from, to}}; 409 if
+         * any of them reads or this node keeps no archive, 400 for a range that is not all queued. The heights become
+         * a gap ({@code DEGRADED}) for {@code appchain history import} to fill.
+         */
+        @POST
+        @Path("admin/history/drop-unreadable")
+        public Response dropUnreadableHistory(Map<String, Object> request) {
+            Object from = request == null ? null : request.get("from");
+            Object to = request == null ? null : request.get("to");
+            if (!(from instanceof Number first) || !(to instanceof Number last)) {
+                throw jsonError(Response.Status.BAD_REQUEST, "body must be {\"from\": <height>, \"to\": <height>}");
+            }
+            try {
+                Map<String, Object> result = new java.util.LinkedHashMap<>();
+                result.put("chainId", gateway.chainId());
+                result.putAll(gateway.dropUnreadableHistory(first.longValue(), last.longValue()));
+                return Response.ok(result).build();
+            } catch (IllegalArgumentException e) {
+                throw jsonError(Response.Status.BAD_REQUEST, e.getMessage());
+            } catch (UnsupportedOperationException | IllegalStateException e) {
                 throw jsonError(Response.Status.CONFLICT, e.getMessage());
             }
         }
@@ -2719,33 +2773,62 @@ public class AppChainResource {
             return Response.ok(result).build();
         }
 
+        /**
+         * The newest L1-confirmed anchor, or with {@code height} the retained one at exactly that height (ADR-076 D8:
+         * {@code appchain history prove --anchor}).
+         */
         @GET
         @Path("anchor/commitment")
-        public Response latestAnchorCommitment() {
+        public Response anchorCommitment(@QueryParam("height") String height) {
+            if (height == null) {
+                return latestAnchorCommitment();
+            }
+            long anchored;
+            try {
+                anchored = Long.parseLong(height);
+            } catch (NumberFormatException invalid) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            if (anchored <= 0) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            return gateway.anchorCommitment(anchored)
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
+                    .orElse(Response.status(Response.Status.NOT_FOUND)
+                            .entity(Map.of(
+                                    "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
+                                    "height", anchored,
+                                    "error", "No retained L1-confirmed anchor at height " + anchored))
+                            .build());
+        }
+
+        Response latestAnchorCommitment() {
             return gateway.latestAnchorCommitment()
-                    .map(commitment -> {
-                        Map<String, Object> result = new LinkedHashMap<>();
-                        result.put("chainId", commitment.chainId());
-                        result.put("mode", commitment.mode());
-                        result.put("anchoredHeight", commitment.anchoredHeight());
-                        result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
-                        result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
-                        result.put("transactionHash", commitment.transactionHash());
-                        result.put("l1Slot", commitment.l1Slot());
-                        optionalStateIdentity(gateway).ifPresent(identity -> result.put(
-                                "stateCommitment", commitmentView(identity,
-                                        commitment.anchoredHeight(), commitment.stateRoot(),
-                                        safeOldestProvableHeight(gateway))));
-                        result.put("provenance", "L1-confirmed by this node");
-                        result.put("trustWarning", "Verify the Cardano transaction and anchor "
-                                + "payload/datum independently before trusting this root");
-                        return Response.ok(result).build();
-                    })
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
                     .orElse(Response.status(Response.Status.NOT_FOUND)
                             .entity(Map.of(
                                     "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
                                     "error", "No L1-confirmed anchor is available for this chain"))
                             .build());
+        }
+
+        private Map<String, Object> anchorCommitmentView(AppAnchorCommitment commitment) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("chainId", commitment.chainId());
+            result.put("mode", commitment.mode());
+            result.put("anchoredHeight", commitment.anchoredHeight());
+            result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
+            result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
+            result.put("transactionHash", commitment.transactionHash());
+            result.put("l1Slot", commitment.l1Slot());
+            optionalStateIdentity(gateway).ifPresent(identity -> result.put(
+                    "stateCommitment", commitmentView(identity,
+                            commitment.anchoredHeight(), commitment.stateRoot(),
+                            safeOldestProvableHeight(gateway))));
+            result.put("provenance", "L1-confirmed by this node");
+            result.put("trustWarning", "Verify the Cardano transaction and anchor "
+                    + "payload/datum independently before trusting this root");
+            return result;
         }
 
         static Map<String, Object> commitmentView(

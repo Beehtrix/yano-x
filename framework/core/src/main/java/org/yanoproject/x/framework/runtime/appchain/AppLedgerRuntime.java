@@ -796,20 +796,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.l1ReadinessMaxLagBlocks = parseLongSetting("l1.delivery.readiness-max-lag-blocks", 100);
 
             if (!group.contains(signer.publicKeyHex())) {
-                if (governedMode()) {
-                    // Governed bootstrap (008.3): a late-added member starts with
-                    // the chain's ORIGINAL genesis list (which predates it) and
-                    // becomes a member via the derived governance epochs
-                    log.warn("App-chain '{}': this node's key {} is not in the GENESIS member list — "
-                                    + "expecting chain-governed epochs to include it "
-                                    + "(catch-up will derive them)",
-                            config.chainId(), signer.publicKeyHex());
-                } else {
-                    throw new IllegalArgumentException(
-                            "This node's app-chain public key " + signer.publicKeyHex()
-                                    + " is not in the configured member list "
-                                    + "(yano.app-chain.members)");
-                }
+                // A node whose key is in no member epoch follows the chain by certified catch-up: it never
+                // proposes, votes or submits, and peers refuse its envelopes (a replay archive node, ADR-076 D9).
+                // Governed bootstrap (008.3): a late-added member starts with the chain's ORIGINAL genesis list
+                // (which predates it) and becomes a member via the derived governance epochs.
+                log.warn("App-chain '{}': this node's key {} is not in the genesis member list (yano.app-chain."
+                                + "members) — it follows the chain by certified catch-up and never proposes or "
+                                + "votes{}. If this node is meant to be a member, its signing key or the member list "
+                                + "is wrong", config.chainId(), signer.publicKeyHex(),
+                        governedMode() ? " until chain-governed epochs include it" : "");
             }
             if (config.sequencingEnabled()) {
                 // Fail fast on an unknown/misconfigured sequencer mode (008.2)
@@ -960,6 +955,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     String submitGovernance(String topic, byte[] commandBody) {
         if (!running.get())
             throw new IllegalStateException("App chain is not running");
+        requireActiveMember();
         if (commandBody.length == 0 || commandBody.length > config.maxMessageBytes())
             throw new IllegalArgumentException("Governance command is outside the message limit");
         commandBody = commandBody.clone(); // the caller's array can no longer change the pooled message
@@ -1555,16 +1551,40 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
+        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile or
+        // one to another peer.
+        long request = catchUpSelection.inFlight(peerId);
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
             emptyCatchUpReplies.incrementAndGet();
         }
         AppChainEngine currentEngine = engine;
-        if (currentEngine != null && !blocks.isEmpty()) {
-            log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
-                    blocks.size(), peerId, serverTipHeight);
-            currentEngine.onCertifiedBlocks(blocks);
+        if (currentEngine == null || blocks.isEmpty()) {
+            catchUpSelection.replied(request);
+            return;
+        }
+        log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
+                blocks.size(), peerId, serverTipHeight);
+        // Pipelined: once the batch is applied, the next request may go; if it moved the tip and the peer is still
+        // ahead, ask for the next range at once instead of at the next tick. One request is in flight at a time.
+        currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
+            catchUpSelection.replied(request);
+            if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
+                requestCatchUpNow();
+            }
+        });
+    }
+
+    private void requestCatchUpNow() {
+        ScheduledExecutorService exec = scheduler;
+        if (exec == null) {
+            return;
+        }
+        try {
+            exec.execute(this::catchUpTick);
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            // The runtime is stopping.
         }
     }
 
@@ -1580,17 +1600,51 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private final CatchUpSelection catchUpSelection = new CatchUpSelection();
 
     /**
-     * Which peer the catch-up tick asks. One in-flight catch-up request at a time. When the last request did not
-     * move the tip (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer
-     * that cannot serve never holds catch-up up. Used from the catch-up tick only.
+     * Which peer the catch-up tick asks. One in-flight catch-up request at a time: none is sent until the last one
+     * was answered, or {@link #REPLY_WAIT_MS} passed without an answer. When the last request did not move the tip
+     * (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer that cannot
+     * serve never holds catch-up up. Requests are made on the runtime's scheduler thread; replies arrive on a
+     * transport thread.
      */
     static final class CatchUpSelection {
+        /** How long an unanswered request holds the next one back. */
+        static final long REPLY_WAIT_MS = 10_000;
+        private final java.util.function.LongSupplier clock;
         private int startPeer;
         private long lastRequestTip = -1;
+        private long inFlightSince = -1;
+        /** The id of the last request sent; ids start at 1. */
+        private long lastRequest;
+        /** The peer the last request went to. */
+        private String lastRequestPeer;
+
+        CatchUpSelection() {
+            this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
+        }
+
+        CatchUpSelection(java.util.function.LongSupplier clock) {
+            this.clock = clock;
+        }
+
+        /** The id of the request in flight to {@code peerId}, or -1 when none is (a late reply from another peer). */
+        synchronized long inFlight(String peerId) {
+            return inFlightSince >= 0 && lastRequestPeer.equals(peerId) ? lastRequest : -1;
+        }
+
+        /**
+         * The reply to request {@code request} (from {@link #inFlight(String)} when it arrived) was handled: the next request
+         * may go, unless a newer one was sent meanwhile (the reply wait passed), which stays in flight.
+         */
+        synchronized void replied(long request) {
+            if (request == lastRequest) {
+                inFlightSince = -1;
+            }
+        }
 
         /** Ask one connected peer for the heights above {@code tip}; returns the peer asked, or null. */
-        AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
-            if (links.isEmpty()) {
+        synchronized AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
+            long now = clock.getAsLong();
+            if (links.isEmpty() || inFlightSince >= 0 && now - inFlightSince < REPLY_WAIT_MS) {
                 return null;
             }
             if (tip == lastRequestTip) {
@@ -1602,6 +1656,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 AppPeerLink peerClient = links.get(index);
                 if (peerClient.isConnected() && peerClient.requestCatchUp(chainId, tip + 1, tip + 50)) {
                     startPeer = index;
+                    inFlightSince = now;
+                    lastRequest++;
+                    lastRequestPeer = peerClient.peerId();
                     return peerClient;
                 }
             }
@@ -2458,20 +2515,41 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * include yet. Diffusion-only nodes keep their configured membership.
      */
     private void requireActiveMember() {
+        long nextHeight = nextHeightOrNone(); // one read of the tip for both checks
+        requireNotFollower(nextHeight);
+        if (!config.sequencingEnabled() || nextHeight < 0) {
+            return;
+        }
+        if (group.containsAt(signer.publicKeyHex(), nextHeight)) {
+            return;
+        }
+        // requireNotFollower passed at this height, so this node's epoch is scheduled after it
+        throw new IllegalStateException("This node is not an active member at height " + nextHeight + " yet: its "
+                + "membership epoch is scheduled. Retry once status memberActiveForNextBlock is true");
+    }
+
+    /** The height after this node's tip, or -1 when it has no ledger. */
+    private long nextHeightOrNone() {
         AppLedgerStore currentLedger = ledger;
-        if (!config.sequencingEnabled() || currentLedger == null) {
-            return;
-        }
-        long nextHeight = currentLedger.tipHeight() + 1;
+        return currentLedger == null ? -1 : currentLedger.tipHeight() + 1;
+    }
+
+    private void requireNotFollower() {
+        requireNotFollower(nextHeightOrNone());
+    }
+
+    /**
+     * Refuses an operation that signs as a member on a follower: a node whose key is in no member epoch current at
+     * {@code nextHeight} or scheduled after it (in the configured membership when there is no ledger, -1). A member
+     * added by governance is refused the same way until this node has caught up to the block that schedules its epoch.
+     */
+    private void requireNotFollower(long nextHeight) {
         String self = signer.publicKeyHex();
-        if (group.containsAt(self, nextHeight)) {
+        if (nextHeight >= 0 ? group.containsFrom(self, nextHeight) : group.contains(self)) {
             return;
         }
-        throw new IllegalStateException(group.containsFrom(self, nextHeight)
-                ? "This node is not an active member at height " + nextHeight + " yet: its membership "
-                        + "epoch is scheduled. Retry once status memberActiveForNextBlock is true"
-                : "This node is not an active member of app-chain '" + config.chainId()
-                        + "'; no block can include its submissions");
+        throw new IllegalStateException("This node is not an active member of app-chain '" + config.chainId()
+                + "'; it follows the chain and cannot submit, govern, cancel effects or sign snapshots");
     }
 
     /**
@@ -3220,7 +3298,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 blockRootProof = null;
             }
 
-            var evidence = evidenceWithinGeneration(id).orElse(null);
+            var evidence = evidenceWithinGeneration(id, anchor).orElse(null);
             var availability = supplied != null && supplied.getAuthProof() != null
                     && supplied.getAuthProof().length == AppChainConfig.ED25519_SIGNATURE_BYTES
                     ? ProofLabVocabulary.Availability
@@ -4227,6 +4305,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (!running.get() || currentLedger == null || !config.sequencingEnabled()) {
             return false;
         }
+        requireActiveMember();
         var record = currentLedger.fxRecord(height, ordinal).orElse(null);
         if (record == null || currentLedger.fxClosed(height, ordinal)
                 || record.result() != ResultPolicy.CHAIN) {
@@ -4585,6 +4664,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
 
     @Override
+    public Map<String, Object> dropUnreadableHistory(long from, long to) {
+        return requireGenerationUse(() -> {
+            AppLedgerStore currentLedger = ledger;
+            StateHistoryQueue queue = currentLedger == null ? null : currentLedger.stateHistory().orElse(null);
+            if (queue == null) {
+                throw new UnsupportedOperationException("App-chain '" + config.chainId() + "' keeps no state "
+                        + "history archive");
+            }
+            StateHistoryQueue.SkipNote note;
+            try {
+                note = queue.dropUnreadable(from, to);
+            } catch (org.rocksdb.RocksDBException failure) {
+                throw new IllegalStateException("reading the state history queue failed: " + failure.getMessage(),
+                        failure);
+            }
+            currentLedger.stateHistorySealer().ifPresent(StateHistorySealer::checkSoon);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("from", note.from());
+            result.put("to", note.to());
+            result.put("reason", note.reason());
+            return result;
+        });
+    }
+
+    @Override
     public long snapshot(String snapshotPath) {
         return requireGenerationUse(() -> snapshotWithinGeneration(snapshotPath));
     }
@@ -4594,16 +4698,16 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (currentLedger == null) {
             throw new IllegalStateException("App chain has no ledger (sequencing disabled)");
         }
+        requireNotFollower();
         // Signed manifest binds the checkpoint to its certified tip (008.1 I1.7).
         // Tip, root, membership and anchor are read from the checkpoint itself:
         // the live ledger may already have committed past it.
         AppLedgerStore.CheckpointTip tip = currentLedger.createSnapshot(snapshotPath,
-                List.of(META_MEMBER_EPOCHS, "anchor_last_tx", "anchor_last_height"));
+                List.of(META_MEMBER_EPOCHS, AnchorConfirmations.META_KEY));
         SnapshotManifest.write(java.nio.file.Path.of(snapshotPath),
                 config.chainId(), tip.height(), tip.blockHash(), tip.stateRoot(),
                 tip.metaBytes(META_MEMBER_EPOCHS),
-                tip.metaString("anchor_last_tx"),
-                tip.metaLong("anchor_last_height", 0L),
+                tip.metaBytes(AnchorConfirmations.META_KEY),
                 tip.columnFamilies(),
                 stateCommitmentIdentity,
                 signer);
@@ -4725,11 +4829,17 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     @Override
     public Optional<EvidenceBundle> evidence(byte[] messageId) {
-        return generationUseOr(Optional.empty(), () -> evidenceWithinGeneration(messageId));
+        return generationUseOr(Optional.empty(), () -> evidenceWithinGeneration(messageId,
+                latestAnchorCommitmentWithinGeneration().orElse(null)));
     }
 
+    /**
+     * The evidence bundle of a message, L1-linked to {@code anchor} (the newest confirmed anchor, as
+     * {@link #latestAnchorCommitmentWithinGeneration} reports it; {@code null} for none) when it covers the message.
+     * The proof package passes the anchor it names itself, so both name the same confirmation.
+     */
     private Optional<EvidenceBundle>
-            evidenceWithinGeneration(byte[] messageId) {
+            evidenceWithinGeneration(byte[] messageId, AppAnchorCommitment anchor) {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null) {
             return Optional.empty();
@@ -4743,10 +4853,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         // Evidence verifies against the epoch in effect at the message's height
         MemberGroup.Epoch epoch = group.epochAt(messageHeight);
         List<String> members = new ArrayList<>(epoch.members());
-        long anchoredHeight = currentLedger.metaLong("anchor_last_height", 0L);
-        byte[] anchoredBlockHash = currentLedger.metaBytes("anchor_last_block_hash");
-        String anchorTx = currentLedger.metaString("anchor_last_tx");
-        long anchorSlot = currentLedger.metaLong("anchor_last_slot", 0L);
+        long anchoredHeight = anchor == null ? 0L : anchor.anchoredHeight();
+        byte[] anchoredBlockHash = anchor == null ? null : anchor.blockHash();
+        String anchorTx = anchor == null ? null : anchor.transactionHash();
+        long anchorSlot = anchor == null ? 0L : anchor.l1Slot();
 
         List<AppBlock> blocks = new ArrayList<>();
         EvidenceBundle.AnchorRef anchorRef = null;
@@ -4898,7 +5008,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             Map<String, Object> sequencer = currentEngine != null
                     ? new LinkedHashMap<>(currentEngine.sequencerStatus()) : new LinkedHashMap<>();
             status.put("role", signer.publicKeyHex().equalsIgnoreCase(scheduledProposer(sequencer))
-                    ? "proposer" : "member");
+                    ? "proposer" : group.containsFrom(signer.publicKeyHex(), nextHeight) ? "member" : "follower");
             if (currentEngine != null) {
                 sequencer.put("splitVotesObserved", currentEngine.splitVotesObserved());
             }
@@ -5146,7 +5256,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             storage.put("historyPrunedThrough", currentLedger.historyPruneCursor());
         }
         if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
-            storage.put("warnings", List.of(NO_ARCHIVE_PEER_WARNING));
+            storage.put("warnings", List.of(noArchivePeerWarning()));
         } else {
             storage.put("warnings", List.of());
         }
@@ -5188,6 +5298,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // A chain without a publication identity has no store namespace; nothing else changes.
             }
             history.put("dir", storageTier.history().directory(ledgerPath).toString());
+            currentLedger.stateHistorySealer().flatMap(StateHistorySealer::bodies)
+                    .ifPresent(bodies -> {
+                        String held = stripHeldBy(currentLedger, bodies);
+                        history.put("stripHeld", held != null);
+                        if (held != null) {
+                            history.put("stripHeldBy", held);
+                        }
+                    });
             return history;
         }
         history.put("state", "OFF");
@@ -5200,6 +5318,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             history.put("reason", "the ledger is not open");
         }
         return history;
+    }
+
+    /**
+     * Why the body archive strips nothing more now (ADR-076 D11): rules 1 and 2 (no anchor, a sink, the cutover cap),
+     * else rule 3 (no store, a store not yet checked, a gap, a segment without a body part, a check that failed, a
+     * stale value); {@code null} while bodies above the cursor are strippable.
+     */
+    private String stripHeldBy(AppLedgerStore currentLedger, StateHistoryBodyArchive bodies) {
+        long cursor = currentLedger.pruneCursor();
+        BodyHorizon rules = bodyHorizon(currentLedger);
+        if (rules.height() <= cursor) {
+            return rules.heldBy();
+        }
+        Optional<StateHistoryBodyArchive.Published> published = bodies.published();
+        if (published.isEmpty()) {
+            return "archived-through is not computed yet in this run";
+        }
+        if (bodies.strippableThrough() == Long.MIN_VALUE) {
+            return "archived-through is stale (the last coverage pass is older than two passes)";
+        }
+        if (published.get().through() <= cursor) {
+            return published.get().heldBy() == null ? "nothing above the body cursor is archived yet"
+                    : published.get().heldBy();
+        }
+        return null;
     }
 
     private Map<String, Object> stateCommitmentStatus() {
@@ -5709,6 +5852,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         ledgerStore.startStateHistoryUploader(storageTier.history(), config.chainId(),
                                 historyStores);
                     }
+                    // ADR-076 D11: the fresh store check runs as a segment enters the horizon of rules 1 and 2.
+                    ledgerStore.stateHistorySealer().flatMap(StateHistorySealer::bodies)
+                            .ifPresent(bodies -> bodies.horizon(() -> bodyHorizon(ledgerStore).height()));
                 } catch (RuntimeException failure) {
                     if (historyStores != null && ledgerStore.stateHistoryUploader().isEmpty()) {
                         historyStores.close();
@@ -5738,8 +5884,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         ledgerStore.stateRoot(),
                         epochsEncoded != null
                                 ? epochsEncoded.getBytes(java.nio.charset.StandardCharsets.UTF_8) : null,
-                        ledgerStore.metaString("anchor_last_tx"),
-                        ledgerStore.metaLong("anchor_last_height", 0L),
+                        ledgerStore.metaBytes(AnchorConfirmations.META_KEY),
                         stateCommitmentIdentity);
             }
             // L1 observer identity is consensus-critical: it is part of every block's consensus context.
@@ -6071,9 +6216,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             log.info("App-chain '{}' storage tier {}: block bodies, message ids and outcome records pruned below the "
                             + "anchored height less {} block(s)", config.chainId(), storageTier.tier().wire(),
                     config.retentionKeepBlocks());
+        } else if (storageTier.archivesBodies()) {
+            // ADR-076 D11: the same tick on the same executor, stripping only bodies the archive holds checked.
+            exec.scheduleWithFixedDelay(this::retentionTick, 30, 30, TimeUnit.SECONDS);
+            log.info("App-chain '{}' body archive: message bodies stripped below the anchored height less {} block(s)"
+                    + " once every history store holds a checked copy", config.chainId(),
+                    config.retentionKeepBlocks());
         }
         if (storageTier.needsArchivePeer() && storageTier.archivePeers().isEmpty()) {
-            log.warn("App-chain '{}': {}", config.chainId(), NO_ARCHIVE_PEER_WARNING);
+            log.warn("App-chain '{}': {}", config.chainId(), noArchivePeerWarning());
         }
         EffectRuntime currentFx = effectRuntime;
         if (currentFx != null) {
@@ -6184,7 +6335,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     /**
      * The {@code prune-history} tier's history pruning (ADR-071 D9, E4.4): block bodies, message ids, the id index
-     * and the outcome records below the anchored height less {@code retention.keep-blocks}.
+     * and the outcome records below the anchored height less {@code retention.keep-blocks}. The anchored height is
+     * the newest confirmation still on L1's canonical chain as this node knows it ({@link AnchorConfirmations}), so an
+     * anchor rolled back on L1 never lets the node prune what only that anchor covered.
      */
     private void retentionTick() {
         generationUseOrNoop(this::retentionTickWithinGeneration);
@@ -6200,12 +6353,89 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             + " window, and the block bodies, message ids and outcome records it prunes are recoverable only from an"
             + " archive";
 
-    private void retentionTickWithinGeneration() {
-        AppLedgerStore currentLedger = ledger;
-        if (!running.get() || currentLedger == null || !storageTier.prunesHistory()) {
+    /** ADR-076 D11 rule 4: a body-archive tick strips at most this many blocks. */
+    static final long BODY_STRIP_MAX_BLOCKS = 1_000;
+    /** ADR-076 D11 rule 4: and stops after about this long, checked between blocks. */
+    static final long BODY_STRIP_BUDGET_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+
+    static final String NO_ARCHIVE_PEER_BODIES_WARNING = "no archive peer is configured for this chain ("
+            + StorageTierSettings.ARCHIVE_PEERS + "); with " + StateHistorySettings.ARCHIVE_BODIES + " this node "
+            + "serves no catch-up below its body cursor, so a node replaying from genesis, or a replay archive node "
+            + "filling a gap, needs a peer that keeps every body (plain archive or prune-proofs)";
+
+    private String noArchivePeerWarning() {
+        return storageTier.archivesBodies() ? NO_ARCHIVE_PEER_BODIES_WARNING : NO_ARCHIVE_PEER_WARNING;
+    }
+
+    /**
+     * Rules 1 and 2 of the body strip horizon (ADR-076 D11), as {@code prune-history} computes its horizon: the
+     * newest anchor confirmation still on L1's canonical chain less {@code retention.keep-blocks} (no anchor: nothing),
+     * every sink cursor, and the cutover cap; with what bounds it.
+     */
+    record BodyHorizon(long height, String heldBy) {
+    }
+
+    BodyHorizon bodyHorizon(AppLedgerStore currentLedger) {
+        long anchored = AnchorConfirmations.newestConfirmedHeight(
+                currentLedger.metaBytes(AnchorConfirmations.META_KEY));
+        if (anchored <= 0) {
+            return new BodyHorizon(Long.MIN_VALUE, "no L1-confirmed anchor yet");
+        }
+        long horizon = anchored - config.retentionKeepBlocks();
+        String heldBy = "the anchored height " + anchored + " less retention.keep-blocks "
+                + config.retentionKeepBlocks();
+        for (SinkRunner runner : sinkRunners) {
+            long cursor = runner.cursor();
+            if (cursor < horizon) {
+                horizon = cursor;
+                heldBy = "sink '" + runner.id() + "' has delivered only through height " + cursor;
+            }
+        }
+        long capped = cutoverPruningCap(horizon);
+        if (capped < horizon) {
+            horizon = capped;
+            heldBy = "the cutover marker holds pruning";
+        }
+        return new BodyHorizon(horizon, heldBy);
+    }
+
+    /**
+     * ADR-076 D11: one bounded strip on the retention tick. The horizon is the minimum of rules 1 and 2 and
+     * archived-through (rule 3, ignored when stale), recomputed on every pass; the strip stops after
+     * {@link #BODY_STRIP_MAX_BLOCKS} blocks or {@link #BODY_STRIP_BUDGET_NANOS}. Only bodies go: message ids, outcome
+     * records and indexes stay.
+     */
+    private void bodyArchiveTick(AppLedgerStore currentLedger) {
+        Optional<StateHistoryBodyArchive> bodies = currentLedger.stateHistorySealer()
+                .flatMap(StateHistorySealer::bodies);
+        if (bodies.isEmpty()) {
             return;
         }
-        long anchored = currentLedger.metaLong("anchor_last_height", 0L);
+        long horizon = Math.min(bodyHorizon(currentLedger).height(),
+                bodies.get().strippableThrough());
+        if (horizon > currentLedger.pruneCursor()) {
+            try {
+                currentLedger.pruneBodiesBelow(horizon, BODY_STRIP_MAX_BLOCKS, BODY_STRIP_BUDGET_NANOS);
+            } catch (Exception e) {
+                log.warn("App-chain body archive strip failed (errorType={})", e.getClass().getName());
+            }
+        }
+    }
+
+    private void retentionTickWithinGeneration() {
+        AppLedgerStore currentLedger = ledger;
+        if (!running.get() || currentLedger == null) {
+            return;
+        }
+        if (storageTier.archivesBodies()) {
+            bodyArchiveTick(currentLedger);
+            return;
+        }
+        if (!storageTier.prunesHistory()) {
+            return;
+        }
+        long anchored = AnchorConfirmations.newestConfirmedHeight(
+                currentLedger.metaBytes(AnchorConfirmations.META_KEY));
         long horizon = anchored - config.retentionKeepBlocks();
         // Never prune ahead of a sink that hasn't delivered those blocks yet —
         // otherwise the sink would later deliver bodies already stripped (data
@@ -6245,8 +6475,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void fxResultInjectionTickWithinGeneration() {
         EffectRuntime currentFx = effectRuntime;
-        if (!running.get() || currentFx == null) {
-            return;
+        if (!running.get() || currentFx == null || !group.containsAt(signer.publicKeyHex(), tipHeight() + 1)) {
+            return; // only a member active at the next height signs ~fx/result
         }
         for (EffectRuntime.Injection injection : currentFx.pendingInjections(32, 60_000)) {
             // Per-iteration guard: one poisoned entry must never starve the batch

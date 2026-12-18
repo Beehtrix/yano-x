@@ -103,10 +103,10 @@ public final class AppChainConfigParser {
             "storage.", Set.of("storage.path", "storage.tier", "storage.archive-peers",
                     "storage.history.queue-max-mb", "storage.history.min-free-mb", "storage.history.max-record-mb",
                     "storage.history.dir", "storage.history.segment-heights", "storage.history.segment-max-mb",
-                    "storage.history.segment-max-seconds", "storage.history.memory-limit-mb",
+                    "storage.history.segment-max-seconds",
                     "storage.history.snapshot-every-heights", "storage.history.snapshot-keep",
                     "storage.history.public-url", "storage.history.stores", "storage.history.local-retention",
-                    "storage.history.upload-max-mbps"));
+                    "storage.history.upload-max-mbps", "storage.history.archive-bodies"));
 
     /*
      * Runtime-owned exact keys inside OPEN namespaces. The namespace stays open for plugin

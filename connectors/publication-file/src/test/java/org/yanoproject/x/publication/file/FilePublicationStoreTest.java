@@ -192,7 +192,7 @@ class FilePublicationStoreTest {
         try (StatePublicationStore store = store(root)) {
             assertThat(store.canList()).isTrue();
             String prefix = "v1/" + "ab".repeat(32) + "/history/";
-            String first = prefix + "segments/1-10-0123456789abcdef/changes-0.parquet";
+            String first = prefix + "segments/1-10-0123456789abcdef/changes-0.zst";
             String second = prefix + "segments/1-10-0123456789abcdef/manifest.json";
             String other = "v1/" + "cd".repeat(32) + "/history/segments/1-1-0123456789abcdef/manifest.json";
             Path bytes = source("first", "0123456789");

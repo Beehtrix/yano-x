@@ -634,9 +634,13 @@ tasks.register('verifyYanoXJvmDistribution') {
                 throw new GradleException('Yano X JVM distribution launcher lacks the appchain command')
             }
             new ZipFile(integrated).withCloseable { jar ->
+                // ADR-076 D8: the state history archive codec ships with Yano X, not the host, once: in yano.jar,
+                // which the node and appchain history both run from.
                 ['META-INF/yano/plugins/org.yanoproject.x.app-ledger.json',
                  'org/yanoproject/x/framework/runtime/appchain/OrderedLogStateMachine.class',
-                 'org/yanoproject/x/framework/rest/AppChainResource.class'].each { name ->
+                 'org/yanoproject/x/framework/rest/AppChainResource.class',
+                 'io/airlift/compress/v3/zstd/ZstdJavaCompressor.class',
+                 'io/airlift/compress/v3/zstd/ZstdJavaDecompressor.class'].each { name ->
                     if (jar.getEntry(name) == null) {
                         throw new GradleException("Integrated yano.jar is missing ${name}")
                     }

@@ -28,23 +28,33 @@ import java.util.function.LongSupplier;
  * The folder of the state history archive (ADR-076 D5, D6): one thread per runtime that folds snapshots from sealed
  * segments, never from the queue. At every multiple {@code S₂} of {@code snapshot-every-heights} it builds
  * {@code snapshot(S₂)} from the newest usable snapshot {@code S₁ < S₂} (or the empty trie at height 0 when the archive
- * starts at genesis) plus the change rows {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
- * the result is written ordered by key in Parquet parts of at most {@code min(512 MiB, memory_limit / 8)}. The
- * reader of the base and the segments has a quarter of {@code memory_limit}, the writer the rest.
+ * starts at genesis) plus the write records {@code S₁+1..S₂}: the last write per key wins, deletes remove the key, and
+ * the result is written ordered by key as canonical CBOR records {@code [key, value]} in ZSTD chunks (D4's codec).
  *
- * <p>The rows are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
- * order with the base snapshot's parts as they stream, so memory stays bounded at any snapshot size; DuckDB only reads
- * and writes Parquet, under {@code memory-limit-mb} in total. The snapshot is written into {@code snapshots/.tmp-…},
- * each file and that directory are fsynced, the directory is renamed to {@code <height>-<id>} and {@code snapshots/}
- * is fsynced, as segments are (D4). A fold in progress when the runtime stops is abandoned and redone; its temporary
- * directory is deleted at the next start.</p>
+ * <p>The records are applied in height order into a scratch RocksDB (the net delta), whose keys are then merged in key
+ * order with the base snapshot's state parts as they stream, one chunk read and one written at a time, so memory stays
+ * bounded at any snapshot size (H6). Each height's per-block entry put (exactly one, a put of {@code blockKey(H)}:
+ * D5's single-put check, made by the reader) is not merged: the entries {@code S₁+1..S₂} are written in height order as
+ * new shared entry parts {@code entries/<from>-<to>-<sha>.zst}, and the new manifest lists the base's entry parts, by
+ * path and SHA-256, after checking that each exists at its manifest size, then the new ones (r16). New entry parts go
+ * through {@code entries/.tmp-…}, are decoded and checked, fsynced and renamed (a name already there with the same
+ * SHA-256 is reused, one with other bytes is replaced), and {@code entries/} is fsynced before the snapshot is
+ * published. The snapshot is written into {@code snapshots/.tmp-…}, each part is decoded and checked against its
+ * identity, each file and that directory are fsynced, the directory is renamed to {@code <height>-<id>} and
+ * {@code snapshots/} is fsynced, as segments are (D4). A fold in progress when the runtime stops is abandoned and
+ * redone; its temporary directories are deleted at the next start, and the entry parts it renamed are reused.</p>
+ *
+ * <p>A base whose entry part is missing or of another size holds the fold, as a gap does: the part is rewritten from
+ * the local segments of its heights when they are there and the result has the manifest's compressed SHA-256;
+ * otherwise the status names it, for {@code appchain history import} to restore.</p>
  *
  * <p>Retention (D5, D7) runs on this thread too, so it never races a fold: every deletion of the archive happens
- * between folds. The newest {@code snapshot-keep} snapshots stay; an older one that was folded here is derived data
+ * between folds. Local entry parts are never deleted (r16a). The newest {@code snapshot-keep} snapshots stay; an older one that was folded here is derived data
  * and is deleted, with or without a store, unless it is the newest verified snapshot, the snapshot below it, or the
  * base of a covered interval that does not start at genesis. A local sole copy (a segment, or a snapshot not folded
  * here) is deleted only when {@code storage.history.local-retention} allows it, it is not the newest segment, it
- * is not a segment newer than the newest verified snapshot, and then, checked last, every configured store's copy
+ * is not a segment newer than the newest verified snapshot, with the body archive (D11) it holds no height above the
+ * body cursor, and then, checked last, every configured store's copy
  * reads back now equal to it, size and SHA-256 of every file ({@link StoreCopies}). Coverage for the pinned bases counts the segments the stores hold, so a segment that left the local
  * disk never turns the snapshot above it into a pinned base: the two rules use one view.</p>
  *
@@ -54,7 +64,6 @@ import java.util.function.LongSupplier;
 final class StateHistoryFolder implements AutoCloseable {
     static final long POLL_INTERVAL_MS = 30_000;
     static final long MAX_BACKOFF_MS = 300_000;
-    static final String DUCKDB_TEMP = ".duckdb-fold-tmp";
     static final String WORK = ".fold-work";
     /** Bytes the merge appends between stop and free-space checks. */
     static final long CHECK_BYTES = 8L * 1024 * 1024;
@@ -63,6 +72,8 @@ final class StateHistoryFolder implements AutoCloseable {
     enum Step {
         /** The net delta is in the scratch store; nothing is written yet. */
         DELTA_BUILT,
+        /** The new entry parts have their names; {@code entries/} is not fsynced yet, the snapshot not written. */
+        ENTRY_PARTS_RENAMED,
         /** Every part and the manifest are written into the temporary directory, none fsynced yet. */
         FILES_WRITTEN,
         /** The directory has its final name. */
@@ -107,8 +118,15 @@ final class StateHistoryFolder implements AutoCloseable {
             }
         }
 
-        /** One file of a local object, as its manifest records it. */
-        record CopyFile(String name, long bytes, String sha256) {
+        /**
+         * One file of a local object, as its manifest records it.
+         *
+         * @param entryPart whether it is a shared entry part ({@code entries/<name>}) rather than a file of the object
+         */
+        record CopyFile(String name, long bytes, String sha256, boolean entryPart) {
+            CopyFile(String name, long bytes, String sha256) {
+                this(name, bytes, sha256, false);
+            }
         }
 
         /** The segments at least one store holds, for coverage. */
@@ -133,13 +151,13 @@ final class StateHistoryFolder implements AutoCloseable {
     private final StateHistorySettings settings;
     private final Path directory;
     private final Path snapshotsDir;
+    private final Path entriesDir;
     private final LocalStateHistorySource source;
     private final LongSupplier clockMs;
     private final LongSupplier freeSpace;
     private final Faults faults;
     private final Logger log;
     private final Object wakeup = new Object();
-    private final Set<StateHistoryParquet> active = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Path anchor;
     private volatile StateHistorySealer.Fsync fsync = StateHistorySealer.Fsync.DEFAULT;
     private volatile StoreCopies copies = StoreCopies.NONE;
@@ -171,6 +189,11 @@ final class StateHistoryFolder implements AutoCloseable {
     private volatile long lastFoldRows;
     private volatile long lastFoldDeltaRows;
     private volatile long lastFoldBytes;
+    private volatile long lastFoldEntryParts;
+    private volatile long lastFoldEntryPartBytes;
+    private volatile long entryPartsRestored;
+    /** An entry part a fold base references that is missing and was not rewritten: named in the status. */
+    private volatile String entryPartMissing;
     private final AtomicReference<StateHistoryArchiveView.Snapshot> newest = new AtomicReference<>();
     /** Manifests parsed on earlier passes: a pass every 30 seconds parses only new ones. */
     private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
@@ -185,6 +208,7 @@ final class StateHistoryFolder implements AutoCloseable {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.directory = Objects.requireNonNull(directory, "directory");
         this.snapshotsDir = directory.resolve(StateHistorySnapshot.SNAPSHOTS);
+        this.entriesDir = directory.resolve(StateHistorySnapshot.ENTRIES);
         this.source = new LocalStateHistorySource(directory);
         this.anchor = firstExistingAncestor(directory.toAbsolutePath());
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
@@ -231,7 +255,7 @@ final class StateHistoryFolder implements AutoCloseable {
     }
 
     /** The fold that is due now, if any; otherwise {@link #waiting} says why not. */
-    private Optional<FoldPlan> plan(StateHistoryArchiveView view, long start) {
+    private Optional<FoldPlan> plan(StateHistoryArchiveView view, long start) throws Exception {
         long every = settings.snapshotEveryHeights();
         long newestAny = view.snapshots().stream().mapToLong(StateHistoryArchiveView.Snapshot::height).max()
                 .orElse(0);
@@ -255,12 +279,90 @@ final class StateHistoryFolder implements AutoCloseable {
                     + " from height " + baseHeight + " waits for it";
             return Optional.empty();
         }
+        List<StateHistorySnapshot.EntryPart> baseEntries = List.of();
+        if (base.isPresent()) {
+            // r16a: the base's entry parts are reused by reference, so each must exist at its manifest size first.
+            baseEntries = StateHistoryArchiveView.entryParts(source, base.get().name(), baseHeight);
+            StateHistoryArchiveView.checkEntryCover(base.get().name(), baseHeight, baseEntries);
+            Optional<String> missing = missingEntryPart(view, base.get().name(), baseEntries);
+            if (missing.isPresent()) {
+                entryPartMissing = missing.get();
+                waiting = missing.get() + "; the fold of height " + target + " waits for it";
+                return Optional.empty();
+            }
+        }
+        entryPartMissing = null;
         waiting = null;
-        return Optional.of(new FoldPlan(base.orElse(null), baseHeight, target, cover.pieces()));
+        return Optional.of(new FoldPlan(base.orElse(null), baseHeight, target, cover.pieces(), baseEntries));
     }
 
     private record FoldPlan(StateHistoryArchiveView.Snapshot base, long baseHeight, long target,
-                            List<StateHistoryArchiveView.Piece> pieces) {
+                            List<StateHistoryArchiveView.Piece> pieces,
+                            List<StateHistorySnapshot.EntryPart> baseEntries) {
+    }
+
+    /**
+     * The first of {@code parts} (referenced by snapshot {@code owner}) that is not in {@code entries/} at its manifest
+     * size and could not be rewritten from the local segments, described for the status; empty when all are there.
+     */
+    private Optional<String> missingEntryPart(StateHistoryArchiveView view, String owner,
+                                              List<StateHistorySnapshot.EntryPart> parts) throws Exception {
+        for (StateHistorySnapshot.EntryPart part : parts) {
+            if (source.entrySize(part.name()) == part.bytes()) {
+                continue;
+            }
+            String why = rewriteEntryPart(view, part);
+            if (why != null) {
+                return Optional.of("entry part " + part.path() + ", which snapshot " + owner + " references, is "
+                        + "missing or of another size and " + why + "; restore it with appchain history import "
+                        + "--from <store | dir>");
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Restores an entry part in place from the local segments of its heights (D5, r16a): their per-block entries are
+     * written as one chunk, which must have the manifest's compressed SHA-256, then fsynced, renamed to its name
+     * (replacing a damaged file) and {@code entries/} fsynced. {@code null} when restored; otherwise why not.
+     */
+    String rewriteEntryPart(StateHistoryArchiveView view, StateHistorySnapshot.EntryPart part) throws Exception {
+        StateHistoryArchiveView.Cover cover = view.cover(part.from() - 1, part.to());
+        if (!cover.complete()) {
+            return "height " + cover.gapAt() + " is in no local segment to rewrite it from";
+        }
+        Files.createDirectories(entriesDir);
+        Path temporary = entriesDir.resolve(StateHistorySnapshot.TEMP_PREFIX + "restore-" + System.nanoTime());
+        Files.createDirectory(temporary);
+        try {
+            StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(temporary, StateHistorySnapshot.ENTRIES);
+            StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(256);
+            view.readHeights(cover.pieces(), settings.maxRecordBytes(), () -> stopping, (height, rows) -> {
+                for (StateChangeRecordCodec.Entry row : rows) {
+                    if (StateHistorySnapshot.isEntryKey(row.key())) {
+                        StateHistoryChunks.encodeEntry(row.key(), row.value(), encoded);
+                        writer.appendRecord(encoded.array(), encoded.length(), height);
+                    }
+                }
+            });
+            List<StateHistoryChunks.Chunk> chunks = writer.finish();
+            if (chunks.size() != 1 || !chunks.getFirst().sha256().equals(part.sha256())) {
+                return "rewriting it from the local segments does not give its SHA-256 (another compressor "
+                        + "version?)";
+            }
+            StateHistoryChunks.checkWritten(temporary, chunks);
+            Path written = temporary.resolve(chunks.getFirst().name());
+            fsync.fsync(written);
+            Files.move(written, entriesDir.resolve(part.name()), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+            fsync.fsync(entriesDir);
+            entryPartsRestored++;
+            log.warn("State history: entry part {} was missing or damaged and is rewritten from the local segments",
+                    part.path());
+            return null;
+        } finally {
+            StateHistorySegment.deleteTree(temporary);
+        }
     }
 
     // ---- folding (D5) -------------------------------------------------------------------------------------------
@@ -279,29 +381,40 @@ final class StateHistoryFolder implements AutoCloseable {
         Path temporary = snapshotsDir.resolve(StateHistorySnapshot.TEMP_PREFIX + plan.target() + "-"
                 + System.nanoTime());
         Files.createDirectory(temporary);
+        Files.createDirectories(entriesDir);
+        Path entriesTemporary = entriesDir.resolve(StateHistorySnapshot.TEMP_PREFIX + plan.target() + "-"
+                + System.nanoTime());
+        Files.createDirectory(entriesTemporary);
         boolean renamed = false;
-        long readerLimit = settings.memoryLimitBytes() / 4;
-        long writerLimit = settings.memoryLimitBytes() - readerLimit;
         try {
-            List<StateHistoryParquet.WrittenPart> parts;
+            List<StateHistoryChunks.Chunk> parts;
+            List<StateHistoryChunks.Chunk> entryChunks;
             long rows;
             long deltaRows;
-            StateHistoryParquet reader = openParquet(work, readerLimit, StateHistoryParquet.partMaxBytes(readerLimit));
-            try {
-                StateHistoryParquet writer = openParquet(temporary, writerLimit,
-                        StateHistorySnapshot.partMaxBytes(settings.memoryLimitBytes()));
-                try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), reader,
-                        settings.maxRecordBytes(), work.resolve("delta"), () -> stopping || lowOnSpace())) {
-                    faults.at(Step.DELTA_BUILT);
-                    deltaRows = delta.rows();
-                    rows = merge(view, plan, reader, writer, delta);
-                    parts = writer.finishEntries();
-                    // The last part is written now: the snapshot is renamed in only with min-free still free.
-                    if (lowOnSpace()) {
-                        throw new IOException(spaceShortage);
-                    }
-                } finally {
-                    closeParquet(writer);
+            StateHistoryChunks.Writer entryWriter = new StateHistoryChunks.Writer(entriesTemporary,
+                    StateHistorySnapshot.ENTRIES);
+            StateHistoryChunks.RecordBuffer encodedEntry = new StateHistoryChunks.RecordBuffer(256);
+            long[] entryHeights = {0};
+            try (StateHistoryDelta delta = StateHistoryDelta.build(view, plan.pieces(), settings.maxRecordBytes(),
+                    work.resolve("delta"), () -> stopping || lowOnSpace(), (height, key, value) -> {
+                        // The reader checked it: the one put of blockKey(height). Written once, in height order.
+                        StateHistoryChunks.encodeEntry(key, value, encodedEntry);
+                        entryWriter.appendRecord(encodedEntry.array(), encodedEntry.length(), height);
+                        entryHeights[0]++;
+                    })) {
+                faults.at(Step.DELTA_BUILT);
+                deltaRows = delta.rows();
+                if (entryHeights[0] != plan.target() - plan.baseHeight()) {
+                    throw new IllegalStateException("the write records " + (plan.baseHeight() + 1) + ".."
+                            + plan.target() + " gave " + entryHeights[0] + " per-block entries");
+                }
+                entryChunks = entryWriter.finish();
+                StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(temporary, StateHistorySnapshot.PART);
+                rows = merge(view, plan, writer, delta);
+                parts = writer.finish();
+                // The last part is written now: the snapshot is renamed in only with min-free still free.
+                if (lowOnSpace()) {
+                    throw new IOException(spaceShortage);
                 }
             } catch (Exception stopped) {
                 String shortage = spaceShortage;
@@ -310,31 +423,36 @@ final class StateHistoryFolder implements AutoCloseable {
                 }
                 throw stopped;
             } finally {
-                closeParquet(reader);
                 StateHistorySegment.deleteTree(work);
             }
             List<StateHistorySnapshot.Part> entries = new ArrayList<>();
             long bytes = 0;
-            for (StateHistoryParquet.WrittenPart part : parts) {
-                Path path = temporary.resolve(part.name());
-                long size = Files.size(path);
-                bytes += size;
-                entries.add(new StateHistorySnapshot.Part(part.name(), part.rows(), size,
-                        StateHistorySegment.sha256Hex(path)));
+            for (StateHistoryChunks.Chunk part : parts) {
+                bytes += part.bytes();
+                entries.add(StateHistorySnapshot.Part.of(part));
             }
+            // r16, r16a: the new entry parts get their names, then entries/ is fsynced, before the snapshot exists.
+            List<StateHistorySnapshot.EntryPart> newEntryParts = installEntryParts(entriesTemporary, entryChunks);
+            faults.at(Step.ENTRY_PARTS_RENAMED);
+            syncArchiveDirectories(entriesDir);
+            long entryBytes = newEntryParts.stream().mapToLong(StateHistorySnapshot.EntryPart::bytes).sum();
+            List<StateHistorySnapshot.EntryPart> referenced = new ArrayList<>(plan.baseEntries());
+            referenced.addAll(newEntryParts);
             StateHistorySnapshot.Base base = plan.base() == null ? StateHistorySnapshot.Base.EMPTY
                     : new StateHistorySnapshot.Base(plan.baseHeight(), StateHistorySnapshot.idOf(plan.base().name()));
             StateHistorySnapshot.Manifest manifest = new StateHistorySnapshot.Manifest(chain, plan.target(),
-                    block.stateRoot(), base, rows, entries);
+                    block.stateRoot(), base, rows, entries, referenced);
             byte[] manifestBytes = manifest.encode();
             writeFile(temporary.resolve(StateHistorySnapshot.MANIFEST), manifestBytes);
             faults.at(Step.FILES_WRITTEN);
+            // D4, D5: every part is decoded and checked against its identity before the rename, as a seal's chunks.
+            StateHistoryChunks.checkWritten(temporary, parts);
             for (StateHistorySnapshot.Part part : entries) {
                 fsync.fsync(temporary.resolve(part.name()));
             }
             fsync.fsync(temporary.resolve(StateHistorySnapshot.MANIFEST));
             fsync.fsync(temporary);
-            syncArchiveDirectories();
+            syncArchiveDirectories(snapshotsDir);
             Path target = snapshotsDir.resolve(StateHistorySnapshot.directoryName(plan.target(), manifestBytes));
             if (Files.exists(target)) {
                 // A directory under the final name that the scan did not count (incomplete or unreadable):
@@ -356,67 +474,106 @@ final class StateHistoryFolder implements AutoCloseable {
             lastFoldRows = rows;
             lastFoldDeltaRows = deltaRows;
             lastFoldBytes = bytes;
-            log.info("State history: folded snapshot {} from height {} ({} entries, {} change rows, {} Parquet "
-                            + "bytes) in {} ms", target.getFileName(), plan.baseHeight(), rows, deltaRows, bytes,
-                    lastFoldMillis);
+            lastFoldEntryParts = newEntryParts.size();
+            lastFoldEntryPartBytes = entryBytes;
+            log.info("State history: folded snapshot {} from height {} ({} state entries in {} compressed bytes, {} "
+                            + "new entry part(s) of {} bytes, {} referenced, {} change rows) in {} ms",
+                    target.getFileName(), plan.baseHeight(), rows, bytes, newEntryParts.size(), entryBytes,
+                    referenced.size(), deltaRows, lastFoldMillis);
         } finally {
-            if (!renamed) {
-                try {
+            try {
+                StateHistorySegment.deleteTree(entriesTemporary);
+                if (!renamed) {
                     StateHistorySegment.deleteTree(temporary);
-                } catch (IOException cleanup) {
-                    log.debug("State history: temporary directory {} left for the next start", temporary, cleanup);
                 }
+            } catch (IOException cleanup) {
+                log.debug("State history: temporary directory {} left for the next start", temporary, cleanup);
             }
         }
     }
 
     /**
-     * Streams the base snapshot's entries (keys strictly ascending) and the delta's keys together, in key order:
-     * a delta key replaces or deletes the base entry; returns the number of entries written.
+     * Gives each new entry part its name in {@code entries/} (r16): each is decoded and checked against its identity
+     * and fsynced first. A name already there with the same SHA-256 is reused (a fold redone after an abandoned one);
+     * one with other bytes is a damaged file and is replaced. {@code entries/} itself is fsynced by the caller.
      */
-    private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryParquet reader,
-                       StateHistoryParquet writer, StateHistoryDelta delta) throws Exception {
+    private List<StateHistorySnapshot.EntryPart> installEntryParts(Path temporary,
+                                                                   List<StateHistoryChunks.Chunk> chunks)
+            throws IOException {
+        StateHistoryChunks.checkWritten(temporary, chunks);
+        List<StateHistorySnapshot.EntryPart> installed = new ArrayList<>();
+        for (StateHistoryChunks.Chunk chunk : chunks) {
+            StateHistorySnapshot.EntryPart part = StateHistorySnapshot.EntryPart.of(chunk);
+            Path written = temporary.resolve(chunk.name());
+            Path target = entriesDir.resolve(part.name());
+            if (Files.isRegularFile(target) && Files.size(target) == part.bytes()
+                    && StateHistorySegment.sha256Hex(target).equals(part.sha256())) {
+                installed.add(part);
+                continue;
+            }
+            fsync.fsync(written);
+            if (Files.exists(target)) {
+                log.warn("State history: entry part {} was damaged and is replaced", part.path());
+            }
+            Files.move(written, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            installed.add(part);
+        }
+        return installed;
+    }
+
+    /**
+     * Streams the base snapshot's state-part entries (keys strictly ascending, none with the entry prefix) and the
+     * delta's keys (the per-block entries routed out) together, in key order: a delta key replaces or deletes the base
+     * entry; returns the number of entries written.
+     */
+    private long merge(StateHistoryArchiveView view, FoldPlan plan, StateHistoryChunks.Writer writer,
+                       StateHistoryDelta delta) throws Exception {
         long[] written = {0};
-        MergeChecks checks = new MergeChecks();
+        MergeChecks checks = new MergeChecks(writer);
         try (RocksIterator changes = delta.iterator()) {
             changes.seekToFirst();
             if (plan.base() != null) {
-                byte[][] previous = {null};
-                for (StateHistorySnapshot.Part part : plan.base().manifest().parts()) {
-                    Path file = view.source().file(StateHistorySource.Kind.SNAPSHOT, plan.base().name(), part.name());
-                    reader.readEntries(file, (key, value) -> {
-                        if (previous[0] != null && Arrays.compareUnsigned(previous[0], key) >= 0) {
-                            throw new StateHistoryRefusal(plan.baseHeight(), "snapshot " + plan.base().name()
-                                    + " holds keys out of order");
-                        }
-                        previous[0] = key;
-                        while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
-                            written[0] += emitChange(writer, changes, checks);
-                            changes.next();
-                        }
-                        if (changes.isValid() && Arrays.equals(changes.key(), key)) {
-                            written[0] += emitChange(writer, changes, checks);
-                            changes.next();
-                        } else {
-                            writer.appendEntry(key, value);
-                            written[0]++;
-                            checks.appended(key.length + value.length);
-                        }
-                    });
-                }
+                view.readStateParts(plan.base(), settings.maxRecordBytes(), () -> stopping, (key, value) -> {
+                    while (changes.isValid() && Arrays.compareUnsigned(changes.key(), key) < 0) {
+                        written[0] += emitChange(changes, checks);
+                        changes.next();
+                    }
+                    if (changes.isValid() && Arrays.equals(changes.key(), key)) {
+                        written[0] += emitChange(changes, checks);
+                        changes.next();
+                    } else {
+                        checks.append(key, value);
+                        written[0]++;
+                    }
+                });
             }
             for (; changes.isValid(); changes.next()) {
-                written[0] += emitChange(writer, changes, checks);
+                written[0] += emitChange(changes, checks);
             }
             changes.status();
         }
         return written[0];
     }
 
-    /** The merge's stop and free-space check: every 4096 entries and every {@link #CHECK_BYTES} appended. */
+    /**
+     * Appends the merged entries to the snapshot's chunks, with the merge's stop and free-space check: every 4096
+     * entries and every {@link #CHECK_BYTES} appended.
+     */
     private final class MergeChecks {
+        private final StateHistoryChunks.Writer writer;
+        private final StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(4096);
         private long entries;
         private long bytes;
+
+        MergeChecks(StateHistoryChunks.Writer writer) {
+            this.writer = writer;
+        }
+
+        void append(byte[] key, byte[] value) throws IOException, InterruptedException {
+            StateHistoryChunks.encodeEntry(key, value, encoded);
+            writer.appendEntry(encoded.array(), encoded.length());
+            appended(key.length + value.length);
+        }
 
         void appended(long entryBytes) throws InterruptedException {
             bytes += entryBytes;
@@ -429,16 +586,13 @@ final class StateHistoryFolder implements AutoCloseable {
         }
     }
 
-    private static int emitChange(StateHistoryParquet writer, RocksIterator change, MergeChecks checks)
-            throws Exception {
+    private static int emitChange(RocksIterator change, MergeChecks checks) throws Exception {
         byte[] value = StateHistoryDelta.value(change.value());
         if (value == null) {
             checks.appended(0);
             return 0;
         }
-        byte[] key = change.key();
-        writer.appendEntry(key, value);
-        checks.appended(key.length + value.length);
+        checks.append(change.key(), value);
         return 1;
     }
 
@@ -501,8 +655,18 @@ final class StateHistoryFolder implements AutoCloseable {
                         || !stores.listedInEveryStore(StateHistorySource.Kind.SNAPSHOT, snapshot.name())) {
                     continue;
                 }
-                List<StoreCopies.CopyFile> files = snapshot.manifest().parts().stream()
-                        .map(part -> new StoreCopies.CopyFile(part.name(), part.bytes(), part.sha256())).toList();
+                // D7: each store alone must serve it, its referenced entry parts included (read from its manifest).
+                List<StoreCopies.CopyFile> files = new ArrayList<>(snapshot.manifest().parts().stream()
+                        .map(part -> new StoreCopies.CopyFile(part.name(), part.bytes(), part.sha256())).toList());
+                List<StateHistorySnapshot.EntryPart> referenced;
+                try {
+                    referenced = view.entryParts(snapshot);
+                } catch (StateHistoryRefusal unreadable) {
+                    held++;
+                    continue;
+                }
+                referenced.forEach(part -> files.add(new StoreCopies.CopyFile(part.name(), part.bytes(),
+                        part.sha256(), true)));
                 if (!confirmed(stores, StateHistorySource.Kind.SNAPSHOT, snapshot.name(), files)) {
                     held++;
                     continue;
@@ -525,8 +689,10 @@ final class StateHistoryFolder implements AutoCloseable {
             if (stopping) {
                 break;
             }
-            // The newest manifest stays (H5, D7): the start checks compare it with the ledger.
-            if (segment.to() >= newestSegment || !retentionAllows(segment.to(), tip, now)
+            // The newest manifest stays (H5, D7): the start checks compare it with the ledger. Rule 4 (D11): with the
+            // body archive, a segment with heights above the body cursor stays, whatever the stores hold.
+            if (segment.to() >= newestSegment || settings.archiveBodies() && segment.to() > ledger.pruneCursor()
+                    || !retentionAllows(segment.to(), tip, now)
                     || !stores.listedInEveryStore(StateHistorySource.Kind.SEGMENT, segment.name())) {
                 continue;
             }
@@ -653,6 +819,11 @@ final class StateHistoryFolder implements AutoCloseable {
         status.put("lastFoldEntries", lastFoldRows);
         status.put("lastFoldChangeRows", lastFoldDeltaRows);
         status.put("lastFoldBytes", lastFoldBytes);
+        status.put("lastFoldEntryParts", lastFoldEntryParts);
+        status.put("lastFoldEntryPartBytes", lastFoldEntryPartBytes);
+        status.put("newestSnapshotEntryParts", snapshot == null ? 0 : snapshot.manifest().entryPartCount());
+        status.put("newestSnapshotEntryPartBytes", snapshot == null ? 0L : snapshot.manifest().entryPartBytes());
+        status.put("entryPartsRestored", entryPartsRestored);
         status.put("deletedSnapshots", deleted);
         status.put("localRetention", settings.upload().localRetention().describe());
         status.put("deletedSegments", deletedSegments);
@@ -672,6 +843,15 @@ final class StateHistoryFolder implements AutoCloseable {
         String reason = waiting;
         if (reason != null) {
             status.put("foldWaiting", reason);
+        }
+        String missingPart = entryPartMissing;
+        if (missingPart != null) {
+            // A shared entry part the next fold needs: the archive is DEGRADED until it is restored.
+            status.put("entryPartMissing", missingPart);
+            Object state = status.get("state");
+            if ("OK".equals(state) || "LAGGING".equals(state)) {
+                status.put("state", "DEGRADED");
+            }
         }
         String failure = foldFailure;
         if (failure != null) {
@@ -703,7 +883,6 @@ final class StateHistoryFolder implements AutoCloseable {
         }
         boolean interrupted = false;
         while (worker.isAlive()) {
-            active.forEach(StateHistoryParquet::cancel);
             worker.interrupt();
             try {
                 worker.join(10_000);
@@ -783,23 +962,27 @@ final class StateHistoryFolder implements AutoCloseable {
     }
 
     private void deleteTemporaryFiles() throws IOException {
-        StateHistorySegment.deleteTree(directory.resolve(DUCKDB_TEMP));
         StateHistorySegment.deleteTree(directory.resolve(WORK));
-        if (!Files.isDirectory(snapshotsDir)) {
-            return;
-        }
-        try (var entries = Files.list(snapshotsDir)) {
-            for (Path entry : (Iterable<Path>) entries::iterator) {
-                if (entry.getFileName().toString().startsWith(StateHistorySnapshot.TEMP_PREFIX)) {
-                    StateHistorySegment.deleteTree(entry);
+        for (Path parent : List.of(snapshotsDir, entriesDir)) {
+            if (!Files.isDirectory(parent)) {
+                continue;
+            }
+            try (var entries = Files.list(parent)) {
+                for (Path entry : (Iterable<Path>) entries::iterator) {
+                    if (entry.getFileName().toString().startsWith(StateHistorySnapshot.TEMP_PREFIX)) {
+                        StateHistorySegment.deleteTree(entry);
+                    }
                 }
             }
         }
     }
 
-    /** Fsyncs every directory from {@code snapshots/} up to the archive's first pre-existing ancestor, as seals do. */
-    private void syncArchiveDirectories() throws IOException {
-        for (Path path = snapshotsDir.toAbsolutePath(); path != null; path = path.getParent()) {
+    /**
+     * Fsyncs every directory from {@code from} ({@code snapshots/} or {@code entries/}) up to the archive's first
+     * pre-existing ancestor, as seals do.
+     */
+    private void syncArchiveDirectories(Path from) throws IOException {
+        for (Path path = from.toAbsolutePath(); path != null; path = path.getParent()) {
             fsync.fsync(path);
             if (path.equals(anchor)) {
                 break;
@@ -828,21 +1011,6 @@ final class StateHistoryFolder implements AutoCloseable {
         return path;
     }
 
-    private StateHistoryParquet openParquet(Path files, long memoryLimit, long partMax) throws java.sql.SQLException {
-        StateHistoryParquet parquet = StateHistoryParquet.open(files, memoryLimit, directory.resolve(DUCKDB_TEMP),
-                partMax);
-        active.add(parquet);
-        if (stopping) {
-            parquet.cancel();
-        }
-        return parquet;
-    }
-
-    private void closeParquet(StateHistoryParquet parquet) throws java.sql.SQLException {
-        active.remove(parquet);
-        parquet.close();
-    }
-
     private static void writeFile(Path path, byte[] bytes) throws IOException {
         try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             ByteBuffer buffer = ByteBuffer.wrap(bytes);
@@ -864,6 +1032,10 @@ final class StateHistoryFolder implements AutoCloseable {
 
     Path snapshotsDirectory() {
         return snapshotsDir;
+    }
+
+    String entryPartMissing() {
+        return entryPartMissing;
     }
 
     String waiting() {

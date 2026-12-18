@@ -360,6 +360,41 @@ class AppChainProofResourceTest {
         assertEquals("L1-confirmed by this node", body.get("provenance"));
     }
 
+    /** ADR-076 D8: one retained anchor by its exact height, for {@code appchain history prove --anchor}. */
+    @Test
+    void anAnchorIsReadByItsHeight() {
+        AppAnchorCommitment commitment = new AppAnchorCommitment(
+                "chain-a", "script", 9, filled(0xaa, 32), filled(0xbb, 32), "cc".repeat(32), 77);
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "anchorCommitment" -> (long) arguments[0] == 9 ? Optional.of(commitment) : Optional.empty();
+                    case "latestAnchorCommitment" -> Optional.empty();
+                    case "toString" -> "anchor-height-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == arguments[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+        AppChainResource.ChainScopedResource resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response found = resource.anchorCommitment("9");
+        assertEquals(200, found.getStatus());
+        Map<?, ?> body = (Map<?, ?>) found.getEntity();
+        assertEquals(9L, body.get("anchoredHeight"));
+        assertEquals("aa".repeat(32), body.get("stateRoot"));
+        assertEquals("cc".repeat(32), body.get("transactionHash"));
+        assertEquals("L1-confirmed by this node", body.get("provenance"));
+
+        Response missing = resource.anchorCommitment("8");
+        assertEquals(404, missing.getStatus());
+        assertEquals("CONFIRMED_ANCHOR_UNAVAILABLE", ((Map<?, ?>) missing.getEntity()).get("code"));
+        assertEquals(400, resource.anchorCommitment("0").getStatus());
+        assertEquals(400, resource.anchorCommitment("x").getStatus());
+        // Without a height: the newest, as before.
+        assertEquals(404, resource.anchorCommitment(null).getStatus());
+    }
+
     private static AppChainGateway gateway() {
         return (AppChainGateway) Proxy.newProxyInstance(
                 AppChainGateway.class.getClassLoader(),
@@ -383,6 +418,9 @@ class AppChainProofResourceTest {
         }
         if (type == char.class) {
             return '\0';
+        }
+        if (type == long.class) {
+            return 0L;
         }
         return 0;
     }

@@ -90,8 +90,6 @@ public final class AppChainPropertyKeys {
     /** ADR-076 D4: the oldest queued range is also sealed once queued this many seconds. Node-local. */
     public static final String STORAGE_HISTORY_SEGMENT_MAX_SECONDS =
             "yano.app-chain.storage.history.segment-max-seconds";
-    /** ADR-076 D4: DuckDB's memory limit in MiB for each seal. Node-local. */
-    public static final String STORAGE_HISTORY_MEMORY_LIMIT_MB = "yano.app-chain.storage.history.memory-limit-mb";
     /** ADR-076 D5: a snapshot of the archived state is folded at every multiple of this many heights. Node-local. */
     public static final String STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS =
             "yano.app-chain.storage.history.snapshot-every-heights";
@@ -114,6 +112,12 @@ public final class AppChainPropertyKeys {
     public static final String STORAGE_HISTORY_LOCAL_RETENTION = "yano.app-chain.storage.history.local-retention";
     /** ADR-076 D7: the uploader's average rate in megabits per second; unset, no limit. Node-local. */
     public static final String STORAGE_HISTORY_UPLOAD_MAX_MBPS = "yano.app-chain.storage.history.upload-max-mbps";
+    /**
+     * ADR-076 D11: the optional body archive. Each segment also holds its heights' messages, and old message bodies
+     * leave RocksDB once every configured store holds a checked copy. Archive tier on MPF only; cannot be turned off
+     * after a strip. Node-local.
+     */
+    public static final String STORAGE_HISTORY_ARCHIVE_BODIES = "yano.app-chain.storage.history.archive-bodies";
     /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.

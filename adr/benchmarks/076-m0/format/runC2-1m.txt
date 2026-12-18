@@ -1,0 +1,28 @@
+
+## runC2-w1m-steady cs_1000-uncompressed.parquet: 404,000 entries, 1,000 heights, 100,000 payments; raw CBOR 442.8 B/payment
+  parquet cs_1000-snappy.parquet             242.6 B/payment
+  parquet cs_1000-zstd-19.parquet            221.1 B/payment
+  parquet cs_1000-zstd-3-bykey.parquet       204.2 B/payment
+  parquet cs_1000-zstd-3-rg1M.parquet        224.7 B/payment
+  parquet cs_1000-zstd-3.parquet             224.9 B/payment
+  parquet cs_1000-zstd-9.parquet             222.8 B/payment
+  parquet cs_1000-zstd-default.parquet       224.9 B/payment
+  cbor+zstd chunk  1 MiB level  3:   197.3 B/payment  (2.24x, 0.1s)
+  cbor+zstd chunk  1 MiB level  9:   194.6 B/payment  (2.28x, 0.2s)
+  cbor+zstd chunk  1 MiB level 19:   194.1 B/payment  (2.28x, 3.9s)
+  cbor+zstd chunk  4 MiB level  3:   197.3 B/payment  (2.24x, 0.1s)
+  cbor+zstd chunk  4 MiB level  9:   194.6 B/payment  (2.28x, 0.2s)
+  cbor+zstd chunk  4 MiB level 19:   194.2 B/payment  (2.28x, 4.2s)
+  cbor+zstd chunk 16 MiB level  3:   197.3 B/payment  (2.24x, 0.1s)
+  cbor+zstd chunk 16 MiB level  9:   194.6 B/payment  (2.28x, 0.2s)
+  cbor+zstd chunk 16 MiB level 19:   194.2 B/payment  (2.28x, 5.0s)
+  cbor+zstd 4 MiB keys-then-values level  3:   224.2 B/payment
+  cbor+zstd 4 MiB keys-then-values level 19:   193.2 B/payment
+
+## snapshot snap_start-zstd-default.parquet: 3,042,617 entries, 1,000,000 accounts; raw CBOR 481.6 B/account
+  parquet snap_start-zstd-19.parquet         225.3 B/account
+  parquet snap_start-zstd-9.parquet          230.3 B/account
+  parquet snap_start-zstd-default.parquet    236.7 B/account
+  cbor+zstd chunk  4 MiB level  3:   195.4 B/account  (0.7s)
+  cbor+zstd chunk  4 MiB level  9:   191.8 B/account  (2.2s)
+  cbor+zstd chunk  4 MiB level 19:   185.4 B/account  (50.0s)

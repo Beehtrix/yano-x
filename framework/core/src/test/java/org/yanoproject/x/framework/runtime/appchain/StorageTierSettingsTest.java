@@ -150,40 +150,28 @@ class StorageTierSettingsTest {
     void theSealingSettingsParseWithTheirDefaults() {
         StateHistorySettings history = StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
                 StateHistorySettings.SEGMENT_HEIGHTS, "500", StateHistorySettings.SEGMENT_MAX_MB, "32",
-                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MEMORY_LIMIT_MB, "128",
-                StateHistorySettings.MAX_RECORD_MB, "32")))
+                StateHistorySettings.SEGMENT_MAX_SECONDS, "60", StateHistorySettings.MAX_RECORD_MB, "32")))
                 .history();
 
         assertThat(history.segmentHeights()).isEqualTo(500);
         assertThat(history.segmentMaxBytes()).isEqualTo(32L << 20);
         assertThat(history.segmentMaxSeconds()).isEqualTo(60);
-        assertThat(history.memoryLimitBytes()).isEqualTo(128L << 20);
         assertThat(StateHistorySettings.DEFAULTS.segmentHeights()).isEqualTo(10_000);
         assertThat(StateHistorySettings.DEFAULTS.segmentMaxBytes()).isEqualTo(512L << 20);
         assertThat(StateHistorySettings.DEFAULTS.segmentMaxSeconds()).isEqualTo(900);
-        assertThat(StateHistorySettings.DEFAULTS.memoryLimitBytes()).isEqualTo(256L << 20);
         for (String key : new String[]{StateHistorySettings.SEGMENT_HEIGHTS, StateHistorySettings.SEGMENT_MAX_MB,
                 StateHistorySettings.SEGMENT_MAX_SECONDS}) {
             assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
                     Map.of(key, "0")))).as(key).isInstanceOf(IllegalArgumentException.class).hasMessageContaining(key);
         }
-        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
-                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "63", StateHistorySettings.MAX_RECORD_MB, "1"))))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
-        // The memory limit holds four of the largest records: 255 MiB is below 4 x 64 MiB, 64 MiB holds 4 x 16 MiB.
-        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
-                Map.of(StateHistorySettings.MEMORY_LIMIT_MB, "255"))))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB + " must be at least 4 times "
-                        + StateHistorySettings.MAX_RECORD_MB);
-        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
-                Map.of(StateHistorySettings.MAX_RECORD_MB, "65"))))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining(StateHistorySettings.MEMORY_LIMIT_MB);
+        // D4: a record larger than a chunk is a chunk of its own, so max-record-mb is not tied to any other setting.
         assertThat(StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
-                StateHistorySettings.MEMORY_LIMIT_MB, "64", StateHistorySettings.MAX_RECORD_MB, "16")))
-                .history().memoryLimitBytes()).isEqualTo(64L << 20);
+                StateHistorySettings.MAX_RECORD_MB, "1024"))).history().maxRecordBytes()).isEqualTo(1024L << 20);
+        // H6: a record is one chunk in memory, so max-record-mb is capped at 1024.
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF, Map.of(
+                StateHistorySettings.MAX_RECORD_MB, "1025"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.MAX_RECORD_MB + " must be at most 1024");
     }
 
     /** ADR-076 D5, D8: the snapshot settings and the public archive URL, with their defaults and bounds. */
@@ -321,6 +309,38 @@ class StorageTierSettingsTest {
             assertThatThrownBy(() -> tier(refusing).requireStoreHolds("c", 40, 40)).as(refusing)
                     .isInstanceOf(IllegalStateException.class);
         }
+    }
+
+    /** ADR-076 D11: archive-bodies on the archive tier of an MPF chain only; its start checks. */
+    @Test
+    void theBodyArchiveIsAnArchiveTierSettingWithItsOwnStartChecks() {
+        StorageTierSettings bodies = StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StorageTierSettings.TIER, "archive", StateHistorySettings.ARCHIVE_BODIES, "true")));
+        assertThat(bodies.archivesBodies()).isTrue();
+        assertThat(bodies.needsArchivePeer()).isTrue();
+        assertThat(tier("archive").archivesBodies()).isFalse();
+        assertThat(tier("archive").needsArchivePeer()).isFalse();
+        // A checkpoint of a stripping node (its body cursor) starts it; a pruned history does not.
+        bodies.requireStoreHolds("c", 40, 0);
+        assertThatThrownBy(() -> bodies.requireStoreHolds("c", 40, 40)).isInstanceOf(IllegalStateException.class);
+        // Turned off after a strip: plain archive refuses, naming the setting.
+        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 40, 0))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES + "=true");
+        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 0))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining(StateHistorySettings.ARCHIVE_BODIES);
+
+        for (String wrong : new String[]{"prune-proofs", "prune-history"}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(StorageTierSettings.TIER, wrong, StateHistorySettings.ARCHIVE_BODIES, "true"))))
+                    .as(wrong).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES);
+        }
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.ARCHIVE_BODIES, "yes"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES);
     }
 
     @Test

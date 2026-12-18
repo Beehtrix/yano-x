@@ -79,17 +79,18 @@ decides how much history it keeps:
   every block body, message id and outcome record, so that history still
   grows. It also queues each block's state write record for the state history
   archive: about 425 B per payment raw in the same M0 measurement, and about
-  225 B once sealed to Parquet, which a later release does. The queue is
+  197 B once sealed into the archive's ZSTD chunks (ADR-076 §1.3a). The queue is
   bounded by `storage.history.queue-max-mb` (default 16,384 MiB). The archive
   directory also holds folded snapshots of the whole state, each about the live
-  state's size in Parquet, `snapshot-keep` (default 2) of them plus the newest
+  state's size compressed, `snapshot-keep` (default 2) of them plus the newest
   verified one and its base, and the oldest one when the archive does not
   start at height 1. With `storage.history.stores` and a
   `local-retention`, segments every store holds leave the local disk once a
   snapshot above them is verified; without stores the archive only grows.
   `appchain history` needs scratch disk for
   the snapshots it materializes as tries (about the live state's size each,
-  `--bases`, default 2) and DuckDB memory of `--memory-mb` (default 256 MiB).
+  `--bases`, default 2); it holds one chunk (at most 16 MiB, or one larger
+  record) in memory at a time.
 - `prune-proofs` keeps the same, with a 10,000-height default window and no
   write records.
 - `prune-history` also keeps block bodies, message ids and outcome records only

@@ -147,7 +147,7 @@ class StateHistoryArchiveChecksTest {
 
         // A segment whose part lost bytes is not present either.
         StateHistorySealerRecoveryTest.copyTree(saved, middle);
-        Path part = middle.resolve("changes-0.parquet");
+        Path part = middle.resolve("changes-0.zst");
         byte[] bytes = Files.readAllBytes(part);
         Files.write(part, java.util.Arrays.copyOf(bytes, bytes.length - 1));
         sealer.checkNow();
@@ -242,7 +242,7 @@ class StateHistoryArchiveChecksTest {
     private StateHistorySettings withDir(Path archive) {
         return new StateHistorySettings(SETTINGS.queueMaxBytes(), SETTINGS.minFreeBytes(), SETTINGS.maxRecordBytes(),
                 java.util.Optional.of(archive.toString()), SETTINGS.segmentHeights(), SETTINGS.segmentMaxBytes(),
-                SETTINGS.segmentMaxSeconds(), SETTINGS.memoryLimitBytes());
+                SETTINGS.segmentMaxSeconds());
     }
 
     private StateHistoryTestChain chain(String name, StateHistorySettings settings, String rootSeed) {

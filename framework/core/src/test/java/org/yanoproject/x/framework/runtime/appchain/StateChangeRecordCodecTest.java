@@ -75,6 +75,30 @@ class StateChangeRecordCodecTest {
         }
     }
 
+    /** A multi-part record decodes without a joined copy of its parts: it allocates about its entries' bytes only. */
+    @Test
+    void decodingAMultiPartRecordAllocatesNoJoinedCopy() throws Exception {
+        Random random = new Random(77);
+        Map<String, byte[]> writes = new LinkedHashMap<>();
+        for (int index = 0; index < 12; index++) {
+            byte[] value = new byte[1 << 20];
+            random.nextBytes(value);
+            writes.put("key-" + index, value);
+        }
+        long size = StateChangeRecordCodec.encodedSize(writes(writes));
+        List<byte[]> parts = encode(writes(writes), size);
+        assertThat(parts).hasSizeGreaterThan(1);
+        StateChangeRecordCodec.decode(parts);
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long before = threads.getCurrentThreadAllocatedBytes();
+        List<StateChangeRecordCodec.Entry> decoded = StateChangeRecordCodec.decode(parts);
+        long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+        assertThat(decoded).hasSize(12);
+        // The entries' values are the record's size; a joined copy would double it.
+        assertThat(allocated).isLessThan(size + size / 4);
+    }
+
     @Test
     void aRecordOfExactlyOnePartIsOnePart() throws Exception {
         // 5 header + 4 + 1 key + 1 tag + 4 + value = 4 MiB.
@@ -99,6 +123,9 @@ class StateChangeRecordCodecTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> StateChangeRecordCodec.decode(List.of(
                 new byte[]{1, 0, 0, 0, 1, 0, 0, 0, 1, 'k', 7}))).isInstanceOf(IllegalArgumentException.class);
+        // A length past the record's end, read across two parts.
+        assertThatThrownBy(() -> StateChangeRecordCodec.decode(List.of(new byte[]{1, 0, 0}, new byte[]{0, 1, 0, 0},
+                new byte[]{0, 9, 'k'}))).isInstanceOf(IllegalArgumentException.class);
     }
 
     /** D2: the digest is over the entries in key order, so it does not depend on the map's order. */
