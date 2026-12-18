@@ -1,6 +1,6 @@
 # ADR-075 — Independent publication and continuous verification of payment exits
 
-- **Status** — Proposed, 2026-12-15; revised in r2, r3 and r4 (2026-12-18, see the revision history). All new settings and
+- **Status** — Proposed, 2026-12-15; revised in r2 to r5 (2026-12-18, see the revision history). All new settings and
   checks below are design proposals.
 - **Risk** — high. It adds a condition to the anchor signing path of the deployments that select it, adds one sealed
   payment setting that joins the settings digest of every payments chain, and makes exit mode available to anyone
@@ -80,8 +80,8 @@ settings-digest vector are regenerated; no script hash changes. The pinned vecto
 `AssetPaymentsNoOpenVaultCompatibilityTest` (the digest and the six state roots of its scenario, which change because
 the genesis domain record carries the digest). `R28BaselineTest` is not regenerated: it already compares the domain
 record apart from its settings digest, which it expects to differ from the pre-r28 baseline. The settings digest goes
-into the genesis domain record and the capability manifest. `GatewayDerivation` derives the script parameters from the
-chain's effective genesis id: `EffectiveStateIdentity.of` takes the configured genesis id, which `seal` computes over
+into the genesis domain record and the capability manifest. The script parameters are derived from the chain's
+effective genesis id through `GenesisDerivations`: `EffectiveStateIdentity.of` takes the configured genesis id, which `seal` computes over
 the sealed settings text (ADR-072 D1), and folds in the per-block entry format. The default, which is not written in
 the sealed settings, therefore leaves every derived hash as it was. A deployment that seals an explicit I ≥ 1 has different sealed settings
 and therefore its own genesis id and script hashes, as with any other sealed setting. As with ADR-071 D12, the change
@@ -179,8 +179,10 @@ before signing, and for every co-signer, including retries, catch-up, resume and
    target and the existing step-size, timing and abandonment rules.
 4. Evidence comes from one verification attempt: the set of target ids that served the bytes, with their operator ids
    under the mapping in force. It is keyed as today by spent anchor, target root and content hash, and stays usable
-   when the leader asks again, for at most `verify-timeout-ms` after the attempt completed; older evidence starts a
-   fresh attempt. Successes from different attempts are never unioned. Restart, a target or operator-mapping change,
+   when the leader asks again while its **oldest** counted read is at most `verify-timeout-ms` old; after that a fresh
+   attempt starts. This lifetime applies only under I ≥ 1; with I = 0 the cache keeps today's behaviour. Under I ≥ 1
+   the node refuses to start with a `verify-timeout-ms` below the 30 s co-sign round, so evidence can outlive the
+   round it was gathered in. Successes from different attempts are never unioned. Restart, a target or operator-mapping change,
    or a rolled-back spent anchor clears it.
 5. Detected corruption or loss of a counted copy invalidates it. The worker already re-reads stored objects
    (`readsBack`, during backfill and periodic revalidation) and records each failure per object and target. Under
@@ -188,11 +190,13 @@ before signing, and for every co-signer, including retries, catch-up, resume and
    hash. If what remains no longer meets T and I, `evaluate` answers PENDING and starts a fresh attempt instead of
    reusing the cached success. The fresh attempt's result replaces the evidence; it is never unioned with it.
 
-**What the check guarantees.** Every copy counted for a signature was read and verified within the evidence's
-lifetime, at most `verify-timeout-ms` (600 s by default) before the member signs. It does not show that the copy still
-exists at the moment of signing. `runMember` caches the evidence before the member signs, and the change set's backfill
-obligation is registered only when it signs (`worker.record`). A copy lost in that interval is therefore not
-prevented; backfill re-checks the stores after signing and repairs or flags it.
+**What the check guarantees.** Under I ≥ 1, every copy counted for a signature was read and verified at most
+`verify-timeout-ms` (600 s by default) before the member signs, because the lifetime runs from the oldest counted
+read. It does not show that the copy still exists at the moment of signing. The change set's backfill obligation
+(`worker.record`) is registered when the gate approves: after a successful publication on the leader (before the job
+is READY) and when `evaluate` returns SIGN on a member. The anchor service can still withhold the signature after that
+(`holdTargetForSigning`). A copy lost after its read is therefore not prevented; backfill re-checks the stores and
+repairs or flags it.
 
 **Timing.** A co-sign round ends after 30 s (`ScriptAnchorService.COSIGN_ROUND_TIMEOUT_MS`). One verification
 attempt may take up to `anchor.publication.verify-timeout-ms`, 600 s by default
@@ -324,13 +328,14 @@ must not leave a permanent green status.
 | An independent `ipfs` target whose gateway fetches the object from a member's pin | Under I ≥ 1 it counts toward neither minimum (Q4 option A) |
 | The leader has no `ipfs` target and a member writes its own `ipfs` copy | The pointer carries the CID anyway, and `RebuildClient` finds the copy from L1 data |
 | A pointer whose field 3 is empty or names another CID | Every member refuses it as `PUBLICATION_MISMATCH` |
-| The leader asks again after the cached evidence is older than `verify-timeout-ms` | The member starts a fresh attempt and signs only if it meets the minima |
+| The leader asks again when the oldest counted read in the cached evidence is older than `verify-timeout-ms` (for example first read at 0 s, last at 590 s, asked again at 700 s) | The member starts a fresh attempt and signs only if it meets the minima |
+| Startup under I ≥ 1 with `verify-timeout-ms` below 30 s | The node refuses to start and names the setting |
 | Status and startup log with I = 0 and with I ≥ 1 | Each states the unit of `min-retrievable`: targets or operators |
 | A checkpoint is missing a part on an independent target, but previous history survives | The cutoff stays put. Earlier reconstruction succeeds and the checkpoint alarm remains |
 | Different independent stores hold successive deltas | The report gives union recovery separately from individual failures |
 | A required delta disappears everywhere outside the members | The clean rebuild fails even if member APIs work. Repair, verify and record recovery time |
 | Heartbeats continue during a store outage, with an unanchored advance pending on the gate and a forced request (or an anchored pause) approaching its deadline | Root age grows, the deadline alert fires before the deadline, and the verifier never reports the tip as covered |
-| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No new root advance once the cached evidence has expired. Trigger (b) becomes available. Enter exit mode at the last anchored root, with the absence proof built from the member organization's store counted under T. Exits succeed from that store with member APIs offline. With that store also gone, entry is possible only through trigger (a) once heartbeats stop, and payouts only with saved proofs. Separately, restore the operator before anyone enters exit mode: the request is recorded and the window closes. Repeat with I + 1 operators and one down: advances continue and the request is recorded |
+| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No new root advance once the cached evidence has expired. Trigger (b) becomes available. Enter exit mode at the last anchored root, with the absence proof built from the member organization's store counted under T. Exits succeed from that store with member APIs offline. With that store also gone, entry is possible only through trigger (a) once heartbeats stop, and payouts only with saved proofs. Separately, restore the operator before anyone enters exit mode: the record must be anchored to close the window; recorded in committed state alone, as in the existing devnet drill (recorded at 1224, anchor still 1222, `DEVKIT_PUBLICATION_DEMO.md`), it does not. Repeat with I + 1 operators and one down: advances continue and the record is anchored. Repeat entry through (b) with member stores and APIs gone, using a saved snapshot at the anchored root |
 | L1 rollback or freeze during verification | Discard orphaned evidence and rebuild the canonical or frozen target |
 | Every member API is offline | Rebuild from independent stores and L1, generate an eligible exit, verify the L1 payout and reconcile. Repeat with one external provider down |
 
@@ -352,22 +357,27 @@ respond would make each one a veto. A warning alone permits the original failure
 allow redundancy while making the cost explicit.
 
 The stall can end in exit mode. If fewer than I independent operators are reachable, no new root advance is signed
-once the cached evidence has expired (at most `verify-timeout-ms` after the last successful attempt). A forced
+once the cached evidence has expired (at most `verify-timeout-ms` after its oldest counted read). A forced
 request then cannot be recorded before `forcedDeadlineMs` (72 h by default), and an anchored pause cannot be cleared
 before `maxPauseMs` (7 d by default). The eligibility windows of ADR-074 D5 then open. Trigger (b) needs a pending
 request, its deadline passed, an anchor update after the deadline (heartbeats provide it) and the record still absent
 under the current root. Trigger (c) needs the anchored pause past `maxPauseMs`. If heartbeats stop too, trigger (a)
-opens once the anchor is stale. A record or resume anchored after the operators return closes (b) or (c), unless
+opens once the anchor is stale. A record or resume that is anchored after the operators return closes (b) or (c);
+recording it in committed state alone does not, because both triggers read the anchored root. That holds unless
 someone has already entered exit mode, which is terminal. The outage alone therefore makes exit mode available to
 anyone; it does not cause it. With no forced request or pause pending, withdrawals stop while heartbeats continue,
 and any user can post a forced request to open the window.
 
 Neither entering exit mode nor exiting is guaranteed by this ADR. Entering through trigger (b) needs an MPF absence
 proof of the request's record under the current anchored root (`censoredValid`), and through trigger (c) an inclusion
-proof of the status leaf (`pausedValid`). A user's saved balance proofs provide neither. Only trigger (a), once
-heartbeats stop and the anchor goes stale, needs no state proof. Paying out then needs proofs at the frozen root.
-Both need either a retrievable copy of the history at that root (a member organization's store counted under T, a
-member API, or the independent operator's store once it returns) or, for the payout alone, the user's saved proofs.
+proof of the status leaf (`pausedValid`). Trigger (a), once heartbeats stop and the anchor goes stale, needs no state
+proof. A saved snapshot taken at exactly the current anchored root can supply the (b) or (c) proof: the payments
+client saves the absence proofs of the holder's pending requests and the domain-status leaf (`buildSavedProofs`,
+`examples/payments-client/src/lib/proofsave.ts`), and the exit app's `ExitPlanner` accepts them through `Proofs` when
+the snapshot matches that height and root. Without such a snapshot, entry through (b) or (c) needs a retrievable copy of
+the history at that root (a member organization's store counted under T, a member API, or the independent operator's
+store once it returns). Paying out then needs proofs at the frozen root, from the same sources or the user's saved
+proofs.
 Counting T by operator makes it true that at least T organizations held each change set within the evidence lifetime
 before signing (D3). It does not make them keep it. Under the lean of Q2 an exit-mode outcome is
 accepted, and the remedy is sizing: tolerating one independent operator's outage needs at least I + 1 independent
@@ -473,3 +483,17 @@ L1-verifiable protocol.
     (`EffectiveStateIdentity.of`).
   - Fable P3 → D1: status and startup log state the unit of `min-retrievable`; D3 step 4 names the operator ids
     under the mapping in force; D6 increment 2 names S3 providers as counted and IPFS as an uncounted extra.
+- **r5** (2026-12-18; responds to the review of `3fc1cabf1`: Fable confirmed approval with three optional P3s;
+  Codex raised C22–C25):
+  - C22 (P2) → D3 step 4: the evidence lifetime runs from the oldest counted read, so the stated guarantee (every
+    counted read within `verify-timeout-ms` before signing) holds. D6 row uses the 0 s / 590 s example.
+  - C23 (P2) → Trade-off: a saved snapshot at exactly the current anchored root can supply the (b) or (c) entry proof
+    (`buildSavedProofs`, `ExitPlanner` through `Proofs`); without one, entry needs retrievable data. D6 drill adds
+    entry from a saved snapshot.
+  - C24 (P3) → Trade-off and D6: a record must be anchored to close trigger (b); recording in committed state alone
+    does not (devnet drill: recorded at 1224, anchor at 1222).
+  - C25 (P3) → D3 "What the check guarantees": the backfill obligation is registered at gate approval (leader after
+    successful publication, member when `evaluate` returns SIGN), before `holdTargetForSigning` can still withhold the
+    signature.
+  - Fable P3 → D3 step 4: the lifetime applies only under I ≥ 1; under I ≥ 1 a `verify-timeout-ms` below the 30 s
+    co-sign round is refused (D6 row). D1 Digest: "through `GenesisDerivations`".
