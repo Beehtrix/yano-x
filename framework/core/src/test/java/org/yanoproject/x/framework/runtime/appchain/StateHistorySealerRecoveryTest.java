@@ -189,6 +189,57 @@ class StateHistorySealerRecoveryTest {
     }
 
     /**
+     * D3, D6: a queued record that cannot be read stops sealing at its height for good. The operator drops it, and
+     * only it: a range with a readable height or a height not queued is refused. The dropped heights stay a gap with a
+     * skip note ({@code DEGRADED}, also after a restart) until an import fills it, and the sealer seals the rest.
+     */
+    @Test
+    void anUnreadableQueuedHeightIsDroppedAsANotedGapAndSealingGoesOn() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(21));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 5; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: a record of two parts
+        chain.commitPayments(8, 10, new Random(22));
+        chain.queue.damagePartForTesting(6, 0);
+        StateHistorySealer sealer = chain.sealer();
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("not a version 1 write record");
+        assertThatThrownBy(sealer::runOnce).as("stuck").hasMessageContaining("not a version 1 write record");
+
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 6)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5");
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(6, 15)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 14});
+
+        StateHistoryQueue.SkipNote note = chain.queue.dropUnreadable(6, 6);
+        assertThat(note).isEqualTo(new StateHistoryQueue.SkipNote(6, 6, "dropped-unreadable"));
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 5}, new long[]{7, 14});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+
+        chain.clock.addAndGet(901_000); // the range below the gap is due by age
+        sealer.runOnce();
+        assertThat(sealer.manifests()).extracting(StateHistorySegment.Manifest::from).contains(1L, 7L);
+        assertThat(sealer.manifests()).noneMatch(manifest -> manifest.from() <= 6 && manifest.to() >= 6);
+        assertDroppedGap(status(chain, sealer));
+
+        StateHistoryTestChain restarted = restart(chain);
+        StateHistorySealer again = restarted.sealer();
+        again.checkNow(); // the segments present after the restart
+        assertDroppedGap(status(restarted, again));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void assertDroppedGap(Map<String, Object> status) {
+        assertThat(status).containsEntry("state", "DEGRADED").containsEntry("gapHeights", 1L);
+        Map<String, Object> gap = ((List<Map<String, Object>>) status.get("gaps")).get(0);
+        assertThat(gap).containsEntry("from", 6L).containsEntry("to", 6L);
+        assertThat((List<Map<String, Object>>) gap.get("skipNotes")).containsExactly(
+                Map.of("from", 6L, "to", 6L, "reason", "dropped-unreadable"));
+    }
+
+    /**
      * D4: recovery requires each height's keys strictly ascending. A segment whose rows of one height are reordered is
      * not canonical: it is deleted and the range sealed anew.
      */

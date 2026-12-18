@@ -60,7 +60,9 @@ final class StateHistoryQueue implements AutoCloseable {
         RECORD_TOO_LARGE("record-too-large"),
         ENCODING_FAILED("encoding-failed"),
         NO_WRITE_RECORD("no-write-record"),
-        INTERNAL("internal");
+        INTERNAL("internal"),
+        /** Queued, then dropped by the operator because its write record could not be read. */
+        DROPPED_UNREADABLE("dropped-unreadable");
 
         final String wire;
 
@@ -350,6 +352,101 @@ final class StateHistoryQueue implements AutoCloseable {
         }
         queuedBytes = Math.max(0, queuedBytes - bytes);
         removeQueued(from, to, bytes, -1);
+    }
+
+    /**
+     * The operator's repair of a damaged queue: drops the queued heights {@code [from, to]}, which the sealer can never
+     * seal, so it seals the rest. Refused unless every height of the range is queued and its write record cannot be
+     * read (a part missing, or a record that does not decode); a readable record is never dropped. One synced batch
+     * deletes the range and writes a skip note {@code dropped-unreadable} for it, so the heights become a gap that
+     * the status reports ({@code DEGRADED}) until {@code appchain history import} fills it.
+     *
+     * @return the skip note written
+     * @throws IllegalArgumentException if the range is empty or not all queued
+     * @throws IllegalStateException    if a height of the range is readable
+     */
+    SkipNote dropUnreadable(long from, long to) throws RocksDBException {
+        if (from < 1 || to < from) {
+            throw new IllegalArgumentException("a range of heights from <= to, from >= 1, is required");
+        }
+        if (!allQueued(from, to)) {
+            throw new IllegalArgumentException("heights " + from + ".." + to + " are not all queued; only queued "
+                    + "heights are dropped");
+        }
+        try (QueueSnapshot snapshot = snapshot()) {
+            for (long height = from; height <= to; height++) {
+                if (readable(snapshot, height)) {
+                    throw new IllegalStateException("the write record of height " + height + " reads; only heights "
+                            + "whose record cannot be read are dropped");
+                }
+            }
+        }
+        long bytes = storedBytes(from, to);
+        SkipNote note = new SkipNote(from, to, SkipReason.DROPPED_UNREADABLE.wire);
+        try (WriteBatch batch = new WriteBatch();
+             org.rocksdb.WriteOptions options = new org.rocksdb.WriteOptions().setSync(true)) {
+            batch.deleteRange(queueCf, StateChangeRecordCodec.key(from, 0), StateChangeRecordCodec.key(to + 1, 0));
+            batch.put(metaCf, skipKey(from), skipValue(note));
+            db.write(options, batch);
+        }
+        if (bytes >= 0) {
+            sealed(from, to, bytes); // memory and the counter lose the range as after a seal
+        } else {
+            forget(from, to);
+        }
+        log.warn("State history: dropped the unreadable queued heights {}..{}; they are a gap until "
+                + "'appchain history import' fills it", from, to);
+        return note;
+    }
+
+    /** The bytes the queue holds for heights {@code [from, to]}; {@code -1} if they cannot all be read. */
+    private long storedBytes(long from, long to) {
+        byte[] noCopy = new byte[0];
+        long bytes = 0;
+        try (Slice bound = new Slice(StateChangeRecordCodec.key(to + 1, 0));
+             ReadOptions options = new ReadOptions().setIterateUpperBound(bound);
+             RocksIterator iterator = db.newIterator(queueCf, options)) {
+            for (iterator.seek(StateChangeRecordCodec.key(from, 0)); iterator.isValid(); iterator.next()) {
+                bytes += iterator.value(noCopy);
+            }
+            iterator.status();
+            return bytes;
+        } catch (RocksDBException unreadable) {
+            return -1;
+        }
+    }
+
+    /** Whether {@code height}'s record reads and decodes; a read error other than corruption is thrown. */
+    private static boolean readable(QueueSnapshot snapshot, long height) throws RocksDBException {
+        java.util.Optional<QueuedRecord> record;
+        try {
+            record = snapshot.read(height);
+        } catch (RocksDBException failure) {
+            if (failure.getStatus() != null
+                    && failure.getStatus().getCode() == org.rocksdb.Status.Code.Corruption) {
+                return false;
+            }
+            throw failure;
+        } catch (IllegalStateException missingPart) {
+            return false;
+        }
+        if (record.isEmpty()) {
+            return false;
+        }
+        try {
+            StateChangeRecordCodec.decode(record.get().parts());
+            return true;
+        } catch (RuntimeException malformed) {
+            return false;
+        }
+    }
+
+    /** Damages one part of a queued record in place, its first byte inverted (tests: a damaged queue). */
+    void damagePartForTesting(long height, int part) throws RocksDBException {
+        byte[] key = StateChangeRecordCodec.key(height, part);
+        byte[] value = db.get(queueCf, key);
+        value[0] = (byte) ~value[0];
+        db.put(queueCf, key, value);
     }
 
     /** Deletes one part of a queued record without touching memory (tests: a damaged queue). */

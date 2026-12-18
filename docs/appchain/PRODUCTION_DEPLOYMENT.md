@@ -207,7 +207,11 @@ nesting).
   describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay
   node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
-  status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
+  status shows `FAILED` with the reason. Drop those heights with `POST
+  /api/v1/app-chain/chains/<id>/admin/history/drop-unreadable` and body `{"from": <h>, "to": <h>}` (privileged). It
+  refuses unless every height of the range is queued and its record cannot be read, so a readable record is never
+  dropped. The heights become a gap with the skip note `dropped-unreadable`, the archive stays `DEGRADED`, and sealing
+  goes on; fill the gap with `appchain history import` as above.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.

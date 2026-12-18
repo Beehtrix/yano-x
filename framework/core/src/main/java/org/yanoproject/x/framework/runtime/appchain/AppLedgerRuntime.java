@@ -4557,6 +4557,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
 
     @Override
+    public Map<String, Object> dropUnreadableHistory(long from, long to) {
+        return requireGenerationUse(() -> {
+            AppLedgerStore currentLedger = ledger;
+            StateHistoryQueue queue = currentLedger == null ? null : currentLedger.stateHistory().orElse(null);
+            if (queue == null) {
+                throw new UnsupportedOperationException("App-chain '" + config.chainId() + "' keeps no state "
+                        + "history archive");
+            }
+            StateHistoryQueue.SkipNote note;
+            try {
+                note = queue.dropUnreadable(from, to);
+            } catch (org.rocksdb.RocksDBException failure) {
+                throw new IllegalStateException("reading the state history queue failed: " + failure.getMessage(),
+                        failure);
+            }
+            currentLedger.stateHistorySealer().ifPresent(StateHistorySealer::checkSoon);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("from", note.from());
+            result.put("to", note.to());
+            result.put("reason", note.reason());
+            return result;
+        });
+    }
+
+    @Override
     public long snapshot(String snapshotPath) {
         return requireGenerationUse(() -> snapshotWithinGeneration(snapshotPath));
     }

@@ -137,6 +137,7 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/pause`, `POST /admin/resume` | Privileged | Pause or resume local submissions. |
 | `POST /admin/drain-pool` | Privileged | Drop all pending, unfinalized messages. |
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
+| `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record cannot be read. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
 | `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
@@ -281,7 +282,7 @@ oldest 100 gap ranges, each `from`, `to` and the `skipNotes` that explain it,
 with `gapsTruncated: true` when there are more), `lastError` when there is
 one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
 `free-space-sample-stale`, `record-too-large`, `encoding-failed`,
-`no-write-record` or `internal`.
+`no-write-record`, `internal` or `dropped-unreadable`.
 
 Uploads to object stores (`storage.history.stores`) and local deletion add:
 `storeNamespace` (the chain's namespace in a store; its objects are under

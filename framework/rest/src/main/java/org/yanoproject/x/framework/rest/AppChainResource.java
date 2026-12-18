@@ -1763,6 +1763,31 @@ public class AppChainResource {
         }
 
         /**
+         * ADR-076: drops queued state history heights whose write record cannot be read, {@code {from, to}}; 409 if
+         * any of them reads or this node keeps no archive, 400 for a range that is not all queued. The heights become
+         * a gap ({@code DEGRADED}) for {@code appchain history import} to fill.
+         */
+        @POST
+        @Path("admin/history/drop-unreadable")
+        public Response dropUnreadableHistory(Map<String, Object> request) {
+            Object from = request == null ? null : request.get("from");
+            Object to = request == null ? null : request.get("to");
+            if (!(from instanceof Number first) || !(to instanceof Number last)) {
+                throw jsonError(Response.Status.BAD_REQUEST, "body must be {\"from\": <height>, \"to\": <height>}");
+            }
+            try {
+                Map<String, Object> result = new java.util.LinkedHashMap<>();
+                result.put("chainId", gateway.chainId());
+                result.putAll(gateway.dropUnreadableHistory(first.longValue(), last.longValue()));
+                return Response.ok(result).build();
+            } catch (IllegalArgumentException e) {
+                throw jsonError(Response.Status.BAD_REQUEST, e.getMessage());
+            } catch (UnsupportedOperationException | IllegalStateException e) {
+                throw jsonError(Response.Status.CONFLICT, e.getMessage());
+            }
+        }
+
+        /**
          * Operator re-baseline of L1 delivery (app-layer ADR-038, D7a). Refused with 409 while a terminal
          * quarantine is persisted.
          */
