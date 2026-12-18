@@ -18,7 +18,7 @@ class CatchUpSelectionTest {
         AppLedgerRuntime.CatchUpSelection selection = new AppLedgerRuntime.CatchUpSelection();
 
         assertThat(selection.request(List.of(first, second), 5, "chain")).isSameAs(first);
-        selection.replied(selection.inFlight());
+        selection.replied(selection.inFlight("first"));
         assertThat(selection.request(List.of(first, second), 5, "chain")).as("the tip did not move")
                 .isSameAs(second);
 
@@ -33,7 +33,7 @@ class CatchUpSelectionTest {
         AppLedgerRuntime.CatchUpSelection selection = new AppLedgerRuntime.CatchUpSelection();
 
         assertThat(selection.request(List.of(first, second), 5, "chain")).isSameAs(first);
-        selection.replied(selection.inFlight());
+        selection.replied(selection.inFlight("first"));
         assertThat(selection.request(List.of(first, second), 9, "chain")).as("the tip moved").isSameAs(first);
 
         assertThat(first.requests).containsExactly(6L, 10L);
@@ -52,7 +52,7 @@ class CatchUpSelectionTest {
         assertThat(selection.request(List.of(first), 5, "chain")).as("still in flight").isNull();
         now[0] += 1;
         assertThat(selection.request(List.of(first), 5, "chain")).as("no reply in time").isSameAs(first);
-        selection.replied(selection.inFlight());
+        selection.replied(selection.inFlight("first"));
         assertThat(selection.request(List.of(first), 55, "chain")).as("answered").isSameAs(first);
 
         assertThat(first.requests).containsExactly(6L, 6L, 56L);
@@ -69,18 +69,43 @@ class CatchUpSelectionTest {
         AppLedgerRuntime.CatchUpSelection selection = new AppLedgerRuntime.CatchUpSelection(() -> now[0]);
 
         assertThat(selection.request(List.of(first), 5, "chain")).isSameAs(first);
-        long answered = selection.inFlight(); // the reply arrives; its batch is being applied
+        long answered = selection.inFlight("first"); // the reply arrives; its batch is being applied
         now[0] += AppLedgerRuntime.CatchUpSelection.REPLY_WAIT_MS;
         assertThat(selection.request(List.of(first), 5, "chain")).as("the reply wait passed").isSameAs(first);
-        long newer = selection.inFlight();
+        long newer = selection.inFlight("first");
         selection.replied(answered); // the slow apply completes
-        assertThat(selection.inFlight()).as("the newer request is still in flight").isEqualTo(newer);
+        assertThat(selection.inFlight("first")).as("the newer request is still in flight").isEqualTo(newer);
         assertThat(selection.request(List.of(first), 55, "chain")).as("held by the newer request").isNull();
         selection.replied(newer);
-        assertThat(selection.inFlight()).isEqualTo(-1);
+        assertThat(selection.inFlight("first")).isEqualTo(-1);
         assertThat(selection.request(List.of(first), 55, "chain")).as("answered").isSameAs(first);
 
         assertThat(first.requests).containsExactly(6L, 6L, 56L);
+    }
+
+    /**
+     * A late reply from the peer of a request that timed out does not clear the newer request to another peer: it
+     * answers no request in flight, so the newer one keeps holding the next request back.
+     */
+    @Test
+    void aLateReplyFromThePreviousPeerDoesNotClearTheNewRequest() {
+        Link first = new Link("first");
+        Link second = new Link("second");
+        long[] now = {1_000};
+        AppLedgerRuntime.CatchUpSelection selection = new AppLedgerRuntime.CatchUpSelection(() -> now[0]);
+
+        assertThat(selection.request(List.of(first, second), 5, "chain")).isSameAs(first);
+        now[0] += AppLedgerRuntime.CatchUpSelection.REPLY_WAIT_MS;
+        assertThat(selection.request(List.of(first, second), 5, "chain")).as("first timed out").isSameAs(second);
+        long late = selection.inFlight("first"); // first's reply arrives late
+        assertThat(late).isEqualTo(-1);
+        selection.replied(late);
+        assertThat(selection.request(List.of(first, second), 5, "chain")).as("second still in flight").isNull();
+        selection.replied(selection.inFlight("second"));
+        assertThat(selection.request(List.of(first, second), 5, "chain")).as("second answered").isNotNull();
+
+        assertThat(first.requests).hasSize(2);
+        assertThat(second.requests).containsExactly(6L);
     }
 
     /** A connected link that accepts every request and records its first height. */

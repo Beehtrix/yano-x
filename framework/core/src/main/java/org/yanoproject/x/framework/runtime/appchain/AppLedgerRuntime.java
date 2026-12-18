@@ -1551,8 +1551,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
-        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile.
-        long request = catchUpSelection.inFlight();
+        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile or
+        // one to another peer.
+        long request = catchUpSelection.inFlight(peerId);
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
@@ -1614,6 +1615,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         private long inFlightSince = -1;
         /** The id of the last request sent; ids start at 1. */
         private long lastRequest;
+        /** The peer the last request went to. */
+        private String lastRequestPeer;
 
         CatchUpSelection() {
             this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
@@ -1623,13 +1626,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.clock = clock;
         }
 
-        /** The id of the request in flight, or -1 when none is. */
-        synchronized long inFlight() {
-            return inFlightSince >= 0 ? lastRequest : -1;
+        /** The id of the request in flight to {@code peerId}, or -1 when none is (a late reply from another peer). */
+        synchronized long inFlight(String peerId) {
+            return inFlightSince >= 0 && lastRequestPeer.equals(peerId) ? lastRequest : -1;
         }
 
         /**
-         * The reply to request {@code request} (from {@link #inFlight()} when it arrived) was handled: the next request
+         * The reply to request {@code request} (from {@link #inFlight(String)} when it arrived) was handled: the next request
          * may go, unless a newer one was sent meanwhile (the reply wait passed), which stays in flight.
          */
         synchronized void replied(long request) {
@@ -1655,6 +1658,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     startPeer = index;
                     inFlightSince = now;
                     lastRequest++;
+                    lastRequestPeer = peerClient.peerId();
                     return peerClient;
                 }
             }
