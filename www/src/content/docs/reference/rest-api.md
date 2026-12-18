@@ -274,6 +274,16 @@ drops a block's messages below `historyRetainedFrom`: there
 `messageCount` then comes from the block's permanent entry). An empty list
 with `messagesPruned` says nothing about what the block held.
 
+`GET /status` reports trie-version pruning under `stateCommitment.proofPruning`:
+`enabled`, `retainHeights`, `intervalSeconds`, `markThreads`,
+`stableAnchorHeight`, `requestedPins`, `pinnedHeights`, `retentionFloor` (when
+the state machine names one), `degraded` (with `failure`), `lastStartedAt`,
+`lastCompletedAt`, `lastRetainFrom` and `lastDeleted`. `deferred` is present
+while the last pass was deferred because the anchored heights it must keep
+could not be read; it says why. A deferred pass prunes nothing and is not a
+completed pass; the next one tries again, and an operator prune fails with the
+same reason.
+
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,

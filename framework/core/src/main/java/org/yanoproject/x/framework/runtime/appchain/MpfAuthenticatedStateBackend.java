@@ -324,7 +324,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
      * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
      * that are still stored, and drops every earlier pin. {@code pinned} is read under the write lock, so a pin
-     * registered before the pass takes the lock is honoured. The mark uses {@code markThreads} workers.
+     * registered before the pass takes the lock is honoured; when it returns null the pass is deferred and changes
+     * nothing ({@code 0}). The mark uses {@code markThreads} workers.
      *
      * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
@@ -397,7 +398,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             }
             // The pins are read here, under the write lock, so they include every pin registered before this point.
             // A pin can only keep a version that is still stored: one inside the current window, or one kept before.
-            long[] requestedPins = Objects.requireNonNull(pinned.get(), "pinned heights");
+            long[] requestedPins = pinned.get();
+            if (requestedPins == null) {
+                return 0; // deferred: the pins could not be read, so neither they nor the watermark move
+            }
             long[] previousPins = ledger.mpfProofPinnedHeights();
             long finalRetainFrom = retainFromHeight;
             pins = Arrays.stream(requestedPins)

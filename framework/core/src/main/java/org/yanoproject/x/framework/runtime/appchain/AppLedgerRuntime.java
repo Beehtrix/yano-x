@@ -372,6 +372,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private volatile long proofPruningLastCompletedAt;
     private volatile long proofPruningLastRetainFrom;
     private volatile long proofPruningLastStableAnchorHeight;
+    /** Why the last pass was deferred (its pins could not be read); null once a pass runs. */
+    private volatile String proofPruningDeferred;
     /** The anchored heights the last prune asked to keep below its window (ADR-071 D9, I14). */
     private volatile long[] proofPruningLastPins = new long[0];
     /** The state machine's proof-retention floor at the last prune; empty when it named none. */
@@ -3442,7 +3444,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * requested height it keeps the trie version of every anchored height from the latest L1-stable anchor on (ADR-071
      * D9, I14), and it never
      * passes the state machine's retention floor. A request that lands at or below the already pruned height prunes
-     * nothing ({@code 0}), never a failure.
+     * nothing ({@code 0}), never a failure. A request whose pins cannot be read is deferred: it prunes nothing and
+     * fails with an {@link IllegalStateException} that says so.
      */
     @Override
     public int pruneStateProofsBefore(long retainFromHeight) {
@@ -3467,8 +3470,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 }
             }
             // The pins are read under the backend's write lock, as in the scheduled pass.
-            return currentLedger.pruneStateProofsBefore(requested, retentionRecheck(),
-                    this::pinsForPruning, storageTier.markThreads());
+            AtomicReference<String> deferral = new AtomicReference<>();
+            int deleted = currentLedger.pruneStateProofsBefore(requested, retentionRecheck(),
+                    () -> pinsForPruning(deferral), storageTier.markThreads());
+            proofPruningDeferred = deferral.get();
+            if (deferral.get() != null) {
+                throw new IllegalStateException("MPF proof pruning deferred, nothing was pruned: "
+                        + deferral.get());
+            }
+            return deleted;
         });
     }
 
@@ -3476,24 +3486,38 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * The anchored heights whose trie versions every prune keeps (ADR-071 D9, I14): those from the latest L1-stable
      * anchor on, and the pins already held from it on. Recorded for the status. The caller holds a generation lease;
      * a prune pass calls it under the MPF backend's write lock, so it reads memory, ledger meta and the L1 chain
-     * store, never the state backend.
+     * store, never the state backend. When they cannot be read (a failed read, or a journal that cannot account for
+     * them), it records why in {@code deferral} and returns null, which defers the pass: the backend then changes
+     * nothing. The next pass reads them again.
      */
-    private long[] pinsForPruning() {
-        long stable = stableAnchoredHeight();
+    private long[] pinsForPruning(AtomicReference<String> deferral) {
+        long stable;
+        long[] anchored;
+        try {
+            stable = stableAnchoredHeight();
+            anchored = anchoredHeights(stable);
+        } catch (RuntimeException unreadable) {
+            String reason = unreadable.getClass().getSimpleName() + ": " + unreadable.getMessage();
+            deferral.set(reason);
+            log.warn("App-chain '{}' MPF proof pruning pass deferred: the anchored heights could not be read ({})",
+                    config.chainId(), reason);
+            return null;
+        }
         proofPruningLastStableAnchorHeight = stable;
         AppLedgerStore currentLedger = ledger;
         long[] held = currentLedger == null ? new long[0] : currentLedger.mpfProofPinnedHeights();
-        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchoredHeights(), stable, held);
+        long[] pins = StorageTierSettings.pinnedAnchorHeights(anchored, stable, held);
         proofPruningLastPins = pins;
         return pins;
     }
 
     /**
      * The heights of the anchors this node has recorded as confirmed on L1, stable or not, and the target of an anchor
-     * it has in flight; an L1 rollback removes the rolled-back ones. The framework core has no L1 anchor; the Cardano
-     * runtime overrides it.
+     * it has in flight; an L1 rollback removes the rolled-back ones. {@code stableAnchorHeight} is the
+     * {@link #stableAnchoredHeight()} the pass read just before. Throws when they cannot all be read, which defers the
+     * pass. The framework core has no L1 anchor; the Cardano runtime overrides it.
      */
-    protected long[] anchoredHeights() {
+    protected long[] anchoredHeights(long stableAnchorHeight) {
         return new long[0];
     }
 
@@ -5389,6 +5413,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (proofPruningFailure != null) {
             pruning.put("failure", proofPruningFailure);
         }
+        String deferred = proofPruningDeferred;
+        if (deferred != null) {
+            pruning.put("deferred", deferred);
+        }
         pruning.put("lastStartedAt", proofPruningLastStartedAt);
         pruning.put("lastCompletedAt", proofPruningLastCompletedAt);
         pruning.put("lastRetainFrom", proofPruningLastRetainFrom);
@@ -5407,6 +5435,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return;
         }
         proofPruningLastStartedAt = System.currentTimeMillis();
+        AtomicReference<String> deferral = new AtomicReference<>();
         try {
             long[] outcome = requireGenerationUse(() -> {
                 AppLedgerStore currentLedger = ledger;
@@ -5418,7 +5447,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 long retainFrom = StorageTierSettings.clampToRetentionFloor(
                         storageTier.retainFrom(currentLedger.tipHeight()), applicationRetentionFloor(currentLedger));
                 if (retainFrom == 0) {
-                    pinsForPruning();
+                    pinsForPruning(deferral);
                     return new long[]{retainFrom, 0};
                 }
                 // The state machine's retention floor can sit below the watermark (it appeared later). The watermark
@@ -5426,9 +5455,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 retainFrom = Math.max(retainFrom, currentLedger.mpfProofPruneWatermark());
                 return new long[]{retainFrom,
                         currentLedger.pruneStateProofsBefore(retainFrom, retentionRecheck(),
-                                this::pinsForPruning,
+                                () -> pinsForPruning(deferral),
                                 storageTier.markThreads())};
             });
+            proofPruningDeferred = deferral.get();
+            if (deferral.get() != null) {
+                // Nothing changed; the next scheduled pass tries again. Not a completed pass.
+                return;
+            }
             proofPruningLastRetainFrom = outcome[0];
             proofPruningLastDeleted = outcome[1];
             proofPruningLastCompletedAt = System.currentTimeMillis();
@@ -6132,7 +6166,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         exec.scheduleWithFixedDelay(this::connectTick, 0, CONNECT_INTERVAL_SECONDS, TimeUnit.SECONDS);
         exec.scheduleWithFixedDelay(this::keepAliveTick,
                 KEEPALIVE_INTERVAL_SECONDS, KEEPALIVE_INTERVAL_SECONDS, TimeUnit.SECONDS);
-        if (storageTier.prunesTrieVersions()) {
+        // A diffusion-only node opens no ledger, so it has no trie versions to prune.
+        if (storageTier.prunesTrieVersions() && ledger != null) {
             proofPruningDegraded.set(false);
             proofPruningFailure = null;
             ScheduledExecutorService pruneExec =

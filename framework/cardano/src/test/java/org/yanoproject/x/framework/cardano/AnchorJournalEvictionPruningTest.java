@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures.openStore;
 
 /**
@@ -75,6 +76,134 @@ class AnchorJournalEvictionPruningTest {
     }
 
     /**
+     * At {@code l1.stability-depth} 0 (no L1-stable anchor, as on a node without L1) a journal that rolled over, so
+     * its oldest entry starts well above height 1, does not hold scheduled pruning back.
+     */
+    @Test
+    void withoutAStableAnchorARolledOverJournalKeepsScheduledPruning() throws Exception {
+        try (AppChainSubsystem node = node(config("3600"))) {
+            node.start();
+            fill(node, 6);
+            identity = node.stateCommitmentIdentity().orElseThrow();
+        }
+        withStore(store -> {
+            List<AnchorConfirmations.Confirmation> history = List.of();
+            for (int index = 0; index <= AnchorConfirmations.MAX_ENTRIES; index++) {
+                history = AnchorService.appendToHistory(store, history, confirmation(6, 100 + index), 0);
+            }
+            journal(store, history);
+            assertThat(history.getFirst().fromHeight()).isGreaterThan(1);
+        });
+        try (AppChainSubsystem node = node(config("1"))) {
+            node.start();
+            fill(node, 12);
+            await(() -> node.oldestProvableHeight() >= 11);
+            assertThat(node.stateRetained(6)).isTrue();
+            assertThat(node.stateRetained(5)).isFalse();
+            assertThat(pruning(node).containsKey("deferred")).isFalse();
+            assertThat(pruning(node).get("degraded")).isEqualTo(false);
+        }
+    }
+
+    /**
+     * The anchor at 1 confirms, 256 newer anchors push it out of the journal, then L1 rolls back to the anchor at 1's
+     * confirmation: the rollback keeps only the entries at or below that slot, so the journal persists empty. The
+     * anchor at 1 still stands on L1, and the record of anchors that left the journal (which a rollback does not touch)
+     * keeps its version pinned.
+     */
+    @Test
+    void aRollbackThatEmptiesARolledOverJournalStillKeepsTheSurvivingAnchor() throws Exception {
+        try (AppChainSubsystem node = node(config("3600"))) {
+            node.start();
+            fill(node, 6);
+            identity = node.stateCommitmentIdentity().orElseThrow();
+        }
+        withStore(store -> {
+            List<AnchorConfirmations.Confirmation> history = List.of(confirmation(1, 100));
+            journal(store, history);
+            for (int index = 0; index < AnchorConfirmations.MAX_ENTRIES; index++) {
+                history = AnchorService.appendToHistory(store, history, confirmation(6, 101 + index), 0);
+            }
+            journal(store, history);
+            assertThat(history).noneMatch(entry -> entry.toHeight() == 1);
+            // What AnchorService.rollbackConfirmedHistory(100) persists: the entries at or below slot 100, none.
+            journal(store, history.stream().filter(entry -> entry.l1Slot() <= 100).toList());
+        });
+        try (AppChainSubsystem node = node(config("1"))) {
+            node.start();
+            fill(node, 12);
+            await(() -> node.oldestProvableHeight() >= 11);
+            assertThat(node.stateRetained(1)).as("the anchor at 1 that survived the rollback").isTrue();
+            assertThat(node.stateRetained(5)).isFalse();
+            assertThat(node.stateProofEnvelopeAtHeight(1,
+                    org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex.blockKey(1)))
+                    .isPresent();
+        }
+    }
+
+    /**
+     * An unreadable journal names no anchor, so a scheduled pass that read it could drop an anchored version: the pass
+     * is deferred, deletes nothing and does not degrade pruning. Once the journal reads again, the next scheduled pass
+     * runs, without a restart.
+     */
+    @Test
+    void anUnreadableJournalDefersScheduledPruningUntilItReadsAgain() throws Exception {
+        try (AppChainSubsystem node = node(config("3600"))) {
+            node.start();
+            fill(node, 12);
+            identity = node.stateCommitmentIdentity().orElseThrow();
+        }
+        withStore(store -> store.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY, new byte[]{1, 2})));
+        try (AppChainSubsystem node = node(config("1"))) {
+            node.start();
+            await(() -> pruning(node).containsKey("deferred"));
+            assertThat((String) pruning(node).get("deferred")).contains("journal is unreadable");
+            assertThat(pruning(node).get("degraded")).isEqualTo(false);
+            assertThat(node.oldestProvableHeight()).isEqualTo(1);
+            assertThatThrownBy(() -> node.pruneStateProofsBefore(11))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("deferred");
+            assertThat(node.oldestProvableHeight()).isEqualTo(1);
+
+            ledgerOf(node).metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY,
+                    AnchorConfirmations.encode(List.of(confirmation(3, 100)))));
+            await(() -> node.oldestProvableHeight() >= 11);
+            await(() -> !pruning(node).containsKey("deferred"));
+            assertThat(node.stateRetained(3)).isTrue();
+            assertThat(node.stateRetained(4)).isFalse();
+            assertThat(pruning(node).get("degraded")).isEqualTo(false);
+        }
+    }
+
+    /**
+     * The stable height is read from the journal before the anchored heights. When the journal no longer holds it, an
+     * L1 rollback rewound the journal in between and the stable height is stale: the read fails, which defers the
+     * pass. An unreadable record of anchors that left the journal fails the same way.
+     */
+    @Test
+    void theAnchoredHeightsFailWhenTheJournalLostTheStableAnchorOrTheRecordIsUnreadable() {
+        try (org.yanoproject.x.framework.runtime.appchain.PublishedStateChain chain =
+                     new org.yanoproject.x.framework.runtime.appchain.PublishedStateChain(
+                             "stale", directory.resolve("stale"), new byte[32])) {
+            AppLedgerStore store = chain.store();
+            journal(store, List.of(confirmation(3, 100), confirmation(6, 101)));
+            assertThat(AnchorService.recordedAnchoredHeights(store, 6)).containsExactlyInAnyOrder(3, 6);
+            assertThat(AnchorService.recordedAnchoredHeights(store, 0)).containsExactlyInAnyOrder(3, 6);
+
+            journal(store, List.of(confirmation(3, 100)));
+            assertThatThrownBy(() -> AnchorService.recordedAnchoredHeights(store, 6))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("no longer holds the L1-stable anchor at height 6");
+            assertThat(AnchorService.recordedAnchoredHeights(store, 3)).containsExactly(3);
+
+            store.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_EARLIER_HEIGHTS, new byte[]{1, 2, 3}));
+            assertThatThrownBy(() -> AnchorService.recordedAnchoredHeights(store, 3))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("unreadable");
+        }
+    }
+
+    /**
      * A recorded height below the store's oldest provable height leaves the record with the next append, also while
      * no L1-stable anchor is known; one at or above it stays.
      */
@@ -121,6 +250,17 @@ class AnchorJournalEvictionPruningTest {
         return new AnchorConfirmations.Confirmation(height, height, "tx-" + slot, slot, new byte[32], l1Hash);
     }
 
+    private static Map<?, ?> pruning(AppChainSubsystem node) {
+        Map<?, ?> commitment = (Map<?, ?>) node.status().get("stateCommitment");
+        return (Map<?, ?>) commitment.get("proofPruning");
+    }
+
+    private static AppLedgerStore ledgerOf(AppChainSubsystem node) throws ReflectiveOperationException {
+        var field = org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime.class.getDeclaredField("ledger");
+        field.setAccessible(true);
+        return (AppLedgerStore) field.get(node);
+    }
+
     private AppChainSubsystem node(AppChainConfig config) {
         return new AppChainSubsystem(config, 42, null, null, directory.toString(), null, log);
     }
@@ -134,6 +274,10 @@ class AnchorJournalEvictionPruningTest {
     }
 
     private static AppChainConfig config() {
+        return config("3600");
+    }
+
+    private static AppChainConfig config(String intervalSeconds) {
         byte[] seed = new byte[32];
         Arrays.fill(seed, (byte) 0x37);
         String publicKey = HexUtil.encodeHexString(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
@@ -147,7 +291,7 @@ class AnchorJournalEvictionPruningTest {
                 .pluginSettings(Map.of(
                         "storage.tier", "prune-proofs",
                         "state.proof-pruning.retain-heights", "2",
-                        "state.proof-pruning.interval-seconds", "3600"))
+                        "state.proof-pruning.interval-seconds", intervalSeconds))
                 .build();
     }
 

@@ -1564,12 +1564,12 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
      * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
      * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
      * version survives until it confirms, and the anchored heights recorded when they left the bounded journal.
-     * Proof pruning keeps the versions of those from the latest L1-stable anchor on. An unreadable journal names none
-     * of its entries. A prune pass reads this under the state backend's write lock: it reads memory, ledger meta and
-     * the L1 chain store, never the state backend.
+     * Proof pruning keeps the versions of those from the latest L1-stable anchor on. A journal that cannot be read, or
+     * that no longer holds {@code stableAnchorHeight}, throws, which defers the pass. A prune pass reads this under
+     * the state backend's write lock: it reads memory, ledger meta and the L1 chain store, never the state backend.
      */
     @Override
-    protected long[] anchoredHeights() {
+    protected long[] anchoredHeights(long stableAnchorHeight) {
         java.util.stream.LongStream heights = java.util.stream.LongStream.empty();
         AnchorService metadataAnchor = anchorService;
         if (metadataAnchor != null) {
@@ -1579,12 +1579,12 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         ScriptAnchorService scriptAnchor = scriptAnchorService;
         if (scriptAnchor != null) {
             heights = java.util.stream.LongStream.concat(heights,
-                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchoredHeight())));
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchorHeight)));
         }
         AppLedgerStore currentLedger = ledger;
         if (currentLedger != null) {
             heights = java.util.stream.LongStream.concat(heights,
-                    Arrays.stream(AnchorService.recordedAnchoredHeights(currentLedger)));
+                    Arrays.stream(AnchorService.recordedAnchoredHeights(currentLedger, stableAnchorHeight)));
         }
         return heights.toArray();
     }
