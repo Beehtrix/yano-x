@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessagesProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
@@ -150,7 +151,8 @@ class AppChainStorageTierResourceTest {
         when(gateway.historyRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.bodiesRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
-        when(gateway.block(3)).thenReturn(Optional.of(block(3)));
+        when(gateway.blockMessage(eq(3L), any())).thenReturn(Optional.of(
+                AppBlockCodec.lookupMessage(AppBlockCodec.serialize(block(3)), new byte[32])));
         when(gateway.messagesByTopic(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(gateway.messagesBySender(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());

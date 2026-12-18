@@ -1181,30 +1181,28 @@ public class AppChainResource {
             return gateway.messageHeight(messageId)
                     .flatMap(height -> height < gateway.bodiesRetainedFrom()
                             ? Optional.of(bodyPruned(normalizedId, height))
-                            : gateway.block(height).map(b -> {
+                            // Only this message is decoded, not the whole block (a lookup by id).
+                            : gateway.blockMessage(height, messageId).map(b -> {
                         // A prune during the read may have stripped the block (ADR-071 D9): read the horizon again
                         // rather than answer an empty body or an inconsistent index.
                         if (height < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, height);
                         }
-                        int index = 0;
-                        for (var m : b.messages()) {
-                            if (m.getMessageIdHex().equalsIgnoreCase(normalizedId)) {
-                                Map<String, Object> result = new LinkedHashMap<>();
-                                if (resequencedFrom != null) {
-                                    result.put("resequencedFrom", resequencedFrom);
-                                }
-                                result.put("messageId", m.getMessageIdHex());
-                                result.put("chainId", b.chainId());
-                                result.put("height", height);
-                                result.put("index", index);
-                                result.put("topic", m.getTopic());
-                                result.put("sender", HexUtil.encodeHexString(m.getSender()));
-                                result.put("senderSeq", m.getSenderSeq());
-                                result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
-                                return Response.ok(result).build();
+                        if (b.held()) {
+                            var m = b.message();
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            if (resequencedFrom != null) {
+                                result.put("resequencedFrom", resequencedFrom);
                             }
-                            index++;
+                            result.put("messageId", m.getMessageIdHex());
+                            result.put("chainId", b.chainId());
+                            result.put("height", height);
+                            result.put("index", b.index());
+                            result.put("topic", m.getTopic());
+                            result.put("sender", HexUtil.encodeHexString(m.getSender()));
+                            result.put("senderSeq", m.getSenderSeq());
+                            result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            return Response.ok(result).build();
                         }
                         return Response.status(Response.Status.NOT_FOUND)
                                 .entity(Map.of("error", "Message index inconsistent for " + normalizedId)).build();

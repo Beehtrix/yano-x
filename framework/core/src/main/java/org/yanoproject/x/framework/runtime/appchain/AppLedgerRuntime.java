@@ -2598,6 +2598,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     @Override
+    public Optional<AppBlockCodec.MessageLookup> blockMessage(long height, byte[] messageId) {
+        Objects.requireNonNull(messageId, "messageId");
+        return generationUseOr(Optional.empty(), () -> {
+            AppLedgerStore currentLedger = ledger;
+            return currentLedger != null ? currentLedger.blockMessage(height, messageId) : Optional.empty();
+        });
+    }
+
+    @Override
     public byte[] stateRoot() {
         return generationUseOr(new byte[32], () -> {
             AppLedgerStore currentLedger = ledger;
@@ -3185,11 +3194,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (currentLedger == null) return Optional.empty();
             var inclusion = currentLedger.messageInclusionProof(id).orElse(null);
             if (inclusion == null) return Optional.empty();
-            AppBlock target = currentLedger.block(inclusion.blockHeight()).orElse(null);
+            var target = currentLedger.blockMessage(inclusion.blockHeight(), id).orElse(null);
             if (target == null) return Optional.empty();
-            AppMessage supplied = target.messages().stream()
-                    .filter(message -> Arrays.equals(message.getMessageId(), id))
-                    .findFirst().orElse(null);
+            AppMessage supplied = target.message();
 
             var anchor = latestAnchorCommitmentWithinGeneration().orElse(null);
             long proofHeight = anchor != null && anchor.anchoredHeight() >= inclusion.blockHeight()
