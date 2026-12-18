@@ -16,9 +16,21 @@ import static org.yanoproject.x.framework.runtime.appchain.EngineCluster.await;
  * ADR-073 T4 (hand-back), T12 (idle) and T13 (idle hand-back with a peer timeout), on in-process clusters with
  * {@code K = 8}. Expected leaders follow D2 by hand: with F = A down, the member after A (B) wins view 1 once and
  * then leads view 0 of every height, except at hand-back heights, where A leads view 0 and B view 1.
+ *
+ * <p>These scenarios assert view 0 at named heights, which holds only while no member stalls past the round timeout.
+ * A member's synced ledger writes were measured stalling 2 to 4 s on a loaded runner, so the class runs at
+ * {@link #ROUND_TIMEOUT}, not the shared {@link #T}.</p>
  */
 @Timeout(300)
 class StickyViewHandBackTest extends StickyViewClusterSupport {
+
+    /** The round timeout of these scenarios: above the measured write stalls, with margin. */
+    static final long ROUND_TIMEOUT = 6_000;
+
+    @Override
+    long roundTimeoutMs() {
+        return ROUND_TIMEOUT;
+    }
 
     /**
      * T3/T4 core: with F down, one view change at the failure and one per hand-back height, none elsewhere (I5, I6);
@@ -160,7 +172,8 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
                     .allMatch(member -> cluster.pools[member].size() == 0));
         }
         int sentBefore = cluster.sent.size();
-        Thread.sleep(3 * T);
+        // Longer than a round timeout, with a full one as margin.
+        Thread.sleep(2 * ROUND_TIMEOUT);
         assertThat(cluster.sentSince(sentBefore)).as("no timeout while idle")
                 .noneMatch(sent -> ConsensusCodec.TOPIC_TIMEOUT.equals(sent.envelope().getTopic()));
         assertThat(tip()).isEqualTo(idleTip);
@@ -188,7 +201,7 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         long started = System.currentTimeMillis();
         cluster.fillNext(5);
         awaitTip(K);
-        assertThat(System.currentTimeMillis() - started).as("one round timeout").isGreaterThanOrEqualTo(T);
+        assertThat(System.currentTimeMillis() - started).as("one round timeout").isGreaterThanOrEqualTo(ROUND_TIMEOUT);
         assertBlock(K, B, 1);
     }
 
