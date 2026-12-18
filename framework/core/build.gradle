@@ -109,6 +109,17 @@ tasks.register('benchmarkAdr025ClassicJmtRuntime', JavaExec) {
     }
 }
 
+// What a proof-pruning pass costs the blocks committed meanwhile: -PpruneBench="build DIR ..." or "run DIR ...".
+tasks.register('benchmarkMpfPruningPass', JavaExec) {
+    group = 'verification'
+    description = 'Runs the MPF proof-pruning pass benchmark (see MpfPruningPassBenchmark)'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.yanoproject.x.framework.runtime.appchain.MpfPruningPassBenchmark'
+    maxHeapSize = '2g'
+    args((providers.gradleProperty('pruneBench').getOrElse('') as String).tokenize(' '))
+}
+
 dependencies {
     testFixturesApi libs.rocksdb
     testFixturesApi libs.jackson.databind

@@ -5,6 +5,7 @@ import com.bloxbean.cardano.vds.mpf.MpfTrie;
 import com.bloxbean.cardano.vds.mpf.rocksdb.RocksDbNodeStore;
 import com.bloxbean.cardano.vds.rocksdb.namespace.KeyPrefixer;
 import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.FlushOptions;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.StampedLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -346,7 +348,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      *   the watermark, which moves before any delete; every other read reaches only kept nodes.</li>
      *   <li>Each step drops exactly the nodes it deleted from the node cache, so every cached node is also stored.</li>
      *   <li>A process death or a stop mid-pass leaves deleted nodes that no retained root reaches, a watermark that
-     *   can only under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
+     *   can only under-claim, and a mark column family that the next open drops; the next pass completes the sweep.
+     *   The sweep's deletes skip the write-ahead log, so a process death can undo the latest of them: that only
+     *   leaves more unreachable nodes for the next pass, which scans every node again. A pass flushes its deletes
+     *   before it records its completion.</li>
      * </ul>
      */
     int pruneBefore(long requestedHeight, LockedRetention recheck, Supplier<long[]> pinned, int markThreads) {
@@ -474,9 +479,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     /**
      * Marks every node reachable from {@code retained} into a temporary column family, then deletes the snapshot's
-     * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held. An
-     * interrupt of the calling thread stops the pass, mark or sweep, within a step, with an
-     * {@link IllegalStateException} and the interrupt flag set.
+     * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held. The mark
+     * workers and the sweep each keep a {@link PruningPace}. An interrupt of the calling thread stops the pass, mark or
+     * sweep, within a step, with an {@link IllegalStateException} and the interrupt flag set.
      *
      * <p>Marking is bounded-memory ({@link MpfReachableMarks}). It walks the newest version first: the total work
      * does not depend on the order, but the tip's nodes are the ones live reads also touch, and every older version
@@ -506,13 +511,15 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 hook("sweep");
                 int nodeKeyLength = prefixer.namespaceStart().length + EMPTY_ROOT.length;
                 List<byte[]> step = new ArrayList<>(SWEEP_STEP_KEYS);
+                PruningPace pace = new PruningPace();
                 Thread sweeper = Thread.currentThread();
+                BooleanSupplier stopped = sweeper::isInterrupted;
                 // The scan reads every node once: filling the block cache with them would only evict what blocks read.
                 try (ReadOptions options = prefixer.createNamespaceScanReadOptions();
                      RocksIterator iterator = db.newIterator(nodes,
                              options.setSnapshot(snapshot).setFillCache(false))) {
                     for (iterator.seek(prefixer.namespaceStart()); iterator.isValid(); iterator.next()) {
-                        if (sweeper.isInterrupted()) {
+                        if (!pace.pace(stopped)) {
                             // A stop (the runtime shutting down): what is deleted so far is unreachable; the next
                             // pass completes the sweep. The interrupt flag stays set for the caller.
                             throw new IllegalStateException("MPF pruning pass stopped by an interrupt");
@@ -537,6 +544,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 }
                 deleted += deleteStep(db, step, written);
             }
+            // The deletes skip the write-ahead log: flush them, so a completed pass is also durable.
+            try (FlushOptions flush = new FlushOptions().setWaitForFlush(true)) {
+                db.flush(flush, nodes);
+            }
             return deleted;
         } catch (RocksDBException failure) {
             throw new RuntimeException("MPF reachability pruning failed", failure);
@@ -546,6 +557,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
     /**
      * One sweep step: under {@code written}'s record lock, deletes every key of {@code hashes} no block staged since
      * the pass began, and drops each deleted key from the node cache (also after a failed write).
+     *
+     * <p>The write skips the write-ahead log: a block's synced commit then never writes the sweep's deletes to disk
+     * with its own, and a process death that loses some of them only leaves unreachable nodes for the next pass.</p>
      */
     private long deleteStep(RocksDB db, List<byte[]> hashes, WrittenNodes written) throws RocksDBException {
         if (hashes.isEmpty()) {
@@ -555,7 +569,7 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
         KeyPrefixer prefixer = durableNodes.keyPrefixer();
         List<byte[]> deleting = new ArrayList<>(hashes.size());
         written.lock.lock();
-        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions()) {
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setDisableWAL(true)) {
             for (byte[] hash : hashes) {
                 if (!written.contains(hash)) {
                     batch.delete(nodes, prefixer.prefix(hash));
