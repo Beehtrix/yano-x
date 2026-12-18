@@ -199,11 +199,13 @@ class AppChainEngineProposeOnCommitTest {
         awaitAll("both heights finalize on every member", 2);
 
         // In nanoseconds: on a fast host C can commit less than a millisecond after A sends the proposal.
-        assertThat(finalizedAt.get(C).get(1L)).as("C saw the height-2 proposal before it committed height 1")
-                .isGreaterThan(proposedAt.get(2L));
+        assertThat(finalizedAt.get(C).get(1L) - proposedAt.get(2L))
+                .as("C saw the height-2 proposal before it committed height 1")
+                .isPositive();
         long commitToPrepareMs = TimeUnit.NANOSECONDS.toMillis(preparedAt.get(C).get(2L) - finalizedAt.get(C).get(1L));
+        // Below the 500 ms deferral retry, so the prepare comes from the held proposal released at the commit.
         assertThat(commitToPrepareMs).as("C prepares height 2 right after committing height 1")
-                .isLessThan(200);
+                .isLessThan(400);
         sameChain();
     }
 
