@@ -423,9 +423,10 @@ Submission notes:
   sweep (every 30 s, after one full interval pending): a peer whose full pool
   dropped the first copy admits it, and a peer that still holds it, or has
   finalized it, counts a duplicate. The re-offer is best effort and reaches
-  this node's direct peers only, so with a fixed proposer connect every member
-  directly to the proposer; a message that is still not final expires at its
-  TTL. 202 is not finality: wait for the message (or for payments the
+  this node's direct peers only, so with a fixed proposer run a full mesh (the
+  backup leads after a view change); a message that is still not final
+  expires at its TTL. A re-offer needs the message to stay pending for 30–60 s,
+  so with a TTL below about a minute there is none. 202 is not finality: wait for the message (or for payments the
   receipt by intent id). Before resubmitting a message that is not final
   within its TTL, look it up by its idempotency key, not by its message id.
 - **Replay protection (sender-seq)**: every envelope carries a per-sender

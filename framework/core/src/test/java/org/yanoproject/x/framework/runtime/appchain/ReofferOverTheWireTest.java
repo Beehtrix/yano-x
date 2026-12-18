@@ -69,7 +69,9 @@ class ReofferOverTheWireTest {
                 Map.of(AppLedgerRuntime.LOCAL_SUBMIT_LIMIT_PERCENT_SETTING, "50"));
         awaitTrue("B and I connected both ways", () -> connected(backup) && connected(ingress));
 
-        // Nothing is pooled yet, so nobody votes for a view change: the burst lands before any block.
+        // The view change is held until B's pool has dropped two copies: the burst lands before any block.
+        backup.withholdConsensusForTesting(Set.of(ConsensusCodec.TOPIC_TIMEOUT));
+        ingress.withholdConsensusForTesting(Set.of(ConsensusCodec.TOPIC_TIMEOUT));
         List<String> burst = new ArrayList<>();
         int refused = 0;
         for (int index = 0; index < 12; index++) {
@@ -83,6 +85,10 @@ class ReofferOverTheWireTest {
         assertThat(refused).isEqualTo(4);
         awaitTrue("B's full pool dropped the last two copies", () -> drops(backup).getOrDefault("pool_full", 0L)
                 == 2);
+        assertThat(burst).as("nothing finalized before the view change").noneMatch(id -> isFinal(backup, id));
+        // Released: the timeout votes are sent again, in fresh envelopes, a round timeout later.
+        backup.withholdConsensusForTesting(Set.of());
+        ingress.withholdConsensusForTesting(Set.of());
         awaitTrue("B finalizes the first six after the view change",
                 () -> burst.subList(0, 6).stream().allMatch(id -> isFinal(ingress, id) && isFinal(backup, id)));
         List<String> tail = burst.subList(6, 8);

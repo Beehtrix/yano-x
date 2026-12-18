@@ -1881,8 +1881,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * Consensus messages that arrived before the engine finished wiring
      * (peers connect to the server the moment it binds, while start() is
      * still opening the ledger) — drained into the engine at start. Without
-     * this, a proposal delivered during the race is LOST for the whole
-     * session: the transport never re-delivers an acked message id (008.2).
+     * this, a proposal delivered during the race is dropped, and nothing sends
+     * it again until the locked-proposal re-gossip a round timeout later, so the
+     * height would stall until then (008.2).
      */
     private static final int EARLY_CONSENSUS_LIMIT = 256;
     private final java.util.concurrent.ConcurrentLinkedQueue<AppMessage> earlyConsensus =

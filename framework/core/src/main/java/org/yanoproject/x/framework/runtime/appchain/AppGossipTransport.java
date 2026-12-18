@@ -27,7 +27,8 @@ final class AppGossipTransport {
      * The server agent's per-session processed-id cache, at its minimum (Yaci treats anything below 1 as 1). The
      * runtime's seen-id set is the dedup, and it lets a copy its full pool dropped in again (ADR-060 D5); a larger
      * agent cache would acknowledge that id unread when the same session offers it again (a re-offer, a locked
-     * proposal's re-gossip). The cost is a body pulled again when a session re-announces an id.
+     * proposal's re-gossip). The cost is a body pulled again when a session re-announces an id. A cache of one still
+     * skips a re-announce of the very last id pulled on that session; the next sweep offers it again.
      */
     static final int PROCESSED_ID_CACHE = 1;
 

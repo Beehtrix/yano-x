@@ -375,7 +375,8 @@ class AcceptedMessageLossTest {
             AppLedgerRuntime backup = mesh.backup().runtime;
             String warmUp = ingress.submit(TOPIC, new byte[] {'w'});
             awaitTrue("warm-up final under F", () -> isFinal(ingress, warmUp) && isFinal(backup, warmUp));
-            // F goes down: until the round times out B holds both copies pooled.
+            // F goes down, and the view change is held: B holds both copies pooled.
+            mesh.holdViewChange(true);
             mesh.isolate(Mesh.FIXED);
             List<String> pending = List.of(ingress.submit(TOPIC, new byte[] {'p', 1}),
                     ingress.submit(TOPIC, new byte[] {'p', 2}));
@@ -390,6 +391,7 @@ class AcceptedMessageLossTest {
             awaitTrue("B counted the copies as duplicates", () -> duplicates(backup) >= duplicates + 2);
             assertThat(pending).as("nothing finalized before the view change").noneMatch(id -> isFinal(backup, id));
             assertThat(backup.pendingMessagesForTesting()).as("B's pool is unchanged").hasSize(poolSize);
+            mesh.holdViewChange(false);
 
             awaitTrue("both final after the view change", () -> pending.stream()
                     .allMatch(id -> isFinal(ingress, id) && isFinal(backup, id)));
@@ -471,7 +473,7 @@ class AcceptedMessageLossTest {
     }
 
     /**
-     * A warm-up message final under F; then F goes down and, until the round times out, a burst of twelve overloads
+     * A warm-up message final under F; then F goes down and, with the view change held, a burst of twelve overloads
      * I's admission: 202 up to its local limit of eight, 429 after it. B's full pool drops the relayed copies of the
      * last two 202s ({@code firstOrphan}, {@code secondOrphan}); after the view change B leads and finalizes the first
      * six. The two stay pending on I, absent from B's pool.
@@ -486,7 +488,9 @@ class AcceptedMessageLossTest {
         long tip = ingress.tipHeight();
         assertThat(mesh.memberOf(ingress.block(tip).orElseThrow().proposer())).isEqualTo(Mesh.FIXED);
 
-        // F goes down. Until the round times out nothing is finalized, so the burst overloads I's admission.
+        // F goes down, and the view change is held until B's pool has dropped two copies: nothing is finalized
+        // meanwhile, so the burst overloads I's admission.
+        mesh.holdViewChange(true);
         mesh.isolate(Mesh.FIXED);
         List<byte[]> refused = new ArrayList<>();
         List<String> burst = new ArrayList<>();
@@ -510,6 +514,7 @@ class AcceptedMessageLossTest {
         AppMessage secondOrphan = pooled(ingress, burst.get(7));
 
         // View change: B leads and finalizes what its pool holds. The two dropped copies stay pending on I.
+        mesh.holdViewChange(false);
         awaitTrue("B finalizes the first six after the view change",
                 () -> burst.subList(0, 6).stream().allMatch(id -> isFinal(ingress, id)));
         AppBlock afterViewChange = ingress.block(ingress.messageHeight(hex(burst.get(0))).orElseThrow())
@@ -945,6 +950,8 @@ class AcceptedMessageLossTest {
         private final ExecutorService[][] links = new ExecutorService[3][3];
         private final Set<Integer> isolated = ConcurrentHashMap.newKeySet();
         private volatile Predicate<AppMessage> dropToBackup = message -> false;
+        /** While set, timeout votes are lost on every link: no view change can complete. */
+        private volatile boolean holdViewChange;
         private final Map<String, Integer> deliveredToBackup = new ConcurrentHashMap<>();
         private final java.util.concurrent.atomic.AtomicInteger timeoutVotesFromIngress =
                 new java.util.concurrent.atomic.AtomicInteger();
@@ -1011,6 +1018,11 @@ class AcceptedMessageLossTest {
             return deliveredToBackup.getOrDefault(id, 0);
         }
 
+        /** Hold or release view changes; a released vote is sent again, in a fresh envelope, a round timeout later. */
+        void holdViewChange(boolean hold) {
+            this.holdViewChange = hold;
+        }
+
         void dropToBackup(Predicate<AppMessage> predicate) {
             this.dropToBackup = predicate;
         }
@@ -1051,6 +1063,7 @@ class AcceptedMessageLossTest {
             AgentOffer.Result enqueue(String endpointKey, AppMessage message) {
                 int to = Integer.parseInt(endpointKey.substring(1, endpointKey.indexOf(':')));
                 if (isolated.contains(from) || isolated.contains(to)
+                        || holdViewChange && ConsensusCodec.TOPIC_TIMEOUT.equals(message.getTopic())
                         || from == INGRESS && to == BACKUP && dropToBackup.test(message)) {
                     return AgentOffer.Result.ACCEPTED; // lost on the way
                 }
