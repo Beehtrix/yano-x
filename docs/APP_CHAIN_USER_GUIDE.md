@@ -497,6 +497,89 @@ stopped. (Metadata mode is the same minus co-signing; its commitment is
 data-only, so the leader alone signs — the trust statement is accordingly
 weaker.)
 
+#### Sizing, monitoring and topping up the anchor wallet
+
+Anchors matter beyond verification: the anchor pins kept by proof pruning
+and the state-history stripping of ADR-076 follow the newest **confirmed**
+anchor. If the wallet runs dry, anchoring stops, those pins and the stripping
+stay at the last confirmed anchor, and the disk keeps growing (the proof
+window itself still follows the tip). Size the wallet for the chain's real
+cadence and alert well before it is empty.
+
+**Size it.** The wallet needs
+
+```
+fee per anchor × anchors per day × days of runway  + reserve
+```
+
+The reserve is what the wallet must still hold to build an anchor: about
+1 ADA for metadata anchors (the change output) and about 5 ADA for script
+anchors (the collateral). The runway the node reports already keeps it back.
+
+- *Fee per anchor*: about 0.17–0.2 ADA for metadata anchors and about 0.35 ADA
+  for script anchors (the table above). After a few anchors the node reports
+  its own figure as `avgAnchorFeeLovelace` in `/status` under `anchor`.
+- *Anchors per day*: an idle chain anchors once per
+  `anchor.max-interval-minutes` (24 a day at the default 60). A busy chain
+  anchors every `anchor.every-blocks` blocks, one anchor at a time, so as
+  often as Cardano confirms them, which can be every minute or two. Measure
+  it: `86400 / avgAnchorIntervalSeconds`.
+- Example: script anchors on a busy chain, one every 2 minutes, are 720 a
+  day × 0.35 ADA ≈ 252 ADA a day; a 7-day runway needs about 1,800 ADA. The
+  same chain when idle needs about 8.4 ADA a day.
+
+**Watch it.** On the anchor leader, the `anchor` block of `/status` reports:
+
+| Field | Meaning |
+|---|---|
+| `funding` | `OK`; `LOW` when the runway is under 24 hours; `STALLED` when the last anchor build failed because the wallet cannot pay |
+| `walletBalanceLovelace` | spendable balance (pure-ADA outputs of at least 1 ADA) at the last anchor build, less the fees paid since |
+| `avgAnchorFeeLovelace`, `avgAnchorIntervalSeconds` | average fee and spacing of the node's last 32 anchor transactions |
+| `runwayAnchors`, `runwayHours` | how many anchors, and how long, the balance pays for at that fee and cadence |
+| `insufficientFundsFailures` | anchor builds that failed for funds since the node started |
+
+The node reads the balance only when it builds an anchor, from its own
+Cardano UTxO view: it uses the node's local Cardano view and makes no
+external request. Fee and cadence need one and
+two anchors after a start, so right after a restart the runway fields are
+absent and `funding` is `OK` until then. The balance is read again only at
+the next anchor build, so after a top-up `LOW` clears at that build. A
+metadata chain builds an anchor only while blocks are pending, so on an idle
+metadata chain that waits for the next block. The same values are Prometheus
+metrics (§14.4). Each change of `funding` is logged once: a WARN when it
+becomes `LOW` (`Anchor wallet ... runway is low: about N h ...`) or
+`STALLED` (`Anchor STALLED (insufficient funds): anchor wallet ... cannot pay
+the next anchor fee`), and an INFO when it is `OK` again. While stalled,
+`lastError` reads `Anchor STALLED (insufficient funds): top up anchor wallet
+<address>; anchoring retries on its own`, and the `appchain` health group is
+DOWN.
+
+**Alert on it.** Set up at least:
+
+- `yano_appchain_anchor_funding_state >= 1` (runway under 24 h): top up within
+  the day.
+- `yano_appchain_anchor_funding_state == 2`, or any increase of
+  `yano_appchain_anchor_insufficient_funds_total`: anchoring has stopped; top
+  up now.
+- `yano_appchain_anchor_lag_blocks` climbing for longer than your anchor
+  interval: anchoring has stalled for any reason, funds included.
+- `GET /q/health/group/appchain` DOWN, with `<chain>.anchorFunding` naming
+  `LOW` or `STALLED`. This health group is for alerting only: never use it
+  as a liveness, readiness or load-balancer probe, or a low wallet takes the
+  node out of service.
+
+For a different warning margin than 24 hours, alert on
+`yano_appchain_anchor_runway_hours` directly (it is NaN, not 0, while the
+runway is not known yet).
+
+**Top it up.** Send pure ADA to the wallet address (`anchor.walletAddress`
+in script mode, `anchor.address` in metadata mode, also logged at startup).
+Prefer a few large outputs over many small ones: the node selects fee inputs
+from the wallet's first 50 outputs. No restart is needed. While stalled, the
+leader retries the due anchor on every anchor tick (every 10 seconds); the
+first build after the top-up succeeds, `funding` returns to `OK` and anchoring
+carries on without any action.
+
 ### 5.2 Metadata anchors
 
 ```yaml
@@ -2143,8 +2226,20 @@ average), `stalled`, `drops` (by reason), `anchor.lagBlocks` and per-sink
 **Health**: `/q/health/ready` gates only on the subsystem running (peer
 connectivity is deliberately excluded — a two-node bootstrap would deadlock).
 For operational alerting use the **health group**
-`GET /q/health/group/appchain`: DOWN on stall, anchor error, sink delivery
-error, or paused submissions, with per-chain data fields.
+`GET /q/health/group/appchain`: DOWN on stall, anchor error, anchor wallet
+funding `LOW` or `STALLED` (`<chain>.anchorFunding`), sink delivery error, or
+paused submissions, with per-chain data fields. It is for alerting only;
+never back a liveness, readiness or load-balancer probe with it.
+
+**Anchor wallet** (anchor leader only; §5.1, "Sizing, monitoring and topping
+up the anchor wallet"): `yano_appchain_anchor_wallet_balance_lovelace`,
+`yano_appchain_anchor_fee_avg_lovelace` and `yano_appchain_anchor_runway_hours`
+(gauges, NaN while not known), `yano_appchain_anchor_funding_state` (0 `OK`,
+1 `LOW`: runway under 24 hours, 2 `STALLED`: insufficient funds; NaN on a
+node that does not anchor or when the status cannot be read) and
+`yano_appchain_anchor_insufficient_funds_total` (anchor builds that failed for
+funds). Alert on `funding_state >= 1` and on any increase of
+`insufficient_funds_total`.
 
 ---
 

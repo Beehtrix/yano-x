@@ -9,6 +9,7 @@ import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.address.AddressProvider;
 import com.bloxbean.cardano.client.address.Credential;
 import com.bloxbean.cardano.client.api.TransactionProcessor;
+import com.bloxbean.cardano.client.api.exception.InsufficientBalanceException;
 import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.model.EvaluationResult;
 import com.bloxbean.cardano.client.api.model.ProtocolParams;
@@ -223,6 +224,10 @@ final class ScriptAnchorService {
     private final Network network;
     private final SecretKey walletKey;
     private final Address walletAddress;
+    /** The leader's wallet balance, fee and runway signals; null on a member that pays no fees. */
+    private final AnchorWalletRunway runway;
+    /** Kept back from the runway: QuickTx's default collateral (DEFAULT_COLLATERAL_AMT, 5 ADA) each advance needs. */
+    static final long SCRIPT_RUNWAY_RESERVE_LOVELACE = 5_000_000;
     private final Logger log;
 
     /** Node-tracked protocol params (CCL model); null values → Conway defaults. */
@@ -342,9 +347,11 @@ final class ScriptAnchorService {
                 throw new IllegalArgumentException("Invalid anchor signing key", e);
             }
             log.info("App-chain script-anchor wallet address: {}", walletAddress.getAddress());
+            this.runway = new AnchorWalletRunway(walletAddress.getAddress(), SCRIPT_RUNWAY_RESERVE_LOVELACE, log);
         } else {
             this.walletKey = null;
             this.walletAddress = null;
+            this.runway = null;
         }
     }
 
@@ -1115,9 +1122,25 @@ final class ScriptAnchorService {
                 log.warn("Script-anchor: {}", lastError);
                 return;
             }
-            BuiltAdvance built = buildAdvanceTx(signers);
+            BuiltAdvance built;
+            try {
+                built = buildAdvanceTx(signers);
+            } catch (Exception buildFailure) {
+                if (!insufficientFunds(buildFailure)) {
+                    throw buildFailure;
+                }
+                // Nothing reached L1 and no round started: the due round is tried again on every tick until a
+                // top-up arrives, with no restart.
+                lastError = AnchorService.insufficientFundsError(walletAddress.getAddress());
+                runway.insufficientFunds();
+                return;
+            }
             if (built == null)
                 return; // nothing to anchor / anchor UTxO not visible yet
+            runway.funded();
+            if (AnchorService.insufficientFundsError(walletAddress.getAddress()).equals(lastError)) {
+                lastError = null; // funded again: the stall is over even if this round goes no further
+            }
             // Owner self-check (ADR-059 D8h §1, I28): the leader applies the members' body
             // rules to its own body before signing it.
             BodyRefusal refusal = bodyHazard(built.tx().getBody(), built.anchorUtxo(),
@@ -1240,6 +1263,7 @@ final class ScriptAnchorService {
             pendingCosign = null;
             pendingSubmit = new PendingSubmit(cosign.fromHeight(), cosign.toHeight(), txHash,
                     roundClock.getAsLong());
+            runway.submitted(pendingSubmit.submittedAt(), tx.getBody().getFee().longValue());
             retryNotBeforeMs = 0L;
             lastError = null;
             lastCosignRefusal = null;
@@ -1601,6 +1625,8 @@ final class ScriptAnchorService {
         List<Amount> continuing = new ArrayList<>();
         continuing.add(Amount.lovelace(anchorUtxo.lovelace()));
         continuing.add(Amount.asset(threadUnit, BigInteger.ONE));
+        // The wallet pays this round's fee and collateral: its spendable balance, from the selection's own view.
+        runway.observeBalance(usableWalletUtxos().stream().mapToLong(u -> u.lovelace().longValue()).sum());
 
         ScriptTx scriptTx = new ScriptTx()
                 .collectFrom(NodeUtxoSupplier.toCcl(anchorUtxo), BigIntPlutusData.of(0))
@@ -3248,6 +3274,9 @@ final class ScriptAnchorService {
             status.put("walletAddress", walletAddress.getAddress());
         }
         status.putAll(identityStatus());
+        if (runway != null) {
+            status.putAll(runway.status());
+        }
         AnchorProfileSettings currentProfile = profile;
         if (currentProfile.v2()) {
             status.put("anchorVersion", 2);
@@ -3549,6 +3578,20 @@ final class ScriptAnchorService {
             throw new PinnedBootstrapRefusal("pinned-seed-missing", PINNED_SEED_MISSING);
         }
         return match;
+    }
+
+    /**
+     * Whether a build failed because the anchor wallet cannot pay: coin selection found too little for the fee
+     * (and change) in the wallet. Bounded walk of the cause chain.
+     */
+    static boolean insufficientFunds(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++, current = current.getCause()) {
+            if (current instanceof InsufficientBalanceException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<Utxo> usableWalletUtxos() {

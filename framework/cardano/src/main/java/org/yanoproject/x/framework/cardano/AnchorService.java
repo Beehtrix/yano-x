@@ -111,6 +111,10 @@ final class AnchorService {
     private volatile long anchoredCount;
     private volatile long lastAnchoredL1Slot;
     private volatile String lastAnchorTxHash;
+    /** Clock of the anchor cadence and resubmission timeout (replaceable in tests). */
+    private volatile LongSupplier clock = System::currentTimeMillis;
+    /** Wallet balance, fee and runway signals for operators, fed by the submission path below. */
+    private final AnchorWalletRunway runway;
 
     AnchorService(String chainId,
                   AppChainConfig.AnchorConfig anchorConfig,
@@ -144,6 +148,8 @@ final class AnchorService {
             throw new IllegalArgumentException("Invalid anchor signing key", e);
         }
         this.log = log;
+        // Kept back: the min-UTxO change output every anchor tx returns.
+        this.runway = new AnchorWalletRunway(anchorAddress.getAddress(), MIN_CHANGE_LOVELACE, log);
         log.info("App-chain anchor wallet address: {}", anchorAddress.getAddress());
         this.pending = loadPending();
     }
@@ -151,6 +157,10 @@ final class AnchorService {
     void wireFees(Supplier<FeeParams> feeParams, Supplier<Long> currentSlot) {
         this.feeParamsSupplier = feeParams;
         this.currentSlotSupplier = currentSlot;
+    }
+
+    void setClock(LongSupplier clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     void setCompletionGate(BooleanSupplier gate) {
@@ -299,7 +309,7 @@ final class AnchorService {
             }
             PendingAnchor current = pending;
             if (current != null) {
-                if (System.currentTimeMillis() - current.submittedAt > RESUBMIT_AFTER_MS) {
+                if (clock.getAsLong() - current.submittedAt > RESUBMIT_AFTER_MS) {
                     log.warn("Anchor tx {} not observed on L1 within {}ms — resubmitting",
                             current.txHash, RESUBMIT_AFTER_MS);
                     setPending(null);
@@ -315,10 +325,11 @@ final class AnchorService {
             }
             boolean dueByCount = tip - lastAnchored >= anchorConfig.everyBlocks();
             boolean dueByTime = lastAnchorAttemptAt > 0
-                    ? System.currentTimeMillis() - lastAnchorAttemptAt
+                    ? clock.getAsLong() - lastAnchorAttemptAt
                             >= anchorConfig.maxIntervalMinutes() * 60_000
                     : true; // first anchor: fire as soon as there is anything to anchor
-            if (dueByCount || dueByTime) {
+            // While stalled for funds, every tick retries: a top-up resumes anchoring at once.
+            if (dueByCount || dueByTime || runway.funding() == AnchorWalletRunway.Funding.STALLED) {
                 submitAnchor(lastAnchored + 1, tip);
             }
         } catch (Throwable failure) {
@@ -344,13 +355,18 @@ final class AnchorService {
             Transaction tx = buildAnchorTx(fromHeight, toHeight, blockHash, tipBlock.stateRoot());
             byte[] cbor = tx.serialize();
             String txHash = txSubmitter.apply(cbor);
-            setPending(new PendingAnchor(fromHeight, toHeight, txHash, System.currentTimeMillis()));
-            lastAnchorAttemptAt = System.currentTimeMillis();
+            lastAnchorAttemptAt = clock.getAsLong();
+            setPending(new PendingAnchor(fromHeight, toHeight, txHash, lastAnchorAttemptAt));
             lastError = null;
+            runway.submitted(lastAnchorAttemptAt, tx.getBody().getFee().longValue());
             log.info("Anchor tx submitted: {} (app blocks {}..{}, stateRoot={})",
                     txHash, fromHeight, toHeight, HexUtil.encodeHexString(tipBlock.stateRoot()));
+        } catch (InsufficientAnchorFundsException unfunded) {
+            // STALLED: tickLocked retries on every tick until a top-up arrives.
+            lastAnchorAttemptAt = clock.getAsLong();
+            recordInsufficientFunds();
         } catch (Throwable failure) {
-            lastAnchorAttemptAt = System.currentTimeMillis();
+            lastAnchorAttemptAt = clock.getAsLong();
             recordFailure("build/submit", failure);
         } finally {
             submittingTarget = 0;
@@ -373,10 +389,9 @@ final class AnchorService {
             throw new IllegalStateException("UTXO state unavailable — cannot select anchor inputs");
         }
         List<org.yanoproject.api.utxo.model.Utxo> candidates = usableUtxos(utxoState);
+        runway.observeBalance(candidates.stream().mapToLong(u -> u.lovelace().longValue()).sum());
         if (candidates.isEmpty()) {
-            throw new IllegalStateException("No usable UTxO (pure ADA, >= " + MIN_INPUT_LOVELACE
-                    + " lovelace) at anchor address " + anchorAddress.getAddress()
-                    + " — fund the anchor wallet");
+            throw new InsufficientAnchorFundsException();
         }
 
         Supplier<FeeParams> paramsSupplier = feeParamsSupplier;
@@ -404,13 +419,35 @@ final class AnchorService {
             }
 
             if (sum >= fee + MIN_CHANGE_LOVELACE) {
+                runway.funded();
                 return assembleAnchorTx(inputs, sum, fee, ttl,
                         fromHeight, toHeight, blockHash, stateRoot);
             }
         }
-        throw new IllegalStateException("Anchor wallet balance cannot cover the anchor fee plus a "
-                + "min-UTxO change output (need fee + " + MIN_CHANGE_LOVELACE + " lovelace across <= "
-                + MAX_INPUTS + " inputs) at " + anchorAddress.getAddress() + " — fund the anchor wallet");
+        // The fee plus a min-UTxO change output is not covered within MAX_INPUTS inputs.
+        throw new InsufficientAnchorFundsException();
+    }
+
+    /**
+     * The anchor wallet cannot pay the next anchor: no pure-ADA output of at least {@link #MIN_INPUT_LOVELACE}, or
+     * not enough across {@link #MAX_INPUTS} of them for the fee plus a min-UTxO change output.
+     */
+    static final class InsufficientAnchorFundsException extends IllegalStateException {
+        InsufficientAnchorFundsException() {
+            super("insufficient funds in the anchor wallet");
+        }
+    }
+
+    /** Explicit status for a build that failed for lack of funds (the runway logs the transition once). */
+    private void recordInsufficientFunds() {
+        lastError = insufficientFundsError(anchorAddress.getAddress());
+        runway.insufficientFunds();
+    }
+
+    /** The {@code lastError} of a stall for funds, shared by metadata and script anchors. */
+    static String insufficientFundsError(String walletAddress) {
+        return "Anchor STALLED (insufficient funds): top up anchor wallet " + walletAddress
+                + "; anchoring retries on its own";
     }
 
     private Transaction assembleAnchorTx(List<org.yanoproject.api.utxo.model.Utxo> inputs,
@@ -856,6 +893,7 @@ final class AnchorService {
             status.put("lastAnchorL1Slot", lastAnchoredL1Slot != 0
                     ? lastAnchoredL1Slot : ledger.metaLong(META_ANCHOR_SLOT, 0));
         }
+        status.putAll(runway.status());
         if (lastError != null) {
             status.put("lastError", lastError);
         }
