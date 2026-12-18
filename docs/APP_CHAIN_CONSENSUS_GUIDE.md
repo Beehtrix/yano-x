@@ -454,9 +454,10 @@ logged and no epoch is appended, exactly like an out-of-range threshold. In
 governed mode the admin endpoints (`admin/members/add|remove`,
 `admin/threshold`) refuse such a change before submitting the command, with
 `400 {"code": "MEMBERSHIP_QUORUM_INVALID", "error": …}`. Static mode applies
-admin changes locally at the next height without this check. Order static
-steps so that every intermediate epoch is valid: while an invalid epoch is
-current, no block can be proposed and the node cannot restart.
+admin changes locally at the next height and refuses an invalid result with
+the same coded 400. A static `members/add` or `members/remove` takes an
+optional `threshold` applied in the same epoch, so a change such as 1-of-1 →
+2-of-2 or 2-of-3 → 3-of-4 is one valid step.
 
 An add keeps the current threshold, so with `f = 0` a 2-of-3 chain cannot add
 a fourth member directly (2-of-4 fails `2t − n > 0`). Grow it in two governed

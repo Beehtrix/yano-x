@@ -108,7 +108,8 @@ nesting).
   `archive`.
 - A `prune-history` node serves catching-up peers only above its history window. Name the archive in
   `storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
-  from an `archive` or `prune-proofs` peer, or from a snapshot.
+  from an `archive` or `prune-proofs` peer, or from a snapshot (static chains after a membership change:
+  snapshot only, see the app-chain user guide §14.2).
 - Pruned history is never restored in place. A node that pruned it does not restart in a tier that keeps more;
   restore it from an archive.
 - `retain-heights` sets how far back a node serves proofs of heights that no anchor references (default 10,000

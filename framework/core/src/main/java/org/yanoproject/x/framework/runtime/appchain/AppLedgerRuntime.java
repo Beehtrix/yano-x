@@ -4292,10 +4292,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     "This chain is at its cutover target height " + marker.targetHeight + "; finalize one block "
                             + "past the cutover target first");
         }
+        requireCertifiable(members.size(), threshold);
         if (!observationSettings.admitsMembership(members, threshold)) {
             throw new IllegalArgumentException("Membership violates observation quorum or report bounds");
         }
-        requireReserveFloor(members.size());
         group.appendEpoch(ledgerStore.tipHeight() + 1, members, threshold);
         ledgerStore.metaPutString(META_MEMBER_EPOCHS, group.encode());
     }
@@ -4338,7 +4338,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                             + "consensus.max-byzantine-members=" + faults + " (" + violation + "); thresholds "
                             + "that certify " + members + " member(s): "
                             + MemberGroup.certifiableThresholds(members, faults)
-                            + ". Change the threshold first and wait until it is active.");
+                            + (governedMode() ? ". Change the threshold first and wait until it is active."
+                                    : ". Pass the threshold with the member change, or change it first."));
         }
     }
 
@@ -4353,15 +4354,16 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     @Override
-    public void addMember(String publicKeyHex) {
+    public void addMember(String publicKeyHex, int threshold) {
         requireGenerationUse(() -> {
-            addMemberWithinGeneration(publicKeyHex);
+            addMemberWithinGeneration(publicKeyHex, threshold);
             return null;
         });
     }
 
-    private void addMemberWithinGeneration(String publicKeyHex) {
+    private void addMemberWithinGeneration(String publicKeyHex, int threshold) {
         if (governedMode()) {
+            requireNoGovernedThreshold(threshold);
             // Governed mode (008.3): this call SUBMITS a governance command —
             // the change activates once threshold-many members do the same
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
@@ -4379,25 +4381,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppLedgerStore ledgerStore = requireLedgerForRotation();
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
             Set<String> updated = new HashSet<>(group.members());
+            int newThreshold = staticThreshold(threshold);
             if (!updated.add(normalized)) {
-                return; // already a member — idempotent
+                if (newThreshold == group.threshold()) {
+                    return; // already a member — idempotent
+                }
+                throw new MembershipChangeRejectedException(MembershipChangeRejectedException.ALREADY_MEMBER,
+                        normalized + " is already a member; change the threshold with admin/threshold");
             }
-            applyEpoch(ledgerStore, updated, group.threshold());
+            applyEpoch(ledgerStore, updated, newThreshold);
             log.info("App-chain '{}' member ADDED: {} (epoch from height {}, {} member(s), threshold {})",
                     config.chainId(), normalized, ledgerStore.tipHeight() + 1, group.size(), group.threshold());
         }
     }
 
     @Override
-    public void removeMember(String publicKeyHex) {
+    public void removeMember(String publicKeyHex, int threshold) {
         requireGenerationUse(() -> {
-            removeMemberWithinGeneration(publicKeyHex);
+            removeMemberWithinGeneration(publicKeyHex, threshold);
             return null;
         });
     }
 
-    private void removeMemberWithinGeneration(String publicKeyHex) {
+    private void removeMemberWithinGeneration(String publicKeyHex, int threshold) {
         if (governedMode()) {
+            requireNoGovernedThreshold(threshold);
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
             for (MemberGroup.Epoch base : governedBaseEpochs()) {
                 if (base.members().contains(normalized)) {
@@ -4420,14 +4428,22 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (!updated.remove(normalized)) {
                 throw new IllegalArgumentException("Not a member: " + normalized);
             }
-            if (updated.size() < group.threshold()) {
-                throw new IllegalArgumentException("Removing " + normalized + " would leave "
-                        + updated.size() + " member(s), below threshold " + group.threshold()
-                        + " — lower the threshold first");
-            }
-            applyEpoch(ledgerStore, updated, group.threshold());
+            applyEpoch(ledgerStore, updated, staticThreshold(threshold));
             log.info("App-chain '{}' member RETIRED: {} (epoch from height {}, {} member(s), threshold {})",
                     config.chainId(), normalized, ledgerStore.tipHeight() + 1, group.size(), group.threshold());
+        }
+    }
+
+    /** A static member change's threshold: {@code 0} keeps the current one; applyEpoch checks the result. */
+    private int staticThreshold(int threshold) {
+        return threshold == 0 ? group.threshold() : threshold;
+    }
+
+    /** Governed membership changes the threshold by its own command: a member change carries none. */
+    private static void requireNoGovernedThreshold(int threshold) {
+        if (threshold != 0) {
+            throw new IllegalArgumentException("In governed mode a member change carries no threshold; "
+                    + "change it with admin/threshold");
         }
     }
 

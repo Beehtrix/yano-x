@@ -118,13 +118,13 @@ class GovernedMembershipIntegrationTest {
         awaitTrue("A/B connected", () -> connected(nodeA) && connected(nodeB));
 
         // ONE member's command changes nothing
-        nodeA.addMember(pubC);
+        nodeA.addMember(pubC, 0);
         awaitTrue("first command finalized", () -> nodeA.tipHeight() >= 1 && nodeB.tipHeight() >= 1);
         assertThat(nodeA.members()).containsExactlyInAnyOrder(pubA, pubB);
         assertThat(nodeB.members()).containsExactlyInAnyOrder(pubA, pubB);
 
         // The SECOND identical command reaches the threshold → activates on BOTH
-        nodeB.addMember(pubC);
+        nodeB.addMember(pubC, 0);
         awaitTrue("add-C activated on both",
                 () -> nodeA.members().contains(pubC) && nodeB.members().contains(pubC));
         assertThat(nodeA.members()).hasSize(3);
@@ -201,7 +201,7 @@ class GovernedMembershipIntegrationTest {
         AppChainSubsystem nodeB = cluster.get(1);
         AppChainSubsystem nodeC = cluster.get(2);
 
-        assertQuorumRejected(() -> nodeA.addMember(pubD));
+        assertQuorumRejected(() -> nodeA.addMember(pubD, 0));
         byte[] add = governanceCommand(OP_ADD,
                 HexUtil.decodeHexString(pubD), 0, ACTIVATION_LAG);
         submitGovernance(nodeA, GOVERNANCE_TOPIC, add);
@@ -247,9 +247,9 @@ class GovernedMembershipIntegrationTest {
         }
 
         // 3-of-3 is active: the add now needs all three approvals
-        nodeA.addMember(pubD);
-        nodeB.addMember(pubD);
-        nodeC.addMember(pubD);
+        nodeA.addMember(pubD, 0);
+        nodeB.addMember(pubD, 0);
+        nodeC.addMember(pubD, 0);
         awaitTrue("add-D scheduled on every member",
                 () -> cluster.stream().allMatch(node -> node.members().contains(pubD)));
         long addFrom = (long) nodeA.status().get("membershipEpochFromHeight");
@@ -287,8 +287,8 @@ class GovernedMembershipIntegrationTest {
         awaitTrue("connected", () -> connected(nodeA) && connected(nodeB));
         List<AppChainSubsystem> members = List.of(nodeA, nodeB);
 
-        nodeA.addMember(pubC); // 2-of-2 plus one member is a valid 2-of-3
-        nodeB.addMember(pubC);
+        nodeA.addMember(pubC, 0); // 2-of-2 plus one member is a valid 2-of-3
+        nodeB.addMember(pubC, 0);
         awaitTrue("add-C scheduled on both", () -> members.stream()
                 .allMatch(node -> node.members().contains(pubC)));
         long activation = (long) nodeA.status().get("membershipEpochFromHeight");
@@ -335,7 +335,7 @@ class GovernedMembershipIntegrationTest {
         AppChainSubsystem nodeB = start("eb", KEY_B, genesis, portB, List.of(peer(portA)), 2);
         awaitTrue("connected", () -> connected(nodeA) && connected(nodeB));
 
-        nodeA.addMember(pubC); // 1 of 2 approvals
+        nodeA.addMember(pubC, 0); // 1 of 2 approvals
         awaitTrue("first approval finalized", () -> nodeA.tipHeight() >= 1);
 
         // Let the window pass with ordinary blocks
@@ -345,7 +345,7 @@ class GovernedMembershipIntegrationTest {
         }
 
         // B's approval comes too late — the count restarted, still 1 of 2
-        nodeB.addMember(pubC);
+        nodeB.addMember(pubC, 0);
         awaitTrue("late approval finalized", () -> nodeB.tipHeight() >= 5);
         String id = nodeA.submit("t", "check".getBytes(StandardCharsets.UTF_8));
         awaitTrue("chain alive", () -> nodeB.messageHeight(HexUtil.decodeHexString(id)).isPresent());

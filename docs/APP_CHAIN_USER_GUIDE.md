@@ -377,7 +377,7 @@ a single-chain convenience.
 | `POST /admin/drain-pool` | Drop all pending (unfinalized) messages (§14). |
 | `POST /admin/force-anchor` | Anchor the current tip now (§14). |
 | `GET /admin/members` | Effective member set + threshold (§14). |
-| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "..."}`. |
+| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "...", "threshold": N}`; `threshold` is optional, static mode only (§14.2). |
 | `POST /admin/members/reset` | Drop the persisted member override; back to the configured list (§14). |
 | `POST /admin/threshold` | Set the finality threshold (§14). Body: `{"threshold": N}`. |
 | `POST /admin/membership-handoff/cancel` | Approve cancelling the pending `membership.anchor-handoff` change (§5.3); 400 when none is pending. |
@@ -1968,7 +1968,8 @@ explicit position (`recordHeight`/`ordinal`) when a particular record matters.
 
 A `prune-history` node does not serve blocks below its history window to
 catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
-snapshot. Pruned trie versions never limit catch-up, since a catching-up peer
+snapshot (static chains after a membership change: snapshot only, §14.2).
+Pruned trie versions never limit catch-up, since a catching-up peer
 re-executes blocks. The chain status reports the tier, the windows and the
 pinned anchored heights under `storage`, with a warning when a `prune-history`
 node has no archive peer configured. On an `archive` node, `storage.history`
@@ -1987,6 +1988,9 @@ replay first checks that the archive's block where it resumes is this node's,
 waits for each batch to be applied, and checks the block at the target again at
 the end; a retry whose target the node already holds still compares it.
 `toHeight: 0` replays to the archive's tip; a `toHeight` above it is refused.
+On a static-membership chain, a replay cannot cross a membership change the
+node's store does not already hold: restore a snapshot taken after the latest
+change (§14.2).
 Combined with encrypted bodies (§12), destroying a topic key is
 **crypto-shredding**: content becomes unreadable everywhere while the anchored
 evidence trail survives.
@@ -2025,35 +2029,93 @@ deviation for ordinary governed-membership chains and is disabled when a
 governed composite profile requires authenticated membership continuity.
 
 **Static mode runbook (the property's default; `./yano.sh appchain new`
-defaults to `--membership governed`)** — staged and operator-coordinated: run the
-SAME steps on EVERY node, in this order. The rotated state persists and
-overrides config across restarts (`POST /admin/members/reset` drops the
-override and returns to the configured list).
+defaults to `--membership governed`)**: staged and operator-coordinated. The
+rotated state persists and overrides config across restarts
+(`POST /admin/members/reset` drops the override and returns to the configured
+list).
 
-1. **Add the new key everywhere** — on each node:
-   `POST /app-chain/admin/members/add {"publicKey":"<newPub>"}`.
-   Both old and new keys are now accepted; nothing breaks if nodes are
-   momentarily out of step, because the union is accepted during this stage.
-2. **Switch the rotating member's signer** — update that node's
-   `yano.app-chain.signing-key` to the new seed and restart it. It now signs
-   with the new key, which every node already accepts.
-3. **(Optional) re-threshold** — `POST /app-chain/admin/threshold
-   {"threshold":N}` on every node if the effective member count changed.
-4. **Retire the old key everywhere** —
-   `POST /app-chain/admin/members/remove {"publicKey":"<oldPub>"}` on each
-   node. Guard rails: the fixed proposer F can't be removed and the set can't
-   drop below the threshold. F and the sequencer mode are part of the consensus
-   profile and fixed for the chain's life: they cannot be changed or removed on
-   a live chain, and a new F means a new chain (§14.7).
+Each admin call starts a new membership epoch at the node's next height. Two
+rules keep every node's epochs identical and every epoch able to certify
+blocks:
+
+- **Same tip everywhere.** Stop submissions first: blocks are made only on
+  messages, so the tip then stays put. Run each step on every node, then
+  check that `GET /app-chain/admin/members` and the finalized height and tip
+  hash are the same on every member before the next step. A node updated at
+  a different tip holds an epoch the chain never used. It refuses the chain's
+  blocks from that height on and has to be restored from a snapshot (§14.6).
+- **Every epoch valid.** Each epoch must satisfy the quorum rule
+  `2t − n > f` and `t ≤ n − f` (consensus guide §6.5; `f` is
+  `consensus.max-byzantine-members`, default 0). An admin call whose result
+  breaks it is refused with `400 {"code": "MEMBERSHIP_QUORUM_INVALID", …}`,
+  which lists the thresholds the new size accepts. `members/add` and
+  `members/remove` take an optional `"threshold"` applied in the same epoch.
+
+Rotating member X's key to X′ on a `t`-of-`n` chain (with `f = 0`, for
+example 2-of-3):
+
+1. **Add X′ everywhere**, with the smallest threshold the new size accepts
+   that is not below `t` (2-of-3 → 3-of-4):
+   `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>","threshold":3}`.
+   Leave `threshold` out when `t` still works for `n + 1` (2-of-2 → 2-of-3).
+2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
+   the new seed, add X′ to its `yano.app-chain.members` list, set its
+   `yano.app-chain.threshold` to the threshold now in effect (`GET
+   /app-chain/admin/members`), and restart it. A static node refuses to start
+   when its own key is not in its configured list, and the configured list
+   and threshold are validated together at start; once started, the persisted
+   epochs override both.
+   It now signs with X′, which every node already accepts, and the old key
+   falls silent.
+3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):
+   `POST /app-chain/admin/members/remove {"publicKey":"<X pub>","threshold":2}`.
+
+Steps 1 and 3 are run on every node; step 2 only on X. Resume submissions
+between steps to finalize a block, then stop them again before the next step.
+Guard rails: the fixed proposer F can't be removed and the set can't drop below
+the threshold. F and the sequencer mode are part of the consensus profile and
+fixed for the chain's life: they cannot be changed or removed on a live chain,
+and a new F means a new chain (§14.7). A 1-of-1 chain's only member is F, so
+its key cannot be rotated; it grows to 2-of-2 in one call:
+`members/add {"publicKey":"<pub>","threshold":2}`.
 
 `GET /app-chain/admin/members` shows the effective set + threshold. Use static
 mode only when the deployment accepts this operator-coordinated procedure;
 new long-lived chains should prefer governed mode.
 
+**Upgrade note.** Earlier builds applied static changes without the quorum
+check, so a running node may hold an epoch that cannot certify blocks (for
+example 2-of-4). Before stopping any static node, for an upgrade or otherwise,
+check that `GET /app-chain/admin/members` shows a valid `t`-of-`n`. If it does
+not, fix it with `POST /app-chain/admin/threshold` while the node runs. A
+stopped node that holds an invalid epoch does not start, because startup builds
+the next height's consensus context from it; it has to be restored from a
+snapshot (§14.6).
+
+**Joining a static chain after a membership change: from a snapshot only.** A
+static change is kept in each member's own ledger. No block records it; each
+block's consensus context only commits to the membership in effect at its
+height. A node that starts from an empty store takes its configured list as
+the chain's only membership, so it cannot replay a static chain from genesis
+once its membership has changed. Catch-up stops at the first block whose
+membership differs from that list and keeps logging `Catch-up consensus
+context mismatch at height N`. Neither catch-up nor `POST /replay` (§13) can
+cross a static change that the store does not already hold. Start a new
+member, or rebuild a member's wiped store, from a member's snapshot instead
+(§14.3, §14.6). Take that snapshot after the donor has applied the latest
+static change: the snapshot carries the membership history up to then, and a
+node restored from an older one stalls at the next changed height. A governed
+chain has no such limit, because replay derives its membership history from
+the chain.
+
 Do not change membership by editing the configured `members` list of an existing
 chain: a node checks that its tip block carries the membership of its height, so
 a restart after such an edit is refused as a corrupt or tampered ledger. Use the
-static runbook above or governed mode instead.
+static runbook above or governed mode instead. The one exception is the signer
+switch above: adding X′ to a node's `members` list and setting its `threshold` to
+the one in effect, after the admin add has been applied on that node. This only
+lets the node start with X′ as its key; its persisted epochs still decide the
+membership.
 
 ### 14.3 Snapshots & member onboarding
 
@@ -2115,9 +2177,11 @@ The restored node catches up from the snapshot height over protocol 103.
 Snapshots are also the onboarding path past a `prune-history` horizon (§13).
 Peers in the `archive` and `prune-proofs` tiers keep every block and serve
 catch-up from genesis; a `prune-history` peer serves only blocks above its
-history window. The donor's storage tier does not carry over: the restored
-node starts in the tier it is configured with, which must not promise history
-the snapshot no longer holds (§13).
+history window. A static-membership chain whose membership has changed
+through the admin API can only be joined from a snapshot (§14.2). The donor's
+storage tier does not carry over: the restored node starts in the tier it is
+configured with, which must not promise history the snapshot no longer holds
+(§13).
 
 A store also needs its **cutover marker** beside it (§14.5): this release
 refuses to start an existing store without one. Copy the donor's
@@ -3246,7 +3310,8 @@ the setup guide; the items below describe the underlying node.
   `/admin/resume` re-opens local submissions (section 14).
 - **Member behind / fresh member joining**: automatic — it catches up over
   protocol 103 from any connected peer, verifying certificates and state
-  roots block by block. For long histories, restore a snapshot first (§14.3).
+  roots block by block. For long histories, restore a snapshot first (§14.3)
+  (static chains after a membership change: snapshot only, §14.2).
 - **Proposer down**: submissions still replicate. A quorum-certified view
   change moves the round to the next member; in the fixed mode that member
   then stays the leader (§14.7). Restart is safe: vote locks are persisted and

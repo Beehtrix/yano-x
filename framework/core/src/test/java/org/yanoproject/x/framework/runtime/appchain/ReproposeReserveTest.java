@@ -164,7 +164,7 @@ class ReproposeReserveTest {
         try {
             runtime.start();
             String newcomer = HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(filled(42, 32)));
-            assertThatThrownBy(() -> runtime.addMember(newcomer))
+            assertThatThrownBy(() -> runtime.addMember(newcomer, 2))
                     .isInstanceOfSatisfying(MembershipChangeRejectedException.class, refused ->
                             assertThat(refused.code()).isEqualTo(
                                     MembershipChangeRejectedException.REPROPOSE_RESERVE_EXCEEDS_BLOCK_BUDGET));
