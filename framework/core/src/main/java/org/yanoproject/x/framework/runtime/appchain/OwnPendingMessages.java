@@ -3,11 +3,14 @@ package org.yanoproject.x.framework.runtime.appchain;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -16,10 +19,11 @@ import java.util.TreeMap;
  *
  * <p>A message whose seq falls at or below this node's finalized floor without being finalized is an orphan: no
  * honest proposer can include it any more. The runtime then signs the same topic, body and expiry again under a new
- * seq and records an alias from the old id to the new one, kept until the message expires.
+ * seq and records an alias from the old id to the new one.
  *
- * <p>Aliases and dropped-stale tombstones are best effort: per node, in memory, kept until the message's expiry, gone
- * on a restart, and bounded (oldest out first once {@code pending capacity x max attempts} is exceeded).
+ * <p>Aliases and dropped-stale tombstones are best effort: per node and in memory, gone on a restart, and bounded
+ * (oldest out first once {@code pending capacity x max attempts} is exceeded). They outlive the message's expiry: an
+ * old id keeps resolving to the copy that was finalized, and a dropped id keeps answering that it was dropped.
  *
  * <p>Every method holds this object's monitor briefly and never calls out. The runtime may call {@link #track} while
  * it holds its own-sequence lock; it never takes that lock while holding this monitor.
@@ -28,8 +32,6 @@ final class OwnPendingMessages {
 
     /** A tracked message and how many times it was already sequenced again. */
     record Pending(AppMessage message, int resequenced) { }
-
-    private record Alias(String currentIdHex, long expiresAt) { }
 
     /** What this node knows about one id, read in one step. */
     enum State { PENDING, RESEQUENCED, DROPPED_STALE }
@@ -44,8 +46,10 @@ final class OwnPendingMessages {
     private final int aliasCapacity;
     private final TreeMap<Long, Pending> bySeq = new TreeMap<>();
     private final Map<String, Long> seqById = new HashMap<>();
-    private final LinkedHashMap<String, Alias> aliases = new LinkedHashMap<>();
-    private final LinkedHashMap<String, Long> droppedStale = new LinkedHashMap<>();
+    private final LinkedHashMap<String, String> aliases = new LinkedHashMap<>();
+    private final Set<String> droppedStale = new LinkedHashSet<>();
+    /** The highest seq tracked at the previous {@link #reofferable} call: entries at or below it waited a full tick. */
+    private long reofferMark = Long.MIN_VALUE;
 
     /**
      * @param capacity    pending messages tracked at most; a full tracker refuses new local messages (never evicts)
@@ -64,15 +68,15 @@ final class OwnPendingMessages {
 
     /**
      * Track a newly pooled own message. With {@code replaces}, the message carries {@code replaces} again under a
-     * new seq: the old entry is dropped and an alias from its id to the new id is kept until expiry.
+     * new seq: the old entry is dropped and an alias from its id to the new id is kept.
      */
     synchronized void track(AppMessage message, AppMessage replaces) {
         int resequenced = 0;
         if (replaces != null) {
             Pending old = removeLocked(replaces.getMessageIdHex());
             resequenced = (old == null ? 0 : old.resequenced()) + 1;
-            aliases.put(replaces.getMessageIdHex(), new Alias(message.getMessageIdHex(), message.getExpiresAt()));
-            trim(aliases, aliasCapacity);
+            aliases.put(replaces.getMessageIdHex(), message.getMessageIdHex());
+            trim(aliases.keySet(), aliasCapacity);
         }
         bySeq.put(message.getSenderSeq(), new Pending(message, resequenced));
         seqById.put(message.getMessageIdHex(), message.getSenderSeq());
@@ -100,17 +104,38 @@ final class OwnPendingMessages {
         return result;
     }
 
+    /**
+     * Up to {@code limit} tracked messages above {@code floor} that were already tracked at the previous call (pending
+     * for at least one full tick), lowest seq first; then marks the highest seq tracked now for the next call. The
+     * first call returns nothing.
+     */
+    synchronized List<AppMessage> reofferable(long floor, int limit) {
+        List<AppMessage> result = new ArrayList<>();
+        if (floor < reofferMark) {
+            for (Pending pending : bySeq.subMap(floor, false, reofferMark, true).values()) {
+                if (result.size() >= limit) {
+                    break;
+                }
+                result.add(pending.message());
+            }
+        }
+        if (!bySeq.isEmpty()) {
+            reofferMark = bySeq.lastKey();
+        }
+        return result;
+    }
+
     /** Stop tracking an id (finalized, expired or given up). */
     synchronized void forget(String messageIdHex) {
         removeLocked(messageIdHex);
     }
 
-    /** Stop tracking a still-tracked id and remember until its expiry that it can never be finalized. */
+    /** Stop tracking a still-tracked id and remember that it can never be finalized. */
     synchronized void dropStale(AppMessage message) {
         if (removeLocked(message.getMessageIdHex()) == null) {
             return; // drained or settled meanwhile: no tombstone for an id this node no longer holds
         }
-        droppedStale.put(message.getMessageIdHex(), message.getExpiresAt());
+        droppedStale.add(message.getMessageIdHex());
         trim(droppedStale, aliasCapacity);
     }
 
@@ -122,7 +147,10 @@ final class OwnPendingMessages {
         return dropped;
     }
 
-    /** Drop expired pending entries, aliases and tombstones. @return pending entries that expired */
+    /**
+     * Drop expired pending entries. Aliases and tombstones stay (bounded): the copy an alias names may have been
+     * finalized, and expiry must not turn its old id into an unknown one. @return pending entries that expired
+     */
     synchronized int sweepExpired(long nowSeconds) {
         int expired = 0;
         for (Iterator<Pending> iterator = bySeq.values().iterator(); iterator.hasNext();) {
@@ -133,8 +161,6 @@ final class OwnPendingMessages {
                 expired++;
             }
         }
-        aliases.values().removeIf(alias -> alias.expiresAt() < nowSeconds);
-        droppedStale.values().removeIf(expiresAt -> expiresAt < nowSeconds);
         return expired;
     }
 
@@ -142,11 +168,11 @@ final class OwnPendingMessages {
     synchronized String currentId(String messageIdHex) {
         String current = messageIdHex;
         for (int hop = 0; hop < MAX_ALIAS_HOPS; hop++) {
-            Alias alias = aliases.get(current);
-            if (alias == null) {
+            String next = aliases.get(current);
+            if (next == null) {
                 break;
             }
-            current = alias.currentIdHex();
+            current = next;
         }
         return current;
     }
@@ -157,7 +183,7 @@ final class OwnPendingMessages {
      */
     synchronized Lookup lookup(String messageIdHex) {
         String current = currentId(messageIdHex);
-        if (droppedStale.containsKey(current)) {
+        if (droppedStale.contains(current)) {
             return new Lookup(State.DROPPED_STALE, current);
         }
         if (!current.equals(messageIdHex)) {
@@ -171,7 +197,7 @@ final class OwnPendingMessages {
     }
 
     synchronized boolean isDroppedStale(String messageIdHex) {
-        return droppedStale.containsKey(messageIdHex);
+        return droppedStale.contains(messageIdHex);
     }
 
     synchronized int pendingCount() {
@@ -191,9 +217,9 @@ final class OwnPendingMessages {
         return seq == null ? null : bySeq.remove(seq);
     }
 
-    private static <V> void trim(LinkedHashMap<String, V> map, int bound) {
-        while (map.size() > bound) {
-            Iterator<String> oldest = map.keySet().iterator();
+    private static void trim(Collection<String> insertionOrdered, int bound) {
+        while (insertionOrdered.size() > bound) {
+            Iterator<String> oldest = insertionOrdered.iterator();
             oldest.next();
             oldest.remove();
         }

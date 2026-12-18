@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MalformedResponse, newestFirst, parseBlock, parseBlockPage, parseTip } from './chain';
+import { MalformedResponse, newestFirst, parseBlock, parseBlockPage, parseMessage, parseTip } from './chain';
 
 const ROOT = '2b'.repeat(32);
 
@@ -28,6 +28,13 @@ describe('chain responses', () => {
     expect(block.messages[0].malformed).toBeUndefined();
     expect(block.messages[1]).toMatchObject({ height: 7, index: 1, messageId: '', bodyHex: '' });
     expect(block.messages[1].malformed).toBeTruthy();
+  });
+
+  it('keeps the id a re-sequenced message was asked by', () => {
+    const entry = { messageId: 'cd'.repeat(32), topic: 't', sender: 'ab', senderSeq: 3, bodyHex: '80', height: 9, index: 0 };
+    expect(parseMessage({ ...entry, resequencedFrom: 'ef'.repeat(32) }).resequencedFrom).toBe('ef'.repeat(32));
+    expect(parseMessage(entry).resequencedFrom).toBeUndefined();
+    expect(parseMessage({ ...entry, resequencedFrom: '<b>' }).resequencedFrom).toBeUndefined();
   });
 
   it('orders newest first', () => {

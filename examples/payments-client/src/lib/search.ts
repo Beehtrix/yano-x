@@ -64,7 +64,7 @@ export function parseSearch(input: string, networkId: number): SearchQuery {
 
 /** The node reads a search resolves through (a PaymentsApi). */
 export interface SearchApi {
-  message(messageId: string): Promise<{ messageId: string }>;
+  message(messageId: string): Promise<{ messageId: string; resequencedFrom?: string }>;
   receipt(intentId: string): Promise<{ found: boolean; receipt?: { height: number } }>;
   block(height: number): Promise<Block>;
   address(addressHex: string): Promise<{ accountId: string; networkMatches: boolean }>;
@@ -108,9 +108,15 @@ export async function resolveSearch(api: SearchApi, query: SearchQuery, ctx: Dec
     case 'id': {
       try {
         const message = await api.message(query.hex);
-        if (message.messageId === query.hex) return { page: 'tx', messageId: query.hex };
+        // A re-sequenced message answers under its finalized copy's id, naming the id asked for.
+        if (message.messageId === query.hex || message.resequencedFrom === query.hex) {
+          return { page: 'tx', messageId: message.messageId };
+        }
       } catch (error) {
         if (!notFound(error)) throw error;
+        if ((error as ApiError).body.status === 'RESEQUENCED') {
+          throw new Error('This message was re-sequenced and is not final yet; try again.');
+        }
       }
       const receipt = await api.receipt(query.hex);
       const height = receipt.found ? receipt.receipt?.height : undefined;

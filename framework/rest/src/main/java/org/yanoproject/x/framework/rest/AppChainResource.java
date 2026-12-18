@@ -1014,7 +1014,7 @@ public class AppChainResource {
         /**
          * Lookup one finalized message by id: position + full content. An id this node accepted but re-sequenced
          * (ADR app-layer/008.1.1, I1.2b) answers with the finalized message under its new id and
-         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while that is pending;
+         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while none is final here;
          * an accepted id dropped as stale answers 410 {@code DROPPED_STALE}.
          */
         @GET
@@ -1095,6 +1095,7 @@ public class AppChainResource {
          */
         private Response bodyPruned(String normalizedId, long height) {
             return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
+                    "currentMessageId", normalizedId,
                     "height", height, "bodiesRetainedFrom", gateway.bodiesRetainedFrom(),
                     "historyRetainedFrom", gateway.historyRetainedFrom(),
                     "error", "Message " + normalizedId + " is finalized at height " + height
@@ -1864,6 +1865,11 @@ public class AppChainResource {
                             .build())
                     .orElseGet(() -> {
                         String normalizedId = HexUtil.encodeHexString(messageId);
+                        PendingMessageStatus pending = gateway.pendingMessageStatus(messageId).orElse(null);
+                        if (pending != null) {
+                            // Re-sequenced or not yet final here (ADR 008.1.1): status and currentMessageId.
+                            return notFinalized(normalizedId, pending, false);
+                        }
                         Optional<Long> held = gateway.messageHeight(messageId);
                         if (held.isPresent() && held.get() < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, held.get());
@@ -2093,15 +2099,26 @@ public class AppChainResource {
                     .orElse(null));
         }
 
-        /** The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. */
+        /**
+         * The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. Keyed by
+         * the id the command was finalized under: for an id this node re-sequenced (ADR 008.1.1) a miss answers 404
+         * with {@code status} and {@code currentMessageId}.
+         */
         @GET
         @Path("topics/receipts/{messageId}")
         public Response topicReceipt(@PathParam("messageId") String messageId) {
             if (messageId == null || !messageId.matches("[0-9a-fA-F]{64}")) {
                 return badRequest("message id must be 32 bytes of hex");
             }
-            return topicRead(state -> state.receipt(messageId.toLowerCase(Locale.ROOT))
-                    .<Object>map(receipt -> receipt).orElse(null));
+            String normalizedId = messageId.toLowerCase(Locale.ROOT);
+            Response found = topicRead(state -> state.receipt(normalizedId).<Object>map(receipt -> receipt)
+                    .orElse(null));
+            if (found.getStatus() != Response.Status.NOT_FOUND.getStatusCode()) {
+                return found;
+            }
+            return gateway.pendingMessageStatus(HexUtil.decodeHexString(normalizedId))
+                    .map(pending -> notFinalized(normalizedId, pending, false))
+                    .orElse(found);
         }
 
         /**

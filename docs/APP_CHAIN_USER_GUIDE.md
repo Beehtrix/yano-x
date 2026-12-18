@@ -407,8 +407,9 @@ Submission notes:
   then changes. `GET /messages/{id}` on this node answers with the message
   under its new id, and `GET /messages/{id}/proof` and `.../proof-package`
   answer **404** with `status` and `currentMessageId`: fetch the proof under
-  `currentMessageId`. The alias is per node and in memory; it is gone at the
-  message's expiry or when the node restarts, and other members never had it.
+  `currentMessageId`. The alias is per node, in memory, kept past the
+  message's expiry (bounded, oldest out first) and gone on a restart; other
+  members never had it.
   A plain 404 for an id this node answered 202 for therefore does **not**
   prove the message was not included. Ids your application puts in the body,
   such as a payment's intent id, never change; an application that is not
@@ -417,8 +418,15 @@ Submission notes:
   admission now refuses, and one already re-sequenced
   `message.resequence.max-attempts` times (default 3, at most 16), is dropped:
   `GET /messages/{id}` answers **410** `DROPPED_STALE` and you can resubmit
-  it. A lost message with no later message from this node behind it expires
-  at its TTL. 202 is not finality: wait for the message (or for payments the
+  it. While a message is still pending above the node's floor, the node
+  re-offers the same envelope, under the same id, to its peers on its periodic
+  sweep (every 30 s, after one full interval pending): a peer whose full pool
+  dropped the first copy admits it, and a peer that still holds it, or has
+  finalized it, counts a duplicate. The re-offer is best effort and reaches
+  this node's direct peers only, so with a fixed proposer run a full mesh (the
+  backup leads after a view change); a message that is still not final
+  expires at its TTL. A re-offer needs the message to stay pending for 30–60 s,
+  so with a TTL below about a minute there is none. 202 is not finality: wait for the message (or for payments the
   receipt by intent id). Before resubmitting a message that is not final
   within its TTL, look it up by its idempotency key, not by its message id.
 - **Replay protection (sender-seq)**: every envelope carries a per-sender

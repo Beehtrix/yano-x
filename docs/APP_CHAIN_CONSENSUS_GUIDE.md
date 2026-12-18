@@ -260,7 +260,7 @@ A member votes for a proposal only after ALL of:
 1. decodes as a block (a compact proposal is first rebuilt into one, §4.1.1);
    height not already finalized;
 2. height is exactly `tip+1` (a block from the future is *deferred* and
-   retried, not dropped — the transport never re-delivers);
+   retried, not dropped — nothing re-sends it promptly);
 3. `block.proposer == envelope sender` (proposer authenticity);
 4. the framework accepts this leader for the block's height and view;
 5. `prevHash` equals the local tip hash;
