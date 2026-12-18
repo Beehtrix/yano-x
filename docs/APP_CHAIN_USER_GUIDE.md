@@ -1853,7 +1853,9 @@ a node. One rebuild runs at a time; others get `503 BUSY` with `Retry-After`
 of a public one. Set `storage.history.public-url` on the node to point clients
 at it. A query holds one chunk in memory at a time; scratch space
 goes to a directory of the tool's own under `--work` (default the system
-temporary directory), deleted on exit.
+temporary directory), deleted on exit, also when the tool is stopped. A
+directory left by a killed run is deleted by the next run on the same host;
+keep `--work` on a local disk.
 
 **Filling a gap: a replay archive node and `import`.** A gap (capture
 suspended when the queue or the disk was full, heights below the archive's
@@ -1864,7 +1866,8 @@ The node never rewrites its own archive to fill one. Instead:
 1. Start a **replay archive node**: a separate node with its own node key and
    node directory, configured for the same chain in tier `archive`, with
    `storage.history.dir` on a volume of its own. It is not a member and is not
-   added to the member set; it only catches up. Start it from an empty store
+   added to the member set; it only catches up (status `"role": "follower"`):
+   it never proposes, votes or submits. Start it from an empty store
    (it replays from genesis) or from a ledger snapshot (§14.3) taken at or
    below the gap's first height − 1, never from an archive snapshot, which
    lacks the ledger metadata a replay needs. Point its `peers` at nodes that

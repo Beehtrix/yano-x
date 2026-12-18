@@ -243,6 +243,57 @@ class HistoryCommandTest {
         assertThat(other).hasContent("keep");
     }
 
+    /**
+     * A killed run leaves its scratch directories behind: the next run deletes those named with a process that is
+     * gone, and nothing else under --work (a live process's, other names, files, links and what they point to).
+     */
+    @Test
+    void aRunDeletesTheScratchLeftByAProcessThatIsGone() throws Exception {
+        Path work = Files.createDirectories(directory.resolve("left"));
+        long gone = goneProcessId();
+        long alive = ProcessHandle.current().parent().orElseThrow().pid();
+        Path rebuild = Files.createDirectories(work.resolve("yano-history-" + gone + "-123/base-1"));
+        Files.writeString(rebuild.resolve("000001.sst"), "materialized");
+        Files.createDirectories(work.resolve("yano-history-" + gone + "--124"));
+        Files.createDirectories(work.resolve("yano-history-fetch-" + gone + "-125"));
+        Files.createDirectories(work.resolve("yano-history-" + alive + "-126"));
+        Files.createDirectories(work.resolve("yano-history-" + gone));
+        Files.writeString(work.resolve("yano-history-" + gone + "-127"), "a file of that name");
+        Path outside = Files.createDirectories(directory.resolve("outside"));
+        Path kept = Files.writeString(outside.resolve("keep.txt"), "keep");
+        Files.createSymbolicLink(work.resolve("yano-history-" + gone + "-128"), outside);
+
+        assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
+                .as(err.toString()).isZero();
+
+        assertThat(names(work)).containsExactlyInAnyOrder("yano-history-" + alive + "-126", "yano-history-" + gone,
+                "yano-history-" + gone + "-127", "yano-history-" + gone + "-128");
+        assertThat(kept).hasContent("keep");
+    }
+
+    /** On exit (the shutdown hook) a process deletes its own scratch directories, and no other process's. */
+    @Test
+    void exitDeletesOnlyThisProcesssScratch() throws Exception {
+        Path work = Files.createDirectories(directory.resolve("exit"));
+        long self = ProcessHandle.current().pid();
+        long other = ProcessHandle.current().parent().orElseThrow().pid();
+        Files.writeString(Files.createDirectories(work.resolve("yano-history-" + self + "-1/base-1"))
+                .resolve("000001.sst"), "materialized");
+        Path fetched = HistoryScratch.fetchDirectory(work);
+        Files.createDirectories(work.resolve("yano-history-" + other + "-2"));
+
+        HistoryScratch.deleteOwn(work);
+
+        assertThat(fetched).doesNotExist();
+        assertThat(names(work)).containsExactly("yano-history-" + other + "-2");
+    }
+
+    private static long goneProcessId() throws Exception {
+        Process process = new ProcessBuilder("true").start();
+        process.waitFor();
+        return process.pid();
+    }
+
     @Test
     void serveAnswersTheProofRoute() throws Exception {
         Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",

@@ -143,7 +143,8 @@ nesting).
   historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
   `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process, reading
   one chunk at a time, with its scratch RocksDB on `--work`; a cold query materializes its base snapshot on disk
-  (about the live state's size), later ones reuse it.
+  (about the live state's size), later ones reuse it. The scratch space is deleted on exit, also when the tool is
+  stopped, and a run deletes what a killed run left; keep `--work` on a local disk.
 - `storage.history.stores` names `state-publication-stores` targets to upload the archive to, for example
   `stores=archive` with `state-publication-stores.s3.targets.archive.endpoint`, `.bucket`, `.access-key-file` and
   `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the

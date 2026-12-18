@@ -74,8 +74,9 @@ final class HistoryCommand {
               --bases <n>              materialized snapshots kept for reuse (default 2)
               --max-record-mb <n>      the node's storage.history.max-record-mb: a height holding more is refused
                                        (default 64)
-              --work <dir>             where a scratch directory of its own is made and deleted on exit
-                                       (default: the system temporary directory)""";
+              --work <dir>             where a scratch directory of its own is made and deleted on exit; one
+                                       left by a killed run is deleted by the next run (default: the system
+                                       temporary directory)""";
 
     static final int DEFAULT_PORT = 7690;
     /** Rebuilds at once in {@code serve}; further requests are answered 503 with Retry-After. */
@@ -307,8 +308,7 @@ final class HistoryCommand {
             if (fromDirectory != null) {
                 from = StateHistorySource.local(fromDirectory);
             } else {
-                Files.createDirectories(work);
-                fetched = Files.createTempDirectory(work, "yano-history-fetch-");
+                fetched = HistoryScratch.fetchDirectory(work);
                 store = HistoryStore.open(args, trusted.chainId(), trusted.client(), fetched);
                 from = store;
             }
@@ -329,7 +329,7 @@ final class HistoryCommand {
             if (store != null) {
                 store.close();
             }
-            Session.deleteQuietly(fetched);
+            HistoryScratch.deleteQuietly(fetched);
         }
         report.problems().forEach(problem -> err.println("Ignored: " + problem));
         report.aboveTip().forEach(name -> terminal.warn("Not imported: " + name + " reaches above the trusted "
@@ -618,12 +618,11 @@ final class HistoryCommand {
             StoreStateHistorySource store = null;
             Path fetched = null;
             if (HistoryStore.named(args)) {
-                Files.createDirectories(work);
-                fetched = Files.createTempDirectory(work, "yano-history-fetch-");
+                fetched = HistoryScratch.fetchDirectory(work);
                 try {
                     store = HistoryStore.open(args, chainId, client, fetched);
                 } catch (RuntimeException failure) {
-                    deleteQuietly(fetched);
+                    HistoryScratch.deleteQuietly(fetched);
                     throw failure;
                 }
                 source = archive == null ? store : StoreStateHistorySource.layered(archive, store);
@@ -638,7 +637,7 @@ final class HistoryCommand {
                 if (store != null) {
                     store.close();
                 }
-                deleteQuietly(fetched);
+                HistoryScratch.deleteQuietly(fetched);
                 throw failure;
             }
             return new Session(trusted, rebuilder, store, fetched);
@@ -658,20 +657,7 @@ final class HistoryCommand {
                     // Nothing of the store is kept.
                 }
             }
-            deleteQuietly(fetched);
-        }
-
-        static void deleteQuietly(Path directory) {
-            if (directory == null) {
-                return;
-            }
-            try (var walk = Files.walk(directory)) {
-                for (Path path : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                    Files.deleteIfExists(path);
-                }
-            } catch (IOException ignored) {
-                // Scratch space of this process only.
-            }
+            HistoryScratch.deleteQuietly(fetched);
         }
     }
 
@@ -705,9 +691,13 @@ final class HistoryCommand {
                 : positiveLong(args, "max-record-mb") * 1024 * 1024;
     }
 
-    /** Where the rebuilder makes, and deletes, a directory of its own. */
+    /**
+     * Where the rebuilder makes, and deletes, a directory of its own: deleted on exit, and those of processes that are
+     * gone deleted now ({@link HistoryScratch}).
+     */
     private static Path work(Args args) {
-        return args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir")) : Path.of(args.value("work"));
+        return HistoryScratch.prepare(args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir"))
+                : Path.of(args.value("work")));
     }
 
     private static String required(Args args, String name) {
