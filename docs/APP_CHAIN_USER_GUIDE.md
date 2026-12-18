@@ -1881,11 +1881,13 @@ marker is removed, the part is named and the run exits 1; restore the part
 its files checked against its manifest by size and SHA-256, also one another
 segment covers. A segment whose file is missing, of another size, unreadable
 or different is named and the run exits 1; move it out of the archive and
-import it again if nothing else covers its heights. A segment only a store
-lists with a file missing or of another size is reported as ignored (its
-upload may still be in progress), and so is a segment removed while the run
-is in progress (local retention, for example). It stops at the first height
-that fails and checks no segment that starts at or above it.
+import it again if nothing else covers its heights. A store is written files
+first, manifest last: a store segment whose manifest is not listed yet is
+reported as ignored (its upload may still be in progress), and one whose
+manifest is listed but a file is missing or of another size is refused like a
+local one. A segment removed while the run is in progress (local retention,
+for example) is reported, not refused. It stops at the first height that
+fails and checks no segment that starts at or above it.
 By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the last height the last
 passing run checked (it prints `Checked heights <from>..<to>`), so each run

@@ -134,10 +134,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      *                         marker removed
      * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
      * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
-     * @param segmentsRefused segments in range refused for a file, each with the reason naming it: a local segment
-     *                        left out of the archive (incomplete or unreadable; one only a store lists is not counted,
-     *                        its upload may be in progress), or a present segment that did not pass by replay (another
-     *                        segment covered its heights) whose files do not all match its manifest
+     * @param segmentsRefused segments in range refused for a file, each with the reason naming it: a segment left
+     *                        out of the archive (incomplete or unreadable) that is local or whose manifest a store
+     *                        lists (one a store lists without its manifest is not counted, its upload may be in
+     *                        progress), or a present segment that did not pass by replay (another segment covered
+     *                        its heights) whose files do not all match its manifest
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
                                List<String> snapshotsVerified, List<String> snapshotsBad,
@@ -482,9 +483,12 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> snapshotsBad = new ArrayList<>();
         List<String> snapshotsRefused = new ArrayList<>();
         List<String> segmentsRefused = new ArrayList<>();
+        // A local segment is complete once it has its name. A store is written files first, manifest last: a segment
+        // whose manifest it lists is complete there too, and one without is an upload in progress (ignored).
         for (StateHistoryArchiveView.LeftOutSegment segment : view.leftOutSegments()) {
             if (segment.to() >= first && segment.from() <= to
-                    && source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
+                    && (source.local(StateHistorySource.Kind.SEGMENT, segment.name()) || source.size(
+                            StateHistorySource.Kind.SEGMENT, segment.name(), StateHistorySegment.MANIFEST) >= 0)) {
                 source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
                 segmentsRefused.add(segment.name() + ": " + segment.reason());
             }
@@ -603,11 +607,18 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             }
             String stored = storedProblem(segment);
             if (!passed) {
-                if (stored != null && stored.endsWith(MISSING)
-                        && !source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
-                    // Removed during the run (local retention, say): nothing is left to refuse.
-                    progress.accept("segment " + segment.name() + " was removed during the run; not checked");
-                } else if (stored != null) {
+                if (stored != null && stored.endsWith(MISSING)) {
+                    if (!manifestPresent(segment.name())) {
+                        // Removed during the run (local retention, say): nothing is left to refuse.
+                        progress.accept("segment " + segment.name() + " was removed during the run; not checked");
+                        continue;
+                    }
+                    // Its manifest is still there. A store listing taken while its upload was in progress may lack
+                    // the file: list again and check once more.
+                    source.names(StateHistorySource.Kind.SEGMENT);
+                    stored = storedProblem(segment);
+                }
+                if (stored != null) {
                     source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
                     segmentsRefused.add(segment.name() + ": " + stored);
                 }
@@ -1023,6 +1034,16 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             verified.add(snapshot.name());
         } finally {
             base.store.close();
+        }
+    }
+
+    /** Whether the source still holds the manifest of segment {@code name}: a live read on every source. */
+    private boolean manifestPresent(String name) throws IOException {
+        try {
+            source.manifest(StateHistorySource.Kind.SEGMENT, name);
+            return true;
+        } catch (java.nio.file.NoSuchFileException gone) {
+            return false;
         }
     }
 

@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
@@ -174,9 +175,12 @@ class StateHistoryBodyCheckTest {
                 .contains("SHA-256");
     }
 
-    /** A segment a store lists before its upload completes is incomplete there: verify does not refuse it. */
+    /**
+     * A store is written files first, manifest last. A store segment whose manifest is listed but a chunk is not is
+     * damaged and refused; without its manifest it is an upload in progress and is not refused.
+     */
     @Test
-    void aSegmentAStoreListsIncompleteIsNotRefused() throws Exception {
+    void aStoreSegmentMissingAFileIsRefusedOnlyWhenItsManifestIsListed() throws Exception {
         StateHistoryTestChain chain = chain("store-partial");
         MemoryHistoryStore store = new MemoryHistoryStore();
         closing.add(chain.store.stateHistoryFolder(chain.settings, CHAIN, chain.clock::get, () -> Long.MAX_VALUE,
@@ -190,13 +194,120 @@ class StateHistoryBodyCheckTest {
                 .filter(key -> key.contains("/" + StateHistorySegment.SEGMENTS + "/6-")
                         && !key.endsWith("/" + StateHistorySegment.MANIFEST))
                 .findFirst().orElseThrow();
-        store.objects.remove(chunkKey); // as while the upload is still in progress
+        store.objects.remove(chunkKey);
 
-        StoreStateHistorySource bucket = new StoreStateHistorySource(store, NAMESPACE,
-                Files.createDirectories(directory.resolve("fetched-partial")), 1L << 30);
-        StateHistoryRebuilder rebuilder = rebuilder(chain, bucket);
+        StoreStateHistorySource damaged = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched-damaged")), 1L << 30);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, damaged);
         assertThat(rebuilder.problems()).anyMatch(problem -> problem.contains("incomplete"));
-        assertThat(rebuilder.verify(1, 10, progress -> { }).segmentsRefused()).isEmpty();
+        StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 10, progress -> { });
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString().startsWith("6-")
+                .contains("missing or of another size");
+
+        // As while the upload is still in progress: the manifest goes last.
+        store.objects.remove(chunkKey.substring(0, chunkKey.lastIndexOf('/') + 1) + StateHistorySegment.MANIFEST);
+        StoreStateHistorySource uploading = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched-uploading")), 1L << 30);
+        assertThat(rebuilder(chain, uploading).verify(1, 10, progress -> { }).segmentsRefused()).isEmpty();
+    }
+
+    /**
+     * Stores never delete a segment: a file of a shadowed store segment that is gone while its manifest stays is
+     * refused, not taken for a segment removed during the run.
+     */
+    @Test
+    void aShadowedStoreSegmentWithAFileGoneIsRefused() throws Exception {
+        Overlap overlap = overlap("store-gone");
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        StoreStateHistorySource bucket = bucket(store, overlap.archive(), "store-gone");
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), removingChanges(bucket, store, overlap))
+                .verify(1, 15, progress -> { });
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString()
+                .startsWith(overlap.bodySegment().getFileName() + ": ").contains("is missing");
+    }
+
+    /** The same for a layered source whose segment is only in the store. */
+    @Test
+    void aShadowedSegmentOnlyInTheStoreOfALayeredSourceWithAFileGoneIsRefused() throws Exception {
+        Overlap overlap = overlap("layered-gone");
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        StoreStateHistorySource bucket = bucket(store, overlap.archive(), "layered-gone");
+        Watched layered = removingChanges(StoreStateHistorySource.layered(overlap.archive(), bucket), store, overlap);
+        StateHistorySegment.deleteTree(overlap.bodySegment());
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), layered).verify(1, 15, progress -> { });
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString()
+                .startsWith(overlap.bodySegment().getFileName() + ": ").contains("is missing");
+    }
+
+    /**
+     * A layered source listed the store while a segment's upload was in progress; the upload then completed and local
+     * retention removed the local copy. The check lists again and finds the segment whole: it is not refused.
+     */
+    @Test
+    void aSegmentRemovedLocallyAfterItsUploadCompletedIsNotRefused() throws Exception {
+        Overlap overlap = overlap("upload-completed");
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        StoreStateHistorySource bucket = bucket(store, overlap.archive(), "upload-completed");
+        String name = overlap.bodySegment().getFileName().toString();
+        String changes = StateHistorySegment.readManifest(StateHistorySegment.parseName(overlap.bodySegment())
+                .orElseThrow()).files().stream().filter(StateHistorySegment.FileEntry::changes).findFirst()
+                .orElseThrow().name();
+        Map<String, byte[]> late = new java.util.HashMap<>();
+        for (String file : List.of(changes, StateHistorySegment.MANIFEST)) {
+            String key = bucket.key(StateHistorySource.Kind.SEGMENT, name, file);
+            late.put(key, store.objects.remove(key));
+        }
+        boolean[] done = {false};
+        Watched source = new Watched(StoreStateHistorySource.layered(overlap.archive(), bucket), (segment, file) -> {
+            if (segment.equals(name) && !done[0]) {
+                done[0] = true;
+                store.objects.putAll(late);
+                StateHistorySegment.deleteTree(overlap.bodySegment());
+            }
+        });
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), source).verify(1, 15, progress -> { });
+        assertThat(overlap.bodySegment()).doesNotExist();
+        assertThat(report.segmentsRefused()).isEmpty();
+        assertThat(report.passed()).isTrue();
+    }
+
+    /** A store source over a memory store holding every segment of {@code archive}, as an uploader puts them. */
+    private StoreStateHistorySource bucket(MemoryHistoryStore store, Path archive, String name) throws IOException {
+        StoreStateHistorySource bucket = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched-" + name)), 1L << 30);
+        try (var segments = Files.list(archive.resolve(StateHistorySegment.SEGMENTS))) {
+            for (Path segment : segments.toList()) {
+                if (StateHistorySegment.parseName(segment.getFileName().toString()).isEmpty()) {
+                    continue;
+                }
+                try (var files = Files.list(segment)) {
+                    for (Path file : files.toList()) {
+                        store.objects.put(bucket.key(StateHistorySource.Kind.SEGMENT,
+                                segment.getFileName().toString(), file.getFileName().toString()),
+                                Files.readAllBytes(file));
+                    }
+                }
+            }
+        }
+        return bucket;
+    }
+
+    /** {@code source}, with the body segment's state-change chunk removed from {@code store} when it is first read. */
+    private static Watched removingChanges(StateHistorySource source, MemoryHistoryStore store, Overlap overlap)
+            throws IOException {
+        String name = overlap.bodySegment().getFileName().toString();
+        String changes = StateHistorySegment.readManifest(StateHistorySegment.parseName(overlap.bodySegment())
+                .orElseThrow()).files().stream().filter(StateHistorySegment.FileEntry::changes).findFirst()
+                .orElseThrow().name();
+        return new Watched(source, (segment, file) -> {
+            if (segment.equals(name) && file.equals(changes)) {
+                store.objects.keySet().removeIf(key -> key.endsWith("/" + name + "/" + changes));
+            }
+        });
     }
 
     /** A replay that fails early reads no file of a later segment before it reports. */
