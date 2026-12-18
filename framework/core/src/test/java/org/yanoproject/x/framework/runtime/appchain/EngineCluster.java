@@ -684,11 +684,20 @@ final class EngineCluster implements AutoCloseable {
 
     /** Every prepare at {@code (height, view)} that {@code member} signed, as block hashes (hex). */
     Set<String> preparedHashes(int member, long height, long view) {
+        return preparedHashes(member, height, voteView -> voteView == view);
+    }
+
+    /** Every prepare at {@code height} that {@code member} signed in any view, as block hashes (hex). */
+    Set<String> preparedHashesInAnyView(int member, long height) {
+        return preparedHashes(member, height, voteView -> true);
+    }
+
+    private Set<String> preparedHashes(int member, long height, java.util.function.LongPredicate view) {
         Set<String> hashes = new HashSet<>();
         for (Sent record : sent) {
             if (record.from() == member && ConsensusCodec.TOPIC_PREPARE.equals(record.envelope().getTopic())) {
                 CertifiedConsensusCodec.Vote vote = CertifiedConsensusCodec.decodeVote(record.envelope().getBody());
-                if (vote.height() == height && vote.view() == view) {
+                if (vote.height() == height && view.test(vote.view())) {
                     hashes.add(HexUtil.encodeHexString(vote.blockHash()));
                 }
             }
