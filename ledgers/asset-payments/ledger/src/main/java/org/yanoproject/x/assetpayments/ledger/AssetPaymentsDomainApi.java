@@ -631,8 +631,8 @@ final class AssetPaymentsDomainApi implements DomainApi {
             // Newer than the latest anchor, or the anchor's root version is not held on this node: prove it under
             // this response's committed root instead, labelled so.
             if (lookup.status() == OutcomeProofLookup.Status.STATE_PRUNED) {
-                LOG.debug("Receipt {} on chain '{}': the latest anchor's root at height {} is not held here; proved "
-                        + "under the committed root", intentId.hex(), chain.id(), anchor.get().anchoredHeight());
+                LOG.debug("Receipt {} on chain '{}': the latest anchor's root at height {} is not held here; trying "
+                        + "the committed root", intentId.hex(), chain.id(), anchor.get().anchoredHeight());
             }
             anchor = Optional.empty();
             lookup = lookup(chain, source, intentId, recordHeight, recordOrdinal, committed);

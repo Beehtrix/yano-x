@@ -217,6 +217,9 @@ public final class ShowcaseAuthMapClientDemo {
                 accepted.size(), failures.get(), submitMillis,
                 accepted.size() * 1000.0 / Math.max(1, submitMillis));
 
+        if (accepted.isEmpty()) {
+            throw new IllegalStateException("no command was accepted: every submission was refused under backpressure");
+        }
         int applied = 0;
         int rejected = 0;
         long deadline = System.currentTimeMillis() + 120_000;
