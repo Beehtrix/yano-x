@@ -56,10 +56,26 @@ public record MessageInclusionProof(
     /** Creates the path for the unique matching message id in a finalized/candidate block. */
     public static Optional<MessageInclusionProof> fromBlock(AppBlock block, byte[] messageId) {
         Objects.requireNonNull(block, "block");
+        List<byte[]> ids = block.messages().stream()
+                .map(AppMessage::getMessageId).map(byte[]::clone).toList();
+        return from(block.chainId(), block.height(), () -> AppBlockCodec.blockHash(block), block.messagesRoot(), ids,
+                messageId);
+    }
+
+    /** The same path, from a stored block's message lookup (no full block decode). */
+    public static Optional<MessageInclusionProof> fromLookup(AppBlockCodec.MessageLookup lookup, byte[] messageId) {
+        Objects.requireNonNull(lookup, "lookup");
+        return from(lookup.chainId(), lookup.height(), lookup::blockHash, lookup.messagesRoot(),
+                lookup.messageIds(), messageId);
+    }
+
+    private static Optional<MessageInclusionProof> from(String chainId, long height,
+                                                        java.util.function.Supplier<byte[]> blockHash,
+                                                        byte[] messagesRoot, List<byte[]> ids, byte[] messageId) {
         byte[] target = exact32(messageId, "messageId");
         int found = -1;
-        for (int index = 0; index < block.messages().size(); index++) {
-            if (Arrays.equals(target, block.messages().get(index).getMessageId())) {
+        for (int index = 0; index < ids.size(); index++) {
+            if (Arrays.equals(target, ids.get(index))) {
                 if (found >= 0) {
                     throw new IllegalArgumentException("block contains a duplicate message id");
                 }
@@ -67,12 +83,10 @@ public record MessageInclusionProof(
             }
         }
         if (found < 0) return Optional.empty();
-        List<byte[]> ids = block.messages().stream()
-                .map(AppMessage::getMessageId).map(byte[]::clone).toList();
         List<byte[]> siblings = path(ids, found);
         MessageInclusionProof proof = new MessageInclusionProof(
-                SCHEMA_VERSION, TREE_ID, block.chainId(), block.height(),
-                AppBlockCodec.blockHash(block), block.messagesRoot(), target,
+                SCHEMA_VERSION, TREE_ID, chainId, height,
+                blockHash.get(), messagesRoot, target,
                 found, ids.size(), siblings);
         if (!proof.verifiesRoot()) {
             throw new IllegalStateException("block messages root differs from its message ids");

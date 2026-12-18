@@ -148,6 +148,13 @@ public interface AppChainGateway {
     java.util.Optional<AppBlock> block(long height);
 
     /**
+     * The message under {@code messageId} in the finalized block at {@code height}, read without decoding the
+     * block's other messages (a lookup by id); empty when no block is stored at that height.
+     */
+    java.util.Optional<org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec.MessageLookup> blockMessage(
+            long height, byte[] messageId);
+
+    /**
      * Export a destination-independent commitment to an already finalized local block.
      * Empty when the block or genesis identity is unavailable. This envelope does not
      * itself prove finality: external verifiers still need the certificate/evidence and

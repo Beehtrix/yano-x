@@ -1316,6 +1316,20 @@ public final class AppLedgerStore implements AutoCloseable {
     }
 
     /**
+     * The message under {@code messageId} in the block at {@code height}, read without decoding the block's other
+     * messages; empty when no block is stored there. A lookup by id (message status, inclusion proof) costs one pass
+     * over the block's bytes, not a full decode of every message.
+     */
+    Optional<AppBlockCodec.MessageLookup> blockMessage(long height, byte[] messageId) {
+        try {
+            byte[] bytes = db.get(blocksCf, heightKey(height));
+            return bytes != null ? Optional.of(AppBlockCodec.lookupMessage(bytes, messageId)) : Optional.empty();
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read app block " + height, e);
+        }
+    }
+
+    /**
      * Raw block CBOR for a height range (inclusive), for catch-up serving. A block whose bodies or message ids were
      * pruned (ADR-071 D9) cannot be re-executed by a peer, so a range that starts at or below either prune cursor is
      * answered with no blocks; the peer catches up from an archive peer or a snapshot instead.
@@ -1909,8 +1923,8 @@ public final class AppLedgerStore implements AutoCloseable {
 
     Optional<MessageInclusionProof> messageInclusionProof(byte[] messageId) {
         return messageHeight(messageId)
-                .flatMap(this::block)
-                .flatMap(block -> MessageInclusionProof.fromBlock(block, messageId));
+                .flatMap(height -> blockMessage(height, messageId))
+                .flatMap(lookup -> MessageInclusionProof.fromLookup(lookup, messageId));
     }
 
     /** Read a key from the committed authenticated-state backend. */
