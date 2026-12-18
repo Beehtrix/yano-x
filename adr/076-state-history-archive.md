@@ -3,7 +3,8 @@
 - **Status:** Accepted (2026-12-17, r15h; accepted by the maintainer after Fable and Codex approval); **r16**
   (2026-12-18, approved by the maintainer; r16a applies Fable's review rulings) adds append-only per-block entry parts
   to snapshots and milestone M8, and restates T4. Implementation in progress: M1–M3 merged (PRs #232–#234); M6 is
-  PR #235, M4 PR #236, M5 PR #239; M7 and M8 not started. r2 answers the Fable and Codex reviews of r1
+  PR #235, M4 PR #236, M5 PR #239; M8 is implemented in PR #255 (open, reviewed); M7 is deferred by maintainer
+  decision. r2 answers the Fable and Codex reviews of r1
   (`98336c05c`; Codex findings triaged by Fable) and records the M0 measurements; r3 answers their reviews of r2
   (`e553364e2`); r4 applies Fable's approval notes on r3 (`9599fe47c`) and Codex's r3 review; r5 answers Codex's review of r4
   (`3232ba745`, Fable approved r4); r6 answers Codex's review of r5 (`c732b4937`, Fable approved r5); r7 answers Codex's review of r6
@@ -328,9 +329,10 @@ set that cannot express "all keys").
   lock). A height is unreadable when its own parts, read one by one until a part is absent or its read reports
   corruption, are none or do not decode whole; a damaged neighbour never makes a height unreadable. A range with a
   readable or unqueued height is refused. Drops run one at a time. One synced batch deletes the range and writes the
-  skip note `dropped-unreadable`, and the byte counter drops by the bytes deleted; the range is then a gap that status
-  reports as `DEGRADED` (D6), also after a restart, until `appchain history import` fills it (D9). The drop repairs
-  records only: corruption in RocksDB's own files means restoring the ledger.
+  skip note `dropped-unreadable`. The byte counter drops by exactly the queue bytes deleted, measured under the
+  same RocksDB snapshot as the checks; if they cannot be measured it drops by nothing, staying above the bytes held
+  (never below) until a restart recounts them. The range is then a gap that status reports as `DEGRADED`
+  (D6), also after a restart, until `appchain history import` fills it (D9). The drop repairs records only: corruption in RocksDB's own files means restoring the ledger.
 - **Write stalls.** `app_state_changes` shares the ledger's WAL and write path. Its write volume is about 5 % of the
   bytes each block already writes. Its L0 and pending-compaction stall triggers (`level0_slowdown/stop_writes_trigger`,
   `soft/hard_pending_compaction_bytes_limit`) are disabled so that this column family alone can never stop the
@@ -1463,11 +1465,12 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
     per-snapshot summaries, never entry-part lists, and T23 records peak heap (H6, §7, T23; M8 work); a gap at or
     below the latest admin-API membership change on a static-membership chain is refilled only by importing earlier
     segments (D9, H7, §10).
-- **r16b** (2026-12-18; follow-ups from PR #249 at `2cebb98ef` and M8's measurements from PR #255 at `fb382e1d9`,
+- **r16b** (2026-12-18; follow-ups from PR #249 at `9ae97b316` and M8's measurements from PR #255 at `fb382e1d9`,
   `adr/benchmarks/076-m8/T22-T23-T4.md`; text only):
   - PR #249 → D3, D6, H2, H8, T9: `POST …/admin/history/drop-unreadable {from,to}` (privileged) drops queued heights
     whose own parts are none or do not decode whole (a damaged neighbour never counts), one drop at a time, in one
-    synced batch with the skip note `dropped-unreadable`; the range is a `DEGRADED` gap until import fills it; RocksDB
+    synced batch with the skip note `dropped-unreadable`; the byte counter drops by exactly the bytes deleted, or by
+    nothing if they cannot be measured; the range is a `DEGRADED` gap until import fills it; RocksDB
     file damage still means restoring the ledger.
   - PR #249 → D11, T20: a coverage pass spends at most 15 s on unchecked segments, at least one check, the budget
     weighed once per height before its candidates; the next pass continues from the memoized checks.
