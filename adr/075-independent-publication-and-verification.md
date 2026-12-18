@@ -1,6 +1,6 @@
 # ADR-075 — Independent publication and continuous verification of payment exits
 
-- **Status** — Proposed, 2026-12-15; revised in r2 to r6 (2026-12-18, see the revision history). All new settings and
+- **Status** — Proposed, 2026-12-15; revised in r2 to r7 (2026-12-18 and 2026-12-19, see the revision history). All new settings and
   checks below are design proposals.
 - **Risk** — high. It adds a condition to the anchor signing path of the deployments that select it, adds one sealed
   payment setting that joins the settings digest of every payments chain, and makes exit mode available to anyone
@@ -199,9 +199,10 @@ is READY) and when `evaluate` returns SIGN on a member. The anchor service can s
 repairs or flags it.
 
 Evidence can expire or be invalidated between gate approval and signing. Under I ≥ 1 a final freshness and
-invalidation check therefore runs immediately before signing: on the leader before it builds the transaction (where
-`ScriptAnchorService` already checks `floorHolds`), and on a member after `holdTargetForSigning` pins the target and
-just before it signs. If it fails, the round answers PENDING and a fresh attempt starts.
+invalidation check therefore runs immediately before each signature. The leader runs it just before its own member
+signature (`memberSigner.sign`), after it has built and validated the transaction, pinned the target and bound the
+round. Checking `floorHolds` before building the transaction is not enough. A member runs it after
+`holdTargetForSigning` pins the target and just before it signs. If it fails, the round answers PENDING and a fresh attempt starts.
 
 **Timing.** A co-sign round ends after 30 s (`ScriptAnchorService.COSIGN_ROUND_TIMEOUT_MS`). One verification
 attempt may take up to `anchor.publication.verify-timeout-ms`, 600 s by default
@@ -508,3 +509,6 @@ L1-verifiable protocol.
     PENDING and a fresh attempt starts.
   - C27 (P3) → D6 outage drill: trigger (a) is the only entry "without a suitable saved entry proof".
   - C28 (P3) → Trade-off: a forced request "cannot be anchored", not "cannot be recorded", before its deadline.
+- **r7** (2026-12-19; responds to the review of `db4f6d50e`: Codex raised one P2, C29):
+  - C29 (P2) → D3: the leader's final check runs just before its own `memberSigner.sign`, after it has built the
+    transaction, pinned the target and bound the round, not only at `floorHolds` before building.
