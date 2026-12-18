@@ -56,9 +56,11 @@ final class HistoryScratch {
         return Files.createTempDirectory(own, "fetch-");
     }
 
-    /** Deletes the directories in {@code scratch} of processes other than this one that are gone. */
+    /**
+     * Deletes the directories in {@code scratch} of processes that are gone. It runs before this process makes its
+     * own, so one with this process's id is another process's (container ids repeat) and is judged the same way.
+     */
     private static void sweep(Path scratch) {
-        long self = ProcessHandle.current().pid();
         try (var entries = Files.list(scratch)) {
             for (Path entry : entries.toList()) {
                 Matcher matcher = NAME.matcher(entry.getFileName().toString());
@@ -71,7 +73,7 @@ final class HistoryScratch {
                 } catch (NumberFormatException outOfRange) {
                     continue;
                 }
-                if (pid != self && ProcessHandle.of(pid).map(process -> !process.isAlive()).orElse(true)
+                if (ProcessHandle.of(pid).map(process -> !process.isAlive()).orElse(true)
                         && deleteQuietly(entry)) {
                     System.err.println("appchain history: deleted " + entry + ", left by process " + pid
                             + " that is gone");

@@ -284,9 +284,9 @@ class HistoryCommandTest {
         long self = ProcessHandle.current().pid();
         long other = ProcessHandle.current().parent().orElseThrow().pid();
         Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
-        Path samePid = Files.createDirectories(scratch.resolve(self + "-1"));
         Path otherProcess = Files.createDirectories(scratch.resolve(other + "-2"));
         Path own = HistoryScratch.prepare(work);
+        Path samePid = Files.createDirectories(scratch.resolve(self + "-1"));
         Files.writeString(Files.createDirectories(own.resolve("yano-history-" + self + "-3/base-1"))
                 .resolve("000001.sst"), "materialized");
         Path fetched = HistoryScratch.fetchDirectory(own);

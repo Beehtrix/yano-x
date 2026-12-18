@@ -6222,8 +6222,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void fxResultInjectionTickWithinGeneration() {
         EffectRuntime currentFx = effectRuntime;
-        if (!running.get() || currentFx == null) {
-            return;
+        if (!running.get() || currentFx == null || !group.containsAt(signer.publicKeyHex(), tipHeight() + 1)) {
+            return; // only a member active at the next height signs ~fx/result
         }
         for (EffectRuntime.Injection injection : currentFx.pendingInjections(32, 60_000)) {
             // Per-iteration guard: one poisoned entry must never starve the batch
