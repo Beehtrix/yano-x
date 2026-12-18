@@ -1,6 +1,6 @@
 # ADR-075 — Independent publication and continuous verification of payment exits
 
-- **Status** — Proposed, 2026-12-15; revised in r2 to r5 (2026-12-18, see the revision history). All new settings and
+- **Status** — Proposed, 2026-12-15; revised in r2 to r6 (2026-12-18, see the revision history). All new settings and
   checks below are design proposals.
 - **Risk** — high. It adds a condition to the anchor signing path of the deployments that select it, adds one sealed
   payment setting that joins the settings digest of every payments chain, and makes exit mode available to anyone
@@ -198,6 +198,11 @@ is READY) and when `evaluate` returns SIGN on a member. The anchor service can s
 (`holdTargetForSigning`). A copy lost after its read is therefore not prevented; backfill re-checks the stores and
 repairs or flags it.
 
+Evidence can expire or be invalidated between gate approval and signing. Under I ≥ 1 a final freshness and
+invalidation check therefore runs immediately before signing: on the leader before it builds the transaction (where
+`ScriptAnchorService` already checks `floorHolds`), and on a member after `holdTargetForSigning` pins the target and
+just before it signs. If it fails, the round answers PENDING and a fresh attempt starts.
+
 **Timing.** A co-sign round ends after 30 s (`ScriptAnchorService.COSIGN_ROUND_TIMEOUT_MS`). One verification
 attempt may take up to `anchor.publication.verify-timeout-ms`, 600 s by default
 (`AnchorPublicationSettings.DEFAULT_TIMEOUT_MS`). The gate already runs reads off the anchor lock: a member that has
@@ -335,7 +340,7 @@ must not leave a permanent green status.
 | Different independent stores hold successive deltas | The report gives union recovery separately from individual failures |
 | A required delta disappears everywhere outside the members | The clean rebuild fails even if member APIs work. Repair, verify and record recovery time |
 | Heartbeats continue during a store outage, with an unanchored advance pending on the gate and a forced request (or an anchored pause) approaching its deadline | Root age grows, the deadline alert fires before the deadline, and the verifier never reports the tip as covered |
-| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No new root advance once the cached evidence has expired. Trigger (b) becomes available. Enter exit mode at the last anchored root, with the absence proof built from the member organization's store counted under T. Exits succeed from that store with member APIs offline. With that store also gone, entry is possible only through trigger (a) once heartbeats stop, and payouts only with saved proofs. Separately, restore the operator before anyone enters exit mode: the record must be anchored to close the window; recorded in committed state alone, as in the existing devnet drill (recorded at 1224, anchor still 1222, `DEVKIT_PUBLICATION_DEMO.md`), it does not. Repeat with I + 1 operators and one down: advances continue and the record is anchored. Repeat entry through (b) with member stores and APIs gone, using a saved snapshot at the anchored root |
+| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No new root advance once the cached evidence has expired. Trigger (b) becomes available. Enter exit mode at the last anchored root, with the absence proof built from the member organization's store counted under T. Exits succeed from that store with member APIs offline. With that store also gone, and without a suitable saved entry proof, entry is possible only through trigger (a) once heartbeats stop, and payouts only with saved proofs. Separately, restore the operator before anyone enters exit mode: the record must be anchored to close the window; recorded in committed state alone, as in the existing devnet drill (recorded at 1224, anchor still 1222, `DEVKIT_PUBLICATION_DEMO.md`), it does not. Repeat with I + 1 operators and one down: advances continue and the record is anchored. Repeat entry through (b) with member stores and APIs gone, using a saved snapshot at the anchored root |
 | L1 rollback or freeze during verification | Discard orphaned evidence and rebuild the canonical or frozen target |
 | Every member API is offline | Rebuild from independent stores and L1, generate an eligible exit, verify the L1 payout and reconcile. Repeat with one external provider down |
 
@@ -358,7 +363,7 @@ allow redundancy while making the cost explicit.
 
 The stall can end in exit mode. If fewer than I independent operators are reachable, no new root advance is signed
 once the cached evidence has expired (at most `verify-timeout-ms` after its oldest counted read). A forced
-request then cannot be recorded before `forcedDeadlineMs` (72 h by default), and an anchored pause cannot be cleared
+request then cannot be anchored before `forcedDeadlineMs` (72 h by default), and an anchored pause cannot be cleared
 before `maxPauseMs` (7 d by default). The eligibility windows of ADR-074 D5 then open. Trigger (b) needs a pending
 request, its deadline passed, an anchor update after the deadline (heartbeats provide it) and the record still absent
 under the current root. Trigger (c) needs the anchored pause past `maxPauseMs`. If heartbeats stop too, trigger (a)
@@ -497,3 +502,9 @@ L1-verifiable protocol.
     signature.
   - Fable P3 → D3 step 4: the lifetime applies only under I ≥ 1; under I ≥ 1 a `verify-timeout-ms` below the 30 s
     co-sign round is refused (D6 row). D1 Digest: "through `GenesisDerivations`".
+- **r6** (2026-12-18; responds to the review of `999ef8289`: Codex raised one P2 and two P3, C26–C28):
+  - C26 (P2) → D3: a final freshness and invalidation check runs immediately before signing (leader before building
+    the transaction, member after `holdTargetForSigning` and just before signing); on failure the round answers
+    PENDING and a fresh attempt starts.
+  - C27 (P3) → D6 outage drill: trigger (a) is the only entry "without a suitable saved entry proof".
+  - C28 (P3) → Trade-off: a forced request "cannot be anchored", not "cannot be recorded", before its deadline.
