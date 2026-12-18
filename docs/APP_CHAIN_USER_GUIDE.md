@@ -222,8 +222,9 @@ EOF
 
 Run once per member (and once more for the anchor wallet if you enable
 anchoring). Keep private seeds secret; collect all **public** keys into the
-member list. **Keys are required, explicit configuration** — the node fails
-fast at startup if its own public key is not in the member list.
+member list. **Keys are required, explicit configuration** — a node whose own
+public key is not in the member list starts as a follower (`role: follower`)
+and never votes; check status after it starts.
 
 ### 3.2 Configure node A (the sequencer)
 
@@ -2288,9 +2289,10 @@ example 2-of-3):
 2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
    the new seed, add X′ to its `yano.app-chain.members` list, set its
    `yano.app-chain.threshold` to the threshold now in effect (`GET
-   /app-chain/admin/members`), and restart it. A static node refuses to start
-   when its own key is not in its configured list, and the configured list
-   and threshold are validated together at start; once started, the persisted
+   /app-chain/admin/members`), and restart it. A static node whose own key is
+   not in its configured list starts as a follower (`role: follower`) and
+   never votes; check status after the restart. The configured list and
+   threshold are validated together at start; once started, the persisted
    epochs override both.
    It now signs with X′, which every node already accepts, and the old key
    falls silent.

@@ -228,7 +228,13 @@ nesting).
   describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay
   node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
-  status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
+  status shows `FAILED` with the reason. Drop those heights with `POST
+  /api/v1/app-chain/chains/<id>/admin/history/drop-unreadable` and body `{"from": <h>, "to": <h>}` (privileged). It
+  refuses unless every height of the range is queued and its record cannot be read, so a readable record is never
+  dropped. The heights become a gap with the skip note `dropped-unreadable`, the archive stays `DEGRADED`, and sealing
+  goes on; fill the gap with `appchain history import` as above. This repairs records only. If RocksDB reports
+  corruption in its own files (for example a block checksum mismatch), the database itself is damaged and may refuse
+  writes: restore the ledger from a backup or a snapshot.
 - A prune pass reads every retained trie node once, then scans the stored nodes and deletes the ones it did not reach.
   `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how many workers read in parallel: more workers finish
   the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. Raise it on disks
@@ -237,6 +243,9 @@ nesting).
   the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
   is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
   pass: the mark does not resume across restarts.
+- When upgrading: on its first start with this build, an existing node on the default `archive` tier runs its first
+  trie prune about 60 seconds after the start. To keep older trie versions through the upgrade, set
+  `state.proof-pruning.retain-heights` before that first start.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
   an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
 
