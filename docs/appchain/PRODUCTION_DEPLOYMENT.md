@@ -221,7 +221,9 @@ nesting).
   /api/v1/app-chain/chains/<id>/admin/history/drop-unreadable` and body `{"from": <h>, "to": <h>}` (privileged). It
   refuses unless every height of the range is queued and its record cannot be read, so a readable record is never
   dropped. The heights become a gap with the skip note `dropped-unreadable`, the archive stays `DEGRADED`, and sealing
-  goes on; fill the gap with `appchain history import` as above.
+  goes on; fill the gap with `appchain history import` as above. This repairs records only. If RocksDB reports
+  corruption in its own files (for example a block checksum mismatch), the database itself is damaged and may refuse
+  writes: restore the ledger from a backup or a snapshot.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.

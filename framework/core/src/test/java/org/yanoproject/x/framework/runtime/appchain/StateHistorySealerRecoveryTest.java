@@ -189,6 +189,69 @@ class StateHistorySealerRecoveryTest {
     }
 
     /**
+     * The queue counter is an admission bound: a drop debits exactly the bytes it deletes, so dropping a small record
+     * beside a large readable one leaves the counter at the bytes still held, not below them.
+     */
+    @Test
+    void droppingASmallRecordBesideALargeOneDebitsOnlyItsBytes() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(26));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 9; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: about 9 MiB, readable
+        chain.queue.damagePartForTesting(5, 0);
+
+        chain.queue.dropUnreadable(5, 5);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 4}, new long[]{6, 6});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+    }
+
+    /**
+     * ADR-076 D6: "unreadable" is judged from the height's own parts, so a damaged table block holding the next height
+     * does not make a readable height droppable. (Damage in a table file is a restore: RocksDB may then refuse writes.)
+     */
+    @Test
+    void aDamagedNeighbourBlockDoesNotMakeAReadableHeightDroppable() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(23));
+        byte[] marker = new byte[64 * 1024];
+        new Random(24).nextBytes(marker); // incompressible, so its bytes are in the table file as they are
+        chain.commit(Map.of("marker".getBytes(), marker)); // height 6, in a table block of its own
+        chain.commitPayments(1, 10, new Random(25));
+        chain.queue.flushForTesting();
+        damageTableBytes(chain.ledgerPath, java.util.Arrays.copyOfRange(marker, 4_096, 4_160));
+
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 5)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5 reads");
+        assertThatThrownBy(() -> chain.queue.dropUnreadable(5, 6)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("height 5 reads");
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 7});
+    }
+
+    /** Inverts one byte inside {@code needle} in the table file that holds it. */
+    private static void damageTableBytes(Path ledger, byte[] needle) throws Exception {
+        List<Path> tables;
+        try (java.util.stream.Stream<Path> files = Files.walk(ledger)) {
+            tables = files.filter(file -> file.toString().endsWith(".sst")).toList();
+        }
+        for (Path table : tables) {
+            byte[] bytes = Files.readAllBytes(table);
+            for (int at = 0; at + needle.length <= bytes.length; at++) {
+                if (java.util.Arrays.equals(bytes, at, at + needle.length, needle, 0, needle.length)) {
+                    try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(table.toFile(), "rw")) {
+                        file.seek(at + needle.length / 2);
+                        file.write(~bytes[at + needle.length / 2]);
+                    }
+                    return;
+                }
+            }
+        }
+        throw new AssertionError("no table file holds the marker");
+    }
+
+    /**
      * D3, D6: a queued record that cannot be read stops sealing at its height for good. The operator drops it, and
      * only it: a range with a readable height or a height not queued is refused. The dropped heights stay a gap with a
      * skip note ({@code DEGRADED}, also after a restart) until an import fills it, and the sealer seals the rest.

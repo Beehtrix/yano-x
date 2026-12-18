@@ -123,6 +123,8 @@ final class StateHistoryQueue implements AutoCloseable {
     private final LongSupplier freeSpaceProbe;
     private final LongSupplier clockMs;
     private final Logger log;
+    /** Serializes {@link #dropUnreadable} calls; not the queue's monitor, which commits take. */
+    private final Object dropLock = new Object();
     private final ScheduledExecutorService sampler;
     private volatile FreeSpace freeSpace;
     private volatile SealedCoverage sealed = SealedCoverage.NONE;
@@ -357,15 +359,22 @@ final class StateHistoryQueue implements AutoCloseable {
     /**
      * The operator's repair of a damaged queue: drops the queued heights {@code [from, to]}, which the sealer can never
      * seal, so it seals the rest. Refused unless every height of the range is queued and its write record cannot be
-     * read (a part missing, or a record that does not decode); a readable record is never dropped. One synced batch
-     * deletes the range and writes a skip note {@code dropped-unreadable} for it, so the heights become a gap that
-     * the status reports ({@code DEGRADED}) until {@code appchain history import} fills it.
+     * read: its own parts, point-read until one is absent or its read reports corruption, are none or do not decode
+     * whole. A readable record is never dropped, whatever its neighbours hold. Drops run one at a time. One synced
+     * batch deletes the range and writes a skip note {@code dropped-unreadable} for it, so the heights become a gap
+     * that the status reports ({@code DEGRADED}) until {@code appchain history import} fills it.
      *
      * @return the skip note written
      * @throws IllegalArgumentException if the range is empty or not all queued
      * @throws IllegalStateException    if a height of the range is readable
      */
     SkipNote dropUnreadable(long from, long to) throws RocksDBException {
+        synchronized (dropLock) { // one drop at a time: each checks, deletes and notes its range whole
+            return dropUnreadableLocked(from, to);
+        }
+    }
+
+    private SkipNote dropUnreadableLocked(long from, long to) throws RocksDBException {
         if (from < 1 || to < from) {
             throw new IllegalArgumentException("a range of heights from <= to, from >= 1, is required");
         }
@@ -373,15 +382,19 @@ final class StateHistoryQueue implements AutoCloseable {
             throw new IllegalArgumentException("heights " + from + ".." + to + " are not all queued; only queued "
                     + "heights are dropped");
         }
-        try (QueueSnapshot snapshot = snapshot()) {
+        long bytes;
+        org.rocksdb.Snapshot snapshot = db.getSnapshot();
+        try (ReadOptions read = new ReadOptions().setSnapshot(snapshot)) {
             for (long height = from; height <= to; height++) {
-                if (readable(snapshot, height)) {
+                if (readable(read, height)) {
                     throw new IllegalStateException("the write record of height " + height + " reads; only heights "
                             + "whose record cannot be read are dropped");
                 }
             }
+            bytes = storedBytes(snapshot, from, to);
+        } finally {
+            db.releaseSnapshot(snapshot);
         }
-        long bytes = storedBytes(from, to);
         SkipNote note = new SkipNote(from, to, SkipReason.DROPPED_UNREADABLE.wire);
         try (WriteBatch batch = new WriteBatch();
              org.rocksdb.WriteOptions options = new org.rocksdb.WriteOptions().setSync(true)) {
@@ -389,55 +402,66 @@ final class StateHistoryQueue implements AutoCloseable {
             batch.put(metaCf, skipKey(from), skipValue(note));
             db.write(options, batch);
         }
-        if (bytes >= 0) {
-            sealed(from, to, bytes); // memory and the counter lose the range as after a seal
-        } else {
-            forget(from, to);
-        }
+        // The counter is an admission bound: it loses exactly the bytes deleted, or nothing when they could not be
+        // measured (it then stays above the bytes held until a restart recounts them, never below).
+        sealed(from, to, Math.max(0, bytes));
         log.warn("State history: dropped the unreadable queued heights {}..{}; they are a gap until "
                 + "'appchain history import' fills it", from, to);
         return note;
     }
 
-    /** The bytes the queue holds for heights {@code [from, to]}; {@code -1} if they cannot all be read. */
-    private long storedBytes(long from, long to) {
+    /** The value bytes the queue holds for heights {@code [from, to]} in {@code snapshot}; {@code -1} if unreadable. */
+    private long storedBytes(org.rocksdb.Snapshot snapshot, long from, long to) throws RocksDBException {
         byte[] noCopy = new byte[0];
         long bytes = 0;
         try (Slice bound = new Slice(StateChangeRecordCodec.key(to + 1, 0));
-             ReadOptions options = new ReadOptions().setIterateUpperBound(bound);
+             ReadOptions options = new ReadOptions().setSnapshot(snapshot).setIterateUpperBound(bound);
              RocksIterator iterator = db.newIterator(queueCf, options)) {
             for (iterator.seek(StateChangeRecordCodec.key(from, 0)); iterator.isValid(); iterator.next()) {
                 bytes += iterator.value(noCopy);
             }
             iterator.status();
             return bytes;
-        } catch (RocksDBException unreadable) {
+        } catch (RocksDBException failure) {
+            if (failure.getStatus() == null || failure.getStatus().getCode() != org.rocksdb.Status.Code.Corruption) {
+                throw failure;
+            }
             return -1;
         }
     }
 
-    /** Whether {@code height}'s record reads and decodes; a read error other than corruption is thrown. */
-    private static boolean readable(QueueSnapshot snapshot, long height) throws RocksDBException {
-        java.util.Optional<QueuedRecord> record;
+    /**
+     * Whether {@code height}'s record reads and decodes: its own parts are point-read ({@code 0, 1, ...}) until one
+     * is absent or its lookup reports corruption, and what was read must decode whole. A lookup past the last part can
+     * land in a neighbour's damaged block; that corruption is not the record's. Any other read error is thrown.
+     */
+    private boolean readable(ReadOptions read, long height) throws RocksDBException {
+        List<byte[]> parts = new ArrayList<>();
         try {
-            record = snapshot.read(height);
-        } catch (RocksDBException failure) {
-            if (failure.getStatus() != null
-                    && failure.getStatus().getCode() == org.rocksdb.Status.Code.Corruption) {
-                return false;
+            byte[] part;
+            while ((part = db.get(queueCf, read, StateChangeRecordCodec.key(height, parts.size()))) != null) {
+                parts.add(part);
             }
-            throw failure;
-        } catch (IllegalStateException missingPart) {
-            return false;
+        } catch (RocksDBException failure) {
+            if (failure.getStatus() == null || failure.getStatus().getCode() != org.rocksdb.Status.Code.Corruption) {
+                throw failure;
+            }
         }
-        if (record.isEmpty()) {
+        if (parts.isEmpty()) {
             return false;
         }
         try {
-            StateChangeRecordCodec.decode(record.get().parts());
+            StateChangeRecordCodec.decode(parts);
             return true;
         } catch (RuntimeException malformed) {
             return false;
+        }
+    }
+
+    /** Flushes the queue's memtable to a table file (tests: damage on disk). */
+    void flushForTesting() throws RocksDBException {
+        try (org.rocksdb.FlushOptions options = new org.rocksdb.FlushOptions().setWaitForFlush(true)) {
+            db.flush(options, queueCf);
         }
     }
 
