@@ -182,9 +182,14 @@ nesting).
   `prove` with the store options and without `--archive` to read from the store alone.
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
-- A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
-  many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
-  runs, which blocks and proofs share. Raise it on disks with IOPS to spare.
+- A prune pass reads every retained trie node once, then scans the stored nodes and deletes the ones it did not reach.
+  `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how many workers read in parallel: more workers finish
+  the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. Raise it on disks
+  with IOPS to spare.
+- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute (or
+  the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
+  is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
+  pass: the mark does not resume across restarts.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
   an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
 
