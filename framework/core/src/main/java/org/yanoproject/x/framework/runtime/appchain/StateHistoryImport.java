@@ -198,12 +198,18 @@ public final class StateHistoryImport {
             }
             if (local.present(StateHistorySource.Kind.SEGMENT, segment.name())) {
                 alreadyPresent.add(segment.name());
-            } else if (segment.to() > tip) {
+                continue;
+            }
+            boolean above = segment.to() > tip;
+            // Its heights would hold the node's body archive back for good: they could never be archived.
+            boolean noBodies = request.archiveBodies() && !segment.hasBodies();
+            if (above) {
                 aboveTip.add(segment.name());
-            } else if (request.archiveBodies() && !segment.hasBodies()) {
-                // Its heights would hold the node's body archive back for good: they could never be archived.
+            }
+            if (noBodies) {
                 withoutBodies.add(segment.name());
-            } else {
+            }
+            if (!above && !noBodies) {
                 local.requireAbsent(StateHistorySource.Kind.SEGMENT, segment.name());
                 segments.add(segment);
             }

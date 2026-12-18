@@ -321,7 +321,23 @@ class StateHistoryImportTest {
         assertThat(report.whyUncovered()).containsExactly(StateHistoryImport.Report.Uncovered.ABOVE_TIP);
     }
 
-    /** F1: the segments over a gap are checked as one contiguous run, from one base, not one base per segment. */
+    /** One segment above the trusted tip and without a body part is reported for both reasons. */
+    @Test
+    void aSegmentWithBothReasonsIsReportedForBoth() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        long tip = gaps.getFirst()[1] - 2;
+        StateHistoryImport.Report report = StateHistoryImport.run(new StateHistoryImport.Request(archive(node),
+                StateHistorySource.local(archive(replay)), StateHistoryArchiveFixture.CHAIN_ID, genesis(), profile(),
+                trust(tip), gaps, directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES,
+                true), message -> { });
+        assertThat(report.aboveTip()).hasSize(1);
+        assertThat(report.withoutBodies()).contains(report.aboveTip().getFirst());
+        assertThat(report.segments()).isEmpty();
+        assertThat(report.whyUncovered()).containsExactlyInAnyOrder(StateHistoryImport.Report.Uncovered.ABOVE_TIP,
+                StateHistoryImport.Report.Uncovered.NO_BODY_PART);
+    }
+
+    /** F1:the segments over a gap are checked as one contiguous run, from one base, not one base per segment. */
     @Test
     void aContiguousRunIsCheckedFromOneBase() throws Exception {
         List<long[]> gaps = node.queue.gaps(HEIGHTS);
