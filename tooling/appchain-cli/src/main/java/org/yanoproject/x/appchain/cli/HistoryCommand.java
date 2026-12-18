@@ -432,14 +432,24 @@ final class HistoryCommand {
             terminal.warn("The node lists only its first gaps; run import again for the rest");
         }
         if (!report.uncovered().isEmpty()) {
-            String bodies = "set storage.history.archive-bodies on the replay archive node, replay, and import again";
-            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + switch (report.whyUncovered()) {
-                case NOT_SEALED -> ". The source holds no segment for these heights yet; wait until the replay "
-                        + "archive node has sealed past them and import again";
-                case NO_BODY_PART -> ". The source's segments for these heights have no body part (" + bodies + ")";
-                case BOTH -> ". Some of the source's segments for these heights have no body part (" + bodies
-                        + "); the rest are not sealed yet";
-            });
+            Set<StateHistoryImport.Report.Uncovered> causes = report.whyUncovered();
+            String some = causes.size() > 1 ? "some of " : "";
+            List<String> why = new ArrayList<>();
+            if (causes.contains(StateHistoryImport.Report.Uncovered.NO_BODY_PART)) {
+                why.add("the source's segments for " + some + "these heights have no body part (set "
+                        + "storage.history.archive-bodies on the replay archive node, replay, and import again)");
+            }
+            if (causes.contains(StateHistoryImport.Report.Uncovered.ABOVE_TIP)) {
+                why.add("the source's segments for " + some + "these heights reach above the trusted tip (import "
+                        + "again once the node has committed past them)");
+            }
+            if (causes.contains(StateHistoryImport.Report.Uncovered.NOT_SEALED)) {
+                why.add("the source holds no segment for " + some + "these heights yet (wait until the replay "
+                        + "archive node has sealed past them and import again)");
+            }
+            String reason = String.join("; ", why);
+            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". "
+                    + Character.toUpperCase(reason.charAt(0)) + reason.substring(1));
         }
         if (!report.entryPartsUnrestored().isEmpty()) {
             throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "

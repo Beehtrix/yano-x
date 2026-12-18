@@ -87,13 +87,35 @@ public final class StateHistoryImport {
                          List<String> entryPartsRestored, List<String> entryPartsUnrestored,
                          List<String> entryPartsImported) {
 
-        /** Why heights are still uncovered: no segment of the source yet, segments without a body part, or both. */
-        public enum Uncovered { NOT_SEALED, NO_BODY_PART, BOTH }
+        /**
+         * Why heights are still uncovered: a segment of the source holds them but has no body part, or reaches above
+         * the trusted tip, or no segment of the source holds them yet.
+         */
+        public enum Uncovered { NO_BODY_PART, ABOVE_TIP, NOT_SEALED }
 
-        /** Whether {@link #uncovered} heights lie in the {@link #withoutBodies} segments, in none, or in some. */
-        public Uncovered whyUncovered() {
+        /** The causes that apply to some {@link #uncovered} height; empty when nothing is uncovered. */
+        public java.util.Set<Uncovered> whyUncovered() {
+            List<String> heldElsewhere = new ArrayList<>(withoutBodies);
+            heldElsewhere.addAll(aboveTip);
+            java.util.Set<Uncovered> causes = java.util.EnumSet.noneOf(Uncovered.class);
+            for (long[] gap : uncovered) {
+                if (heightsIn(gap, withoutBodies) > 0) {
+                    causes.add(Uncovered.NO_BODY_PART);
+                }
+                if (heightsIn(gap, aboveTip) > 0) {
+                    causes.add(Uncovered.ABOVE_TIP);
+                }
+                if (heightsIn(gap, heldElsewhere) < gap[1] - gap[0] + 1) {
+                    causes.add(Uncovered.NOT_SEALED);
+                }
+            }
+            return causes;
+        }
+
+        /** How many heights of {@code gap} the named segments hold together. */
+        private static long heightsIn(long[] gap, List<String> segments) {
             List<long[]> merged = new ArrayList<>();
-            withoutBodies.stream().map(name -> StateHistorySegment.parseName(name).orElseThrow())
+            segments.stream().map(name -> StateHistorySegment.parseName(name).orElseThrow())
                     .sorted(java.util.Comparator.comparingLong(range -> range[0])).forEach(range -> {
                         long[] last = merged.isEmpty() ? null : merged.getLast();
                         if (last != null && range[0] <= last[1] + 1) {
@@ -102,18 +124,11 @@ public final class StateHistoryImport {
                             merged.add(new long[]{range[0], range[1]});
                         }
                     });
-            long total = 0;
-            long inWithoutBodies = 0;
-            for (long[] gap : uncovered) {
-                total += gap[1] - gap[0] + 1;
-                for (long[] range : merged) {
-                    long from = Math.max(gap[0], range[0]);
-                    long to = Math.min(gap[1], range[1]);
-                    inWithoutBodies += Math.max(0, to - from + 1);
-                }
+            long held = 0;
+            for (long[] range : merged) {
+                held += Math.max(0, Math.min(gap[1], range[1]) - Math.max(gap[0], range[0]) + 1);
             }
-            return inWithoutBodies == 0 ? Uncovered.NOT_SEALED
-                    : inWithoutBodies == total ? Uncovered.NO_BODY_PART : Uncovered.BOTH;
+            return held;
         }
     }
 

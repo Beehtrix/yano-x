@@ -245,7 +245,7 @@ class StateHistoryImportTest {
             assertThat(range[0] <= gaps.getFirst()[1] && range[1] >= gaps.getFirst()[0]).isTrue();
         });
         assertThat(report.uncovered()).containsExactly(gaps.getFirst());
-        assertThat(report.whyUncovered()).isEqualTo(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
+        assertThat(report.whyUncovered()).containsExactly(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
         assertThat(segmentNames(node)).isEqualTo(before);
         assertThat(stagingDirectories()).isEmpty();
         // The same source imports on a node without the body archive.
@@ -281,32 +281,44 @@ class StateHistoryImportTest {
     @Test
     void theReportSaysWhyAGapStays() {
         List<String> withoutBodies = List.of("1-10-0123456789abcdef", "11-20-0123456789abcdef");
-        assertThat(report(withoutBodies, new long[]{5, 20}).whyUncovered())
-                .isEqualTo(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
-        assertThat(report(withoutBodies, new long[]{15, 25}).whyUncovered())
-                .isEqualTo(StateHistoryImport.Report.Uncovered.BOTH);
-        assertThat(report(withoutBodies, new long[]{21, 25}).whyUncovered())
-                .isEqualTo(StateHistoryImport.Report.Uncovered.NOT_SEALED);
-        assertThat(report(List.of(), new long[]{1, 5}).whyUncovered())
-                .isEqualTo(StateHistoryImport.Report.Uncovered.NOT_SEALED);
+        List<String> aboveTip = List.of("21-30-0123456789abcdef");
+        assertThat(report(withoutBodies, List.of(), new long[]{5, 20}).whyUncovered())
+                .containsExactly(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
+        assertThat(report(withoutBodies, List.of(), new long[]{15, 25}).whyUncovered())
+                .containsExactly(StateHistoryImport.Report.Uncovered.NO_BODY_PART,
+                        StateHistoryImport.Report.Uncovered.NOT_SEALED);
+        assertThat(report(withoutBodies, aboveTip, new long[]{15, 25}).whyUncovered())
+                .containsExactly(StateHistoryImport.Report.Uncovered.NO_BODY_PART,
+                        StateHistoryImport.Report.Uncovered.ABOVE_TIP);
+        assertThat(report(List.of(), aboveTip, new long[]{25, 35}).whyUncovered())
+                .containsExactly(StateHistoryImport.Report.Uncovered.ABOVE_TIP,
+                        StateHistoryImport.Report.Uncovered.NOT_SEALED);
+        assertThat(report(List.of(), List.of(), new long[]{1, 5}).whyUncovered())
+                .containsExactly(StateHistoryImport.Report.Uncovered.NOT_SEALED);
     }
 
-    private static StateHistoryImport.Report report(List<String> withoutBodies, long[] uncovered) {
-        return new StateHistoryImport.Report(List.of(), List.of(), List.of(), List.of(), withoutBodies, 0,
+    private static StateHistoryImport.Report report(List<String> withoutBodies, List<String> aboveTip,
+                                                    long[] uncovered) {
+        return new StateHistoryImport.Report(List.of(), List.of(), List.of(), aboveTip, withoutBodies, 0,
                 List.<long[]>of(uncovered), List.of(), List.of(), List.of(), List.of());
     }
 
-    /** A segment the source holds above the trusted tip is not imported: its roots cannot be checked yet. */
+    /**
+     * A segment the source holds above the trusted tip is not imported: its roots cannot be checked yet. The gap it
+     * would fill stays, and the report says why: above the tip, not unsealed.
+     */
     @Test
     void segmentsAboveTheTrustedTipAreLeftOut() throws Exception {
-        List<long[]> gaps = List.of(new long[]{1, HEIGHTS});
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        long tip = gaps.getFirst()[1] - 2; // the replay node's last segment over the gap reaches above it
         StateHistoryImport.Report report = StateHistoryImport.run(new StateHistoryImport.Request(archive(node),
                 StateHistorySource.local(archive(replay)), StateHistoryArchiveFixture.CHAIN_ID, genesis(), profile(),
-                trust(HEIGHTS - 3), gaps, directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES,
+                trust(tip), gaps, directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES,
                 false), message -> { });
         assertThat(report.aboveTip()).hasSize(1);
-        assertThat(report.segments()).noneMatch(name -> StateHistorySegment.parseName(name).orElseThrow()[1]
-                > HEIGHTS - 3);
+        assertThat(report.segments()).noneMatch(name -> StateHistorySegment.parseName(name).orElseThrow()[1] > tip);
+        assertThat(report.uncovered()).isNotEmpty();
+        assertThat(report.whyUncovered()).containsExactly(StateHistoryImport.Report.Uncovered.ABOVE_TIP);
     }
 
     /** F1: the segments over a gap are checked as one contiguous run, from one base, not one base per segment. */
