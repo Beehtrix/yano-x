@@ -1551,6 +1551,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
+        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile.
+        long request = catchUpSelection.inFlight();
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
@@ -1558,7 +1560,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         }
         AppChainEngine currentEngine = engine;
         if (currentEngine == null || blocks.isEmpty()) {
-            catchUpSelection.replied();
+            catchUpSelection.replied(request);
             return;
         }
         log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
@@ -1566,7 +1568,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         // Pipelined: once the batch is applied, the next request may go; if it moved the tip and the peer is still
         // ahead, ask for the next range at once instead of at the next tick. One request is in flight at a time.
         currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
-            catchUpSelection.replied();
+            catchUpSelection.replied(request);
             if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
                 requestCatchUpNow();
             }
@@ -1610,6 +1612,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         private int startPeer;
         private long lastRequestTip = -1;
         private long inFlightSince = -1;
+        /** The id of the last request sent; ids start at 1. */
+        private long lastRequest;
 
         CatchUpSelection() {
             this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
@@ -1619,9 +1623,19 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.clock = clock;
         }
 
-        /** A reply arrived: the next request may go. */
-        synchronized void replied() {
-            inFlightSince = -1;
+        /** The id of the request in flight, or -1 when none is. */
+        synchronized long inFlight() {
+            return inFlightSince >= 0 ? lastRequest : -1;
+        }
+
+        /**
+         * The reply to request {@code request} (from {@link #inFlight()} when it arrived) was handled: the next request
+         * may go, unless a newer one was sent meanwhile (the reply wait passed), which stays in flight.
+         */
+        synchronized void replied(long request) {
+            if (request == lastRequest) {
+                inFlightSince = -1;
+            }
         }
 
         /** Ask one connected peer for the heights above {@code tip}; returns the peer asked, or null. */
@@ -1640,6 +1654,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 if (peerClient.isConnected() && peerClient.requestCatchUp(chainId, tip + 1, tip + 50)) {
                     startPeer = index;
                     inFlightSince = now;
+                    lastRequest++;
                     return peerClient;
                 }
             }
