@@ -189,8 +189,8 @@ nesting).
   `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how many workers read in parallel: more workers finish
   the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. Raise it on disks
   with IOPS to spare.
-- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute after
-  the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
+- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute (or
+  the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
   is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
   pass: the mark does not resume across restarts.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at

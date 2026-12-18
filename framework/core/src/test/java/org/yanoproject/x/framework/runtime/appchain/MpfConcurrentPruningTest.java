@@ -320,9 +320,11 @@ class MpfConcurrentPruningTest {
             long stored = storedNodeCount(ledger.mpfNodeStore());
             MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) ledger.stateBackend();
             long[] interruptedAt = new long[1];
+            boolean[] reachedSweep = new boolean[1];
             backend.pruneHook = phase -> {
                 if (phase.equals("sweep")) {
                     // The runtime's shutdown interrupts the pass's thread; here it lands as the sweep starts.
+                    reachedSweep[0] = true;
                     interruptedAt[0] = System.nanoTime();
                     Thread.currentThread().interrupt();
                 }
@@ -335,7 +337,7 @@ class MpfConcurrentPruningTest {
                 Thread.interrupted();
                 backend.pruneHook = null;
             }
-            assertThat(interruptedAt[0]).as("the pass reached the sweep").isPositive();
+            assertThat(reachedSweep[0]).as("the pass reached the sweep").isTrue();
             assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - interruptedAt[0])).isLessThan(5);
             assertThat(ledger.mpfProofGcCompletedWatermark()).as("the pass did not complete").isLessThan(15);
             assertThat(storedNodeCount(ledger.mpfNodeStore())).isGreaterThan(expected.size()).isLessThanOrEqualTo(
