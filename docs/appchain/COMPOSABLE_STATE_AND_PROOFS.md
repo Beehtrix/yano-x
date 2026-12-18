@@ -115,7 +115,9 @@ The node retains every root in the configured contiguous height horizon, advance
 pass runs in the background: blocks, reads and proofs do not wait for it. Disk space comes back as
 RocksDB's automatic compaction processes the deletes, so the MPF column family shrinks after the pass
 completes, not at its end. A failure disables further pruning for that runtime generation and
-is reported under `stateCommitment.proofPruning`; consensus continues. Cardano History is
+is reported under `stateCommitment.proofPruning`; consensus continues. A pass that cannot read the
+anchored heights it must keep (below) is deferred instead: it prunes nothing, `deferred` says why,
+and the next pass tries again. Cardano History is
 append-only, so a recent retained root still proves facts from older epochs even when the node no
 longer generates a proof against an older anchor height. Already-issued proofs remain verifiable.
 

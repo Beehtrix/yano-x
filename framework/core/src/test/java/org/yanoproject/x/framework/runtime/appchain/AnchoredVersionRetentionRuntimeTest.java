@@ -42,6 +42,10 @@ class AnchoredVersionRetentionRuntimeTest {
     @TempDir
     Path directory;
 
+    /** While set, the stable anchored height or the anchored heights fail to read (as a failed ledger read would). */
+    private final AtomicReference<RuntimeException> stableReadFailure = new AtomicReference<>();
+    private final AtomicReference<RuntimeException> anchoredReadFailure = new AtomicReference<>();
+
     @Test
     void aPendingAnchorIsServedBeforeItIsStableAndKeptWhenPromotedAfterLeavingTheWindow() throws Exception {
         AtomicLong stable = new AtomicLong(3);
@@ -155,7 +159,7 @@ class AnchoredVersionRetentionRuntimeTest {
             }
 
             @Override
-            protected long[] anchoredHeights() {
+            protected long[] anchoredHeights(long stableAnchorHeight) {
                 long[] readNow = anchored.get().clone();
                 if (armed.compareAndSet(true, false)) {
                     // Right after this read, a member co-signs target 6: it registers 6, then checks its version.
@@ -291,6 +295,190 @@ class AnchoredVersionRetentionRuntimeTest {
             assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isPositive();
             assertThat(runtime.ledger.mpfProofGcCompletedAtMillis()).isPositive();
             assertRetained(runtime, 3, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * I14: a scheduled pass whose anchored heights cannot be read (an unreadable journal, or one that lost the stable
+     * anchor) is deferred: it deletes nothing, moves neither the watermark nor the pins, is not recorded as completed
+     * and does not degrade pruning. The status says why. The next pass that reads them runs in full.
+     */
+    @Test
+    void aScheduledPassThatCannotReadTheAnchoredHeightsIsDeferredAndTheNextOneRuns() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("deferred", new AtomicLong(3), new AtomicReference<>(new long[]{3, 6}),
+                events);
+        try {
+            fill(runtime);
+            runtime.proofPruningTickForTesting();
+            assertRetained(runtime, 3, 6, 11, 12);
+            long completedAt = ((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue();
+            assertThat(completedAt).isPositive();
+            addBlocks(runtime, 2);
+
+            anchoredReadFailure.set(new IllegalStateException("the anchor confirmation journal is unreadable"));
+            runtime.proofPruningTickForTesting();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(11);
+            assertRetained(runtime, 3, 6, 11, 12);
+            Map<?, ?> deferred = pruningStatus(runtime);
+            assertThat((String) deferred.get("deferred")).contains("journal is unreadable");
+            assertThat(deferred.get("degraded")).isEqualTo(false);
+            assertThat(((Number) deferred.get("lastCompletedAt")).longValue()).isEqualTo(completedAt);
+            assertThat(deferred.get("requestedPins")).isEqualTo(List.of(3L, 6L));
+            assertThat(deferred.get("pinnedHeights")).isEqualTo(List.of(3L, 6L));
+
+            // The operator call reports the deferral, not "nothing to prune".
+            assertThatThrownBy(() -> runtime.pruneStateProofsBefore(13))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("deferred")
+                    .hasMessageContaining("journal is unreadable");
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(11);
+
+            anchoredReadFailure.set(null);
+            runtime.proofPruningTickForTesting();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(13);
+            assertRetained(runtime, 3, 6);
+            Map<?, ?> resumed = pruningStatus(runtime);
+            assertThat(resumed.containsKey("deferred")).isFalse();
+            assertThat(((Number) resumed.get("lastCompletedAt")).longValue()).isGreaterThanOrEqualTo(completedAt);
+            assertThat(((Number) resumed.get("lastRetainFrom")).longValue()).isEqualTo(13);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * A failed read of the stable anchored height (for example a transient ledger read error) defers that pass only:
+     * pruning is not degraded, and the next scheduled pass runs once the read works again, without a restart.
+     */
+    @Test
+    void aTransientReadFailureDoesNotDisableLaterScheduledPasses() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("transient", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            stableReadFailure.set(new RuntimeException("org.rocksdb.RocksDBException: transient read failure"));
+            runtime.proofPruningTickForTesting();
+            runtime.proofPruningTickForTesting();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(1);
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(pruningStatus(runtime).containsKey("failure")).isFalse();
+            assertThat((String) pruningStatus(runtime).get("deferred")).contains("transient read failure");
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isZero();
+
+            stableReadFailure.set(null);
+            runtime.proofPruningTickForTesting();
+            assertRetained(runtime, 3, 11, 12);
+            assertThat(pruningStatus(runtime).containsKey("deferred")).isFalse();
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isPositive();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * A scheduled pass reads its height before it takes the pruning lock. An operator prune that moves the watermark
+     * past that height in between leaves the pass nothing to do: it prunes nothing and does not degrade pruning.
+     */
+    @Test
+    void aScheduledPassOvertakenByAnOperatorPruneDoesNotDegrade() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("overtaken", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            addBlocks(runtime, 2);
+            MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) runtime.ledger.stateBackend();
+            // The tick asks for 13 (tip 14, window 2); an operator prune to 14 gets the lock first.
+            backend.beforePruneLockHook = () -> {
+                backend.beforePruneLockHook = null;
+                assertThat(runtime.pruneStateProofsBefore(14)).isPositive();
+            };
+            runtime.proofPruningTickForTesting();
+            assertThat(backend.beforePruneLockHook).as("the operator prune ran first").isNull();
+
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(14);
+            assertThat(runtime.stateRetained(3)).isTrue();
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(pruningStatus(runtime).containsKey("failure")).isFalse();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * A pass that returns before it reads the pins (here: an export lease holds the window) leaves the deferral
+     * reported while the last read failed, and is not recorded as completed.
+     */
+    @Test
+    void aPassThatDoesNotReadThePinsKeepsTheDeferralReported() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("deferral-kept", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            anchoredReadFailure.set(new IllegalStateException("the anchor confirmation journal is unreadable"));
+            runtime.proofPruningTickForTesting();
+            assertThat((String) pruningStatus(runtime).get("deferred")).contains("journal is unreadable");
+
+            // An export lease at the oldest provable height: the next pass returns before it reads the pins.
+            try (StateExporter.Lease lease = runtime.ledger.stateExporter().lease(1, 1_000)) {
+                runtime.proofPruningTickForTesting();
+                assertThat(lease.active()).isTrue();
+            }
+            assertThat((String) pruningStatus(runtime).get("deferred")).contains("journal is unreadable");
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isZero();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(1);
+
+            anchoredReadFailure.set(null);
+            runtime.proofPruningTickForTesting();
+            assertThat(pruningStatus(runtime).containsKey("deferred")).isFalse();
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isPositive();
+            assertRetained(runtime, 3, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * A diffusion-only node (no sequencer) opens no ledger, so no prune pass is scheduled: pruning neither runs nor
+     * degrades.
+     */
+    @Test
+    void aDiffusionOnlyNodeSchedulesNoPrunePass() throws Exception {
+        byte[] seed = new byte[32];
+        Arrays.fill(seed, (byte) 75);
+        String member = HexFormat.of().formatHex(KeyGenUtil.getPublicKeyFromPrivateKey(seed));
+        AppChainConfig diffusionOnly = AppChainConfig.builder("diffusion-only")
+                .signingKeyHex(HexFormat.of().formatHex(seed))
+                .memberKeysHex(Set.of(member))
+                .threshold(1)
+                .stateMachineId(OrderedLogStateMachine.ID)
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(StorageTierSettings.TIER, "archive",
+                        StorageTierSettings.INTERVAL_SECONDS, "1",
+                        AppLedgerOperatingProfile.SETTING, AppLedgerOperatingProfile.STANDALONE.id()))
+                .build();
+        assertThat(diffusionOnly.sequencingEnabled()).isFalse();
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = new AppLedgerRuntime(diffusionOnly, 424242, events, null,
+                directory.resolve("diffusion-only").toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+        try {
+            runtime.start();
+            // A scheduled pass would run within the 1 s interval.
+            Thread.sleep(2_500);
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(pruningStatus(runtime).containsKey("failure")).isFalse();
+            assertThat(((Number) pruningStatus(runtime).get("lastStartedAt")).longValue()).isZero();
         } finally {
             runtime.close();
             events.close();
@@ -459,6 +647,15 @@ class AnchoredVersionRetentionRuntimeTest {
         }
     }
 
+    private static void addBlocks(AppLedgerRuntime runtime, int count) throws InterruptedException {
+        long tip = runtime.tipHeight();
+        for (int index = 0; index < count; index++) {
+            runtime.submit("history", ("more-" + tip + "-" + index).getBytes(StandardCharsets.UTF_8));
+            long expected = tip + index + 1;
+            await(() -> runtime.tipHeight() >= expected);
+        }
+    }
+
     private void fill(AppLedgerRuntime runtime) throws InterruptedException {
         runtime.start();
         for (int index = 0; index < BLOCKS; index++) {
@@ -481,14 +678,23 @@ class AnchoredVersionRetentionRuntimeTest {
                 LoggerFactory.getLogger(getClass())) {
             @Override
             protected long stableAnchoredHeight() {
+                throwIfSet(stableReadFailure);
                 return stable.get();
             }
 
             @Override
-            protected long[] anchoredHeights() {
+            protected long[] anchoredHeights(long stableAnchorHeight) {
+                throwIfSet(anchoredReadFailure);
                 return anchored.get().clone();
             }
         };
+    }
+
+    private static void throwIfSet(AtomicReference<RuntimeException> failure) {
+        RuntimeException set = failure.get();
+        if (set != null) {
+            throw set;
+        }
     }
 
     static Map<?, ?> pruningStatus(AppLedgerRuntime runtime) {

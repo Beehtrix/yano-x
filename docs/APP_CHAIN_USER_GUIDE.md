@@ -2154,7 +2154,12 @@ heights that no anchor references. The default is 10,000 heights in the prune
 tiers and 2,000 in `archive`. The node also records
 at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
 window, so the journal still holds the latest stable anchor; at the default
-cadence the chain makes a few. The history window ends `keep-blocks` below the
+cadence the chain makes a few. When a pass cannot read the anchored heights (an
+unreadable confirmation journal, a journal that no longer holds the stable
+anchor because an L1 rollback rewound it meanwhile, or a failed read), it is
+deferred: it prunes nothing, and the status reports why under
+`stateCommitment.proofPruning.deferred`. The next scheduled pass tries again;
+an operator prune fails with the reason. The history window ends `keep-blocks` below the
 last confirmed L1 anchor: a chain without anchors prunes no history.
 
 Below the history window, a `prune-history` node strips message **bodies** and

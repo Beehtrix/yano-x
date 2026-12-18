@@ -119,9 +119,9 @@ class MpfProofPruningRuntimeTest {
             commit(ledger, 2);
             ledger.pruneStateProofsBefore(2);
 
-            assertThatThrownBy(() -> ledger.pruneStateProofsBefore(1))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("cannot restore");
+            // A height below the already pruned one prunes nothing and never fails: the watermark stays.
+            assertThat(ledger.pruneStateProofsBefore(1)).isZero();
+            assertThat(ledger.stateBackend().oldestProvableHeight()).isEqualTo(2);
             assertThatThrownBy(() -> ledger.pruneStateProofsBefore(3))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("finalized tip");

@@ -798,22 +798,29 @@ final class AnchorService {
 
     /**
      * Every anchored height this node has recorded as confirmed on L1 (ADR-071 I14): the confirmation journal's, and
-     * those recorded when they left it. An unreadable journal names none of its entries. The journal is read first:
-     * {@link #appendToHistory} writes the record before the journal, so a height leaving the journal between the two
-     * reads is in the record.
+     * those recorded when they left it. The journal is read first: {@link #appendToHistory} writes the record before
+     * the journal, so a height leaving the journal between the two reads is in the record. Throws when either cannot
+     * be decoded, or when the journal no longer holds {@code stableAnchorHeight} (read from it earlier; above 0): an
+     * L1 rollback rewound it meanwhile, so the stable height is stale. Proof pruning then defers its pass.
      */
-    static long[] recordedAnchoredHeights(AppLedgerStore ledger) {
+    static long[] recordedAnchoredHeights(AppLedgerStore ledger, long stableAnchorHeight) {
         byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
-        java.util.stream.LongStream heights = Arrays.stream(earlierAnchoredHeights(ledger));
-        if (encoded != null && encoded.length > 0) {
-            try {
-                heights = java.util.stream.LongStream.concat(heights,
-                        AnchorConfirmations.decode(encoded).stream().mapToLong(Confirmation::toHeight));
-            } catch (IllegalArgumentException unreadable) {
-                // An unreadable journal names no confirmed anchor.
-            }
+        List<Confirmation> journal;
+        try {
+            journal = encoded == null || encoded.length == 0 ? List.of() : AnchorConfirmations.decode(encoded);
+        } catch (IllegalArgumentException unreadable) {
+            throw new IllegalStateException("the anchor confirmation journal is unreadable", unreadable);
         }
-        return heights.toArray();
+        if (stableAnchorHeight > 0 && journal.stream().noneMatch(entry -> entry.toHeight() == stableAnchorHeight)) {
+            throw new IllegalStateException("the anchor confirmation journal no longer holds the L1-stable anchor at "
+                    + "height " + stableAnchorHeight);
+        }
+        byte[] earlier = ledger.metaBytes(META_ANCHOR_EARLIER_HEIGHTS);
+        if (earlier != null && earlier.length % Long.BYTES != 0) {
+            throw new IllegalStateException("the record of anchors that left the confirmation journal is unreadable");
+        }
+        return java.util.stream.LongStream.concat(Arrays.stream(decodeHeights(earlier)),
+                journal.stream().mapToLong(Confirmation::toHeight)).toArray();
     }
 
     /** Heights as consecutive big-endian longs. */

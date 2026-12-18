@@ -80,6 +80,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * {@code "sweep"} before the sweep.
      */
     volatile Consumer<String> pruneHook;
+    /** Tests only: called on the pruning thread before the pass takes the pruning lock. */
+    volatile Runnable beforePruneLockHook;
     /** The last pass's mark: nodes marked and the largest pending stack, for its end-of-pass log. */
     private long lastMarkCount;
     private int lastMarkPeakPending;
@@ -321,10 +323,12 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     /**
      * {@link #pruneBefore(long)}, with {@code recheck} applied under the write lock: the prune goes no further than it
-     * allows, and prunes nothing when it allows nothing or only heights already pruned. Below the retained height it
+     * allows, and prunes nothing when it allows nothing or only heights already pruned. A height below the already
+     * pruned one prunes nothing ({@code 0}), never a failure. Below the retained height it
      * keeps the versions of {@code pinned} (ADR-071 D9, I14: the anchored heights from the latest L1-stable anchor on)
      * that are still stored, and drops every earlier pin. {@code pinned} is read under the write lock, so a pin
-     * registered before the pass takes the lock is honoured. The mark uses {@code markThreads} workers.
+     * registered before the pass takes the lock is honoured; when it returns null the pass is deferred and changes
+     * nothing ({@code 0}). The mark uses {@code markThreads} workers.
      *
      * <p>A pass holds the exclusive state lock only for its start: it decides the retained heights at the locked tip,
      * durably advances the watermark and the pins, starts recording the node keys later blocks stage, and takes a
@@ -350,6 +354,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      * </ul>
      */
     int pruneBefore(long requestedHeight, LockedRetention recheck, Supplier<long[]> pinned, int markThreads) {
+        Runnable beforeLock = beforePruneLockHook;
+        if (beforeLock != null) {
+            beforeLock.run();
+        }
         pruning.lock();
         try {
             return prunePass(requestedHeight, recheck, pinned, markThreads);
@@ -388,8 +396,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 retainFromHeight = leased;
             }
             if (retainFromHeight < current) {
-                throw new IllegalArgumentException(
-                        "MPF proof pruning cannot restore an older proof height");
+                // Already pruned past it (for example by another pass since the caller read the watermark): a
+                // pruned version never comes back, so there is nothing to do.
+                return 0;
             }
             if (retainFromHeight < 1 || retainFromHeight > tip) {
                 throw new IllegalArgumentException(
@@ -397,7 +406,10 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
             }
             // The pins are read here, under the write lock, so they include every pin registered before this point.
             // A pin can only keep a version that is still stored: one inside the current window, or one kept before.
-            long[] requestedPins = Objects.requireNonNull(pinned.get(), "pinned heights");
+            long[] requestedPins = pinned.get();
+            if (requestedPins == null) {
+                return 0; // deferred: the pins could not be read, so neither they nor the watermark move
+            }
             long[] previousPins = ledger.mpfProofPinnedHeights();
             long finalRetainFrom = retainFromHeight;
             pins = Arrays.stream(requestedPins)

@@ -947,7 +947,7 @@ public final class AppLedgerStore implements AutoCloseable {
 
     /**
      * {@link #pruneStateProofsBefore(long, MpfAuthenticatedStateBackend.LockedRetention, long[], int)} with the pins
-     * read under the MPF backend's write lock (ADR-071 I14).
+     * read under the MPF backend's write lock (ADR-071 I14). Pins that read as null defer the pass: it prunes nothing.
      */
     int pruneStateProofsBefore(long retainFromHeight, MpfAuthenticatedStateBackend.LockedRetention recheck,
                                Supplier<long[]> pinned, int markThreads) {
