@@ -63,12 +63,20 @@ class StateHistoryEntryPartsBenchmark {
         Path base = Files.createDirectories(Path.of(System.getProperty("adr076.dir", directory.toString()))
                 .resolve("growth-" + System.nanoTime()));
         Path bucket = Files.createDirectories(base.resolve("bucket"));
-        StateHistorySettings settings = StateHistorySettings.DEFAULTS.withSealing(10_000, 1L << 30, 900)
-                .withSnapshots(every, 2).withUpload(new StateHistorySettings.Upload(List.of("bench"),
-                        StateHistorySettings.LocalRetention.parse("all"), 0));
+        // The ledger commits each block with a synced write; adr076.ledgerDir may put it on a faster volume (a RAM
+        // disk), while the archive and the bucket stay under adr076.dir.
+        Path ledger = Path.of(System.getProperty("adr076.ledgerDir", base.toString())).resolve(base.getFileName()
+                + "-ledger");
+        // Sealed and folded at every multiple of the step, so a fold never waits for the next seal.
+        long step = Math.min(10_000, every);
+        StateHistorySettings defaults = StateHistorySettings.DEFAULTS;
+        StateHistorySettings settings = new StateHistorySettings(defaults.queueMaxBytes(), defaults.minFreeBytes(),
+                defaults.maxRecordBytes(), Optional.of(base.resolve("archive").toString()), step, 1L << 30, 900,
+                every, 2, Optional.empty(), new StateHistorySettings.Upload(List.of("bench"),
+                StateHistorySettings.LocalRetention.parse("all"), 0), false);
         DirectoryStore store = new DirectoryStore(bucket);
         Random random = new Random(76);
-        try (StateHistoryTestChain chain = StateHistoryTestChain.open(base.resolve("ledger"), settings)) {
+        try (StateHistoryTestChain chain = StateHistoryTestChain.open(ledger, settings)) {
             Path archive = settings.directory(chain.ledgerPath.toString());
             StateHistorySealer sealer = chain.sealer();
             StateHistoryFolder folder = chain.store.stateHistoryFolder(settings, "state-history", chain.clock::get,
@@ -87,11 +95,14 @@ class StateHistoryEntryPartsBenchmark {
             List<String> foldLines = new ArrayList<>();
             while (chain.store.tipHeight() < heights) {
                 long commitStarted = System.nanoTime();
-                long next = Math.min(heights, (chain.store.tipHeight() / 10_000 + 1) * 10_000);
+                long next = Math.min(heights, (chain.store.tipHeight() / step + 1) * step);
                 while (chain.store.tipHeight() < next) {
                     chain.commit(payments(chain.store.tipHeight() + 1, payments, accounts, random));
                 }
                 chain.records.clear();
+                if (next % 10_000 == 0) {
+                    compactMeta(chain);
+                }
                 commitNanos += System.nanoTime() - commitStarted;
                 sealer.runOnce();
                 if (next % every != 0) {
@@ -105,8 +116,10 @@ class StateHistoryEntryPartsBenchmark {
                 assertThat(manifest.height()).isEqualTo(next);
                 long stateBytes = manifest.parts().stream().mapToLong(StateHistorySnapshot.Part::bytes).sum();
                 StateHistorySnapshot.EntryPart newest = manifest.entryParts().getLast();
-                long ownEntryBytes = manifest.entryParts().stream().filter(part -> part.from() > next - every)
-                        .mapToLong(StateHistorySnapshot.EntryPart::bytes).sum();
+                List<StateHistorySnapshot.EntryPart> ownParts = manifest.entryParts().stream()
+                        .filter(part -> part.from() > next - every).toList();
+                long ownEntryBytes = ownParts.stream().mapToLong(StateHistorySnapshot.EntryPart::bytes).sum();
+                long ownEntryRows = ownParts.stream().mapToLong(StateHistorySnapshot.EntryPart::rows).sum();
                 long manifestBytes = Files.size(snapshot.resolve(StateHistorySnapshot.MANIFEST));
                 long own = stateBytes + ownEntryBytes;
                 // T22: a snapshot's own bytes (state parts and its new entry parts) do not grow with old heights.
@@ -120,8 +133,8 @@ class StateHistoryEntryPartsBenchmark {
                 uploader.runOnce();
                 uploadNanos += System.nanoTime() - uploadStarted;
                 String line = String.format("T22 fold %,d: state parts %,d B (%,d rows), own entry parts %,d B (%,d "
-                                + "rows), referenced entry parts %,d (%,d B), manifest %,d B", next, stateBytes,
-                        manifest.rows(), ownEntryBytes, newest.rows(), manifest.entryParts().size(),
+                                + "rows in %d), referenced entry parts %,d (%,d B), manifest %,d B", next, stateBytes,
+                        manifest.rows(), ownEntryBytes, ownEntryRows, ownParts.size(), manifest.entryParts().size(),
                         manifest.entryParts().stream().mapToLong(StateHistorySnapshot.EntryPart::bytes).sum(),
                         manifestBytes);
                 foldLines.add(line);
@@ -164,11 +177,16 @@ class StateHistoryEntryPartsBenchmark {
             cold.runOnce();
             System.out.printf("T23 cold-start upload pass %,d ms, peak heap %,d MB%n", millis(coldStarted),
                     peakMb());
+            // A relist reads the store as the bucket reader does: every key listed, each new manifest summarized.
             resetPeaks();
-            chain.clock.addAndGet(StateHistoryUploader.RELIST_INTERVAL_MS);
             long relistStarted = System.nanoTime();
-            cold.runOnce();
-            System.out.printf("T23 relist pass %,d ms, peak heap %,d MB%n", millis(relistStarted), peakMb());
+            StateHistoryArchiveView listed = StateHistoryArchiveView.scan(new StoreStateHistorySource(store,
+                    NAMESPACE, Files.createDirectories(base.resolve("fetched")), 1L << 30),
+                    new StateHistorySegment.ChainIdentity("state-history", java.util.HexFormat.of().formatHex(
+                            chain.store.stateCommitmentIdentity().genesisId()),
+                            chain.store.stateCommitmentIdentity().profile().id()));
+            System.out.printf("T23 store scan (%,d segments, %,d snapshots) %,d ms, peak heap %,d MB%n",
+                    listed.segments().size(), listed.snapshots().size(), millis(relistStarted), peakMb());
             heap("T23 heap after relist");
             chain.store.stopStateHistoryUploaderForTesting();
             chain.store.stopStateHistoryFolderForTesting();
@@ -180,17 +198,23 @@ class StateHistoryEntryPartsBenchmark {
         int accounts = Integer.getInteger("adr076.accounts", 1_000_000);
         long every = Long.getLong("adr076.every", 100_000);
         int payments = Integer.getInteger("adr076.payments", 2);
-        StateHistorySettings settings = StateHistorySettings.DEFAULTS.withSealing(10_000, 1L << 30, 900)
-                .withSnapshots(every, 2);
+        Path ledger = Path.of(System.getProperty("adr076.ledgerDir", directory.toString()))
+                .resolve("query-" + System.nanoTime() + "-ledger");
+        StateHistorySettings defaults = StateHistorySettings.DEFAULTS;
+        StateHistorySettings settings = new StateHistorySettings(defaults.queueMaxBytes(), defaults.minFreeBytes(),
+                defaults.maxRecordBytes(), Optional.of(directory.resolve("archive").toString()), 10_000, 1L << 30,
+                900, every, 2, Optional.empty(), defaults.upload(), false);
         Random random = new Random(77);
-        try (StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve("ledger"),
-                settings)) {
+        try (StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(ledger, settings)) {
             long started = System.nanoTime();
             load(chain, accounts, random);
             long loaded = chain.store.tipHeight();
             long target = 2 * every;
             while (chain.store.tipHeight() < target) {
                 chain.commit(payments(chain.store.tipHeight() + 1, payments, accounts, random));
+                if (chain.store.tipHeight() % 10_000 == 0) {
+                    compactMeta(chain);
+                }
             }
             chain.records.clear();
             System.out.printf("T4 setup: %,d accounts in %,d heights, then payments to %,d, %,d ms%n", accounts,
@@ -254,6 +278,24 @@ class StateHistoryEntryPartsBenchmark {
         System.out.printf("T4 materialize snapshot %,d: %,d entries (%,d state, %,d per-block), %,d ms, %.1f us/entry%n",
                 found.height(), entries[0], entries[0] - found.height(), found.height(), ms,
                 ms * 1000.0 / Math.max(1, entries[0]));
+    }
+
+    /**
+     * Each commit stages range deletes of its height's consensus records in the ledger's meta column family; at
+     * millions of heights their tombstones slow every meta read of the commit path. The benchmark compacts that column
+     * family every 10,000 heights (as RocksDB's own compactions would over time) so commits keep their pace.
+     */
+    private static void compactMeta(StateHistoryTestChain chain) throws Exception {
+        java.lang.reflect.Field db = AppLedgerStore.class.getDeclaredField("db");
+        java.lang.reflect.Field meta = AppLedgerStore.class.getDeclaredField("metaCf");
+        db.setAccessible(true);
+        meta.setAccessible(true);
+        org.rocksdb.RocksDB rocks = (org.rocksdb.RocksDB) db.get(chain.store);
+        org.rocksdb.ColumnFamilyHandle handle = (org.rocksdb.ColumnFamilyHandle) meta.get(chain.store);
+        try (org.rocksdb.FlushOptions flush = new org.rocksdb.FlushOptions().setWaitForFlush(true)) {
+            rocks.flush(flush, handle);
+        }
+        rocks.compactRange(handle);
     }
 
     private static void load(StateHistoryTestChain chain, int accounts, Random random) {
