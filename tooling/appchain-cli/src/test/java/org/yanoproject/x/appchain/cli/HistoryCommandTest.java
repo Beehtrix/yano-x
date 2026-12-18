@@ -237,55 +237,76 @@ class HistoryCommandTest {
         Path other = Files.writeString(work.resolve("notes.txt"), "keep");
         assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
                 .as(err.toString()).isZero();
-        try (var left = Files.list(work)) {
-            assertThat(left.toList()).containsExactly(other);
-        }
+        assertThat(names(work)).containsExactlyInAnyOrder("notes.txt", HistoryScratch.DIRECTORY);
         assertThat(other).hasContent("keep");
+        assertThat(emptyScratch(work)).as("the rebuild's directory is deleted when the command ends").isTrue();
     }
 
     /**
-     * A killed run leaves its scratch directories behind: the next run deletes those named with a process that is
-     * gone, and nothing else under --work (a live process's, other names, files, links and what they point to).
+     * A killed run leaves its scratch directory behind: the next run deletes those in yano-history-scratch of
+     * processes that are gone, and nothing else (a live process's, other names, links and what they point to, and
+     * anything directly under --work, such as an archive whose name looks like scratch).
      */
     @Test
     void aRunDeletesTheScratchLeftByAProcessThatIsGone() throws Exception {
         Path work = Files.createDirectories(directory.resolve("left"));
+        Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
         long gone = goneProcessId();
         long alive = ProcessHandle.current().parent().orElseThrow().pid();
-        Path rebuild = Files.createDirectories(work.resolve("yano-history-" + gone + "-123/base-1"));
-        Files.writeString(rebuild.resolve("000001.sst"), "materialized");
-        Files.createDirectories(work.resolve("yano-history-" + gone + "--124"));
-        Files.createDirectories(work.resolve("yano-history-fetch-" + gone + "-125"));
-        Files.createDirectories(work.resolve("yano-history-" + alive + "-126"));
-        Files.createDirectories(work.resolve("yano-history-" + gone));
-        Files.writeString(work.resolve("yano-history-" + gone + "-127"), "a file of that name");
+        Path dead = Files.createDirectories(scratch.resolve(gone + "-123/yano-history-" + gone + "-1/base-1"));
+        Files.writeString(dead.resolve("000001.sst"), "materialized");
+        Files.createDirectories(scratch.resolve(alive + "-124"));
+        Files.createDirectories(scratch.resolve("notes-" + gone));
         Path outside = Files.createDirectories(directory.resolve("outside"));
         Path kept = Files.writeString(outside.resolve("keep.txt"), "keep");
-        Files.createSymbolicLink(work.resolve("yano-history-" + gone + "-128"), outside);
+        Files.createSymbolicLink(scratch.resolve(gone + "-125"), outside);
+        Path archive = Files.createDirectories(work.resolve("yano-history-2025-12"));
+        Path archived = Files.writeString(archive.resolve("segment"), "keep");
+        Path deadLookalike = Files.createDirectories(work.resolve("yano-history-" + gone + "-126"));
 
         assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
                 .as(err.toString()).isZero();
 
-        assertThat(names(work)).containsExactlyInAnyOrder("yano-history-" + alive + "-126", "yano-history-" + gone,
-                "yano-history-" + gone + "-127", "yano-history-" + gone + "-128");
+        assertThat(names(scratch)).contains(alive + "-124", "notes-" + gone, gone + "-125")
+                .doesNotContain(gone + "-123");
         assertThat(kept).hasContent("keep");
+        assertThat(archived).hasContent("keep");
+        assertThat(deadLookalike).isDirectory();
     }
 
-    /** On exit (the shutdown hook) a process deletes its own scratch directories, and no other process's. */
+    /**
+     * On exit (the shutdown hook) a process deletes exactly the scratch directory it made: not another one with its
+     * process id (a container's or a reused id), and not one of another process.
+     */
     @Test
-    void exitDeletesOnlyThisProcesssScratch() throws Exception {
+    void exitDeletesOnlyTheDirectoryThisProcessMade() throws Exception {
         Path work = Files.createDirectories(directory.resolve("exit"));
         long self = ProcessHandle.current().pid();
         long other = ProcessHandle.current().parent().orElseThrow().pid();
-        Files.writeString(Files.createDirectories(work.resolve("yano-history-" + self + "-1/base-1"))
+        Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
+        Path samePid = Files.createDirectories(scratch.resolve(self + "-1"));
+        Path otherProcess = Files.createDirectories(scratch.resolve(other + "-2"));
+        Path own = HistoryScratch.prepare(work);
+        Files.writeString(Files.createDirectories(own.resolve("yano-history-" + self + "-3/base-1"))
                 .resolve("000001.sst"), "materialized");
-        Path fetched = HistoryScratch.fetchDirectory(work);
-        Files.createDirectories(work.resolve("yano-history-" + other + "-2"));
+        Path fetched = HistoryScratch.fetchDirectory(own);
 
-        HistoryScratch.deleteOwn(work);
+        HistoryScratch.deleteOwnForTesting();
 
+        assertThat(own).doesNotExist();
         assertThat(fetched).doesNotExist();
-        assertThat(names(work)).containsExactly("yano-history-" + other + "-2");
+        assertThat(samePid).isDirectory();
+        assertThat(otherProcess).isDirectory();
+    }
+
+    /** Only this process's own (empty) scratch directory is left under {@code work}'s yano-history-scratch. */
+    private static boolean emptyScratch(Path work) throws Exception {
+        Path scratch = work.resolve(HistoryScratch.DIRECTORY);
+        try (var entries = Files.walk(scratch)) {
+            return entries.allMatch(path -> path.equals(scratch) || path.getParent().equals(scratch)
+                    && Files.isDirectory(path)
+                    && path.getFileName().toString().startsWith(ProcessHandle.current().pid() + "-"));
+        }
     }
 
     private static long goneProcessId() throws Exception {
@@ -359,9 +380,7 @@ class HistoryCommandTest {
         assertThat(runRaw(storeOnly, "prove", "--height", "13", "--key-text", "acct/1")).as(err.toString()).isZero();
         JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
         assertThat(answer.path("stateRoot").asText()).isEqualTo(HEX.formatHex(archive.roots().get(13L)));
-        try (var left = Files.list(directory.resolve("work"))) {
-            assertThat(left.toList()).as("fetched files are deleted").isEmpty();
-        }
+        assertThat(emptyScratch(directory.resolve("work"))).as("fetched files are deleted").isTrue();
 
         // Layered: the local archive lost its segments below 11; markers go to the local archive.
         Path local = archive.directory();
