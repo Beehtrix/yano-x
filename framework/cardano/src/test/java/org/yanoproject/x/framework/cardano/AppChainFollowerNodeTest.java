@@ -131,7 +131,7 @@ class AppChainFollowerNodeTest {
     /**
      * Catch-up is pipelined: once a batch moves the tip and the peer is still ahead, the next range is asked for at
      * once. Before, one batch of 50 heights came per 5 s tick (about 10 heights/s), so the 200 heights after the first
-     * batch took about 20 s; now they take the transfer and verification time.
+     * batch took about 20 s; now they take the transfer and verification time (3.5 to 9.7 s measured, bound 15 s).
      */
     @Test
     void catchUpAsksForTheNextRangeOnceABatchIsApplied() throws Exception {
@@ -162,7 +162,7 @@ class AppChainFollowerNodeTest {
 
         assertThat(follower.stateRoot()).isEqualTo(nodeA.stateRoot());
         // Unpipelined, the remaining 200 heights need four more 5 s ticks (20 s).
-        assertThat(seconds).as("pipelined batches, not one per tick").isLessThan(10.0);
+        assertThat(seconds).as("pipelined batches, not one per tick").isLessThan(15.0);
     }
 
     private AppChainSubsystem start(String name, byte[] signingKey, Set<String> members, String proposer, int port,
