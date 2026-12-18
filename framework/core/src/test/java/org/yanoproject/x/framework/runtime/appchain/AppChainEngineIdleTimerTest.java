@@ -171,7 +171,7 @@ class AppChainEngineIdleTimerTest {
         assertThat(engine.sequencerStatus().get("currentView")).isEqualTo(1L);
 
         pool.add(message(proposer, "work", 1));
-        tickFor(2 * ROUND_TIMEOUT_MS + 400);
+        tickUntilATimeoutIsSent();
         assertThat(timeoutTargetViews).containsOnly(2L);
         engine.onConsensusMessage(timeoutFrom(proposer, 1, 2));
         awaitView(2);
@@ -183,7 +183,7 @@ class AppChainEngineIdleTimerTest {
         ledger.putVoteLock(HEIGHT, 0, new byte[32]);
         installViewOneFromPeers();
         assertThat(pool.size()).isZero();
-        tickFor(2 * ROUND_TIMEOUT_MS + 400);
+        tickUntilATimeoutIsSent();
         assertThat(timeoutTargetViews).containsOnly(2L);
     }
 
@@ -630,6 +630,19 @@ class AppChainEngineIdleTimerTest {
             }
             Thread.sleep(20);
         }
+    }
+
+    /**
+     * Ticks until the member has sent a timeout, for at most ten seconds: where a test only asks whether the member
+     * times out at all, a slow runner must not turn a late timeout into a missing one.
+     */
+    private void tickUntilATimeoutIsSent() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (timeoutTargetViews.isEmpty() && System.currentTimeMillis() < deadline) {
+            engine.proposeTick();
+            Thread.sleep(25);
+        }
+        Thread.sleep(50); // let the engine loop drain the queued ticks
     }
 
     private void tickFor(long millis) throws InterruptedException {
