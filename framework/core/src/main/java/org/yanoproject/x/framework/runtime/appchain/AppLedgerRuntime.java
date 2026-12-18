@@ -7233,8 +7233,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * Sequence this node's orphans again (I1.2b): own messages it accepted whose seq is now at or below its
      * finalized floor without being finalized. No honest proposer can include them, and enforcing followers reject
      * them. Each is signed again with the same topic, body and expiry under a new seq, pooled and relayed, and its
-     * old id is aliased to the new one until expiry. Bounded per commit; a message already finalized under its id
-     * is never sequenced again, and one sequenced {@link #resequenceMaxAttempts} times is dropped as stale.
+     * old id is aliased to the new one (kept past expiry, bounded; gone on a restart). Bounded per commit; a message
+     * already finalized under its id is never sequenced again, and one sequenced {@link #resequenceMaxAttempts} times
+     * is dropped as stale.
      */
     private void resequenceOwnOrphans() {
         AppLedgerStore currentLedger = ledger;

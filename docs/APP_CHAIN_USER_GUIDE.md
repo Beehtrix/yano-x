@@ -407,8 +407,9 @@ Submission notes:
   then changes. `GET /messages/{id}` on this node answers with the message
   under its new id, and `GET /messages/{id}/proof` and `.../proof-package`
   answer **404** with `status` and `currentMessageId`: fetch the proof under
-  `currentMessageId`. The alias is per node and in memory; it is gone at the
-  message's expiry or when the node restarts, and other members never had it.
+  `currentMessageId`. The alias is per node, in memory, kept past the
+  message's expiry (bounded, oldest out first) and gone on a restart; other
+  members never had it.
   A plain 404 for an id this node answered 202 for therefore does **not**
   prove the message was not included. Ids your application puts in the body,
   such as a payment's intent id, never change; an application that is not

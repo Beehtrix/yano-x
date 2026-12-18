@@ -1014,7 +1014,7 @@ public class AppChainResource {
         /**
          * Lookup one finalized message by id: position + full content. An id this node accepted but re-sequenced
          * (ADR app-layer/008.1.1, I1.2b) answers with the finalized message under its new id and
-         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while that is pending;
+         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while none is final here;
          * an accepted id dropped as stale answers 410 {@code DROPPED_STALE}.
          */
         @GET

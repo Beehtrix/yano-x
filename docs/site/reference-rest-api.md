@@ -329,7 +329,11 @@ only. If gossip drops it and a later message from this node is finalized first,
 the node re-sequences it: it signs the same topic, body and expiry again under
 a new seq. Its message id then changes, and `GET /messages/{id}` on this node
 points to the new id; the proof routes answer `404` with `status` and
-`currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
+`currentMessageId`, so fetch the proof under `currentMessageId`. `RESEQUENCED`
+only names the current id; it is not a claim that the message is still
+pending. Read the result under `currentMessageId`; the answer there (final,
+`404` after expiry = not included under that id, or `410` `PRUNED`) is the
+answer for the message. The alias is
 per node, in memory, kept past the message's expiry (bounded, oldest out
 first) and gone on a restart, so a plain `404` for an id that was answered
 `202` does not prove it was not included. Ids
