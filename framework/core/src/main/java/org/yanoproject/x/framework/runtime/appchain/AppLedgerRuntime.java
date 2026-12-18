@@ -2453,30 +2453,37 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * include yet. Diffusion-only nodes keep their configured membership.
      */
     private void requireActiveMember() {
-        requireNotFollower();
-        AppLedgerStore currentLedger = ledger;
-        if (!config.sequencingEnabled() || currentLedger == null) {
+        long nextHeight = nextHeightOrNone(); // one read of the tip for both checks
+        requireNotFollower(nextHeight);
+        if (!config.sequencingEnabled() || nextHeight < 0) {
             return;
         }
-        long nextHeight = currentLedger.tipHeight() + 1;
-        String self = signer.publicKeyHex();
-        if (group.containsAt(self, nextHeight)) {
+        if (group.containsAt(signer.publicKeyHex(), nextHeight)) {
             return;
         }
-        // requireNotFollower passed, so this node's epoch is scheduled after the next height
+        // requireNotFollower passed at this height, so this node's epoch is scheduled after it
         throw new IllegalStateException("This node is not an active member at height " + nextHeight + " yet: its "
                 + "membership epoch is scheduled. Retry once status memberActiveForNextBlock is true");
     }
 
+    /** The height after this node's tip, or -1 when it has no ledger. */
+    private long nextHeightOrNone() {
+        AppLedgerStore currentLedger = ledger;
+        return currentLedger == null ? -1 : currentLedger.tipHeight() + 1;
+    }
+
+    private void requireNotFollower() {
+        requireNotFollower(nextHeightOrNone());
+    }
+
     /**
      * Refuses an operation that signs as a member on a follower: a node whose key is in no member epoch current at
-     * the next height or scheduled after it (in the configured membership when there is no ledger). A member added by
-     * governance is refused the same way until this node has caught up to the block that schedules its epoch.
+     * {@code nextHeight} or scheduled after it (in the configured membership when there is no ledger, -1). A member
+     * added by governance is refused the same way until this node has caught up to the block that schedules its epoch.
      */
-    private void requireNotFollower() {
-        AppLedgerStore currentLedger = ledger;
+    private void requireNotFollower(long nextHeight) {
         String self = signer.publicKeyHex();
-        if (currentLedger != null ? group.containsFrom(self, currentLedger.tipHeight() + 1) : group.contains(self)) {
+        if (nextHeight >= 0 ? group.containsFrom(self, nextHeight) : group.contains(self)) {
             return;
         }
         throw new IllegalStateException("This node is not an active member of app-chain '" + config.chainId()
