@@ -29,6 +29,7 @@ class AppGossipTransportTest {
         assertThat(sized.getMaxPendingMessages()).isEqualTo(50_000);
         assertThat(sized.getMaxPendingPriorityMessages()).isEqualTo(4_096);
         assertThat(sized.getMaxPendingPriorityBytes()).isEqualTo(16L * 1024 * 1024);
+        assertThat(sized.getProcessedMessageIdCacheSize()).as("the runtime's seen-id set is the dedup").isEqualTo(1);
 
         AppMsgSubmissionConfig small = AppGossipTransport.sized(config(500, 100_000)).build();
         assertThat(small.getMaxPendingMessages()).isEqualTo(10_000);
