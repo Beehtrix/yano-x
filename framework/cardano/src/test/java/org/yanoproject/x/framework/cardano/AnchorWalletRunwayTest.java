@@ -18,7 +18,7 @@ class AnchorWalletRunwayTest {
     private static final long HOUR = 60 * MINUTE;
 
     private final Logger log = mock(Logger.class);
-    private final AnchorWalletRunway runway = new AnchorWalletRunway("addr_test1anchor", log);
+    private final AnchorWalletRunway runway = new AnchorWalletRunway("addr_test1anchor", 1_000_000, log);
 
     @Test
     void unknownUntilAFeeAndACadenceAreSeen() {
@@ -61,6 +61,16 @@ class AnchorWalletRunwayTest {
     }
 
     @Test
+    void scriptAnchorsKeepTheCollateralBack() {
+        AnchorWalletRunway script = new AnchorWalletRunway("addr_test1anchor",
+                ScriptAnchorService.SCRIPT_RUNWAY_RESERVE_LOVELACE, log);
+        script.observeBalance(10_500_000);
+        script.submitted(0, 500_000);
+
+        assertThat(script.runway().anchorsLeft()).isEqualTo(10); // (10 − 5 ADA collateral reserve) / 0.5 ADA
+    }
+
+    @Test
     void averagesCoverOnlyTheRecentWindow() {
         // An old, faster cadence with a higher fee leaves the window.
         for (int index = 0; index < AnchorWalletRunway.WINDOW; index++) {
@@ -86,7 +96,7 @@ class AnchorWalletRunwayTest {
         for (int sample = 0; sample < at.length; sample++) {
             at[(4 + sample) % at.length] = sample * HOUR;
         }
-        AnchorWalletRunway.Runway estimate = AnchorWalletRunway.estimate(500_000, at, fees, at.length, 4);
+        AnchorWalletRunway.Runway estimate = AnchorWalletRunway.estimate(500_000, 1_000_000, at, fees, at.length, 4);
         assertThat(estimate.avgIntervalMs()).isEqualTo(HOUR);
         assertThat(estimate.anchorsLeft()).isZero(); // below the change reserve
         assertThat(estimate.runwayMs()).isZero();

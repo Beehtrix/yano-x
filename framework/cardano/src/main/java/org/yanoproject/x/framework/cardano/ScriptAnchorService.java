@@ -226,6 +226,8 @@ final class ScriptAnchorService {
     private final Address walletAddress;
     /** The leader's wallet balance, fee and runway signals; null on a member that pays no fees. */
     private final AnchorWalletRunway runway;
+    /** Kept back from the runway: QuickTx's default collateral (DEFAULT_COLLATERAL_AMT, 5 ADA) each advance needs. */
+    static final long SCRIPT_RUNWAY_RESERVE_LOVELACE = 5_000_000;
     private final Logger log;
 
     /** Node-tracked protocol params (CCL model); null values → Conway defaults. */
@@ -345,7 +347,7 @@ final class ScriptAnchorService {
                 throw new IllegalArgumentException("Invalid anchor signing key", e);
             }
             log.info("App-chain script-anchor wallet address: {}", walletAddress.getAddress());
-            this.runway = new AnchorWalletRunway(walletAddress.getAddress(), log);
+            this.runway = new AnchorWalletRunway(walletAddress.getAddress(), SCRIPT_RUNWAY_RESERVE_LOVELACE, log);
         } else {
             this.walletKey = null;
             this.walletAddress = null;
@@ -1136,6 +1138,9 @@ final class ScriptAnchorService {
             if (built == null)
                 return; // nothing to anchor / anchor UTxO not visible yet
             runway.funded();
+            if (AnchorService.insufficientFundsError(walletAddress.getAddress()).equals(lastError)) {
+                lastError = null; // funded again: the stall is over even if this round goes no further
+            }
             // Owner self-check (ADR-059 D8h §1, I28): the leader applies the members' body
             // rules to its own body before signing it.
             BodyRefusal refusal = bodyHazard(built.tx().getBody(), built.anchorUtxo(),

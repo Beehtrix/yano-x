@@ -26,8 +26,6 @@ final class AnchorWalletRunway {
     static final long LOW_RUNWAY_MS = 24L * 60 * 60 * 1_000;
     /** Recent anchor transactions the averages are taken over. */
     static final int WINDOW = 32;
-    /** Kept back from the runway: every anchor transaction returns at least this much change to the wallet. */
-    static final long RESERVE_LOVELACE = 1_000_000;
 
     enum Funding { OK, LOW, STALLED }
 
@@ -36,6 +34,8 @@ final class AnchorWalletRunway {
     }
 
     private final String walletAddress;
+    /** Kept back from the runway: what the wallet must still hold to build an anchor (change, collateral). */
+    private final long reserveLovelace;
     private final Logger log;
     private final long[] submittedAtMs = new long[WINDOW];
     private final long[] fees = new long[WINDOW];
@@ -46,8 +46,9 @@ final class AnchorWalletRunway {
     private long insufficientFundsFailures;
     private Funding reported = Funding.OK;
 
-    AnchorWalletRunway(String walletAddress, Logger log) {
+    AnchorWalletRunway(String walletAddress, long reserveLovelace, Logger log) {
         this.walletAddress = Objects.requireNonNull(walletAddress, "walletAddress");
+        this.reserveLovelace = reserveLovelace;
         this.log = Objects.requireNonNull(log, "log");
     }
 
@@ -92,7 +93,7 @@ final class AnchorWalletRunway {
     }
 
     synchronized Runway runway() {
-        return estimate(balanceLovelace, submittedAtMs, fees, samples, next);
+        return estimate(balanceLovelace, reserveLovelace, submittedAtMs, fees, samples, next);
     }
 
     synchronized long insufficientFundsFailures() {
@@ -114,10 +115,11 @@ final class AnchorWalletRunway {
     }
 
     /**
-     * The runway at the recent average fee and cadence: anchors left = (balance − {@link #RESERVE_LOVELACE}) / fee,
+     * The runway at the recent average fee and cadence: anchors left = (balance − reserve) / fee,
      * time left = anchors left × interval. The fee needs one submitted anchor and the interval two.
      */
-    static Runway estimate(long balanceLovelace, long[] submittedAtMs, long[] fees, int samples, int next) {
+    static Runway estimate(long balanceLovelace, long reserveLovelace, long[] submittedAtMs, long[] fees, int samples,
+                           int next) {
         long avgFee = -1;
         long avgInterval = -1;
         if (samples > 0) {
@@ -134,7 +136,7 @@ final class AnchorWalletRunway {
         }
         long anchorsLeft = -1;
         if (balanceLovelace >= 0 && avgFee > 0) {
-            anchorsLeft = Math.max(0, balanceLovelace - RESERVE_LOVELACE) / avgFee;
+            anchorsLeft = Math.max(0, balanceLovelace - reserveLovelace) / avgFee;
         }
         long runwayMs = anchorsLeft >= 0 && avgInterval >= 0
                 ? saturatedMultiply(anchorsLeft, avgInterval) : -1;

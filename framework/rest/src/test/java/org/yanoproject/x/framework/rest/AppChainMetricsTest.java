@@ -495,6 +495,32 @@ class AppChainMetricsTest {
                     assertEquals(0d, registry.get("yano.appchain.anchor.funding.state")
                             .tag("chain", "chain-new").gauge().value(), 0.0001d);
                 });
+        // A failed status read, or a member without anchor funding: no state rather than 0 (OK).
+        withMetrics(gateway("chain-member", Map::of, () -> {
+                    throw new IllegalStateException("status unavailable");
+                }),
+                registry -> assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.funding.state")
+                        .tag("chain", "chain-member").gauge().value())));
+    }
+
+    @Test
+    void anchorInsufficientFundsCounterNeverFallsBack() throws Exception {
+        AtomicReference<Map<String, Object>> status = new AtomicReference<>(Map.of(
+                "anchor", Map.of("funding", "STALLED", "insufficientFundsFailures", 5L)));
+        withMetrics(gateway("chain-counted", Map::of, status::get), registry -> {
+            assertEquals(5d, registry.get("yano.appchain.anchor.insufficient.funds")
+                    .tag("chain", "chain-counted").functionCounter().count());
+            status.set(Map.of()); // a failed or empty status read after the snapshot expires
+            try {
+                Thread.sleep(1_100);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            assertEquals(5d, registry.get("yano.appchain.anchor.insufficient.funds")
+                    .tag("chain", "chain-counted").functionCounter().count());
+            assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.funding.state")
+                    .tag("chain", "chain-counted").gauge().value()));
+        });
     }
 
     private static void withMetrics(AppChainGateway gateway, java.util.function.Consumer<SimpleMeterRegistry> check) {

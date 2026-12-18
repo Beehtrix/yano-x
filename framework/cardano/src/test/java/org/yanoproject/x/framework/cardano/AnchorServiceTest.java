@@ -205,6 +205,51 @@ class AnchorServiceTest {
         assertThat(status.get("pendingTx")).isEqualTo("txhash-1");
     }
 
+    /** A resubmission that fails for funds is retried on the next tick after a top-up, not after max-interval. */
+    @Test
+    void dryResubmit_thenTopUp_nextTickSubmits() throws Exception {
+        List<Utxo> wallet = new ArrayList<>(List.of(utxo(0, 5_000_000)));
+        long[] now = {1_000_000L};
+        AppChainConfig.AnchorConfig config = new AppChainConfig.AnchorConfig(true, "aa".repeat(32), 10, 60, 7014);
+        UtxoState utxoState = new FixedUtxoState(wallet);
+        AnchorService service = new AnchorService("test-chain", config, ledger,
+                cbor -> {
+                    submitted.add(cbor);
+                    return "txhash-" + submitted.size();
+                },
+                () -> utxoState, this::blockAt, () -> tip[0], 42, log);
+        service.wireFees(() -> new AnchorService.FeeParams(MIN_FEE_A, MIN_FEE_B), () -> 500L);
+        service.setClock(() -> now[0]);
+
+        service.tick(); // the first anchor, due by time
+        assertThat(submitted).hasSize(1);
+
+        wallet.clear(); // the wallet is drained while the anchor is unconfirmed
+        now[0] += 121_000; // past the resubmission timeout
+        service.tick();
+        assertThat(submitted).hasSize(1);
+        assertThat(service.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("insufficientFundsFailures", 1L)
+                .doesNotContainKey("pendingTx");
+
+        // Neither due by count (3 < 10 blocks) nor by time (60 minutes): only the stall makes it retry.
+        now[0] += 10_000;
+        service.tick();
+        assertThat(service.status()).containsEntry("insufficientFundsFailures", 2L);
+
+        wallet.add(utxo(1, 5_000_000)); // top-up
+        now[0] += 10_000;
+        service.tick();
+
+        assertThat(submitted).hasSize(2);
+        assertThat(service.status())
+                // No longer stalled; 5 ADA at one anchor per ~2 minutes is under a day of runway.
+                .containsEntry("funding", "LOW")
+                .containsEntry("pendingTx", "txhash-2")
+                .doesNotContainKey("lastError");
+    }
+
     @Test
     void submitterAssertionIsRedactedAndDoesNotCancelLaterTicks() {
         String secret = "submit-api-token-must-not-reach-health-or-logs";

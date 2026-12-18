@@ -283,7 +283,7 @@ public class AppChainMetrics {
                 .description("Anchor wallet funding: 0 OK, 1 LOW (runway under 24 h), 2 STALLED (insufficient funds)")
                 .register(registry);
         FunctionCounter.builder("yano.appchain.anchor.insufficient.funds", snapshot,
-                        s -> s.nested("anchor", "insufficientFundsFailures"))
+                        StatusSnapshot::anchorInsufficientFundsTotal)
                 .tag("chain", chain)
                 .description("Anchor builds that failed because the anchor wallet could not pay")
                 .register(registry);
@@ -987,6 +987,9 @@ public class AppChainMetrics {
 
         /** Three fixed series retain their last total across missing or failed status reads. */
         private final Map<String, Double> admissionTotals = new ConcurrentHashMap<>();
+        /** Largest anchor insufficient-funds total seen (same rule as the admission totals). */
+        private final java.util.concurrent.atomic.AtomicReference<Double> anchorInsufficientFunds =
+                new java.util.concurrent.atomic.AtomicReference<>(0d);
         /** Peers whose queue gauges are registered (ADR-060). */
         private final java.util.Set<String> peerGauges = ConcurrentHashMap.newKeySet();
 
@@ -1040,10 +1043,19 @@ public class AppChainMetrics {
             return Double.NaN;
         }
 
+        /** 0 OK, 1 LOW, 2 STALLED; NaN without a funding state (a failed status read, or a member). */
         double anchorFundingState() {
             Object map = get().get("anchor");
             Object funding = map instanceof Map<?, ?> m ? m.get("funding") : null;
+            if (funding == null) return Double.NaN;
             return "STALLED".equals(funding) ? 2d : "LOW".equals(funding) ? 1d : 0d;
+        }
+
+        /** The insufficient-funds count never falls back on a failed status read: the largest total seen. */
+        double anchorInsufficientFundsTotal() {
+            double current = nested("anchor", "insufficientFundsFailures");
+            double seen = Double.isFinite(current) ? Math.max(0d, current) : 0d;
+            return anchorInsufficientFunds.accumulateAndGet(seen, Math::max);
         }
 
         double nestedBoolean(String outer, String key) {
