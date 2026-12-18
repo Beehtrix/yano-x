@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.runtime.appchain.AppChainCutover;
 
@@ -51,6 +52,7 @@ class StaticMembershipJoinTest {
     private static final byte[] KEY_B = repeated(0x52);
     private static final byte[] KEY_C = repeated(0x53);
     private static final byte[] KEY_D = repeated(0x54);
+    private static final byte[] KEY_C2 = repeated(0x55);
 
     @TempDir
     Path directory;
@@ -178,6 +180,57 @@ class StaticMembershipJoinTest {
         finalizeEntries(List.of(nodeA), 5, 6);
         assertThat(nodeA.members()).containsExactly(pubA);
         assertThat(nodeA.block(nodeA.tipHeight()).orElseThrow().cert().signatures()).hasSize(1);
+    }
+
+    /**
+     * The §14.2 rotation runbook on a 2-of-3 chain: add C′ with threshold 3 everywhere, restart C with C′'s key and C′
+     * added to its configured list, and retire C back to 2-of-3. C′ co-signs the certificates after its restart.
+     */
+    @Test
+    void runbookRotationRestartsTheMemberWithItsNewKey() throws Exception {
+        String pubA = publicKey(KEY_A);
+        String pubB = publicKey(KEY_B);
+        String pubC = publicKey(KEY_C);
+        String pubC2 = publicKey(KEY_C2);
+        Set<String> genesis = Set.of(pubA, pubB, pubC);
+        int portA = freePort();
+        int portB = freePort();
+        int portC = freePort();
+        int portC2 = freePort();
+        AppChainSubsystem nodeA = start("a", KEY_A, genesis, 2, portA, peers(portB, portC, portC2));
+        AppChainSubsystem nodeB = start("b", KEY_B, genesis, 2, portB, peers(portA, portC, portC2));
+        AppChainSubsystem nodeC = start("c", KEY_C, genesis, 2, portC, peers(portA, portB));
+        await("members connected", () -> connected(nodeA) && connected(nodeB) && connected(nodeC));
+        finalizeEntries(List.of(nodeA, nodeB, nodeC), 1, 2);
+
+        // Step 1 everywhere at the same tip: 2-of-3 → 3-of-4.
+        for (AppChainSubsystem member : List.of(nodeA, nodeB, nodeC)) {
+            member.addMember(pubC2, 3);
+        }
+        finalizeEntries(List.of(nodeA, nodeB, nodeC), 3, 3);
+
+        // Step 2 on C only: the new key, C′ added to its configured list, restart on the same store.
+        stop(nodeC);
+        AppChainSubsystem rotated = start("c", KEY_C2, Set.of(pubA, pubB, pubC, pubC2), 3, portC2,
+                peers(portA, portB));
+        assertThat(rotated.members()).containsExactlyInAnyOrder(pubA, pubB, pubC, pubC2);
+        await("rotated member connected", () -> connected(rotated));
+        finalizeEntries(List.of(nodeA, nodeB, rotated), 4, 4);
+        assertThat(signers(nodeA.block(nodeA.tipHeight()).orElseThrow())).contains(pubC2).doesNotContain(pubC);
+
+        // Step 3 everywhere at the same tip: retire C, back to 2-of-3.
+        for (AppChainSubsystem member : List.of(nodeA, nodeB, rotated)) {
+            member.removeMember(pubC, 2);
+            assertThat(member.members()).containsExactlyInAnyOrder(pubA, pubB, pubC2);
+        }
+        finalizeEntries(List.of(nodeA, nodeB, rotated), 5, 5);
+        assertThat(rotated.stateRoot()).isEqualTo(nodeA.stateRoot());
+    }
+
+    private static Set<String> signers(AppBlock block) {
+        return block.cert().signatures().stream()
+                .map(signature -> HexUtil.encodeHexString(signature.signer()))
+                .collect(java.util.stream.Collectors.toSet());
     }
 
     private static void finalizeEntries(List<AppChainSubsystem> members, int from, int to) throws Exception {

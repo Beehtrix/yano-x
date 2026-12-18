@@ -82,8 +82,18 @@ class AppChainKeyRotationTest {
         node.addMember(pubB, 2);
         node.addMember(pubC, 0);
         node.addMember(pubC, 0);
+        node.addMember(pubC, 2);
         assertThat(node.members()).containsExactlyInAnyOrder(pubA, pubB, pubC);
         assertThat(node.effectiveThreshold()).isEqualTo(2);
+        // An existing member with a different threshold is refused; the threshold has its own call.
+        assertThatThrownBy(() -> node.addMember(pubC, 3))
+                .isInstanceOfSatisfying(MembershipChangeRejectedException.class, refused ->
+                        assertThat(refused.code()).isEqualTo(MembershipChangeRejectedException.ALREADY_MEMBER));
+        // The threshold is bounded by the member count after the add: 5-of-4 is refused.
+        assertThatThrownBy(() -> node.addMember(pub(seed(215)), 5))
+                .isInstanceOfSatisfying(MembershipChangeRejectedException.class, refused ->
+                        assertThat(refused.code()).isEqualTo(MembershipChangeRejectedException.QUORUM_INVALID));
+        assertThat(node.members()).hasSize(3);
 
         // Stage 2: re-threshold within the valid range only
         node.setThreshold(3);
@@ -105,13 +115,13 @@ class AppChainKeyRotationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("proposer");
         // Guard: can't drop below threshold (3 members, threshold 2 → removing ok;
-        // then removing another would leave 1 < 2). Whitespace/case variants
-        // normalize like addMember (ADR 008.1 I1.4).
+        // then removing another would leave a 2-of-1, refused by the quorum rule).
+        // Whitespace/case variants normalize like addMember (ADR 008.1 I1.4).
         node.removeMember("  " + pubB.toUpperCase(java.util.Locale.ROOT) + "  ", 0);
         assertThat(node.members()).containsExactlyInAnyOrder(pubA, pubC);
         assertThatThrownBy(() -> node.removeMember(pubC, 0))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("below threshold");
+                .isInstanceOfSatisfying(MembershipChangeRejectedException.class, refused ->
+                        assertThat(refused.code()).isEqualTo(MembershipChangeRejectedException.QUORUM_INVALID));
         // Guard: unknown member
         assertThatThrownBy(() -> node.removeMember(pubB, 0))
                 .isInstanceOf(IllegalArgumentException.class)

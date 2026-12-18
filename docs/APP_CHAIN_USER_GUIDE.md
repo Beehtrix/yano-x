@@ -1997,6 +1997,15 @@ its key cannot be rotated; it grows to 2-of-2 in one call:
 mode only when the deployment accepts this operator-coordinated procedure;
 new long-lived chains should prefer governed mode.
 
+**Upgrade note.** Earlier builds applied static changes without the quorum
+check, so a running node may hold an epoch that cannot certify blocks (for
+example 2-of-4). Before stopping any static node, for an upgrade or otherwise,
+check that `GET /app-chain/admin/members` shows a valid `t`-of-`n`. If it does
+not, fix it with `POST /app-chain/admin/threshold` while the node runs. A
+stopped node that holds an invalid epoch does not start, because startup builds
+the next height's consensus context from it; it has to be restored from a
+snapshot (§14.6).
+
 **Joining a static chain after a membership change: from a snapshot only.** A
 static change is kept in each member's own ledger. No block records it; each
 block's consensus context only commits to the membership in effect at its

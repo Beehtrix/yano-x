@@ -663,12 +663,12 @@ public interface AppChainGateway {
     void addMember(String publicKeyHex, int threshold);
 
     /**
-     * Retire a key, with an optional new threshold as for {@link #addMember}. Rejects removing the proposer or
-     * dropping below the threshold.
+     * Retire a key, with an optional new threshold as for {@link #addMember}. Rejects removing the proposer or a
+     * result that cannot certify blocks.
      */
     void removeMember(String publicKeyHex, int threshold);
 
-    /** Stage 2: adjust the finality threshold within [1, members]. */
+    /** Adjust the finality threshold; the result must be able to certify blocks. */
     void setThreshold(int threshold);
 
     /**

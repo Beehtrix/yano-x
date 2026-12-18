@@ -4281,10 +4281,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     "This chain is at its cutover target height " + marker.targetHeight + "; finalize one block "
                             + "past the cutover target first");
         }
+        requireCertifiable(members.size(), threshold);
         if (!observationSettings.admitsMembership(members, threshold)) {
             throw new IllegalArgumentException("Membership violates observation quorum or report bounds");
         }
-        requireCertifiable(members.size(), threshold);
         group.appendEpoch(ledgerStore.tipHeight() + 1, members, threshold);
         ledgerStore.metaPutString(META_MEMBER_EPOCHS, group.encode());
     }
@@ -4370,9 +4370,13 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppLedgerStore ledgerStore = requireLedgerForRotation();
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
             Set<String> updated = new HashSet<>(group.members());
-            int newThreshold = staticThreshold(threshold, updated.size() + 1);
-            if (!updated.add(normalized) && newThreshold == group.threshold()) {
-                return; // already a member — idempotent
+            int newThreshold = staticThreshold(threshold);
+            if (!updated.add(normalized)) {
+                if (newThreshold == group.threshold()) {
+                    return; // already a member — idempotent
+                }
+                throw new MembershipChangeRejectedException(MembershipChangeRejectedException.ALREADY_MEMBER,
+                        normalized + " is already a member; change the threshold with admin/threshold");
             }
             applyEpoch(ledgerStore, updated, newThreshold);
             log.info("App-chain '{}' member ADDED: {} (epoch from height {}, {} member(s), threshold {})",
@@ -4413,27 +4417,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (!updated.remove(normalized)) {
                 throw new IllegalArgumentException("Not a member: " + normalized);
             }
-            int newThreshold = staticThreshold(threshold, Integer.MAX_VALUE);
-            if (updated.size() < newThreshold) {
-                throw new IllegalArgumentException("Removing " + normalized + " would leave "
-                        + updated.size() + " member(s), below threshold " + newThreshold
-                        + " — pass a lower threshold with the removal");
-            }
-            applyEpoch(ledgerStore, updated, newThreshold);
+            applyEpoch(ledgerStore, updated, staticThreshold(threshold));
             log.info("App-chain '{}' member RETIRED: {} (epoch from height {}, {} member(s), threshold {})",
                     config.chainId(), normalized, ledgerStore.tipHeight() + 1, group.size(), group.threshold());
         }
     }
 
-    /** A static member change's threshold: {@code 0} keeps the current one, else within {@code [1, maxMembers]}. */
-    private int staticThreshold(int threshold, int maxMembers) {
-        if (threshold == 0) {
-            return group.threshold();
-        }
-        if (threshold < 1 || threshold > maxMembers) {
-            throw new IllegalArgumentException("Threshold must be in [1, " + maxMembers + "]");
-        }
-        return threshold;
+    /** A static member change's threshold: {@code 0} keeps the current one; applyEpoch checks the result. */
+    private int staticThreshold(int threshold) {
+        return threshold == 0 ? group.threshold() : threshold;
     }
 
     /** Governed membership changes the threshold by its own command: a member change carries none. */
