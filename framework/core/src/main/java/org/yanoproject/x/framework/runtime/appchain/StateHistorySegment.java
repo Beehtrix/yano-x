@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -26,8 +27,9 @@ import java.util.regex.Pattern;
 
 /**
  * A sealed state history segment (ADR-076 D4): the directory {@code segments/<from>-<to>-<id>} holding the write
- * records of heights {@code from..to} in ZSTD chunks ({@code changes-<n>.zst}), their block rows ({@code blocks-<n>.zst})
- * and {@code manifest.json}, in the codec {@link StateHistoryChunks#CODEC}. {@code <id>} is the first 16 hex digits of
+ * records of heights {@code from..to} in ZSTD chunks ({@code changes-<n>.zst}), their block rows ({@code blocks-<n>.zst}),
+ * with the body archive (D11) their messages ({@code bodies-<n>.zst}), and {@code manifest.json}, in the codec
+ * {@link StateHistoryChunks#CODEC}. {@code <id>} is the first 16 hex digits of
  * the SHA-256 of the manifest's bytes, so different content never gets the same name. A segment is immutable once its
  * directory has its final name (H5).
  *
@@ -45,6 +47,8 @@ final class StateHistorySegment {
     static final String CHANGES = "changes";
     /** The file prefix of block-row chunks. */
     static final String BLOCKS = "blocks";
+    /** The file prefix of body chunks, the optional body part (ADR-076 D11). */
+    static final String BODIES = "bodies";
     static final String SEGMENTS = "segments";
     static final String TEMP_PREFIX = ".tmp-";
     private static final Pattern NAME = Pattern.compile("(\\d+)-(\\d+)-([0-9a-f]{16})");
@@ -69,22 +73,71 @@ final class StateHistorySegment {
     }
 
     /**
-     * One chunk file of the segment.
+     * One chunk file of the segment. The two SHA-256 digests are held as 32 raw bytes: every archive view and store
+     * listing keeps an entry per chunk for the archive's life, so hex strings would double what they hold. The hex
+     * forms are made on demand, as the manifest and the checks use them.
      *
      * @param first     the first height it holds
      * @param last      the last height it holds
      * @param records   its record count
      * @param rawBytes  its uncompressed size
-     * @param rawSha256 the SHA-256 of its uncompressed bytes (its identity)
+     * @param rawDigest the SHA-256 of its uncompressed bytes (its identity)
      * @param bytes     its compressed size (the stored object's)
-     * @param sha256    the SHA-256 of its compressed bytes (the stored object's)
+     * @param digest    the SHA-256 of its compressed bytes (the stored object's)
      */
-    record FileEntry(String name, long first, long last, long records, long rawBytes, String rawSha256, long bytes,
-                     String sha256) {
+    record FileEntry(String name, long first, long last, long records, long rawBytes, byte[] rawDigest, long bytes,
+                     byte[] digest) {
         FileEntry {
             Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(rawSha256, "rawSha256");
-            Objects.requireNonNull(sha256, "sha256");
+            if (rawDigest == null || rawDigest.length != 32 || digest == null || digest.length != 32) {
+                throw new IllegalArgumentException("a chunk's SHA-256 digests are 32 bytes");
+            }
+        }
+
+        /** From the manifest's hex digests; a digest that is not 64 hex digits is refused. */
+        FileEntry(String name, long first, long last, long records, long rawBytes, String rawSha256, long bytes,
+                  String sha256) {
+            this(name, first, last, records, rawBytes, HEX.parseHex(Objects.requireNonNull(rawSha256, "rawSha256")),
+                    bytes, HEX.parseHex(Objects.requireNonNull(sha256, "sha256")));
+        }
+
+        /** The SHA-256 of its uncompressed bytes, lowercase hex. */
+        String rawSha256() {
+            return HEX.formatHex(rawDigest);
+        }
+
+        /** The SHA-256 of its compressed bytes, lowercase hex. */
+        String sha256() {
+            return HEX.formatHex(digest);
+        }
+
+        @Override
+        public byte[] rawDigest() {
+            return rawDigest.clone();
+        }
+
+        @Override
+        public byte[] digest() {
+            return digest.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof FileEntry that && name.equals(that.name) && first == that.first
+                    && last == that.last && records == that.records && rawBytes == that.rawBytes
+                    && bytes == that.bytes && Arrays.equals(rawDigest, that.rawDigest)
+                    && Arrays.equals(digest, that.digest);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, first, last, records, rawBytes, bytes) * 31 + Arrays.hashCode(digest);
+        }
+
+        @Override
+        public String toString() {
+            return "FileEntry[" + name + ", " + first + ".." + last + ", " + records + " records, " + rawBytes
+                    + " raw bytes " + rawSha256() + ", " + bytes + " bytes " + sha256() + "]";
         }
 
         static FileEntry of(StateHistoryChunks.Chunk chunk) {
@@ -95,6 +148,11 @@ final class StateHistorySegment {
         /** Whether this is a write-record chunk. */
         boolean changes() {
             return StateHistoryChunks.isFile(CHANGES, name);
+        }
+
+        /** Whether this is a body chunk (ADR-076 D11). */
+        boolean bodies() {
+            return StateHistoryChunks.isFile(BODIES, name);
         }
     }
 
@@ -191,7 +249,8 @@ final class StateHistorySegment {
             List<FileEntry> files = new ArrayList<>();
             for (JsonNode file : array(root, "files")) {
                 String name = text(file, "name");
-                if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)) {
+                if (!StateHistoryChunks.isFile(CHANGES, name) && !StateHistoryChunks.isFile(BLOCKS, name)
+                        && !StateHistoryChunks.isFile(BODIES, name)) {
                     throw new IllegalArgumentException("manifest names an unexpected file " + name);
                 }
                 FileEntry entry = new FileEntry(name, number(file.path("first")), number(file.path("last")),
@@ -344,6 +403,11 @@ final class StateHistorySegment {
             }
         }
         return Files.isRegularFile(directory.resolve(MANIFEST));
+    }
+
+    /** Whether a segment of these files has a body part (ADR-076 D11). */
+    static boolean hasBodies(List<FileEntry> files) {
+        return files.stream().anyMatch(FileEntry::bodies);
     }
 
     /** The manifest's file names with their sizes, in manifest order. */

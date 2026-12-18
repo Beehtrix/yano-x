@@ -117,11 +117,23 @@ dependencies {
 }
 
 // ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
-// ADR-076 T4: the large-state rebuild benchmark likewise.
+// ADR-076 T4: the large-state rebuild benchmark likewise, and T20's wall-clock latency measurement.
 tasks.named('test') {
     useJUnitPlatform {
-        excludeTags 'adr073-outage', 'adr076-benchmark'
+        excludeTags 'adr073-outage', 'adr076-benchmark', 'adr076-t20'
     }
+}
+
+tasks.register('adr076T20Benchmark', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T20 measurement: strip ticks over a cold backlog beside block commits'
+    useJUnitPlatform {
+        includeTags 'adr076-t20'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    testLogging { showStandardStreams = true }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register('adr076RebuildBenchmark', Test) {
@@ -132,10 +144,19 @@ tasks.register('adr076RebuildBenchmark', Test) {
     }
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
-    maxHeapSize = '8g'
+    maxHeapSize = providers.gradleProperty('adr076Heap').getOrElse('8g')
     systemProperty 'adr076.accounts', providers.gradleProperty('adr076Accounts').getOrElse('1000000')
     systemProperty 'adr076.heights', providers.gradleProperty('adr076Heights').getOrElse('10000')
     systemProperty 'adr076.writes', providers.gradleProperty('adr076Writes').getOrElse('40')
+    // ADR-076 M8 (StateHistoryEntryPartsBenchmark): snapshot interval, payments a height, materialization heights.
+    systemProperty 'adr076.every', providers.gradleProperty('adr076Every').getOrElse('100000')
+    systemProperty 'adr076.payments', providers.gradleProperty('adr076Payments').getOrElse('2')
+    systemProperty 'adr076.materializeAt', providers.gradleProperty('adr076MaterializeAt').getOrElse('')
+    systemProperty 'adr076.dir', providers.gradleProperty('adr076Dir').getOrElse(
+            layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
+    systemProperty 'adr076.archive', providers.gradleProperty('adr076Archive').getOrElse('')
+    systemProperty 'adr076.ledgerDir', providers.gradleProperty('adr076LedgerDir').getOrElse(
+            layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
     testLogging { showStandardStreams = true }
     outputs.upToDateWhen { false }
 }

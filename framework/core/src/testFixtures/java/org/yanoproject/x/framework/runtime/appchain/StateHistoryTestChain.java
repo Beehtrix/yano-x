@@ -128,6 +128,63 @@ final class StateHistoryTestChain implements AutoCloseable {
 
     /** Commits the next block with {@code writes} (key to value, {@code null} for a delete) as its write record. */
     long commit(Map<byte[], byte[]> writes) {
+        return commit(writes, List.of());
+    }
+
+    /** The member key the fixture signs messages with (ADR-076 D11 tests). */
+    static final AppMessageSigner SIGNER = new AppMessageSigner("1f".repeat(32));
+
+    /**
+     * {@code count} signed messages for the next block on {@code topic}, sequenced after {@code firstSeq}: real
+     * envelopes, with ids and Ed25519 proofs that check.
+     */
+    static List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> signedMessages(String chainId,
+            String topic, long firstSeq, int count, int bodyBytes) {
+        byte[] sender = java.util.HexFormat.of().parseHex(SIGNER.publicKeyHex());
+        List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> messages = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            long seq = firstSeq + i;
+            long expiresAt = 4_000_000_000L;
+            byte[] body = new byte[bodyBytes];
+            Arrays.fill(body, (byte) (seq % 251));
+            messages.add(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage.builder()
+                    .version(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage.ENVELOPE_VERSION)
+                    .messageId(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage.computeMessageId(
+                            chainId, topic, sender, seq, expiresAt, body))
+                    .chainId(chainId)
+                    .topic(topic)
+                    .sender(sender)
+                    .senderSeq(seq)
+                    .expiresAt(expiresAt)
+                    .body(body)
+                    .authScheme(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AuthScheme.ED25519.getValue())
+                    .authProof(SIGNER.sign(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage
+                            .signedBodyBytes(chainId, topic, sender, seq, expiresAt, body)))
+                    .build());
+        }
+        return messages;
+    }
+
+    /**
+     * Commits the next block with {@code writes} and {@code messages} in block order. Like every block of a chain
+     * (ADR-071 D1), it also puts its per-block entry {@code blockKey(H)} unless {@code writes} already writes a key
+     * with the entry prefix ({@link #commitExactly} commits a record as given).
+     */
+    long commit(Map<byte[], byte[]> writes,
+                List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> messages) {
+        long height = store.tipHeight() + 1;
+        if (writes.keySet().stream().noneMatch(StateHistorySnapshot::isEntryKey)) {
+            Map<byte[], byte[]> withEntry = new LinkedHashMap<>(writes);
+            withEntry.put(org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
+                    .blockKey(height), String.format("entry-%012d", height).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            writes = withEntry;
+        }
+        return commitExactly(writes, messages);
+    }
+
+    /** Commits the next block with exactly {@code writes} as its write record, no per-block entry added. */
+    long commitExactly(Map<byte[], byte[]> writes,
+                       List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> messages) {
         long height = store.tipHeight() + 1;
         byte[] previous = height == 1 ? AppBlock.GENESIS_PREV_HASH : store.tipHash();
         if (trie != null) {
@@ -142,7 +199,7 @@ final class StateHistoryTestChain implements AutoCloseable {
             trieRoots.put(height, root == null ? new byte[32] : root);
         }
         AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "state-history", height, previous, 0, new byte[0],
-                1_700_000_000_000L + height, AppBlockCodec.messagesRoot(List.of()), root(height), List.of(),
+                1_700_000_000_000L + height, AppBlockCodec.messagesRoot(messages), root(height), messages,
                 new byte[32], FinalityCert.empty());
         RecordedCommit commit = new RecordedCommit(store, queue, height, root(height), writes);
         try (WriteBatch batch = new WriteBatch()) {
@@ -284,6 +341,60 @@ final class StateHistoryTestChain implements AutoCloseable {
         byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
                 manifest.prevStateRoot(), stateRoot, manifest.rows(), manifest.gaps(), manifest.heights(), files)
                 .encode();
+        java.nio.file.Files.write(temporary.resolve(StateHistorySegment.MANIFEST), bytes);
+        StateHistorySegment.deleteTree(segment);
+        Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));
+        java.nio.file.Files.move(temporary, target);
+        return target;
+    }
+
+    /** Every body record of the segment in {@code directory} (ADR-076 D11): height to messages, in block order. */
+    static TreeMap<Long, List<byte[]>> bodyRecords(Path directory) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(directory).orElseThrow());
+        TreeMap<Long, List<byte[]>> bodies = new TreeMap<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            if (file.bodies()) {
+                StateHistoryChunks.BodyRecords records = new StateHistoryChunks.BodyRecords(readChunk(directory, file));
+                while (records.hasNext()) {
+                    StateHistoryChunks.BodyRecord record = records.next();
+                    bodies.computeIfAbsent(record.height(), h -> new ArrayList<>()).add(record.message());
+                }
+            }
+        }
+        return bodies;
+    }
+
+    /**
+     * Rewrites the body part of {@code segment} as an attacker or a bug could: these body records (height to
+     * messages, written with ordinals 0, 1, ...), every other file kept, under a manifest whose files, sizes, digests
+     * and id match. Returns the new segment directory.
+     */
+    static Path rewriteBodies(Path segment, Map<Long, List<byte[]>> bodies) throws Exception {
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        Path temporary = segment.resolveSibling(StateHistorySegment.TEMP_PREFIX + "forged-bodies");
+        java.nio.file.Files.createDirectories(temporary);
+        List<StateHistorySegment.FileEntry> files = new ArrayList<>();
+        for (StateHistorySegment.FileEntry file : manifest.files()) {
+            if (!file.bodies()) {
+                java.nio.file.Files.copy(segment.resolve(file.name()), temporary.resolve(file.name()));
+                files.add(file);
+            }
+        }
+        StateHistoryChunks.Writer writer = new StateHistoryChunks.Writer(temporary, StateHistorySegment.BODIES);
+        StateHistoryChunks.RecordBuffer encoded = new StateHistoryChunks.RecordBuffer(4096);
+        for (Map.Entry<Long, List<byte[]>> height : new TreeMap<>(bodies).entrySet()) {
+            int ordinal = 0;
+            for (byte[] message : height.getValue()) {
+                StateHistoryChunks.encodeBodyRecord(height.getKey(), ordinal++, message, encoded);
+                writer.appendRecord(encoded.array(), encoded.length(), height.getKey());
+            }
+        }
+        writer.finish().forEach(chunk -> files.add(StateHistorySegment.FileEntry.of(chunk)));
+        byte[] bytes = new StateHistorySegment.Manifest(manifest.chain(), manifest.from(), manifest.to(),
+                manifest.prevStateRoot(), manifest.stateRoot(), manifest.rows(), manifest.gaps(), manifest.heights(),
+                files).encode();
         java.nio.file.Files.write(temporary.resolve(StateHistorySegment.MANIFEST), bytes);
         StateHistorySegment.deleteTree(segment);
         Path target = segment.resolveSibling(StateHistorySegment.directoryName(manifest.from(), manifest.to(), bytes));

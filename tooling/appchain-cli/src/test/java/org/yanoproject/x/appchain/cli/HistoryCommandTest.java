@@ -46,6 +46,10 @@ class HistoryCommandTest {
     private StateHistoryArchiveFixture.Archive archive;
     private HttpServer node;
     private final Map<Long, byte[]> forgedRoots = new ConcurrentHashMap<>();
+    /** ADR-076 D11: heights whose first message the node reports with another sender sequence. */
+    private final Set<Long> forgedStubs = ConcurrentHashMap.newKeySet();
+    /** Heights below this had their messages dropped by the node ({@code prune-history}, ADR-071 D9). */
+    private volatile long messagesKeptFrom = 1;
     /** The node serves empty block pages, as while it restarts. */
     private volatile boolean noBlocks;
     /** {@code storage.history} of the node's status. */
@@ -61,7 +65,7 @@ class HistoryCommandTest {
 
     @BeforeEach
     void archiveAndNode() throws Exception {
-        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76, true);
+        archive = StateHistoryArchiveFixture.write(directory.resolve("ledger"), 23, 5, 10, 76, true, true);
         node = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String chain = "/api/v1/app-chain/chains/" + archive.chainId();
         node.createContext("/api/v1/", exchange -> {
@@ -112,13 +116,48 @@ class HistoryCommandTest {
                 body = Map.of("storage", Map.of("history", history));
             } else if (path.equals(chain + "/tip")) {
                 body = Map.of("height", archive.tipHeight());
+            } else if (path.startsWith(chain + "/blocks/")) {
+                long height = Long.parseLong(path.substring((chain + "/blocks/").length()));
+                if (height > archive.tipHeight()) {
+                    status = 404;
+                    body = Map.of("error", "No app block at height " + height);
+                } else {
+                    // The stubs of a stripped block: bodies and proofs gone, every other field kept.
+                    List<Map<String, Object>> messages = new ArrayList<>();
+                    boolean dropped = height < messagesKeptFrom;
+                    for (var message : dropped
+                            ? List.<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage>of()
+                            : archive.messages().get(height)) {
+                        Map<String, Object> stub = new java.util.LinkedHashMap<>();
+                        stub.put("messageId", message.getMessageIdHex());
+                        stub.put("topic", message.getTopic());
+                        stub.put("sender", HEX.formatHex(message.getSender()));
+                        stub.put("senderSeq", message.getSenderSeq()
+                                + (messages.isEmpty() && forgedStubs.contains(height) ? 1 : 0));
+                        stub.put("bodyHex", "");
+                        stub.put("version", message.getVersion());
+                        stub.put("chainId", message.getChainId());
+                        stub.put("expiresAt", message.getExpiresAt());
+                        stub.put("authScheme", message.getAuthScheme());
+                        messages.add(stub);
+                    }
+                    body = dropped
+                            ? Map.of("height", height, "messages", messages, "bodiesPruned", true, "messagesPruned",
+                            true)
+                            : Map.of("height", height, "messages", messages, "bodiesPruned", true);
+                }
             } else if (path.equals(chain + "/blocks")) {
                 long from = Long.parseLong(exchange.getRequestURI().getQuery().replaceAll(".*from=(\\d+).*", "$1"));
                 List<Map<String, Object>> blocks = new ArrayList<>();
                 for (long height = from; !noBlocks && height < from + 200 && height <= archive.tipHeight();
                      height++) {
                     byte[] root = forgedRoots.getOrDefault(height, archive.roots().get(height));
-                    blocks.add(Map.of("height", height, "stateRoot", HEX.formatHex(root)));
+                    // A block whose messages were dropped counts them from its entry: 0 where it has none.
+                    blocks.add(height < messagesKeptFrom
+                            ? Map.of("height", height, "stateRoot", HEX.formatHex(root), "messageCount", 0,
+                            "messagesPruned", true)
+                            : Map.of("height", height, "stateRoot", HEX.formatHex(root), "messageCount",
+                            archive.messages().get(height).size()));
                 }
                 body = Map.of("tipHeight", archive.tipHeight(), "blocks", blocks);
             } else {
@@ -266,6 +305,98 @@ class HistoryCommandTest {
         }
     }
 
+    /**
+     * ADR-076 D11, T20: {@code block} returns a height's archived messages checked against the node's stubs, and
+     * refuses one the node's stubs contradict with the height, as {@code verify} does; {@code serve} answers the same.
+     */
+    @Test
+    void blockAnswersTheArchivedMessagesCheckedAgainstTheNodesStubs() throws Exception {
+        assertThat(run("block", "--height", "7")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(answer.path("height").asLong()).isEqualTo(7);
+        assertThat(answer.path("messages")).hasSize(2);
+        var expected = archive.messages().get(7L).get(1);
+        assertThat(answer.path("messages").get(1).path("messageId").asText()).isEqualTo(expected.getMessageIdHex());
+        assertThat(answer.path("messages").get(1).path("bodyHex").asText()).isEqualTo(HEX.formatHex(
+                expected.getBody()));
+        assertThat(answer.path("messages").get(1).path("authProofHex").asText()).hasSize(128);
+
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/blocks/";
+            HttpResponse<String> served = get(base + "7");
+            assertThat(served.statusCode()).isEqualTo(200);
+            assertThat(JSON.readTree(served.body()).path("messages").get(0).path("messageId").asText())
+                    .isEqualTo(archive.messages().get(7L).get(0).getMessageIdHex());
+            assertThat(get(base + "22").statusCode()).as("committed, not sealed").isEqualTo(503);
+            forgedStubs.add(7L);
+            HttpResponse<String> refused = get(base + "7");
+            assertThat(refused.statusCode()).isEqualTo(409);
+            assertThat(JSON.readTree(refused.body()).path("height").asLong()).isEqualTo(7);
+        }
+
+        err.reset();
+        assertThat(run("block", "--height", "7")).isNotZero();
+        assertThat(err.toString()).contains("height 7");
+        out.reset();
+        assertThat(run("verify")).isNotZero();
+        assertThat(out.toString() + err).contains("height 7");
+    }
+
+    /**
+     * ADR-076 D11: a trust node that dropped a height's messages is unavailable for it, not an empty block: {@code
+     * block} and {@code verify} stop, for a good archive and for one that lost that height's messages, and no verified
+     * marker goes.
+     */
+    @Test
+    void aTrustNodeThatDroppedTheMessagesIsUnavailableNotAnEmptyBlock() throws Exception {
+        assertThat(run("verify")).as(err.toString()).isZero();
+        List<String> verified = verifiedMarkers();
+        assertThat(verified).hasSize(4);
+        messagesKeptFrom = 8;
+        for (boolean lostMessages : new boolean[]{false, true}) {
+            if (lostMessages) {
+                StateHistoryArchiveFixture.dropMessages(archive.directory(), 7);
+            }
+            err.reset();
+            assertThat(run("block", "--height", "7")).as(err.toString()).isEqualTo(CliException.FAILURE);
+            assertThat(err.toString()).contains("Stopped").contains("messages of height 7");
+            err.reset();
+            assertThat(run("verify")).as(err.toString()).isEqualTo(CliException.FAILURE);
+            assertThat(err.toString()).contains("Stopped").contains("no longer holds the messages");
+            assertThat(verifiedMarkers()).isEqualTo(verified);
+            assertThat(archive.directory().resolve("markers/bad")).doesNotExist();
+        }
+        messagesKeptFrom = 1;
+        out.reset();
+        assertThat(run("block", "--height", "8")).as(err.toString()).isZero();
+    }
+
+    private List<String> verifiedMarkers() throws Exception {
+        try (var markers = Files.list(archive.directory().resolve("markers/verified/segments"))) {
+            return markers.map(path -> path.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    /** T20: {@code block} from a bucket alone, with no local archive. */
+    @Test
+    void blockWorksFromTheStoreAlone() throws Exception {
+        Path bucket = directory.resolve("bucket");
+        Path prefix = bucket.resolve("v1/" + NAMESPACE + "/history");
+        copyTree(archive.directory().resolve("segments"), prefix.resolve("segments"));
+        List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
+                "http://127.0.0.1:" + node.getAddress().getPort(), "--work", directory.resolve("work").toString(),
+                "--namespace", NAMESPACE);
+        assertThat(runRaw(storeOnly, "block", "--height", "13")).as(err.toString()).isZero();
+        JsonNode answer = JSON.readTree(out.toString(StandardCharsets.UTF_8));
+        assertThat(answer.path("messages").get(0).path("messageId").asText())
+                .isEqualTo(archive.messages().get(13L).get(0).getMessageIdHex());
+    }
+
     /** One rebuild at a time: while one runs, others are told to come back, and nothing queues behind it. */
     @Test
     void serveAnswersBusyWhileARebuildRuns() throws Exception {
@@ -297,6 +428,7 @@ class HistoryCommandTest {
         Path prefix = bucket.resolve("v1/" + NAMESPACE + "/history");
         copyTree(archive.directory().resolve("segments"), prefix.resolve("segments"));
         copyTree(archive.directory().resolve("snapshots"), prefix.resolve("snapshots"));
+        copyTree(archive.directory().resolve("entries"), prefix.resolve("entries"));
         String trust = "http://127.0.0.1:" + node.getAddress().getPort();
         List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
                 trust, "--work", directory.resolve("work").toString());
@@ -465,6 +597,38 @@ class HistoryCommandTest {
         assertThat(err.toString()).contains("the tip moved, run again");
     }
 
+    /** {@code serve} answers with {@code prove}'s Q-A package, with the same anchor choices and refusals. */
+    @Test
+    void serveAnswersWithTheQaPackage() throws Exception {
+        anchors.put(15L, archive.roots().get(15L));
+        anchors.put(10L, archive.roots().get(10L));
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/state/proof/" + HEX.formatHex("acct/1".getBytes(StandardCharsets.UTF_8)) + "?height=13";
+            HttpResponse<String> tip = get(base);
+            assertThat(tip.statusCode()).as(tip.body()).isEqualTo(200);
+            JsonNode atTip = JSON.readTree(tip.body());
+            assertThat(atTip.path("trustedRoot").path("source").asText()).isEqualTo("certified-header");
+            assertThat(atTip.path("trustedRoot").path("height").asLong()).isEqualTo(23);
+            verifyPackage(atTip, 13);
+
+            HttpResponse<String> anchored = get(base + "&anchor=15");
+            assertThat(anchored.statusCode()).as(anchored.body()).isEqualTo(200);
+            JsonNode at15 = JSON.readTree(anchored.body());
+            assertThat(at15.path("trustedRoot").path("source").asText()).isEqualTo("l1-anchor");
+            assertThat(at15.path("trustedRoot").path("height").asLong()).isEqualTo(15);
+            verifyPackage(at15, 13);
+
+            assertThat(get(base + "&anchor=17").statusCode()).isEqualTo(404);
+            assertThat(get(base + "&anchor=10").statusCode()).isEqualTo(409);
+            assertThat(get(base + "&anchor=soon").statusCode()).isEqualTo(400);
+        }
+    }
+
     /** Checks a package as an independent verifier does, from its fields alone. */
     private void verifyPackage(JsonNode answer, long height) {
         byte[] trusted = HEX.parseHex(answer.path("trustedRoot").path("stateRoot").asText());
@@ -524,7 +688,52 @@ class HistoryCommandTest {
         history = Map.of("state", "OK", "start", 1, "gaps", List.of());
         out.reset();
         assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString())).isZero();
-        assertThat(out.toString()).contains("nothing to import");
+        assertThat(out.toString()).contains("Nothing to import or restore");
+    }
+
+    /**
+     * T6, D9 (r16a): with no gap, import restores in place a shared entry part the node's snapshots reference that is
+     * missing or damaged, fetched by name and checked against the local manifest; one the source cannot give fails the
+     * command and names it.
+     */
+    @Test
+    void importRestoresADamagedEntryPartWithoutAGap() throws Exception {
+        Path nodeArchive = directory.resolve("node-archive");
+        for (String kind : new String[]{"segments", "snapshots", "entries"}) {
+            copyTree(archive.directory().resolve(kind), nodeArchive.resolve(kind));
+        }
+        history = Map.of("state", "DEGRADED", "start", 1, "storeNamespace", NAMESPACE, "gaps", List.of());
+        String part = names(nodeArchive.resolve("entries")).getFirst();
+        Path local = nodeArchive.resolve("entries").resolve(part);
+        byte[] original = Files.readAllBytes(local);
+        byte[] damaged = original.clone();
+        damaged[damaged.length / 2] ^= 0x10;
+        Files.write(local, damaged);
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "verify")).isEqualTo(CliException.FAILURE);
+        assertThat(out.toString()).contains("entries/" + part).contains("its verified marker is removed");
+
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
+                .as(err.toString()).isZero();
+        assertThat(out.toString()).contains("Restored entries/" + part).contains("The entry parts are restored");
+        assertThat(Files.readAllBytes(local)).isEqualTo(original);
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "verify")).as(err.toString()).isZero();
+
+        Files.delete(local);
+        Path source = directory.resolve("source-without-part");
+        for (String kind : new String[]{"segments", "snapshots", "entries"}) {
+            copyTree(archive.directory().resolve(kind), source.resolve(kind));
+        }
+        Files.delete(source.resolve("entries").resolve(part));
+        out.reset();
+        err.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString()))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(out.toString()).contains("Not restored: entries/" + part).contains("the source does not hold it");
+        assertThat(err.toString()).contains("still missing");
+        assertThat(local).doesNotExist();
     }
 
     /** A root that differs from the trusted one, a damaged file, and a source without the gap install nothing. */
@@ -598,6 +807,7 @@ class HistoryCommandTest {
         Path nodeArchive = directory.resolve("node-archive");
         copyTree(archive.directory().resolve("segments"), nodeArchive.resolve("segments"));
         copyTree(archive.directory().resolve("snapshots"), nodeArchive.resolve("snapshots"));
+        copyTree(archive.directory().resolve("entries"), nodeArchive.resolve("entries"));
         for (String kind : new String[]{"segments", "snapshots"}) {
             try (var objects = Files.list(nodeArchive.resolve(kind))) {
                 for (Path object : objects.toList()) {
