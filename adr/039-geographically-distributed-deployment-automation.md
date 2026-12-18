@@ -873,6 +873,10 @@ Version one supports external testers through HTTPS and external Cardano relay e
 through selected public L1 bootstrap nodes. It does **not** support a non-member replicated app-chain
 observer.
 
+Note (ADR-076 D9): a manually configured non-member catch-up follower, such as a replay archive node, is
+supported: it names its peers, follows by certified catch-up and never proposes or votes. The full observer role
+below remains out of v1.
+
 Delivering that requirement needs a Yano host ADR/change that defines at least:
 
 - a node role with no member signing seed and no vote/proposal capability;

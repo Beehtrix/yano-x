@@ -796,20 +796,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.l1ReadinessMaxLagBlocks = parseLongSetting("l1.delivery.readiness-max-lag-blocks", 100);
 
             if (!group.contains(signer.publicKeyHex())) {
-                if (governedMode()) {
-                    // Governed bootstrap (008.3): a late-added member starts with
-                    // the chain's ORIGINAL genesis list (which predates it) and
-                    // becomes a member via the derived governance epochs
-                    log.warn("App-chain '{}': this node's key {} is not in the GENESIS member list — "
-                                    + "expecting chain-governed epochs to include it "
-                                    + "(catch-up will derive them)",
-                            config.chainId(), signer.publicKeyHex());
-                } else {
-                    throw new IllegalArgumentException(
-                            "This node's app-chain public key " + signer.publicKeyHex()
-                                    + " is not in the configured member list "
-                                    + "(yano.app-chain.members)");
-                }
+                // A node whose key is in no member epoch follows the chain by certified catch-up: it never
+                // proposes, votes or submits, and peers refuse its envelopes (a replay archive node, ADR-076 D9).
+                // Governed bootstrap (008.3): a late-added member starts with the chain's ORIGINAL genesis list
+                // (which predates it) and becomes a member via the derived governance epochs.
+                log.warn("App-chain '{}': this node's key {} is not in the genesis member list (yano.app-chain."
+                                + "members) — it follows the chain by certified catch-up and never proposes or "
+                                + "votes{}. If this node is meant to be a member, its signing key or the member list "
+                                + "is wrong", config.chainId(), signer.publicKeyHex(),
+                        governedMode() ? " until chain-governed epochs include it" : "");
             }
             if (config.sequencingEnabled()) {
                 // Fail fast on an unknown/misconfigured sequencer mode (008.2)
@@ -960,6 +955,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     String submitGovernance(String topic, byte[] commandBody) {
         if (!running.get())
             throw new IllegalStateException("App chain is not running");
+        requireActiveMember();
         if (commandBody.length == 0 || commandBody.length > config.maxMessageBytes())
             throw new IllegalArgumentException("Governance command is outside the message limit");
         commandBody = commandBody.clone(); // the caller's array can no longer change the pooled message
@@ -1555,16 +1551,40 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
+        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile or
+        // one to another peer.
+        long request = catchUpSelection.inFlight(peerId);
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
             emptyCatchUpReplies.incrementAndGet();
         }
         AppChainEngine currentEngine = engine;
-        if (currentEngine != null && !blocks.isEmpty()) {
-            log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
-                    blocks.size(), peerId, serverTipHeight);
-            currentEngine.onCertifiedBlocks(blocks);
+        if (currentEngine == null || blocks.isEmpty()) {
+            catchUpSelection.replied(request);
+            return;
+        }
+        log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
+                blocks.size(), peerId, serverTipHeight);
+        // Pipelined: once the batch is applied, the next request may go; if it moved the tip and the peer is still
+        // ahead, ask for the next range at once instead of at the next tick. One request is in flight at a time.
+        currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
+            catchUpSelection.replied(request);
+            if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
+                requestCatchUpNow();
+            }
+        });
+    }
+
+    private void requestCatchUpNow() {
+        ScheduledExecutorService exec = scheduler;
+        if (exec == null) {
+            return;
+        }
+        try {
+            exec.execute(this::catchUpTick);
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            // The runtime is stopping.
         }
     }
 
@@ -1580,17 +1600,51 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private final CatchUpSelection catchUpSelection = new CatchUpSelection();
 
     /**
-     * Which peer the catch-up tick asks. One in-flight catch-up request at a time. When the last request did not
-     * move the tip (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer
-     * that cannot serve never holds catch-up up. Used from the catch-up tick only.
+     * Which peer the catch-up tick asks. One in-flight catch-up request at a time: none is sent until the last one
+     * was answered, or {@link #REPLY_WAIT_MS} passed without an answer. When the last request did not move the tip
+     * (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer that cannot
+     * serve never holds catch-up up. Requests are made on the runtime's scheduler thread; replies arrive on a
+     * transport thread.
      */
     static final class CatchUpSelection {
+        /** How long an unanswered request holds the next one back. */
+        static final long REPLY_WAIT_MS = 10_000;
+        private final java.util.function.LongSupplier clock;
         private int startPeer;
         private long lastRequestTip = -1;
+        private long inFlightSince = -1;
+        /** The id of the last request sent; ids start at 1. */
+        private long lastRequest;
+        /** The peer the last request went to. */
+        private String lastRequestPeer;
+
+        CatchUpSelection() {
+            this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
+        }
+
+        CatchUpSelection(java.util.function.LongSupplier clock) {
+            this.clock = clock;
+        }
+
+        /** The id of the request in flight to {@code peerId}, or -1 when none is (a late reply from another peer). */
+        synchronized long inFlight(String peerId) {
+            return inFlightSince >= 0 && lastRequestPeer.equals(peerId) ? lastRequest : -1;
+        }
+
+        /**
+         * The reply to request {@code request} (from {@link #inFlight(String)} when it arrived) was handled: the next request
+         * may go, unless a newer one was sent meanwhile (the reply wait passed), which stays in flight.
+         */
+        synchronized void replied(long request) {
+            if (request == lastRequest) {
+                inFlightSince = -1;
+            }
+        }
 
         /** Ask one connected peer for the heights above {@code tip}; returns the peer asked, or null. */
-        AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
-            if (links.isEmpty()) {
+        synchronized AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
+            long now = clock.getAsLong();
+            if (links.isEmpty() || inFlightSince >= 0 && now - inFlightSince < REPLY_WAIT_MS) {
                 return null;
             }
             if (tip == lastRequestTip) {
@@ -1602,6 +1656,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 AppPeerLink peerClient = links.get(index);
                 if (peerClient.isConnected() && peerClient.requestCatchUp(chainId, tip + 1, tip + 50)) {
                     startPeer = index;
+                    inFlightSince = now;
+                    lastRequest++;
+                    lastRequestPeer = peerClient.peerId();
                     return peerClient;
                 }
             }
@@ -2457,20 +2514,41 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * include yet. Diffusion-only nodes keep their configured membership.
      */
     private void requireActiveMember() {
+        long nextHeight = nextHeightOrNone(); // one read of the tip for both checks
+        requireNotFollower(nextHeight);
+        if (!config.sequencingEnabled() || nextHeight < 0) {
+            return;
+        }
+        if (group.containsAt(signer.publicKeyHex(), nextHeight)) {
+            return;
+        }
+        // requireNotFollower passed at this height, so this node's epoch is scheduled after it
+        throw new IllegalStateException("This node is not an active member at height " + nextHeight + " yet: its "
+                + "membership epoch is scheduled. Retry once status memberActiveForNextBlock is true");
+    }
+
+    /** The height after this node's tip, or -1 when it has no ledger. */
+    private long nextHeightOrNone() {
         AppLedgerStore currentLedger = ledger;
-        if (!config.sequencingEnabled() || currentLedger == null) {
-            return;
-        }
-        long nextHeight = currentLedger.tipHeight() + 1;
+        return currentLedger == null ? -1 : currentLedger.tipHeight() + 1;
+    }
+
+    private void requireNotFollower() {
+        requireNotFollower(nextHeightOrNone());
+    }
+
+    /**
+     * Refuses an operation that signs as a member on a follower: a node whose key is in no member epoch current at
+     * {@code nextHeight} or scheduled after it (in the configured membership when there is no ledger, -1). A member
+     * added by governance is refused the same way until this node has caught up to the block that schedules its epoch.
+     */
+    private void requireNotFollower(long nextHeight) {
         String self = signer.publicKeyHex();
-        if (group.containsAt(self, nextHeight)) {
+        if (nextHeight >= 0 ? group.containsFrom(self, nextHeight) : group.contains(self)) {
             return;
         }
-        throw new IllegalStateException(group.containsFrom(self, nextHeight)
-                ? "This node is not an active member at height " + nextHeight + " yet: its membership "
-                        + "epoch is scheduled. Retry once status memberActiveForNextBlock is true"
-                : "This node is not an active member of app-chain '" + config.chainId()
-                        + "'; no block can include its submissions");
+        throw new IllegalStateException("This node is not an active member of app-chain '" + config.chainId()
+                + "'; it follows the chain and cannot submit, govern, cancel effects or sign snapshots");
     }
 
     /**
@@ -4215,6 +4293,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (!running.get() || currentLedger == null || !config.sequencingEnabled()) {
             return false;
         }
+        requireActiveMember();
         var record = currentLedger.fxRecord(height, ordinal).orElse(null);
         if (record == null || currentLedger.fxClosed(height, ordinal)
                 || record.result() != ResultPolicy.CHAIN) {
@@ -4591,6 +4670,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (currentLedger == null) {
             throw new IllegalStateException("App chain has no ledger (sequencing disabled)");
         }
+        requireNotFollower();
         // Signed manifest binds the checkpoint to its certified tip (008.1 I1.7).
         // Tip, root, membership and anchor are read from the checkpoint itself:
         // the live ledger may already have committed past it.
@@ -4900,7 +4980,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             Map<String, Object> sequencer = currentEngine != null
                     ? new LinkedHashMap<>(currentEngine.sequencerStatus()) : new LinkedHashMap<>();
             status.put("role", signer.publicKeyHex().equalsIgnoreCase(scheduledProposer(sequencer))
-                    ? "proposer" : "member");
+                    ? "proposer" : group.containsFrom(signer.publicKeyHex(), nextHeight) ? "member" : "follower");
             if (currentEngine != null) {
                 sequencer.put("splitVotesObserved", currentEngine.splitVotesObserved());
             }
@@ -6352,8 +6432,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void fxResultInjectionTickWithinGeneration() {
         EffectRuntime currentFx = effectRuntime;
-        if (!running.get() || currentFx == null) {
-            return;
+        if (!running.get() || currentFx == null || !group.containsAt(signer.publicKeyHex(), tipHeight() + 1)) {
+            return; // only a member active at the next height signs ~fx/result
         }
         for (EffectRuntime.Injection injection : currentFx.pendingInjections(32, 60_000)) {
             // Per-iteration guard: one poisoned entry must never starve the batch
