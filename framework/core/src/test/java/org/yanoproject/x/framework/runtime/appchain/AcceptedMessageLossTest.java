@@ -326,8 +326,8 @@ class AcceptedMessageLossTest {
                 byte[] body = {'b', (byte) index};
                 accepted.put(ingress.submit(TOPIC, body), body);
             }
-            awaitTrue("every 202 resolves to a finalized message",
-                    () -> accepted.keySet().stream().allMatch(id -> finalizedAs(ingress, id) != null));
+            awaitTrue("every 202 resolves to a message finalized on I and B", () -> accepted.keySet().stream()
+                    .allMatch(id -> finalizedAs(ingress, id) != null && isFinal(backup, finalizedAs(ingress, id))));
             awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
             assertThat(lostCopy.get()).as("the first new copy was lost on its way to B").isNotNull();
             assertThat(resequenced(ingress)).as("two orphans, the first of them twice").isEqualTo(3L);
