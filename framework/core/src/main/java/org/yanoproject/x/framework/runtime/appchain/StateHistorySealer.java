@@ -537,12 +537,21 @@ final class StateHistorySealer implements AutoCloseable {
 
     private void deleteTemporaryDirectories() throws IOException {
         createSegmentsDirectory();
+        List<Path> temporary = new ArrayList<>();
         try (var entries = Files.list(segmentsDir)) {
             for (Path entry : (Iterable<Path>) entries::iterator) {
                 if (entry.getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX)) {
-                    StateHistorySegment.deleteTree(entry);
+                    temporary.add(entry);
                 }
             }
+        }
+        if (temporary.isEmpty()) {
+            return;
+        }
+        // A segment renamed aside by a pass whose fsync then failed: the rename is made durable before its files go.
+        fsync.fsync(segmentsDir);
+        for (Path entry : temporary) {
+            StateHistorySegment.deleteTree(entry);
         }
     }
 
