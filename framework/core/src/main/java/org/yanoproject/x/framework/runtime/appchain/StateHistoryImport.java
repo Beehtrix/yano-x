@@ -28,6 +28,13 @@ import java.util.function.Consumer;
  * failure installs nothing. Overlapping segments are allowed (D4). One import runs at a time on an archive (it holds
  * {@code .import.lock}): a staging directory left by an interrupted one is deleted when the next starts. A crash
  * during the renames leaves a smaller import of checked objects, which a rerun completes.</p>
+ *
+ * <p>Entry parts (D5, D9, r16a). An imported snapshot brings every shared entry part it references that the archive
+ * lacks or holds damaged (a part there under its name with the manifest's size and SHA-256 counts as present): they are
+ * staged and checked with it, installed before its directory, and {@code entries/} is fsynced after their renames and
+ * before the directory's rename. With or without a gap, every entry part a local snapshot manifest references that is
+ * missing or fails its checksum is restored in place first: fetched from the source by name, checked against the local
+ * manifest's size and SHA-256, fsynced and renamed over the damaged file, then {@code entries/} is fsynced.</p>
  */
 public final class StateHistoryImport {
     static final String STAGING_PREFIX = ".import-";
@@ -66,9 +73,15 @@ public final class StateHistoryImport {
      * @param heightsChecked heights replayed and checked
      * @param uncovered      the heights of {@code gaps} that no segment of the archive holds after the import
      * @param problems       objects of the source that were ignored (unreadable, incomplete, another chain)
+     * @param entryPartsRestored   entry parts local manifests reference that were missing or damaged and are restored
+     * @param entryPartsUnrestored entry parts local manifests reference that are missing or damaged and the source
+     *                             could not restore, each with why
+     * @param entryPartsImported   entry parts installed with the imported snapshots
      */
     public record Report(List<String> segments, List<String> snapshots, List<String> alreadyPresent,
-                         List<String> aboveTip, long heightsChecked, List<long[]> uncovered, List<String> problems) {
+                         List<String> aboveTip, long heightsChecked, List<long[]> uncovered, List<String> problems,
+                         List<String> entryPartsRestored, List<String> entryPartsUnrestored,
+                         List<String> entryPartsImported) {
     }
 
     private StateHistoryImport() {
@@ -87,6 +100,12 @@ public final class StateHistoryImport {
 
     /** Runs one import; a refusal names the first height that did not match, and nothing is installed then. */
     public static Report run(Request request, Consumer<String> progress) throws StateHistoryRefusal, IOException {
+        return run(request, progress, StateHistorySealer.Fsync.DEFAULT);
+    }
+
+    /** {@link #run(Request, Consumer)} with the fsync of the install's directories given (tests record the order). */
+    static Report run(Request request, Consumer<String> progress, StateHistorySealer.Fsync fsync)
+            throws StateHistoryRefusal, IOException {
         Path lockFile = request.archive().resolve(LOCK_FILE);
         try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
             FileLock lock = tryLock(channel);
@@ -95,7 +114,7 @@ public final class StateHistoryImport {
                         + "); run this one after it ends");
             }
             try (lock) {
-                return locked(request, progress);
+                return locked(request, progress, fsync);
             }
         }
     }
@@ -109,9 +128,13 @@ public final class StateHistoryImport {
         }
     }
 
-    private static Report locked(Request request, Consumer<String> progress) throws StateHistoryRefusal, IOException {
+    private static Report locked(Request request, Consumer<String> progress, StateHistorySealer.Fsync fsync)
+            throws StateHistoryRefusal, IOException {
         StateHistorySegment.ChainIdentity chain = new StateHistorySegment.ChainIdentity(request.chainId(),
                 request.genesisIdHex(), request.stateProfile());
+        List<String> restored = new ArrayList<>();
+        List<String> unrestored = new ArrayList<>();
+        restoreEntryParts(request, chain, progress, restored, unrestored);
         LocalState local = LocalState.scan(request.archive(), chain);
         StateHistoryArchiveView source = StateHistoryArchiveView.scan(request.from(), chain);
         long tip = request.trust().tipHeight();
@@ -147,7 +170,8 @@ public final class StateHistoryImport {
         }
         if (segments.isEmpty() && snapshots.isEmpty()) {
             return new Report(List.of(), List.of(), alreadyPresent, aboveTip, 0,
-                    uncovered(request.archive(), chain, request.gaps()), source.problems());
+                    uncovered(request.archive(), chain, request.gaps()), source.problems(), restored, unrestored,
+                    List.of());
         }
 
         // A staging directory an interrupted import left behind holds nothing installed; this import holds the lock.
@@ -161,10 +185,12 @@ public final class StateHistoryImport {
                 + System.nanoTime());
         try {
             Map<Path, Path> installs = new LinkedHashMap<>();
+            Map<String, Path> stagedEntryParts = new LinkedHashMap<>();
             for (StateHistoryArchiveView.Snapshot snapshot : snapshots) {
                 progress.accept("copying snapshot " + snapshot.name());
                 installs.put(stage(request.from(), staging, StateHistorySource.Kind.SNAPSHOT, snapshot.name()),
                         request.archive().resolve(StateHistorySnapshot.SNAPSHOTS).resolve(snapshot.name()));
+                stageEntryParts(request, staging, snapshot, stagedEntryParts);
             }
             for (StateHistoryArchiveView.Segment segment : segments) {
                 progress.accept("copying segment " + segment.name());
@@ -172,11 +198,12 @@ public final class StateHistoryImport {
                         request.archive().resolve(StateHistorySegment.SEGMENTS).resolve(segment.name()));
             }
             long checked;
-            // The archive, then the staged copies, then the source: heights below a staged segment that only the
+            // The staged copies, then the archive, then the source: heights below a staged segment that only the
             // source holds (its prefix, when the node keeps it in a store) still give the base, which is checked
             // against the trusted root; only the staged objects are installed.
+            // The staged copies first: an entry part staged to replace a damaged local one must be the one read.
             try (StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(
-                    StateHistorySource.layered(request.archive(), StateHistorySource.layered(staging,
+                    StateHistorySource.layered(staging, StateHistorySource.layered(request.archive(),
                             request.from())),
                     request.chainId(), request.genesisIdHex(), request.stateProfile(), request.trust(),
                     request.work(), request.bases(), request.maxRecordBytes())) {
@@ -185,6 +212,17 @@ public final class StateHistoryImport {
             }
             List<String> importedSegments = new ArrayList<>();
             List<String> importedSnapshots = new ArrayList<>();
+            // r16a: the entry parts get their names and entries/ is fsynced before any snapshot directory is renamed.
+            // The fsync runs even when nothing is staged: a rerun after a crash between the parts' renames and the
+            // fsync finds them present and stages none.
+            if (!snapshots.isEmpty()) {
+                Path entries = entriesDirectory(request.archive());
+                for (Map.Entry<String, Path> part : stagedEntryParts.entrySet()) {
+                    Files.move(part.getValue(), entries.resolve(part.getKey()), StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING);
+                }
+                fsync.fsync(entries);
+            }
             for (Map.Entry<Path, Path> install : installs.entrySet()) {
                 Path target = install.getValue();
                 String name = target.getFileName().toString();
@@ -202,16 +240,129 @@ public final class StateHistoryImport {
                 }
                 if (!Files.isDirectory(parent)) {
                     Files.createDirectories(parent);
-                    StateHistorySegment.fsync(parent.getParent());
+                    fsync.fsync(parent.getParent());
                 }
                 Files.move(install.getKey(), target, StandardCopyOption.ATOMIC_MOVE);
-                StateHistorySegment.fsync(parent);
+                fsync.fsync(parent);
                 (kind == StateHistorySource.Kind.SEGMENT ? importedSegments : importedSnapshots).add(name);
             }
             return new Report(importedSegments, importedSnapshots, alreadyPresent, aboveTip, checked,
-                    uncovered(request.archive(), chain, request.gaps()), source.problems());
+                    uncovered(request.archive(), chain, request.gaps()), source.problems(), restored, unrestored,
+                    List.copyOf(stagedEntryParts.keySet()));
         } finally {
             StateHistorySegment.deleteTree(staging);
+        }
+    }
+
+    /** {@code entries/} of the archive, created (and its parent fsynced) when missing. */
+    private static Path entriesDirectory(Path archive) throws IOException {
+        Path entries = archive.resolve(StateHistorySnapshot.ENTRIES);
+        if (!Files.isDirectory(entries)) {
+            Files.createDirectories(entries);
+            StateHistorySegment.fsync(archive);
+        }
+        return entries;
+    }
+
+    /** Whether the archive's {@code entries/<name>} is there with the size and SHA-256 of {@code part}. */
+    private static boolean entryPartIntact(Path archive, StateHistorySnapshot.EntryPart part) throws IOException {
+        Path path = archive.resolve(StateHistorySnapshot.ENTRIES).resolve(part.name());
+        return Files.isRegularFile(path) && Files.size(path) == part.bytes()
+                && StateHistorySegment.sha256Hex(path).equals(part.sha256());
+    }
+
+    /**
+     * Copies {@code from}'s entry part {@code part} to {@code target}, checking its size and SHA-256 against
+     * {@code part} (the manifest that references it) and fsyncing it. {@code null} when it matches; otherwise why not
+     * (the copy is deleted).
+     */
+    private static String copyEntryPart(StateHistorySource from, StateHistorySnapshot.EntryPart part, Path target)
+            throws IOException {
+        if (from.entrySize(part.name()) < 0) {
+            return "the source does not hold it";
+        }
+        Files.createDirectories(target.getParent());
+        Files.copy(from.entryFile(part.name()), target, StandardCopyOption.REPLACE_EXISTING);
+        long size = Files.size(target);
+        if (size != part.bytes()) {
+            Files.deleteIfExists(target);
+            return "the source's copy has " + size + " bytes, not the " + part.bytes() + " the manifest lists";
+        }
+        if (!StateHistorySegment.sha256Hex(target).equals(part.sha256())) {
+            Files.deleteIfExists(target);
+            return "the source's copy does not match the manifest's SHA-256";
+        }
+        StateHistorySegment.fsync(target);
+        return null;
+    }
+
+    /**
+     * D9 (r16a): restores in place every entry part a readable local snapshot manifest references that is missing or
+     * fails its checksum, fetched from the source by name and checked against the local manifest's size and SHA-256.
+     */
+    private static void restoreEntryParts(Request request, StateHistorySegment.ChainIdentity chain,
+                                          Consumer<String> progress, List<String> restored, List<String> unrestored)
+            throws IOException {
+        LocalStateHistorySource local = new LocalStateHistorySource(request.archive());
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(local, chain);
+        List<String> names = new ArrayList<>();
+        view.snapshots().forEach(snapshot -> names.add(snapshot.name()));
+        view.incompleteSnapshots().forEach(snapshot -> names.add(snapshot.name()));
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String name : names) {
+            List<StateHistorySnapshot.EntryPart> parts;
+            try {
+                parts = StateHistoryArchiveView.entryParts(local, name,
+                        StateHistorySnapshot.parseName(name).orElseThrow()[0]);
+            } catch (StateHistoryRefusal unreadable) {
+                continue;
+            }
+            for (StateHistorySnapshot.EntryPart part : parts) {
+                if (!seen.add(part.name()) || entryPartIntact(request.archive(), part)) {
+                    continue;
+                }
+                progress.accept("restoring entry part " + part.path() + ", which snapshot " + name + " references");
+                Path entries = entriesDirectory(request.archive());
+                Path temporary = entries.resolve(StateHistorySnapshot.TEMP_PREFIX + "import-" + part.name() + "-"
+                        + System.nanoTime());
+                String why;
+                try {
+                    why = copyEntryPart(request.from(), part, temporary);
+                    if (why == null) {
+                        Files.move(temporary, entries.resolve(part.name()), StandardCopyOption.ATOMIC_MOVE,
+                                StandardCopyOption.REPLACE_EXISTING);
+                        StateHistorySegment.fsync(entries);
+                    }
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
+                if (why == null) {
+                    restored.add(part.path());
+                } else {
+                    unrestored.add(part.path() + ": " + why);
+                }
+            }
+        }
+    }
+
+    /**
+     * Stages the entry parts {@code snapshot} (of the source) references that the archive lacks or holds damaged into
+     * {@code staging/entries/}, each checked against the snapshot's manifest; a refusal names the part.
+     */
+    private static void stageEntryParts(Request request, Path staging, StateHistoryArchiveView.Snapshot snapshot,
+                                        Map<String, Path> staged) throws IOException, StateHistoryRefusal {
+        for (StateHistorySnapshot.EntryPart part : StateHistoryArchiveView.entryParts(request.from(),
+                snapshot.name(), snapshot.height())) {
+            if (staged.containsKey(part.name()) || entryPartIntact(request.archive(), part)) {
+                continue;
+            }
+            Path target = staging.resolve(StateHistorySnapshot.ENTRIES).resolve(part.name());
+            String why = copyEntryPart(request.from(), part, target);
+            if (why != null) {
+                throw new StateHistoryRefusal(snapshot.height(), "entry part " + part.path() + ", which snapshot "
+                        + snapshot.name() + " references: " + why, part.path());
+            }
+            staged.put(part.name(), target);
         }
     }
 

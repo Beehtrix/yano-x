@@ -30,7 +30,10 @@ import java.util.function.LongSupplier;
  * The uploader of the state history archive (ADR-076 D6, D7): one thread per runtime that copies every sealed segment
  * and every snapshot to each configured store, under {@code v1/<namespace>/history/<segments|snapshots>/<name>/}.
  *
- * <p>One object at a time, one store at a time: its files first, its manifest last. Each file's local SHA-256 must be
+ * <p>One object at a time, one store at a time: its files first, its manifest last. A snapshot's shared entry parts
+ * (r16) come before its own files: each is uploaded once per store ({@code …/history/entries/<name>}), verified and
+ * marked on its own ({@code markers/uploaded/<alias>/entries/<name>}), and skipped only when its marker exists
+ * <b>and</b> the store's listing has it at its manifest size (r16a). Each file's local SHA-256 must be
  * the one its manifest records (a damaged local file is never uploaded), and each upload is verified before the next
  * file: the store confirms the SHA-256 it holds (an S3 put carries the checksum, which S3 checks), or the object is
  * read back through the store's authenticated read and its size and SHA-256 compared. A put is create-only, so an
@@ -40,8 +43,9 @@ import java.util.function.LongSupplier;
  *
  * <p>Each store is listed in full at start ({@code ListObjectsV2}, every page) and again, at most every
  * {@link #RELIST_INTERVAL_MS}, while some segment it holds is not on the local disk, so a part deleted from the store
- * is noticed. A segment counts as held by a store when the listing has every file at its manifest size (an upload
- * marker alone is not presence, D6). The sealer adds the heights of segments held by a store to coverage, and the
+ * is noticed. A segment counts as held by a store when the listing has every file at its manifest size, and a
+ * snapshot when it also has every entry part its manifest references (an upload marker alone is not presence, D6). A
+ * snapshot manifest written before M8 in a store is refused by name: M8 starts from a fresh store prefix. The sealer adds the heights of segments held by a store to coverage, and the
  * folder's retention deletes a local sole copy only when every store holds it ({@link StoreCopies}).</p>
  *
  * <p>An optional rate limit ({@code storage.history.upload-max-mbps}) paces uploads on average, file by file. A store
@@ -103,6 +107,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
         /** Segments present in the store by name; {@code null} until the first listing succeeds. */
         volatile Map<String, StateHistoryArchiveView.Segment> segments;
         volatile Set<String> snapshots;
+        /** Entry parts in the store by name, with their sizes: the last listing plus uploads since. */
+        volatile Map<String, Long> entries;
         volatile long listedAtMs;
         /** The last failure of a listing or an upload to this store; {@code null} while it works. */
         volatile String failure;
@@ -193,7 +199,7 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
             }
             try {
                 if (listingDue(state)) {
-                    list(state);
+                    list(state, view);
                 }
                 uploadAll(state, view, mismatches);
                 if (state.failure != null) {
@@ -235,18 +241,52 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
                 || clockMs.getAsLong() - state.listedAtMs >= RELIST_INTERVAL_MS;
     }
 
-    private void list(StoreState state) throws IOException {
+    /**
+     * Lists the store. A snapshot counts as held when its manifest and state parts are listed at their sizes and, for
+     * a snapshot this node has, every entry part its local manifest references is listed at its size (D6, D7): the
+     * one manifest read at a time (H6).
+     */
+    private void list(StoreState state, StateHistoryArchiveView localView) throws IOException {
         StateHistoryArchiveView remote = StateHistoryArchiveView.scan(state.source, chain, state.manifests);
+        if (!remote.preM8Snapshots().isEmpty()) {
+            throw new IOException("the store holds snapshot " + remote.preM8Snapshots().getFirst() + " written "
+                    + "before per-block entry parts (ADR-076 M8); M8 starts from a fresh store prefix: give the "
+                    + "archive another bucket or prefix");
+        }
+        Map<String, Long> entries = new ConcurrentHashMap<>(state.source.listEntries());
         Map<String, StateHistoryArchiveView.Segment> segments = new ConcurrentHashMap<>();
         remote.segments().forEach(segment -> segments.put(segment.name(), segment));
         Set<String> snapshots = ConcurrentHashMap.newKeySet();
-        remote.snapshots().forEach(snapshot -> snapshots.add(snapshot.name()));
+        Set<String> localSnapshots = new java.util.HashSet<>();
+        localView.snapshots().forEach(snapshot -> localSnapshots.add(snapshot.name()));
+        for (StateHistoryArchiveView.Snapshot snapshot : remote.snapshots()) {
+            if (!localSnapshots.contains(snapshot.name()) || entryPartsListed(snapshot, entries)) {
+                snapshots.add(snapshot.name());
+            }
+        }
         for (String problem : remote.problems()) {
             log.debug("State history: store '{}': {}", state.target.alias(), problem);
         }
         state.segments = segments;
         state.snapshots = snapshots;
+        state.entries = entries;
         state.listedAtMs = clockMs.getAsLong();
+    }
+
+    /** Whether every entry part the local manifest of {@code snapshot} references is in {@code entries} at its size. */
+    private boolean entryPartsListed(StateHistoryArchiveView.Snapshot snapshot, Map<String, Long> entries)
+            throws IOException {
+        try {
+            for (StateHistorySnapshot.EntryPart part : StateHistoryArchiveView.entryParts(local, snapshot.name(),
+                    snapshot.height())) {
+                if (!Long.valueOf(part.bytes()).equals(entries.get(part.name()))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (StateHistoryRefusal unreadable) {
+            return false;
+        }
     }
 
     // ---- uploading (D7) -----------------------------------------------------------------------------------------
@@ -274,6 +314,53 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
                 state.snapshots.add(snapshot.name());
             }
         }
+    }
+
+    /**
+     * Uploads every entry part a snapshot references that the store lacks (r16, r16a), each verified and marked on its
+     * own, before the snapshot's own files and manifest. A part is skipped only when its marker exists and the store's
+     * listing (or an upload since) has it at its manifest size. Returns the bytes put.
+     */
+    private long uploadEntryParts(StoreState state, String snapshot, long height)
+            throws IOException, InterruptedException {
+        List<StateHistorySnapshot.EntryPart> parts;
+        try {
+            parts = StateHistoryArchiveView.entryParts(local, snapshot, height);
+        } catch (StateHistoryRefusal unreadable) {
+            throw new LocalMismatchException("the local manifest of snapshots/" + snapshot + " cannot be read: "
+                    + unreadable.getMessage());
+        }
+        String marker = marker(state.target.alias());
+        long bytes = 0;
+        for (StateHistorySnapshot.EntryPart part : parts) {
+            if (stopping) {
+                throw new InterruptedException("stopping");
+            }
+            if (local.entryMarked(marker, part.name())
+                    && Long.valueOf(part.bytes()).equals(state.entries.get(part.name()))) {
+                continue;
+            }
+            local.unmarkEntry(marker, part.name());
+            String key = state.source.entryKey(part.name());
+            Path path = local.entryPath(part.name());
+            if (!Files.isRegularFile(path)) {
+                throw new LocalMismatchException("the entry part " + part.path() + ", which snapshots/" + snapshot
+                        + " references, is missing locally; snapshots/" + snapshot + " is not uploaded");
+            }
+            put(state, key, part.path(), path, part.bytes(), part.sha256());
+            local.markEntry(marker, part.name(), ("{\"key\":\"" + key + "\",\"bytes\":" + part.bytes()
+                    + ",\"uploadedAtMs\":" + clockMs.getAsLong() + "}").getBytes(StandardCharsets.UTF_8));
+            state.entries.put(part.name(), part.bytes());
+            bytes += part.bytes();
+            try {
+                faults.at(Step.FILE_VERIFIED, state.target.alias(), key);
+            } catch (IOException | RuntimeException | InterruptedException failure) {
+                throw failure;
+            } catch (Exception injected) {
+                throw new IOException(injected.getMessage(), injected);
+            }
+        }
+        return bytes;
     }
 
     /**
@@ -323,11 +410,16 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
         long bytes = 0;
         Path object = local.object(kind, name);
         try {
+            if (kind == StateHistorySource.Kind.SNAPSHOT) {
+                long height = StateHistorySnapshot.parseName(name).orElseThrow()[0];
+                bytes += uploadEntryParts(state, name, height);
+            }
             for (LocalFile file : files) {
                 if (stopping) {
                     return false;
                 }
-                put(state, kind, name, object.resolve(file.name()), file.name(), file.bytes(), file.sha256());
+                put(state, state.source.key(kind, name, file.name()), kind.directory() + "/" + name + "/"
+                        + file.name(), object.resolve(file.name()), file.bytes(), file.sha256());
                 bytes += file.bytes();
                 faults.at(Step.FILE_VERIFIED, state.target.alias(), state.source.key(kind, name, file.name()));
             }
@@ -341,7 +433,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
             if (stopping) {
                 return false;
             }
-            put(state, kind, name, manifest, StateHistorySegment.MANIFEST, manifestBytes, manifestSha);
+            put(state, state.source.key(kind, name, StateHistorySegment.MANIFEST), kind.directory() + "/" + name
+                    + "/" + StateHistorySegment.MANIFEST, manifest, manifestBytes, manifestSha);
             bytes += manifestBytes;
             faults.at(Step.MANIFEST_VERIFIED, state.target.alias(),
                     state.source.key(kind, name, StateHistorySegment.MANIFEST));
@@ -375,9 +468,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
      * Puts one local file and verifies it. Its local SHA-256 must be {@code sha256} (the manifest's); the store must
      * confirm that SHA-256, or the object is read back and its size and SHA-256 compared.
      */
-    private void put(StoreState state, StateHistorySource.Kind kind, String name, Path path, String file, long size,
-                     String sha256) throws IOException, InterruptedException {
-        String key = state.source.key(kind, name, file);
+    private void put(StoreState state, String key, String local, Path path, long size, String sha256)
+            throws IOException, InterruptedException {
         long started = System.nanoTime();
         ObjectDigest digest;
         MessageDigest sha = sha256();
@@ -385,8 +477,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
             digest = ObjectDigest.of(in, Long.MAX_VALUE);
         }
         if (digest.size() != size || !HEX.formatHex(sha.digest()).equals(sha256)) {
-            throw new LocalMismatchException("the local file " + kind.directory() + "/" + name + "/" + file
-                    + " does not match its manifest; it is not uploaded");
+            throw new LocalMismatchException("the local file " + local + " does not match its manifest; it is not "
+                    + "uploaded");
         }
         StatePublicationStore.PutResult result = state.target.store().put(key, path, digest.contentHash(), size,
                 digest.cid());
@@ -535,7 +627,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
                 readBack(state, state.source.key(kind, name, StateHistorySegment.MANIFEST), manifestBytes,
                         manifestSha);
                 for (StateHistoryFolder.StoreCopies.CopyFile file : files) {
-                    readBack(state, state.source.key(kind, name, file.name()), file.bytes(), file.sha256());
+                    readBack(state, file.entryPart() ? state.source.entryKey(file.name())
+                            : state.source.key(kind, name, file.name()), file.bytes(), file.sha256());
                 }
             }
             return Optional.empty();
@@ -622,6 +715,8 @@ final class StateHistoryUploader implements AutoCloseable, StateHistoryBodyArchi
             Set<String> snapshots = state.snapshots;
             entry.put("segments", held == null ? 0 : held.size());
             entry.put("snapshots", snapshots == null ? 0 : snapshots.size());
+            Map<String, Long> entryParts = state.entries;
+            entry.put("entryParts", entryParts == null ? 0 : entryParts.size());
             entry.put("listedAtMs", state.listed() ? state.listedAtMs : 0L);
             entry.put("uploads", state.uploads);
             entry.put("uploadedBytes", state.uploadedBytes);

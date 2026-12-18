@@ -1707,7 +1707,24 @@ rows in between: the last write of each key wins, deletes remove the key, and
 the entries are written ordered by key, as `snapshots/<height>-<id>/` with
 ZSTD chunks of CBOR `[key, value]` entries (`part-<n>.zst`) and a
 `manifest.json` (chain identity, height, the header root as a hint, the base
-snapshot, each part's rows, sizes and SHA-256s). An archive
+snapshot, each part's rows, sizes and SHA-256s). The per-block entries
+(`~yano/finalized-block-messages/v1/block/<height>`, one per height, never
+changed once written) are not copied into each snapshot: a fold writes only
+its own interval's entries as shared, append-only parts,
+`entries/<from>-<to>-<sha>.zst`, and the manifest lists every part from
+height 1 by path, heights, rows, sizes and SHA-256s, the earlier ones by
+reference. A snapshot's own bytes therefore stay near the size of the live
+state however old the chain is. Every height's write record must hold exactly
+one put of its own per-block entry; a fold, `verify` or `import` that reads
+one that does not refuses that height. The folder never deletes a local entry
+part. One that a snapshot references and that is missing or has the wrong
+size holds the next fold (`entryPartMissing` in the status, `DEGRADED`)
+until the folder rewrites it from local segments or `import` restores it. A
+part damaged without a change of size is not rewritten by the node: a `verify`
+that meets it refuses the snapshots referencing it and names the part, without
+marking them bad, and `import` restores it. An archive written before entry parts (snapshot
+manifest version 1) is refused with `FAILED`, naming the snapshot: start
+from a fresh archive directory and store prefix. An archive
 that does not start at height 1 folds nothing until a snapshot at or below its
 start is imported; the status says so (`foldWaiting`). The folder runs below
 normal priority with one chunk in memory per stream, never delays a commit, reports a
@@ -1721,7 +1738,10 @@ segments do not reach back to height 1, the oldest good snapshot, from which
 the archive's history starts. Other snapshots are deleted, including folded
 ones marked bad. `storage.history` reports `newestSnapshotHeight`,
 `newestSnapshotVerified`, `snapshots`, `folds` and the last fold's time,
-entries and bytes.
+entries and bytes, `lastFoldEntryParts` and `lastFoldEntryPartBytes` (the
+entry parts it wrote), `newestSnapshotEntryParts` and
+`newestSnapshotEntryPartBytes` (the parts the newest snapshot references),
+and `entryPartsRestored`.
 
 A historical query replays up to `snapshot-every-heights` heights above its
 base snapshot. With a large live state (millions of keys) an operator may lower
@@ -1762,7 +1782,10 @@ refused.
 `verify` checks every height and every snapshot in range (`--from`, `--to`),
 writes `markers/verified/` for the segments and snapshots that passed (removing
 an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
-folder never folds from a bad snapshot. It stops at the first height that
+folder never folds from a bad snapshot. A snapshot refused because an entry
+part it references is missing or damaged is not marked bad: its `verified`
+marker is removed, the part is named and the run exits 1; restore the part
+(`import`, below) and run `verify` again. It stops at the first height that
 fails. By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the last height the last
 passing run checked (it prints `Checked heights <from>..<to>`), so each run
@@ -1804,10 +1827,15 @@ proof alone.
 
 **Object stores.** With `storage.history.stores` the node uploads each sealed
 segment and snapshot to every store named, under
-`v1/<namespace>/history/segments/<from>-<to>-<id>/` and
-`…/snapshots/<height>-<id>/` (`<namespace>` is `storeNamespace` in the
-status), files first and the manifest last, one object at a time on a thread of
-its own. Each file is verified (the store's SHA-256, or a read-back) before
+`v1/<namespace>/history/segments/<from>-<to>-<id>/`,
+`…/entries/<from>-<to>-<sha>.zst` and `…/snapshots/<height>-<id>/`
+(`<namespace>` is `storeNamespace` in the status), files first and the manifest
+last, one object at a time on a thread of its own. Each entry part goes to
+each store once, before any snapshot manifest that references it; it is put
+again only when the store's listing no longer shows it at its size, and a
+snapshot counts as held by a store only while every part it references is
+listed there. A store prefix holding a snapshot manifest of version 1 is
+refused: give the archive a fresh prefix. Each file is verified (the store's SHA-256, or a read-back) before
 `markers/uploaded/<alias>/` records it; an object already in the store with the
 same bytes counts as uploaded. A store that fails is retried with backoff and
 the archive shows `DEGRADED`; commits, sealing and serving go on. A local file
@@ -1971,9 +1999,15 @@ else reads), checks every file against its manifest by size and SHA-256,
 rebuilds the state below each segment from the archive, replays the segment
 height by height, and compares every height's root, and the manifest's root
 hints, with your node's header roots; a snapshot must rebuild its height's
-root. Only when every object passes are they renamed into `segments/` and
-`snapshots/` under their own names; any failure names the height and installs
-nothing (exit 1). It writes nothing else: no marker and nothing of the node's
+root. A snapshot brings the entry parts it references that the archive lacks,
+each checked against its manifest. Only when every object passes are they
+renamed in under their own names, the entry parts into `entries/` (fsynced)
+before any snapshot into `snapshots/`; any failure names the height and
+installs nothing (exit 1). With or without a gap, `import` first restores in
+place every entry part that a snapshot in your archive references and that is
+missing or fails its checksum, fetched from the source by name and checked
+against your own manifest; a part the source cannot give is named and the
+command exits 1. It writes nothing else: no marker and nothing of the node's
 ledger. The node's coverage counts the new segments because they are present,
 so the gap closes at the node's next archive check without a restart. Run
 `appchain history verify` afterwards to mark them verified. If a gap is still

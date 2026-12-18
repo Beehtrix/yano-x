@@ -60,7 +60,13 @@ class StateHistoryFolderTest {
         assertThat(first.base()).isEqualTo(StateHistorySnapshot.Base.EMPTY);
         assertThat(first.stateRoot()).isEqualTo(chain.root(10));
         assertThat(entries(snapshots.get(0))).isEqualTo(hex(chain.stateAt(10)));
-        assertThat(first.rows()).isEqualTo(chain.stateAt(10).size());
+        // The state parts hold every live key but the per-block entries, which the entry parts hold, one a height.
+        assertThat(first.rows()).isEqualTo(chain.stateAt(10).size() - 10);
+        assertThat(first.entryParts()).singleElement().satisfies(part -> {
+            assertThat(part.from()).isEqualTo(1);
+            assertThat(part.to()).isEqualTo(10);
+            assertThat(part.rows()).isEqualTo(10);
+        });
 
         folder.runOnce();
         snapshots = snapshots(chain);
@@ -678,6 +684,294 @@ class StateHistoryFolderTest {
         assertThat(chain.store.tipHeight()).isEqualTo(15);
     }
 
+    // ---- per-block entry parts (ADR-076 D5 r16, M8) ---------------------------------------------------------------
+
+    /**
+     * T22: each fold writes only its own interval's per-block entries as new shared entry parts and references the
+     * earlier ones by path and SHA-256, so a snapshot's own bytes (state parts plus its new entry parts) do not grow
+     * with old heights; its state parts hold no per-block entry, and its content is the whole state at its height.
+     */
+    @Test
+    void eachFoldWritesOnlyItsOwnIntervalsEntryParts() throws Exception {
+        StateHistoryTestChain chain = chain("entry-parts", SETTINGS);
+        chain.commitPayments(60, 3, new Random(41));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, SETTINGS.withSnapshots(10, 10), StateHistoryFolder.Faults.NONE);
+        Path entries = archive(chain).resolve(StateHistorySnapshot.ENTRIES);
+        List<Long> newRows = new ArrayList<>();
+        List<String> previous = List.of();
+        for (int fold = 1; fold <= 6; fold++) {
+            List<String> before = entryPartNames(entries);
+            folder.runOnce();
+            Path snapshot = snapshots(chain).getLast();
+            StateHistorySnapshot.Manifest manifest = manifest(snapshot);
+            assertThat(manifest.height()).isEqualTo(10L * fold);
+            List<String> referenced = manifest.entryParts().stream().map(StateHistorySnapshot.EntryPart::name)
+                    .toList();
+            assertThat(referenced.subList(0, previous.size())).as("the earlier parts, by name, then the new ones")
+                    .isEqualTo(previous);
+            List<String> written = new ArrayList<>(entryPartNames(entries));
+            written.removeAll(before);
+            assertThat(referenced.subList(previous.size(), referenced.size())).containsExactlyElementsOf(written);
+            long rows = manifest.entryParts().stream().filter(part -> written.contains(part.name()))
+                    .mapToLong(StateHistorySnapshot.EntryPart::rows).sum();
+            newRows.add(rows);
+            assertThat(manifest.entryParts().getFirst().from()).isEqualTo(1);
+            assertThat(manifest.entryParts().getLast().to()).isEqualTo(10L * fold);
+            assertThat(entries(snapshot)).isEqualTo(hex(chain.stateAt(10L * fold)));
+            for (StateHistorySnapshot.Part part : manifest.parts()) {
+                StateHistoryChunks.Records records = new StateHistoryChunks.Records(StateHistoryChunks.read(
+                        snapshot.resolve(part.name()), part.name(), part.rawBytes(), part.rawSha256(),
+                        Long.MAX_VALUE));
+                while (records.hasNext()) {
+                    assertThat(StateHistorySnapshot.isEntryKey(records.nextEntry()[0])).isFalse();
+                }
+            }
+            previous = referenced;
+        }
+        assertThat(newRows).as("each fold writes the entries of its own 10 heights").containsOnly(10L);
+    }
+
+    /**
+     * T22, r16a: the single-put check fails the fold, publishing nothing, for a write record with no write under the
+     * entry prefix, two of them, a delete of its entry, or a put of another height's {@code blockKey} (also one
+     * repeating that height's value). A mutable {@code ~yano/} key outside the prefix is state, not an entry.
+     */
+    @Test
+    void aWriteRecordFailingTheSinglePutCheckFailsTheFold() throws Exception {
+        byte[] other = org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
+                .blockKey(3);
+        Map<String, java.util.function.LongFunction<Map<byte[], byte[]>>> records = new LinkedHashMap<>();
+        records.put("holds no put of its per-block entry", height -> Map.of(bytes("acct/x"), bytes("v")));
+        records.put("holds 2 writes", height -> {
+            Map<byte[], byte[]> writes = new LinkedHashMap<>();
+            writes.put(blockKey(height), bytes("e"));
+            writes.put(blockKey(height + 1), bytes("e"));
+            return writes;
+        });
+        records.put("deletes a per-block entry key", height -> {
+            Map<byte[], byte[]> writes = new LinkedHashMap<>();
+            writes.put(blockKey(height), null);
+            return writes;
+        });
+        records.put("puts a per-block entry key other than its own", height -> Map.of(other, bytes("entry-3")));
+        int index = 0;
+        for (Map.Entry<String, java.util.function.LongFunction<Map<byte[], byte[]>>> record : records.entrySet()) {
+            StateHistoryTestChain chain = chain("single-put-" + index++, SETTINGS);
+            chain.commitPayments(6, 2, new Random(43));
+            chain.commitExactly(record.getValue().apply(7), List.of());
+            chain.commitPayments(3, 2, new Random(44));
+            chain.sealer().runOnce();
+            StateHistoryFolder folder = folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE);
+            assertThatThrownBy(folder::runOnce).as(record.getKey()).isInstanceOf(StateHistoryRefusal.class)
+                    .hasMessageContaining("refused at height 7").hasMessageContaining(record.getKey());
+            assertThat(snapshots(chain)).as(record.getKey()).isEmpty();
+        }
+
+        StateHistoryTestChain chain = chain("mutable-yano-key", SETTINGS);
+        chain.commitPayments(6, 2, new Random(45));
+        Map<byte[], byte[]> writes = new LinkedHashMap<>();
+        writes.put(bytes("~yano/obs/cursor"), bytes("7"));
+        chain.commit(writes, List.of());
+        chain.commitPayments(3, 2, new Random(46));
+        chain.sealer().runOnce();
+        folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE).runOnce();
+        assertThat(entries(snapshots(chain).getFirst())).isEqualTo(hex(chain.stateAt(10)))
+                .containsKey(java.util.HexFormat.of().formatHex(bytes("~yano/obs/cursor")));
+    }
+
+    /**
+     * T22, T6, r16a: a part the base references that is missing holds the fold, as a gap does, and the status names it,
+     * when the local segments cannot rewrite it; with its segments present the folder rewrites it in place, with the
+     * same bytes, and folds.
+     */
+    @Test
+    void aMissingReferencedPartIsRewrittenFromTheSegmentsOrHoldsTheFold() throws Exception {
+        StateHistoryTestChain chain = chain("missing-part", SETTINGS);
+        chain.commitPayments(40, 2, new Random(47));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, SETTINGS.withSnapshots(10, 10), StateHistoryFolder.Faults.NONE);
+        folder.runOnce(); // 10
+        folder.runOnce(); // 20
+        Path entries = archive(chain).resolve(StateHistorySnapshot.ENTRIES);
+        StateHistorySnapshot.EntryPart first = manifest(snapshots(chain).getLast()).entryParts().getFirst();
+        Path part = entries.resolve(first.name());
+        byte[] original = Files.readAllBytes(part);
+
+        Files.delete(part);
+        folder.runOnce(); // 30, after the part is rewritten from segments 1..10
+        assertThat(heights(chain)).contains(30L);
+        assertThat(Files.readAllBytes(part)).isEqualTo(original);
+        assertThat(status(chain, folder)).containsEntry("entryPartsRestored", 1L).doesNotContainKey("entryPartMissing");
+
+        Files.write(part, Arrays.copyOf(original, original.length - 1));
+        try (Stream<Path> listed = Files.list(archive(chain).resolve("segments"))) {
+            for (Path segment : listed.toList()) {
+                if (segment.getFileName().toString().startsWith("1-5-")) {
+                    StateHistorySegment.deleteTree(segment);
+                }
+            }
+        }
+        folder.runOnce();
+        assertThat(heights(chain)).doesNotContain(40L);
+        assertThat(folder.waiting()).contains(first.path()).contains("appchain history import");
+        Map<String, Object> status = status(chain, folder);
+        assertThat(status).containsEntry("state", "DEGRADED");
+        assertThat((String) status.get("entryPartMissing")).contains(first.path());
+
+        Files.write(part, original);
+        folder.runOnce();
+        assertThat(heights(chain)).contains(40L);
+        assertThat(entries(snapshots(chain).getLast())).isEqualTo(hex(chain.stateAt(40)));
+        assertThat(status(chain, folder)).doesNotContainKey("entryPartMissing");
+    }
+
+    /** T22, H5, r16a: retention deletes snapshots, never a local entry part; every part any manifest names stays. */
+    @Test
+    void localEntryPartsSurviveEveryRetentionPass() throws Exception {
+        StateHistorySettings keepOne = SETTINGS.withSnapshots(5, 1);
+        StateHistoryTestChain chain = chain("entries-kept", keepOne);
+        chain.commitPayments(40, 2, new Random(49));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, keepOne, StateHistoryFolder.Faults.NONE);
+        Path entries = archive(chain).resolve(StateHistorySnapshot.ENTRIES);
+        java.util.Set<String> seen = new java.util.TreeSet<>();
+        for (int pass = 0; pass < 8; pass++) {
+            folder.runOnce();
+            seen.addAll(entryPartNames(entries));
+            assertThat(entryPartNames(entries)).containsAll(seen);
+        }
+        assertThat(heights(chain)).hasSizeLessThanOrEqualTo(2).contains(40L);
+        assertThat(seen).hasSize(8);
+        assertThat(manifest(snapshots(chain).getLast()).entryParts().stream()
+                .map(StateHistorySnapshot.EntryPart::name).toList()).containsExactlyInAnyOrderElementsOf(seen);
+    }
+
+    /**
+     * T7, r16a: a fold stopped after its entry parts have their names, before {@code entries/} is fsynced, publishes
+     * nothing; redone, it reuses the parts under the same names, and the snapshot is published only after
+     * {@code entries/} is fsynced. A part that was lost before the fsync is written again: a published snapshot never
+     * references a lost name.
+     */
+    @Test
+    void aFoldStoppedAfterItsEntryPartsIsRedoneReusingThem() throws Exception {
+        StateHistoryTestChain chain = chain("entry-crash", SETTINGS);
+        chain.commitPayments(20, 2, new Random(51));
+        chain.sealer().runOnce();
+        Path entries = archive(chain).resolve(StateHistorySnapshot.ENTRIES);
+        boolean[] crash = {true};
+        StateHistoryFolder folder = folder(chain, SETTINGS, step -> {
+            if (step == StateHistoryFolder.Step.ENTRY_PARTS_RENAMED && crash[0]) {
+                throw new IOException("power lost");
+            }
+        });
+        assertThatThrownBy(folder::runOnce).hasMessageContaining("power lost");
+        assertThat(snapshots(chain)).isEmpty();
+        List<String> written = entryPartNames(entries);
+        assertThat(written).hasSize(1);
+        java.nio.file.attribute.FileTime modified = Files.getLastModifiedTime(entries.resolve(written.getFirst()));
+
+        crash[0] = false;
+        List<String> fsyncs = new ArrayList<>();
+        folder.fsyncForTesting(path -> {
+            fsyncs.add(path.toAbsolutePath().toString());
+            StateHistorySealer.Fsync.DEFAULT.fsync(path);
+        });
+        folder.runOnce();
+        assertThat(entryPartNames(entries)).isEqualTo(written);
+        assertThat(Files.getLastModifiedTime(entries.resolve(written.getFirst()))).as("reused, not rewritten")
+                .isEqualTo(modified);
+        assertThat(manifest(snapshots(chain).getFirst()).entryParts().getFirst().name()).isEqualTo(written.getFirst());
+        int entriesSynced = fsyncs.indexOf(entries.toAbsolutePath().toString());
+        int snapshotsSynced = fsyncs.lastIndexOf(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS)
+                .toAbsolutePath().toString());
+        assertThat(entriesSynced).as("entries/ is fsynced").isNotNegative();
+        assertThat(fsyncs.subList(entriesSynced, fsyncs.size())).as("before the snapshot is written and renamed")
+                .anyMatch(path -> path.contains(StateHistorySnapshot.TEMP_PREFIX));
+        assertThat(entriesSynced).isLessThan(snapshotsSynced);
+
+        // As if the part's rename was lost with entries/ unsynced: the next fold's base check rewrites it.
+        StateHistorySegment.deleteTree(snapshots(chain).getFirst());
+        Files.delete(entries.resolve(written.getFirst()));
+        crash[0] = true;
+        assertThatThrownBy(folder::runOnce).hasMessageContaining("power lost");
+        Files.delete(entries.resolve(written.getFirst()));
+        crash[0] = false;
+        folder.runOnce();
+        StateHistorySnapshot.Manifest published = manifest(snapshots(chain).getFirst());
+        for (StateHistorySnapshot.EntryPart part : published.entryParts()) {
+            assertThat(entries.resolve(part.name())).exists().hasSize(part.bytes());
+        }
+    }
+
+    /** H6: a scan keeps a summary per snapshot, never its entry-part list, which is read from the manifest in use. */
+    @Test
+    void aScanKeepsNoEntryPartList() throws Exception {
+        StateHistoryTestChain chain = chain("summary", SETTINGS);
+        chain.commitPayments(20, 2, new Random(53));
+        chain.sealer().runOnce();
+        StateHistoryFolder folder = folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE);
+        folder.runOnce();
+        folder.runOnce();
+        StateHistoryArchiveView view = StateHistoryArchiveView.scan(new LocalStateHistorySource(archive(chain)),
+                new StateHistorySegment.ChainIdentity("state-history", java.util.HexFormat.of().formatHex(
+                        chain.store.stateCommitmentIdentity().genesisId()),
+                        chain.store.stateCommitmentIdentity().profile().id()));
+        StateHistoryArchiveView.Snapshot twenty = view.snapshots().getLast();
+        assertThatThrownBy(() -> twenty.manifest().entryParts()).isInstanceOf(IllegalStateException.class);
+        assertThat(twenty.manifest().entryPartCount()).isEqualTo(2);
+        assertThat(view.entryParts(twenty)).hasSize(2);
+    }
+
+    /**
+     * r16a (preview): an archive holding a snapshot written before M8 (manifest version 1) makes the sealer
+     * {@code FAILED}, naming the snapshot; there is no migration.
+     */
+    @Test
+    void aPreM8SnapshotFailsTheArchiveByName() throws Exception {
+        StateHistoryTestChain chain = chain("pre-m8", SETTINGS);
+        chain.commitPayments(12, 2, new Random(55));
+        StateHistorySealer sealer = chain.sealer();
+        sealer.runOnce();
+        folder(chain, SETTINGS, StateHistoryFolder.Faults.NONE).runOnce();
+        sealer.checkNow();
+        assertThat(StateHistorySealerRecoveryTest.status(chain, sealer)).containsEntry("state", "OK");
+
+        byte[] preM8 = StateHistoryUploaderTest.preM8Manifest(chain);
+        String old = StateHistorySnapshot.directoryName(10, preM8);
+        Path directory = Files.createDirectories(archive(chain).resolve(StateHistorySnapshot.SNAPSHOTS).resolve(old));
+        Files.write(directory.resolve(StateHistorySnapshot.MANIFEST), preM8);
+        sealer.checkNow();
+        Map<String, Object> status = StateHistorySealerRecoveryTest.status(chain, sealer);
+        assertThat(status).containsEntry("state", "FAILED");
+        assertThat(status.toString()).contains("snapshot " + old).contains("version 1");
+    }
+
+    private static List<String> entryPartNames(Path entries) throws IOException {
+        if (!Files.isDirectory(entries)) {
+            return List.of();
+        }
+        try (Stream<Path> listed = Files.list(entries)) {
+            return listed.map(path -> path.getFileName().toString()).filter(StateHistorySnapshot::isEntryPartName)
+                    .sorted().toList();
+        }
+    }
+
+    private static Map<String, Object> status(StateHistoryTestChain chain, StateHistoryFolder folder) {
+        Map<String, Object> status = new LinkedHashMap<>(chain.queue.status(chain.store.tipHeight()));
+        status.put("state", "OK");
+        folder.addStatus(status);
+        return status;
+    }
+
+    private static byte[] blockKey(long height) {
+        return org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex.blockKey(height);
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private StateHistoryTestChain chain(String name, StateHistorySettings settings) {
@@ -725,7 +1019,7 @@ class StateHistoryFolderTest {
         Path snapshot = snapshots(chain).stream().filter(path -> height(path) == height).findFirst().orElseThrow();
         StateHistorySnapshot.Manifest folded = manifest(snapshot);
         byte[] bytes = new StateHistorySnapshot.Manifest(folded.chain(), folded.height(), folded.stateRoot(), null,
-                folded.rows(), folded.parts()).encode();
+                folded.rows(), folded.parts(), folded.entryParts()).encode();
         Path copy = snapshot.resolveSibling(StateHistorySnapshot.directoryName(height, bytes));
         Files.createDirectory(copy);
         for (StateHistorySnapshot.Part part : folded.parts()) {
@@ -745,18 +1039,31 @@ class StateHistoryFolderTest {
                 Files.readAllBytes(snapshot.resolve(StateHistorySnapshot.MANIFEST)));
     }
 
-    /** Every entry of a snapshot, in file order, as hex. */
+    /**
+     * Every entry of a snapshot as hex, in key order: its state parts and the shared entry parts it references
+     * ({@code entries/} beside {@code snapshots/}).
+     */
     static Map<String, String> entries(Path snapshot) throws Exception {
-        Map<String, String> entries = new LinkedHashMap<>();
-        for (StateHistorySnapshot.Part part : manifest(snapshot).parts()) {
-            StateHistoryChunks.Records records = new StateHistoryChunks.Records(StateHistoryChunks.read(
-                    snapshot.resolve(part.name()), part.name(), part.rawBytes(), part.rawSha256(), Long.MAX_VALUE));
-            while (records.hasNext()) {
-                byte[][] entry = records.nextEntry();
-                entries.put(java.util.HexFormat.of().formatHex(entry[0]), java.util.HexFormat.of().formatHex(entry[1]));
-            }
+        TreeMap<byte[], byte[]> entries = new TreeMap<>(java.util.Arrays::compareUnsigned);
+        StateHistorySnapshot.Manifest manifest = manifest(snapshot);
+        for (StateHistorySnapshot.Part part : manifest.parts()) {
+            read(snapshot.resolve(part.name()), part.rawBytes(), part.rawSha256(), entries);
         }
-        return entries;
+        Path shared = snapshot.getParent().resolveSibling(StateHistorySnapshot.ENTRIES);
+        for (StateHistorySnapshot.EntryPart part : manifest.entryParts()) {
+            read(shared.resolve(part.name()), part.rawBytes(), part.rawSha256(), entries);
+        }
+        return hex(entries);
+    }
+
+    private static void read(Path file, long rawBytes, String rawSha256, TreeMap<byte[], byte[]> into)
+            throws Exception {
+        StateHistoryChunks.Records records = new StateHistoryChunks.Records(StateHistoryChunks.read(file,
+                file.getFileName().toString(), rawBytes, rawSha256, Long.MAX_VALUE));
+        while (records.hasNext()) {
+            byte[][] entry = records.nextEntry();
+            into.put(entry[0], entry[1]);
+        }
     }
 
     static Map<String, String> hex(TreeMap<byte[], byte[]> state) {

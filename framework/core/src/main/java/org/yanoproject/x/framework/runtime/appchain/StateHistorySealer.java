@@ -47,7 +47,9 @@ import java.util.function.LongSupplier;
  *
  * <p>Before sealing, and again periodically, every manifest must name this chain and the newest manifest's state
  * root must equal the ledger's header root at its height, which must be at most the tip (H10); otherwise the archive is
- * {@code FAILED}, nothing is sealed, and capture continues into the bounded queue. Present segments feed the queue's
+ * {@code FAILED}, nothing is sealed, and capture continues into the bounded queue. A snapshot manifest written before
+ * M8 (version 1, per-block entries in its own parts) also makes it {@code FAILED}, naming the snapshot: M8 starts from
+ * a fresh archive directory (no migration, preview). Present segments feed the queue's
  * coverage ({@link StateHistoryQueue.SealedCoverage}). Nothing here runs on, waits for, or holds a lock of the
  * consensus, execution or commit paths (H1, H6): a failure is logged, reported in the status, and retried with
  * backoff.</p>
@@ -126,6 +128,9 @@ final class StateHistorySealer implements AutoCloseable {
     private final StateHistorySettings settings;
     private final Path directory;
     private final Path segmentsDir;
+    private final Path snapshotsDir;
+    /** Snapshot directories whose manifest was read and is not a pre-M8 one. */
+    private final java.util.Set<String> snapshotsChecked = new java.util.HashSet<>();
     private final LongSupplier clockMs;
     private final Faults faults;
     private final Logger log;
@@ -169,6 +174,7 @@ final class StateHistorySealer implements AutoCloseable {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.directory = Objects.requireNonNull(directory, "directory");
         this.segmentsDir = directory.resolve(StateHistorySegment.SEGMENTS);
+        this.snapshotsDir = directory.resolve(StateHistorySnapshot.SNAPSHOTS);
         this.anchor = firstExistingAncestor(directory.toAbsolutePath());
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.faults = Objects.requireNonNull(faults, "faults");
@@ -443,6 +449,9 @@ final class StateHistorySealer implements AutoCloseable {
                 newest = known;
             }
         }
+        if (failure == null) {
+            failure = preM8Snapshot();
+        }
         if (failure == null && newest != null) {
             long tip = ledger.tipHeight();
             long height = newest.to();
@@ -463,6 +472,37 @@ final class StateHistorySealer implements AutoCloseable {
             log.info("State history archive start checks pass again");
         }
         checkFailure = failure;
+    }
+
+    /**
+     * The start check's refusal of a snapshot written before M8 (ADR-076 r16a), naming it; {@code null} when there is
+     * none. Each snapshot manifest is read once; an unreadable one is left to the readers, which ignore it.
+     */
+    private String preM8Snapshot() throws IOException {
+        if (!Files.isDirectory(snapshotsDir)) {
+            return null;
+        }
+        java.util.Set<String> listed = new java.util.HashSet<>();
+        try (var entries = Files.list(snapshotsDir)) {
+            for (Path entry : (Iterable<Path>) entries::iterator) {
+                String name = entry.getFileName().toString();
+                listed.add(name);
+                if (snapshotsChecked.contains(name) || StateHistorySnapshot.parseName(name).isEmpty()) {
+                    continue;
+                }
+                try {
+                    StateHistorySnapshot.readManifest(name, Files.readAllBytes(entry.resolve(
+                            StateHistorySnapshot.MANIFEST)));
+                } catch (StateHistorySnapshot.PreM8Manifest old) {
+                    return "snapshot " + name + " is " + old.getMessage() + ": move the archive directory aside";
+                } catch (IOException | RuntimeException unreadable) {
+                    continue;
+                }
+                snapshotsChecked.add(name);
+            }
+        }
+        snapshotsChecked.retainAll(listed);
+        return null;
     }
 
     /**
