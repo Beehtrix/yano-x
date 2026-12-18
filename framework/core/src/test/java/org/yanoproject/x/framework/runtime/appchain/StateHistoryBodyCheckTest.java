@@ -110,9 +110,79 @@ class StateHistoryBodyCheckTest {
      */
     @Test
     void anOverlappingSegmentDoesNotHideADamagedBodyChunk() throws Exception {
-        StateHistoryTestChain bodies = chain("overlap-bodies",
+        Overlap overlap = overlap("overlap");
+        StateHistoryRebuilder.VerifyReport intact = rebuilder(overlap.chain(), StateHistorySource.local(
+                overlap.archive())).verify(1, 15, progress -> { });
+        assertThat(intact.failure()).isNull();
+        assertThat(intact.passed()).isTrue();
+        assertThat(intact.bodyHeightsChecked()).isEqualTo(10);
+
+        byte[] content = Files.readAllBytes(overlap.chunkFile());
+        content[content.length / 2] ^= 1;
+        Files.write(overlap.chunkFile(), content);
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), StateHistorySource.local(
+                overlap.archive())).verify(1, 15, progress -> { });
+        assertThat(report.passed()).isFalse();
+        assertThat(report.failedHeight()).isEqualTo(1);
+        assertThat(report.failure()).contains(overlap.bodySegment().getFileName() + "/"
+                + overlap.chunkFile().getFileName()).contains("SHA-256");
+    }
+
+    /**
+     * A truncated body chunk leaves its segment out of the archive (incomplete), and the state-only segment 1-15 still
+     * covers its heights: {@code verify} refuses the local segment by name instead of passing.
+     */
+    @Test
+    void aTruncatedLocalBodyChunkIsRefusedThoughAnotherSegmentCoversItsHeights() throws Exception {
+        Overlap overlap = overlap("truncated");
+        byte[] content = Files.readAllBytes(overlap.chunkFile());
+        Files.write(overlap.chunkFile(), java.util.Arrays.copyOf(content, content.length / 2));
+
+        StateHistoryRebuilder rebuilder = rebuilder(overlap.chain(), StateHistorySource.local(overlap.archive()));
+        StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 15, progress -> { });
+        assertThat(report.failedHeight()).as("every height still rebuilds its root").isEqualTo(-1);
+        assertThat(report.heightsVerified()).isEqualTo(15);
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString()
+                .startsWith(overlap.bodySegment().getFileName().toString());
+        // Out of range, it is not refused.
+        assertThat(rebuilder.verify(11, 15, progress -> { }).segmentsRefused()).isEmpty();
+    }
+
+    /** A segment a store lists before its upload completes is incomplete there: verify does not refuse it. */
+    @Test
+    void aSegmentAStoreListsIncompleteIsNotRefused() throws Exception {
+        StateHistoryTestChain chain = chain("store-partial");
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        closing.add(chain.store.stateHistoryFolder(chain.settings, CHAIN, chain.clock::get, () -> Long.MAX_VALUE,
+                StateHistoryFolder.Faults.NONE));
+        StateHistoryUploader uploader = chain.store.stateHistoryUploader(chain.settings, CHAIN,
+                new StateHistoryStores(List.of(new StateHistoryStores.Target("a", "memory", store)), NAMESPACE),
+                chain.clock::get, StateHistoryUploader.Faults.NONE);
+        closing.add(uploader);
+        uploader.runOnce();
+        String chunkKey = store.objects.keySet().stream()
+                .filter(key -> key.contains("/" + StateHistorySegment.SEGMENTS + "/6-")
+                        && !key.endsWith("/" + StateHistorySegment.MANIFEST))
+                .findFirst().orElseThrow();
+        store.objects.remove(chunkKey); // as while the upload is still in progress
+
+        StoreStateHistorySource bucket = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched-partial")), 1L << 30);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, bucket);
+        assertThat(rebuilder.problems()).anyMatch(problem -> problem.contains("incomplete"));
+        assertThat(rebuilder.verify(1, 10, progress -> { }).segmentsRefused()).isEmpty();
+    }
+
+    /** A body segment 1-10 and, copied beside it, a state-only segment 1-15 of the same chain. */
+    private record Overlap(StateHistoryTestChain chain, Path archive, Path bodySegment, Path chunkFile) {
+    }
+
+    private Overlap overlap(String name) throws Exception {
+        StateHistoryTestChain bodies = chain(name + "-bodies",
                 StateHistoryBodyArchiveTest.SETTINGS.withSealing(10, 1L << 30, 900), 15); // seals 1-10
-        StateHistoryTestChain stateOnly = chain("overlap-state",
+        StateHistoryTestChain stateOnly = chain(name + "-state",
                 StateHistoryFolderTest.SETTINGS.withSealing(15, 1L << 30, 900), 15); // seals 1-15
         Path archive = StateHistoryFolderTest.archive(bodies);
         Path bodySegment = segmentHolding(archive, 1);
@@ -126,26 +196,10 @@ class StateHistoryBodyCheckTest {
                 Files.copy(file, copied.resolve(file.getFileName()));
             }
         }
-
-        StateHistoryRebuilder.VerifyReport intact = rebuilder(bodies, StateHistorySource.local(archive))
-                .verify(1, 15, progress -> { });
-        assertThat(intact.failure()).isNull();
-        assertThat(intact.bodyHeightsChecked()).isEqualTo(10);
-
         StateHistorySegment.FileEntry chunk = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(bodySegment).orElseThrow()).files().stream()
                 .filter(StateHistorySegment.FileEntry::bodies).findFirst().orElseThrow();
-        Path chunkFile = bodySegment.resolve(chunk.name());
-        byte[] content = Files.readAllBytes(chunkFile);
-        content[content.length / 2] ^= 1;
-        Files.write(chunkFile, content);
-
-        StateHistoryRebuilder.VerifyReport report = rebuilder(bodies, StateHistorySource.local(archive))
-                .verify(1, 15, progress -> { });
-        assertThat(report.passed()).isFalse();
-        assertThat(report.failedHeight()).isEqualTo(1);
-        assertThat(report.failure()).contains(bodySegment.getFileName() + "/" + chunk.name())
-                .contains("SHA-256");
+        return new Overlap(bodies, archive, bodySegment, bodySegment.resolve(chunk.name()));
     }
 
     /** A height whose archived messages add up to more than a block holds is refused there, before its messages. */

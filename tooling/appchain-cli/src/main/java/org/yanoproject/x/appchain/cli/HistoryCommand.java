@@ -263,6 +263,11 @@ final class HistoryCommand {
                         + "appchain history import --from <store | dir> (the node rewrites from its segments only a "
                         + "missing part or one of the wrong size), then verify again");
             }
+            for (String refused : report.segmentsRefused()) {
+                // A damaged local copy: another segment may cover its heights, but the copy itself does not pass.
+                terminal.warn("Segment " + refused + ". Move it out of the archive, run appchain history import "
+                        + "--from <store | dir> if no other segment covers its heights, then verify again");
+            }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());
             }
@@ -274,7 +279,8 @@ final class HistoryCommand {
                         + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
                         + "served by the trusted node yet");
             }
-            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()) {
+            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()
+                    || !report.segmentsRefused().isEmpty()) {
                 return CliException.FAILURE;
             }
             terminal.ok("The archive matches the trusted roots");

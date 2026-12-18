@@ -60,6 +60,10 @@ final class StateHistoryArchiveView {
     record IncompleteSnapshot(String name, long height, String missing) {
     }
 
+    /** A segment of this archive named for heights {@code from..to} that is left out: incomplete or unreadable. */
+    record LeftOutSegment(String name, long from, long to, String reason) {
+    }
+
     /** The heights {@code from..to} read from one segment. */
     record Piece(Segment segment, long from, long to) {
     }
@@ -83,15 +87,18 @@ final class StateHistoryArchiveView {
     private final List<String> problems;
     private final List<IncompleteSnapshot> incomplete;
     private final List<String> preM8;
+    private final List<LeftOutSegment> leftOut;
 
     private StateHistoryArchiveView(StateHistorySource source, List<Segment> segments, List<Snapshot> snapshots,
-                                    List<String> problems, List<IncompleteSnapshot> incomplete, List<String> preM8) {
+                                    List<String> problems, List<IncompleteSnapshot> incomplete, List<String> preM8,
+                                    List<LeftOutSegment> leftOut) {
         this.source = source;
         this.segments = List.copyOf(segments);
         this.snapshots = List.copyOf(snapshots);
         this.problems = List.copyOf(problems);
         this.incomplete = List.copyOf(incomplete);
         this.preM8 = List.copyOf(preM8);
+        this.leftOut = List.copyOf(leftOut);
     }
 
     /**
@@ -140,6 +147,7 @@ final class StateHistoryArchiveView {
         List<String> problems = new ArrayList<>();
         List<IncompleteSnapshot> incomplete = new ArrayList<>();
         List<String> preM8 = new ArrayList<>();
+        List<LeftOutSegment> leftOut = new ArrayList<>();
         synchronized (known) {
             Map<String, Manifests.Cached<Segment>> segmentsSeen = new HashMap<>();
             for (String name : source.names(StateHistorySource.Kind.SEGMENT)) {
@@ -171,9 +179,11 @@ final class StateHistoryArchiveView {
                         segments.add(segment);
                     } else {
                         problems.add("segment " + name + " is incomplete");
+                        leftOut.add(leftOut(name, "a file is missing or of another size than its manifest lists"));
                     }
                 } catch (IOException | RuntimeException unreadable) {
                     problems.add("segment " + name + " is unreadable: " + unreadable.getMessage());
+                    leftOut.add(leftOut(name, "it is unreadable: " + unreadable.getMessage()));
                 }
             }
             Map<String, Manifests.Cached<StateHistorySnapshot.Manifest>> snapshotsSeen = new HashMap<>();
@@ -224,7 +234,12 @@ final class StateHistoryArchiveView {
                 .thenComparing(Segment::name));
         snapshots.sort(Comparator.comparingLong(Snapshot::height).thenComparing(Snapshot::name));
         incomplete.sort(Comparator.comparingLong(IncompleteSnapshot::height).thenComparing(IncompleteSnapshot::name));
-        return new StateHistoryArchiveView(source, segments, snapshots, problems, incomplete, preM8);
+        return new StateHistoryArchiveView(source, segments, snapshots, problems, incomplete, preM8, leftOut);
+    }
+
+    private static LeftOutSegment leftOut(String name, String reason) {
+        long[] range = StateHistorySegment.parseName(name).orElseThrow();
+        return new LeftOutSegment(name, range[0], range[1], reason);
     }
 
     /** A view of these segments alone, sorted as a scan sorts them (tests). */
@@ -232,7 +247,7 @@ final class StateHistoryArchiveView {
         List<Segment> sorted = new ArrayList<>(segments);
         sorted.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
                 .thenComparing(Segment::name));
-        return new StateHistoryArchiveView(source, sorted, List.of(), List.of(), List.of(), List.of());
+        return new StateHistoryArchiveView(source, sorted, List.of(), List.of(), List.of(), List.of(), List.of());
     }
 
     /**
@@ -246,7 +261,7 @@ final class StateHistoryArchiveView {
         List<Segment> sorted = new ArrayList<>(byName.values());
         sorted.sort(Comparator.comparingLong(Segment::from).thenComparingLong(Segment::to)
                 .thenComparing(Segment::name));
-        return new StateHistoryArchiveView(source, sorted, snapshots, problems, incomplete, preM8);
+        return new StateHistoryArchiveView(source, sorted, snapshots, problems, incomplete, preM8, leftOut);
     }
 
     /** The first of {@code files} that is absent or of another size than listed; {@code null} when all are there. */
@@ -279,6 +294,11 @@ final class StateHistoryArchiveView {
     /** Snapshots with a readable manifest whose own files are not all there, ascending by height. */
     List<IncompleteSnapshot> incompleteSnapshots() {
         return incomplete;
+    }
+
+    /** The segments of this archive left out of it, incomplete or unreadable, with the range their names give. */
+    List<LeftOutSegment> leftOutSegments() {
+        return leftOut;
     }
 
     /** Snapshots whose manifest was written before M8 (version 1): refused by name. */

@@ -136,6 +136,11 @@ final class LocalStateHistorySource implements StateHistorySource {
         }
     }
 
+    @Override
+    public boolean local(Kind kind, String name) {
+        return Files.isDirectory(object(kind, name));
+    }
+
     Path object(Kind kind, String name) {
         if (name.contains("/") || name.contains("\\") || name.startsWith(".")) {
             throw new IllegalArgumentException("not an archive object name: " + name);

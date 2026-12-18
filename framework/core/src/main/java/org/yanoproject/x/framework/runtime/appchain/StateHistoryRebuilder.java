@@ -134,13 +134,17 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      *                         marker removed
      * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
      * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
+     * @param segmentsRefused local segments in range left out of the archive, incomplete or unreadable, each with
+     *                        the reason naming it: a longer segment may cover their heights, but a damaged local copy
+     *                        never passes. Segments only a store lists are not counted: an upload may be in progress
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
                                List<String> snapshotsVerified, List<String> snapshotsBad,
                                List<String> snapshotsRefused, long failedHeight, long gapAt, String failure,
-                               long bodyHeightsChecked) {
+                               long bodyHeightsChecked, List<String> segmentsRefused) {
         public boolean passed() {
-            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty() && snapshotsRefused.isEmpty();
+            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty() && snapshotsRefused.isEmpty()
+                    && segmentsRefused.isEmpty();
         }
     }
 
@@ -476,9 +480,17 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> snapshotsVerified = new ArrayList<>();
         List<String> snapshotsBad = new ArrayList<>();
         List<String> snapshotsRefused = new ArrayList<>();
+        List<String> segmentsRefused = new ArrayList<>();
+        for (StateHistoryArchiveView.LeftOutSegment segment : view.leftOutSegments()) {
+            if (segment.to() >= first && segment.from() <= to
+                    && source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
+                source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                segmentsRefused.add(segment.name() + ": " + segment.reason());
+            }
+        }
         if (last < first) {
             return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad,
-                    snapshotsRefused, -1, -1, "nothing sealed in range", 0);
+                    snapshotsRefused, -1, -1, "nothing sealed in range", 0, segmentsRefused);
         }
         // r16a: every readable manifest in range, also one whose own files are not all there.
         for (StateHistoryArchiveView.IncompleteSnapshot incomplete : view.incompleteSnapshots()) {
@@ -607,7 +619,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             failure[0] = "height " + gapAt + " is in no present segment";
         }
         return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
-                snapshotsRefused, failed[0], gapAt, failure[0], bodyHeights[0]);
+                snapshotsRefused, failed[0], gapAt, failure[0], bodyHeights[0], segmentsRefused);
     }
 
     /**
