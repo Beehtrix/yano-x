@@ -428,6 +428,7 @@ class HistoryCommandTest {
         Path prefix = bucket.resolve("v1/" + NAMESPACE + "/history");
         copyTree(archive.directory().resolve("segments"), prefix.resolve("segments"));
         copyTree(archive.directory().resolve("snapshots"), prefix.resolve("snapshots"));
+        copyTree(archive.directory().resolve("entries"), prefix.resolve("entries"));
         String trust = "http://127.0.0.1:" + node.getAddress().getPort();
         List<String> storeOnly = List.of("--store-dir", bucket.toString(), "--chain", archive.chainId(), "--trust",
                 trust, "--work", directory.resolve("work").toString());
@@ -596,6 +597,38 @@ class HistoryCommandTest {
         assertThat(err.toString()).contains("the tip moved, run again");
     }
 
+    /** {@code serve} answers with {@code prove}'s Q-A package, with the same anchor choices and refusals. */
+    @Test
+    void serveAnswersWithTheQaPackage() throws Exception {
+        anchors.put(15L, archive.roots().get(15L));
+        anchors.put(10L, archive.roots().get(10L));
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/state/proof/" + HEX.formatHex("acct/1".getBytes(StandardCharsets.UTF_8)) + "?height=13";
+            HttpResponse<String> tip = get(base);
+            assertThat(tip.statusCode()).as(tip.body()).isEqualTo(200);
+            JsonNode atTip = JSON.readTree(tip.body());
+            assertThat(atTip.path("trustedRoot").path("source").asText()).isEqualTo("certified-header");
+            assertThat(atTip.path("trustedRoot").path("height").asLong()).isEqualTo(23);
+            verifyPackage(atTip, 13);
+
+            HttpResponse<String> anchored = get(base + "&anchor=15");
+            assertThat(anchored.statusCode()).as(anchored.body()).isEqualTo(200);
+            JsonNode at15 = JSON.readTree(anchored.body());
+            assertThat(at15.path("trustedRoot").path("source").asText()).isEqualTo("l1-anchor");
+            assertThat(at15.path("trustedRoot").path("height").asLong()).isEqualTo(15);
+            verifyPackage(at15, 13);
+
+            assertThat(get(base + "&anchor=17").statusCode()).isEqualTo(404);
+            assertThat(get(base + "&anchor=10").statusCode()).isEqualTo(409);
+            assertThat(get(base + "&anchor=soon").statusCode()).isEqualTo(400);
+        }
+    }
+
     /** Checks a package as an independent verifier does, from its fields alone. */
     private void verifyPackage(JsonNode answer, long height) {
         byte[] trusted = HEX.parseHex(answer.path("trustedRoot").path("stateRoot").asText());
@@ -655,7 +688,52 @@ class HistoryCommandTest {
         history = Map.of("state", "OK", "start", 1, "gaps", List.of());
         out.reset();
         assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString())).isZero();
-        assertThat(out.toString()).contains("nothing to import");
+        assertThat(out.toString()).contains("Nothing to import or restore");
+    }
+
+    /**
+     * T6, D9 (r16a): with no gap, import restores in place a shared entry part the node's snapshots reference that is
+     * missing or damaged, fetched by name and checked against the local manifest; one the source cannot give fails the
+     * command and names it.
+     */
+    @Test
+    void importRestoresADamagedEntryPartWithoutAGap() throws Exception {
+        Path nodeArchive = directory.resolve("node-archive");
+        for (String kind : new String[]{"segments", "snapshots", "entries"}) {
+            copyTree(archive.directory().resolve(kind), nodeArchive.resolve(kind));
+        }
+        history = Map.of("state", "DEGRADED", "start", 1, "storeNamespace", NAMESPACE, "gaps", List.of());
+        String part = names(nodeArchive.resolve("entries")).getFirst();
+        Path local = nodeArchive.resolve("entries").resolve(part);
+        byte[] original = Files.readAllBytes(local);
+        byte[] damaged = original.clone();
+        damaged[damaged.length / 2] ^= 0x10;
+        Files.write(local, damaged);
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "verify")).isEqualTo(CliException.FAILURE);
+        assertThat(out.toString()).contains("entries/" + part).contains("its verified marker is removed");
+
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
+                .as(err.toString()).isZero();
+        assertThat(out.toString()).contains("Restored entries/" + part).contains("The entry parts are restored");
+        assertThat(Files.readAllBytes(local)).isEqualTo(original);
+        out.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "verify")).as(err.toString()).isZero();
+
+        Files.delete(local);
+        Path source = directory.resolve("source-without-part");
+        for (String kind : new String[]{"segments", "snapshots", "entries"}) {
+            copyTree(archive.directory().resolve(kind), source.resolve(kind));
+        }
+        Files.delete(source.resolve("entries").resolve(part));
+        out.reset();
+        err.reset();
+        assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString()))
+                .isEqualTo(CliException.FAILURE);
+        assertThat(out.toString()).contains("Not restored: entries/" + part).contains("the source does not hold it");
+        assertThat(err.toString()).contains("still missing");
+        assertThat(local).doesNotExist();
     }
 
     /** A root that differs from the trusted one, a damaged file, and a source without the gap install nothing. */
@@ -729,6 +807,7 @@ class HistoryCommandTest {
         Path nodeArchive = directory.resolve("node-archive");
         copyTree(archive.directory().resolve("segments"), nodeArchive.resolve("segments"));
         copyTree(archive.directory().resolve("snapshots"), nodeArchive.resolve("snapshots"));
+        copyTree(archive.directory().resolve("entries"), nodeArchive.resolve("entries"));
         for (String kind : new String[]{"segments", "snapshots"}) {
             try (var objects = Files.list(nodeArchive.resolve(kind))) {
                 for (Path object : objects.toList()) {

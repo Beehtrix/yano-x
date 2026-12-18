@@ -165,9 +165,26 @@ final class StateHistoryTestChain implements AutoCloseable {
         return messages;
     }
 
-    /** Commits the next block with {@code writes} and {@code messages} in block order. */
+    /**
+     * Commits the next block with {@code writes} and {@code messages} in block order. Like every block of a chain
+     * (ADR-071 D1), it also puts its per-block entry {@code blockKey(H)} unless {@code writes} already writes a key
+     * with the entry prefix ({@link #commitExactly} commits a record as given).
+     */
     long commit(Map<byte[], byte[]> writes,
                 List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> messages) {
+        long height = store.tipHeight() + 1;
+        if (writes.keySet().stream().noneMatch(StateHistorySnapshot::isEntryKey)) {
+            Map<byte[], byte[]> withEntry = new LinkedHashMap<>(writes);
+            withEntry.put(org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
+                    .blockKey(height), String.format("entry-%012d", height).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            writes = withEntry;
+        }
+        return commitExactly(writes, messages);
+    }
+
+    /** Commits the next block with exactly {@code writes} as its write record, no per-block entry added. */
+    long commitExactly(Map<byte[], byte[]> writes,
+                       List<com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage> messages) {
         long height = store.tipHeight() + 1;
         byte[] previous = height == 1 ? AppBlock.GENESIS_PREV_HASH : store.tipHash();
         if (trie != null) {

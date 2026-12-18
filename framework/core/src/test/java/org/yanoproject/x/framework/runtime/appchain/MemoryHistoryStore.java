@@ -32,6 +32,8 @@ class MemoryHistoryStore implements StatePublicationStore {
     /** Reports a wrong SHA-256. */
     final AtomicBoolean lying = new AtomicBoolean();
     final AtomicInteger puts = new AtomicInteger();
+    /** Every key put, in order, an outage's refused puts left out. */
+    final List<String> putKeys = java.util.Collections.synchronizedList(new ArrayList<>());
     final AtomicInteger created = new AtomicInteger();
     final AtomicInteger gets = new AtomicInteger();
     /** Every get, including those an outage refuses. */
@@ -67,6 +69,7 @@ class MemoryHistoryStore implements StatePublicationStore {
         }
         outage();
         puts.incrementAndGet();
+        putKeys.add(key);
         byte[] bytes = Files.readAllBytes(file);
         if (bytes.length != size) {
             throw new IOException("size mismatch");

@@ -635,6 +635,136 @@ class StateHistoryUploaderTest {
         return new Fixture(chain, sealer, folder, uploader, List.of(stores), settings);
     }
 
+    /**
+     * T12 (r16a): each shared entry part goes to each store once, before any snapshot manifest that references it;
+     * a snapshot counts as held by a store only while every part it references is listed there.
+     */
+    @Test
+    void entryPartsGoToEachStoreOnceBeforeTheManifestsReferencingThem() throws Exception {
+        StateHistorySettings two = SETTINGS.withUpload(new StateHistorySettings.Upload(List.of("a", "b"),
+                StateHistorySettings.LocalRetention.parse("1"), 0));
+        Fixture fixture = fixture("entry-uploads", two, StateHistoryUploader.Faults.NONE, new MemoryHistoryStore(),
+                new MemoryHistoryStore());
+        fixture.chain.commitPayments(25, 2, new Random(71));
+        fixture.sealer.runOnce();
+        fixture.folder.runOnce(); // 10
+        fixture.uploader.runOnce();
+        fixture.folder.runOnce(); // 20
+        fixture.uploader.runOnce();
+        fixture.uploader.runOnce();
+
+        List<String> local = names(fixture, StateHistorySnapshot.ENTRIES);
+        assertThat(local).hasSize(2);
+        for (MemoryHistoryStore store : fixture.stores) {
+            for (String part : local) {
+                String key = PREFIX + "entries/" + part;
+                assertThat(store.putKeys).as("put once").containsOnlyOnce(key);
+                assertThat(store.objects.get(key)).isEqualTo(Files.readAllBytes(
+                        fixture.archive().resolve(StateHistorySnapshot.ENTRIES).resolve(part)));
+            }
+            for (String snapshot : names(fixture, "snapshots")) {
+                int manifest = store.putKeys.indexOf(PREFIX + "snapshots/" + snapshot + "/manifest.json");
+                assertThat(manifest).isNotNegative();
+                for (StateHistorySnapshot.EntryPart part : StateHistoryFolderTest.manifest(fixture.archive()
+                        .resolve("snapshots").resolve(snapshot)).entryParts()) {
+                    assertThat(store.putKeys.indexOf(PREFIX + part.path())).isNotNegative().isLessThan(manifest);
+                }
+            }
+            assertThat(fixture.marked(StateHistorySource.Kind.SNAPSHOT, names(fixture, "snapshots").getLast(),
+                    "a")).isTrue();
+        }
+        assertThat(new LocalStateHistorySource(fixture.archive()).entryMarked(StateHistoryUploader.marker("b"),
+                local.getFirst())).isTrue();
+    }
+
+    /**
+     * T12 (r16a): an entry part lost from the store after its upload is put again once the next listing misses it,
+     * though its marker is there; until then the snapshots referencing it are not held by that store.
+     */
+    @Test
+    void anEntryPartLostFromTheStoreIsPutAgainAfterTheNextListing() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("entry-lost", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(25, 2, new Random(73));
+        fixture.sealer.runOnce();
+        fixture.folder.runOnce();
+        fixture.folder.runOnce();
+        fixture.uploader.runOnce();
+        String part = names(fixture, StateHistorySnapshot.ENTRIES).getFirst();
+        String key = PREFIX + "entries/" + part;
+        byte[] bytes = store.objects.remove(key);
+        assertThat(bytes).isNotNull();
+
+        fixture.uploader.runOnce();
+        assertThat(store.objects).as("not listed again before the interval").doesNotContainKey(key);
+        fixture.chain.clock.addAndGet(StateHistoryUploader.RELIST_INTERVAL_MS);
+        fixture.uploader.runOnce();
+        assertThat(store.objects.get(key)).isEqualTo(bytes);
+        assertThat(store.putKeys.stream().filter(key::equals).count()).isEqualTo(2);
+    }
+
+    /**
+     * T12, H5 (r16a): retention removes local sole copies only when every store holds them, and never a local entry
+     * part; verify and prove then work from the store alone, the store's entry parts in place of nothing local.
+     */
+    @Test
+    void localEntryPartsStayAndTheStoreAloneAnswers() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("entry-retention", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(35, 2, new Random(75));
+        fixture.sealer.runOnce();
+        for (int pass = 0; pass < 3; pass++) {
+            fixture.folder.runOnce();
+            fixture.verify(10L * (pass + 1));
+            fixture.uploader.runOnce();
+        }
+        fixture.folder.runOnce();
+        List<String> local = names(fixture, StateHistorySnapshot.ENTRIES);
+        assertThat(local).hasSize(3);
+        assertThat(store.keys(PREFIX + "entries/")).hasSize(3);
+
+        StoreStateHistorySource remote = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched")), 1L << 30);
+        StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(remote, "state-history",
+                java.util.HexFormat.of().formatHex(fixture.chain.store.stateCommitmentIdentity().genesisId()),
+                fixture.chain.store.stateCommitmentIdentity().profile().id(),
+                StateHistoryRebuilderTest.trust(fixture.chain), directory.resolve("work"), 2,
+                StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+        closing.add(rebuilder);
+        StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 30, line -> { });
+        assertThat(report.passed()).as(report.failure()).isTrue();
+        assertThat(report.snapshotsVerified()).isNotEmpty();
+        byte[] key = store.objects.keySet().stream().findFirst().orElseThrow().getBytes(StandardCharsets.UTF_8);
+        StateHistoryRebuilder.Answer answer = rebuilder.state(25, key);
+        assertThat(answer.stateRoot()).isEqualTo(fixture.chain.root(25));
+        assertThat(answer.proofWire()).isEqualTo(fixture.chain.trieAt(25).getProofWire(key).orElseThrow());
+    }
+
+    /** r16a (preview): a store holding a pre-M8 snapshot manifest is refused at listing, by name. */
+    @Test
+    void aStoreHoldingAPreM8SnapshotIsRefused() throws Exception {
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        Fixture fixture = fixture("pre-m8-store", SETTINGS, StateHistoryUploader.Faults.NONE, store);
+        fixture.chain.commitPayments(12, 2, new Random(77));
+        fixture.sealer.runOnce();
+        fixture.folder.runOnce();
+        byte[] preM8 = preM8Manifest(fixture.chain);
+        String old = StateHistorySnapshot.directoryName(10, preM8);
+        store.objects.put(PREFIX + "snapshots/" + old + "/manifest.json", preM8);
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(fixture.uploader::runOnce);
+        assertThat(thrown).isNotNull();
+        assertThat(thrown.getMessage() + " " + fixture.status()).contains(old).contains("before per-block entry");
+        assertThat(store.keys(PREFIX + "entries/")).isEmpty();
+    }
+
+    /** A version 1 manifest of the fixture's chain, from its first snapshot (height 10). */
+    static byte[] preM8Manifest(StateHistoryTestChain chain) throws IOException {
+        Path snapshot = StateHistoryFolderTest.snapshots(chain).getFirst();
+        String json = Files.readString(snapshot.resolve(StateHistorySnapshot.MANIFEST));
+        return json.replaceFirst("\"version\":2", "\"version\":1").replaceAll(",\"entries\":\\[[^\\]]*\\]", "")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
     private static List<String> names(Fixture fixture, String kind) throws IOException {
         Path folder = fixture.archive().resolve(kind);
         if (!Files.isDirectory(folder)) {

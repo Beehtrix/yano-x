@@ -396,6 +396,35 @@ class AppChainStorageTierResourceTest {
                 .getStatus()).isEqualTo(400);
     }
 
+    /** ADR-076: the queue repair answers the dropped range, 409 when refused, 400 for a bad range or body. */
+    @Test
+    void dropUnreadableHistoryAnswersTheRangeOrWhyItWasRefused() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.dropUnreadableHistory(6, 6)).thenReturn(Map.of("from", 6L, "to", 6L, "reason",
+                "dropped-unreadable"));
+        when(gateway.dropUnreadableHistory(5, 6)).thenThrow(new IllegalStateException("height 5 reads"));
+        when(gateway.dropUnreadableHistory(6, 20)).thenThrow(new IllegalArgumentException("not all queued"));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response dropped = resource.dropUnreadableHistory(Map.of("from", 6, "to", 6));
+        assertThat(dropped.getStatus()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) dropped.getEntity();
+        assertThat(body).containsEntry("chainId", "chain").containsEntry("from", 6L)
+                .containsEntry("reason", "dropped-unreadable");
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 5, "to", 6)))).isEqualTo(409);
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 6, "to", 20)))).isEqualTo(400);
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 6)))).isEqualTo(400);
+    }
+
+    private static int status(java.util.function.Supplier<Response> call) {
+        try {
+            return call.get().getStatus();
+        } catch (jakarta.ws.rs.WebApplicationException refused) {
+            return refused.getResponse().getStatus();
+        }
+    }
+
     private static AppChainGateway gateway(long historyRetainedFrom) {
         AppChainGateway gateway = mock(AppChainGateway.class);
         when(gateway.chainId()).thenReturn("chain");

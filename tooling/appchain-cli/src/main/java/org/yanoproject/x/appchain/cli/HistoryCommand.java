@@ -56,6 +56,7 @@ final class HistoryCommand {
                                        and signature checks
               serve  [--bind 127.0.0.1] [--port 7690]
                                        answer GET /api/v1/app-chain/chains/<id>/state/proof/<keyHex>?height=<h>
+                                       [&anchor=<height>|latest] with prove's Q-A package,
                                        and GET /api/v1/app-chain/chains/<id>/blocks/<h>
                                        (put a proxy or rate limit in front of a public one)
               import --archive <node's archive dir> (--from <dir> | <store>)
@@ -147,19 +148,27 @@ final class HistoryCommand {
         }
         try (Session session = Session.open(args)) {
             StateHistoryRebuilder.Answer answer = answer(session, height, key);
-            Map<String, Object> view = view(session, answer);
-            if (withProof) {
-                // ADR-071 Q-A: the trusted root at A >= H and the proof of entry(H+1) under it.
-                Object timings = view.remove("timings");
-                view.putAll(HistoryProofPackage.build(session, answer, anchor));
-                view.put("timings", timings);
-            } else {
+            Map<String, Object> view = withProof ? proved(session, answer, anchor) : view(session, answer);
+            if (!withProof) {
                 view.remove("proofWireHex");
                 view.remove("proofEncodingId");
             }
             terminal.out().println(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(view));
             return 0;
         }
+    }
+
+    /**
+     * {@code prove}'s answer, as {@code serve} also returns it: the state proof with the ADR-071 Q-A package, the
+     * trusted root at A >= H and the proof of entry(H+1) under it.
+     */
+    static Map<String, Object> proved(Session session, StateHistoryRebuilder.Answer answer, String anchor)
+            throws IOException {
+        Map<String, Object> view = view(session, answer);
+        Object timings = view.remove("timings");
+        view.putAll(HistoryProofPackage.build(session, answer, anchor));
+        view.put("timings", timings);
+        return view;
     }
 
     private static StateHistoryRebuilder.Answer answer(Session session, long height, byte[] key) throws IOException {
@@ -246,6 +255,12 @@ final class HistoryCommand {
             for (String bad : report.snapshotsBad()) {
                 terminal.warn("Snapshot " + bad + " does not rebuild its trusted root; marked bad");
             }
+            for (String refused : report.snapshotsRefused()) {
+                // A damaged or missing file (a shared entry part): restore it, nothing is marked bad.
+                terminal.warn("Snapshot " + refused + "; its verified marker is removed. Restore the file with "
+                        + "appchain history import --from <store | dir> (the node rewrites from its segments only a "
+                        + "missing part or one of the wrong size), then verify again");
+            }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());
             }
@@ -257,7 +272,7 @@ final class HistoryCommand {
                         + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
                         + "served by the trusted node yet");
             }
-            if (!report.snapshotsBad().isEmpty()) {
+            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()) {
                 return CliException.FAILURE;
             }
             terminal.ok("The archive matches the trusted roots");
@@ -354,11 +369,10 @@ final class HistoryCommand {
                     + (history.has("reason") ? ": " + history.path("reason").asText() : ""));
         }
         List<long[]> gaps = gaps(history);
-        if (gaps.isEmpty()) {
-            terminal.ok("The trusted node reports no gap in its archive; nothing to import");
-            return 0;
-        }
-        terminal.say("Gaps to fill: " + ranges(gaps));
+        // With or without a gap: entry parts the archive's snapshots reference that are missing or damaged are
+        // restored from the source (ADR-076 D9, r16a).
+        terminal.say(gaps.isEmpty() ? "The trusted node reports no gap in its archive; checking its entry parts"
+                : "Gaps to fill: " + ranges(gaps));
         StoreStateHistorySource store = null;
         Path fetched = null;
         StateHistoryImport.Report report;
@@ -400,6 +414,9 @@ final class HistoryCommand {
                 : "; " + report.alreadyPresent().size() + " already present"));
         report.segments().forEach(name -> terminal.say("  segments/" + name));
         report.snapshots().forEach(name -> terminal.say("  snapshots/" + name));
+        report.entryPartsImported().forEach(name -> terminal.say("  entries/" + name));
+        report.entryPartsRestored().forEach(path -> terminal.say("Restored " + path));
+        report.entryPartsUnrestored().forEach(problem -> terminal.warn("Not restored: " + problem));
         if (history.path("gapsTruncated").asBoolean(false)) {
             terminal.warn("The node lists only its first gaps; run import again for the rest");
         }
@@ -407,6 +424,15 @@ final class HistoryCommand {
             throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". The source holds no "
                     + "segment for these heights yet; wait until the replay archive node has sealed past them and "
                     + "import again");
+        }
+        if (!report.entryPartsUnrestored().isEmpty()) {
+            throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "
+                    + "damaged; import them from a source that holds them");
+        }
+        if (gaps.isEmpty()) {
+            terminal.ok(report.entryPartsRestored().isEmpty() ? "Nothing to import or restore"
+                    : "The entry parts are restored; run appchain history verify to mark the snapshots verified again");
+            return 0;
         }
         terminal.ok("The gaps are covered; the node reports them closed at its next archive check. Run "
                 + "appchain history verify to mark the imported segments verified");
@@ -546,17 +572,18 @@ final class HistoryCommand {
                     reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", "Invalid key hex"));
                     return;
                 }
-                Optional<Long> height = queryHeight(exchange.getRequestURI().getRawQuery());
+                String query = exchange.getRequestURI().getRawQuery();
+                Optional<Long> height = queryHeight(query);
                 if (height.isEmpty()) {
                     reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error",
                             "A positive height query parameter is required"));
                     return;
                 }
-                answer(exchange, height.get(), HEX.parseHex(matcher.group(2)));
+                answer(exchange, height.get(), HEX.parseHex(matcher.group(2)), queryValue(query, "anchor"));
             }
         }
 
-        private void answer(HttpExchange exchange, long height, byte[] key) throws IOException {
+        private void answer(HttpExchange exchange, long height, byte[] key, String anchor) throws IOException {
             // One rebuild at a time: its memory is one query's. Others are told to come back.
             if (!rebuilding.tryAcquire()) {
                 exchange.getResponseHeaders().add("Retry-After", "5");
@@ -564,8 +591,13 @@ final class HistoryCommand {
                 return;
             }
             StateHistoryRebuilder.Answer answer;
+            Map<String, Object> proved = null;
             try {
                 answer = session.rebuilder.state(height, key);
+                if (answer.status() == StateHistoryRebuilder.Status.ANSWERED) {
+                    // The package may rebuild a second height (an anchor outside the node's window): same permit.
+                    proved = proved(session, answer, anchor);
+                }
             } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
                 reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unavailable.getMessage()));
                 return;
@@ -573,8 +605,8 @@ final class HistoryCommand {
                 reply(exchange, 409, Map.of("code", "REFUSED", "height", refused.height(), "error",
                         refused.getMessage()));
                 return;
-            } catch (CliException unreachable) {
-                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unreachable.getMessage()));
+            } catch (CliException stopped) {
+                replyStopped(exchange, height, stopped);
                 return;
             } catch (IOException | RuntimeException failure) {
                 reply(exchange, 500, Map.of("code", "REBUILD_FAILED", "error", String.valueOf(failure.getMessage())));
@@ -583,7 +615,7 @@ final class HistoryCommand {
                 rebuilding.release();
             }
             switch (answer.status()) {
-                case ANSWERED -> reply(exchange, 200, view(session, answer));
+                case ANSWERED -> reply(exchange, 200, proved);
                 case PENDING -> {
                     exchange.getResponseHeaders().add("Retry-After", "60");
                     reply(exchange, 503, Map.of("code", "PENDING", "height", height, "error", answer.detail()));
@@ -630,23 +662,48 @@ final class HistoryCommand {
             }
         }
 
+        /**
+         * A package that cannot be built, as {@code prove} reports it: a bad {@code anchor} is 400, no anchor 404, a
+         * refusal 409, anything else (the trusted node unreachable or moved on) 502.
+         */
+        private static void replyStopped(HttpExchange exchange, long height, CliException stopped)
+                throws IOException {
+            String message = stopped.getMessage();
+            if (stopped.exitCode() == CliException.USAGE) {
+                reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", message));
+            } else if (message.startsWith("No anchor")) {
+                reply(exchange, 404, Map.of("code", "NO_ANCHOR", "height", height, "error", message));
+            } else if (message.startsWith("Refused") || message.startsWith("The anchor")) {
+                reply(exchange, 409, Map.of("code", "REFUSED", "height", height, "error", message));
+            } else {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", message));
+            }
+        }
+
         private static Optional<Long> queryHeight(String query) {
-            if (query == null) {
+            String value = queryValue(query, "height");
+            if (value == null) {
                 return Optional.empty();
+            }
+            try {
+                long height = Long.parseLong(value);
+                return height >= 1 ? Optional.of(height) : Optional.empty();
+            } catch (NumberFormatException invalid) {
+                return Optional.empty();
+            }
+        }
+
+        private static String queryValue(String query, String name) {
+            if (query == null) {
+                return null;
             }
             for (String pair : query.split("&")) {
                 int equals = pair.indexOf('=');
-                if (equals > 0 && "height".equals(pair.substring(0, equals))) {
-                    try {
-                        long height = Long.parseLong(URLDecoder.decode(pair.substring(equals + 1),
-                                StandardCharsets.UTF_8));
-                        return height >= 1 ? Optional.of(height) : Optional.empty();
-                    } catch (NumberFormatException invalid) {
-                        return Optional.empty();
-                    }
+                if (equals > 0 && name.equals(pair.substring(0, equals))) {
+                    return URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
                 }
             }
-            return Optional.empty();
+            return null;
         }
 
         private static void reply(HttpExchange exchange, int status, Object body) throws IOException {
