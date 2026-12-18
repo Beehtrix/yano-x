@@ -79,13 +79,15 @@ class MpfProofPruningRuntimeTest {
                 executor.shutdownNow();
             }
 
-            // CCL's mark-set names: 0.8.0-pre7 onwards, and 0.8.0-pre6.
+            // Mark-set names: our own, CCL's from 0.8.0-pre7 on, and 0.8.0-pre6's.
             try (ColumnFamilyOptions options = new ColumnFamilyOptions();
                  ColumnFamilyHandle current = ledger.mpfNodeStore().db().createColumnFamily(
                          new ColumnFamilyDescriptor(bytes("__vds_gc_marks_1234567890"), options));
                  ColumnFamilyHandle legacy = ledger.mpfNodeStore().db().createColumnFamily(
                          new ColumnFamilyDescriptor(
-                                 bytes("marks_interrupted_process_test"), options))) {
+                                 bytes("marks_interrupted_process_test"), options));
+                 ColumnFamilyHandle own = ledger.mpfNodeStore().db().createColumnFamily(
+                         new ColumnFamilyDescriptor(bytes(MpfReachableMarks.CF_PREFIX + "1234567890"), options))) {
                 // Closing the handles without dropping the families simulates process death after
                 // CCL created its on-disk mark set.
             }
@@ -95,12 +97,18 @@ class MpfProofPruningRuntimeTest {
             assertThat(reopened.stateBackend().oldestProvableHeight()).isEqualTo(6);
             assertThat(reopened.stateBackend().snapshot(5)).isEmpty();
             assertProofs(reopened, 6, 8);
+            // The first pass after recovering leftover mark families runs normally.
+            commit(reopened, 9);
+            assertThat(reopened.pruneStateProofsBefore(7)).isGreaterThanOrEqualTo(0);
+            assertThat(reopened.stateBackend().oldestProvableHeight()).isEqualTo(7);
+            assertProofs(reopened, 7, 9);
             assertThat(reopened.stateBackend().verifyIntegrity().valid()).isTrue();
         }
         try (Options options = new Options()) {
             assertThat(RocksDB.listColumnFamilies(options, path.toString()).stream()
                     .map(name -> new String(name, StandardCharsets.UTF_8)))
-                    .noneMatch(name -> name.startsWith("marks_") || name.startsWith("__vds_gc_marks_"));
+                    .noneMatch(name -> name.startsWith("marks_") || name.startsWith("__vds_gc_marks_")
+                            || name.startsWith(MpfReachableMarks.CF_PREFIX));
         }
     }
 

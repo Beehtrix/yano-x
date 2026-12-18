@@ -292,6 +292,9 @@ class AppChainEngineCommitAfterTimeoutTest {
 
     private AppBlock proposeAndPrepare(AppMessage value) throws Exception {
         engines[A].proposeTick(); // nothing pooled yet: no block
+        // The tick is queued; wait until the engine thread ran it, or it could propose X and the next tick, meant
+        // to propose, would time that round out once the round timeout had passed.
+        engines[A].heldNextHeightProposalIds();
         poolOf(A).add(value);
         engines[A].proposeTick();
         await("A proposes", () -> topics(A).contains(ConsensusCodec.TOPIC_PROPOSE));

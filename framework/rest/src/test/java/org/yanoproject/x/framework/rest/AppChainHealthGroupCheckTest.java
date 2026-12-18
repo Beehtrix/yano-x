@@ -37,6 +37,22 @@ class AppChainHealthGroupCheckTest {
     }
 
     @Test
+    void anchorWalletFundingLowOrStalledIsOperationallyDown() {
+        for (String funding : List.of("LOW", "STALLED")) {
+            AppChainHealthGroupCheck check = new AppChainHealthGroupCheck();
+            check.appChainGateways = gateways(gateway(() -> Map.of("anchor", Map.of("funding", funding))));
+
+            HealthCheckResponse response = check.call();
+
+            assertEquals(HealthCheckResponse.Status.DOWN, response.getStatus());
+            assertEquals(funding, response.getData().orElseThrow().get("chain-a.anchorFunding"));
+        }
+        AppChainHealthGroupCheck check = new AppChainHealthGroupCheck();
+        check.appChainGateways = gateways(gateway(() -> Map.of("anchor", Map.of("funding", "OK"))));
+        assertEquals(HealthCheckResponse.Status.UP, check.call().getStatus());
+    }
+
+    @Test
     void statusFailuresExposeOnlyAStableHostCode() {
         String sentinel = "secret-status-exception-sentinel";
         AppChainGateway gateway = gateway(() -> {

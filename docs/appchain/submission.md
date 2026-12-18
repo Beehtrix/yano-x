@@ -84,14 +84,23 @@ lost one can never be finalized under its seq. The node then signs the same
 topic, body and expiry again under a new seq, pools it and relays it. Its
 message ID changes; `GET /messages/{oldId}` on this node then answers with the
 finalized message under its new ID (`resequencedFrom` names the old one), or
-**404** with `status: RESEQUENCED` and `currentMessageId` while it is pending.
-`GET /messages/{oldId}/proof` and `/proof-package` answer **404** with the same
-`status` and `currentMessageId`: fetch the proof under `currentMessageId`.
+**404** with `status: RESEQUENCED` and `currentMessageId` while no message
+under the new ID is final on this node. `GET /messages/{oldId}/proof` and
+`/proof-package` answer **404** with the same `status` and `currentMessageId`:
+fetch the proof under `currentMessageId`. `RESEQUENCED` only names the current
+ID; it is not a claim that the message is still pending. Read the result under
+`currentMessageId`; the answer there (final, **404** after expiry = not included
+under that ID, or **410** `PRUNED`) is the answer for the message.
+`GET /messages/{id}` is the one resolver of an old ID: every other route keyed
+by a message ID (proofs, `evidence/{id}`, `topics/receipts/{id}`, and the
+ledgers' own receipt routes) is keyed by the current ID, and the framework
+routes answer an old ID with the same **404** `status` and `currentMessageId`.
 
 The alias is best effort: it lives on the node that answered 202, in memory,
-until the message's expiry or a restart of that node, and other members never
-have it. A plain **404** for an ID that was answered 202 therefore does not
-prove that the message was not included. IDs your application puts in the
+kept past the message's expiry (bounded, oldest out first) and gone on a
+restart of that node, and other members never have it. A plain **404** for an
+ID that was answered 202 therefore does not prove that the message was not
+included. IDs your application puts in the
 body, such as a payment's intent ID, never change. An application that is not
 idempotent must carry its own idempotency key in the body and look results up
 by it, or set `message.resequence.max-attempts: 0` so message IDs stay stable

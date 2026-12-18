@@ -62,6 +62,9 @@ public final class AppChainPropertyKeys {
     /** Delay between background proof-pruning passes. */
     public static final String STATE_PROOF_PRUNING_INTERVAL_SECONDS =
             "yano.app-chain.state.proof-pruning.interval-seconds";
+    /** Workers that mark retained trie nodes in a proof-pruning pass; more workers raise random-read IOPS. */
+    public static final String STATE_PROOF_PRUNING_MARK_THREADS =
+            "yano.app-chain.state.proof-pruning.mark-threads";
     /**
      * The node's storage tier (ADR-071 D9): {@code archive} (default), {@code prune-proofs} or
      * {@code prune-history}. Node-local; never in consensus identity.
@@ -69,6 +72,52 @@ public final class AppChainPropertyKeys {
     public static final String STORAGE_TIER = "yano.app-chain.storage.tier";
     /** Comma-separated archive nodes for this chain; without one a pruning tier reports a status warning. */
     public static final String STORAGE_ARCHIVE_PEERS = "yano.app-chain.storage.archive-peers";
+    /**
+     * ADR-076 D3: bound, in MiB, of the queued write records of the state history archive ({@code archive} tier, MPF);
+     * past it new heights are not captured. Node-local.
+     */
+    public static final String STORAGE_HISTORY_QUEUE_MAX_MB = "yano.app-chain.storage.history.queue-max-mb";
+    /** ADR-076 D3: free space, in MiB, the ledger volume keeps besides an admitted write record. Node-local. */
+    public static final String STORAGE_HISTORY_MIN_FREE_MB = "yano.app-chain.storage.history.min-free-mb";
+    /** ADR-076 D3: largest write record, in MiB, that is captured; a larger one is not. Node-local. */
+    public static final String STORAGE_HISTORY_MAX_RECORD_MB = "yano.app-chain.storage.history.max-record-mb";
+    /** ADR-076 D4: directory of the sealed state history archive; unset, {@code <ledger path>-history}. Node-local. */
+    public static final String STORAGE_HISTORY_DIR = "yano.app-chain.storage.history.dir";
+    /** ADR-076 D4: a queued range is sealed once it holds this many heights. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_HEIGHTS = "yano.app-chain.storage.history.segment-heights";
+    /** ADR-076 D4: the oldest queued range is also sealed at this many MiB of write records. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_MAX_MB = "yano.app-chain.storage.history.segment-max-mb";
+    /** ADR-076 D4: the oldest queued range is also sealed once queued this many seconds. Node-local. */
+    public static final String STORAGE_HISTORY_SEGMENT_MAX_SECONDS =
+            "yano.app-chain.storage.history.segment-max-seconds";
+    /** ADR-076 D5: a snapshot of the archived state is folded at every multiple of this many heights. Node-local. */
+    public static final String STORAGE_HISTORY_SNAPSHOT_EVERY_HEIGHTS =
+            "yano.app-chain.storage.history.snapshot-every-heights";
+    /** ADR-076 D5, D7: the newest folded snapshots kept locally. Node-local. */
+    public static final String STORAGE_HISTORY_SNAPSHOT_KEEP = "yano.app-chain.storage.history.snapshot-keep";
+    /**
+     * ADR-076 D8, Q8: where an {@code appchain history serve} for this chain answers; the history routes add it to
+     * {@code STATE_PRUNED}. Node-local.
+     */
+    public static final String STORAGE_HISTORY_PUBLIC_URL = "yano.app-chain.storage.history.public-url";
+    /**
+     * ADR-076 D7: aliases of {@code state-publication-stores.<type>.targets.<alias>} targets the state history archive
+     * is uploaded to; only stores that list and read back ({@code s3} with credentials, {@code file}). Node-local.
+     */
+    public static final String STORAGE_HISTORY_STORES = "yano.app-chain.storage.history.stores";
+    /**
+     * ADR-076 D7: when a local sole copy (segment, snapshot not folded here) may be deleted once every store holds it:
+     * {@code all} (never, the default), a height count, or a duration such as {@code 30d}. Node-local.
+     */
+    public static final String STORAGE_HISTORY_LOCAL_RETENTION = "yano.app-chain.storage.history.local-retention";
+    /** ADR-076 D7: the uploader's average rate in megabits per second; unset, no limit. Node-local. */
+    public static final String STORAGE_HISTORY_UPLOAD_MAX_MBPS = "yano.app-chain.storage.history.upload-max-mbps";
+    /**
+     * ADR-076 D11: the optional body archive. Each segment also holds its heights' messages, and old message bodies
+     * leave RocksDB once every configured store holds a checked copy. Archive tier on MPF only; cannot be turned off
+     * after a strip. Node-local.
+     */
+    public static final String STORAGE_HISTORY_ARCHIVE_BODIES = "yano.app-chain.storage.history.archive-bodies";
     /**
      * Bytes of committed MPF trie nodes this node keeps in memory across blocks (node-local, in no digest); {@code 0}
      * disables the cache. It changes only speed, never a root, a proof or a read.

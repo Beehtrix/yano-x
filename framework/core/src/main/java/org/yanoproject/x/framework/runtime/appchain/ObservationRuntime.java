@@ -437,6 +437,9 @@ final class ObservationRuntime implements AutoCloseable {
     }
 
     private boolean tryAcquire(ObservationSubscription subscription, ObservationRound round, long height) {
+        // Reports are checked against the round's opening epoch: only a member of that epoch acquires and signs one
+        // (a member removed while the round is open still reports it; a follower never does).
+        if (!members.containsAt(signer.publicKeyHex(), round.openingHeight())) return true;
         if (round.reporterMode() != ObservationReporterMode.ACTIVE_MEMBERS || round.resultExpiryHeight() != 0
                 || height > round.absoluteMaxRoundHeight() || !stillCollecting(round)) return true;
         boolean alreadyReported = journal.reports(round.subscriptionId(), round.roundNumber(),

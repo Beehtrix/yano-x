@@ -29,7 +29,8 @@ import java.util.concurrent.atomic.LongAdder;
  *   <li>it never caches an absence, so a node written later is always seen;</li>
  *   <li>it is read-only: a candidate's new nodes stay in the candidate's overlay above it and never reach it;</li>
  *   <li>every read returns a copy, so no caller can change a cached node;</li>
- *   <li>{@link #clear} (after a prune that deleted nodes) also drops any fill whose durable read started before it.</li>
+ *   <li>{@link #invalidate} drops exactly the nodes a prune deletes, in the same exclusive step as the delete;
+ *   {@link #clear} drops everything, and also any fill whose durable read started before it.</li>
  * </ul>
  * <p>Thread-safe, and a read takes no lock: every lookup visits the root and the top levels, so a lock per read made
  * the hottest segments a point of contention for the read-ahead and executor workers. Entries live in a
@@ -38,10 +39,12 @@ import java.util.concurrent.atomic.LongAdder;
  * the back, an unreferenced one is evicted. An entry evicted while a reader holds it is still the right node: values
  * are never changed. The bound counts each entry's key and value bytes plus {@link #ENTRY_OVERHEAD_BYTES}; {@code 0}
  * disables the cache and every read goes to the store.</p>
- * <p>Every reader through the cache holds the backend's read stamp or runs under a candidate's stamp, so no prune
- * runs while it reads: a candidate's read-ahead fills and frozen readers (ADR-067 D6) are stopped or retired before the
- * candidate is prepared or discarded and its stamp released. The candidate's write buffer, flushed-value layer, read
- * cache and node overlay all sit above this cache, so a candidate's uncommitted nodes never reach it.</p>
+ * <p>Every reader through the cache holds the backend's read stamp or runs under a candidate's stamp, and opens only
+ * a retained root, which the watermark checks first: a running prune deletes only nodes no such root reaches, so no
+ * reader asks for, or fills, a node a prune deletes. A candidate's read-ahead fills and frozen readers (ADR-067 D6)
+ * are stopped or retired before the candidate is prepared or discarded and its stamp released. The candidate's write
+ * buffer, flushed-value layer, read cache and node overlay all sit above this cache, so a candidate's uncommitted
+ * nodes never reach it.</p>
  */
 final class MpfNodeCache implements NodeStore {
     /** Largest default bound, node-local ({@code state.mpf-node-cache.max-bytes}); see {@link #defaultMaxBytes()}. */
@@ -194,7 +197,7 @@ final class MpfNodeCache implements NodeStore {
 
     /**
      * Admits the nodes a block wrote, once its batch is durable: the exact bytes now stored under each key. Called by
-     * the committing thread while it still holds the backend's read lock, so no prune runs in between.
+     * the committing thread while it still holds the backend's read lock, so no prune deletes in between.
      */
     void admitCommitted(byte[] hash, byte[] value) {
         if (maxBytes == 0 || !cacheable(value)) {
@@ -283,9 +286,32 @@ final class MpfNodeCache implements NodeStore {
                 segment.map.clear();
                 segment.clock.clear();
                 segment.bytes = 0;
+                segment.dead = 0;
             }
         }
         clears.increment();
+    }
+
+    /**
+     * Drops the entry of {@code hash}, if cached: a prune deleted the node from the store. No reader fills it again,
+     * since no root a reader opens reaches it. The entry leaves the map at once; its clock slot is skipped by the
+     * hand, and the clock is compacted once half of it is such slots.
+     */
+    void invalidate(byte[] hash) {
+        Key key = new Key(Objects.requireNonNull(hash, "hash"));
+        Segment segment = segment(key);
+        synchronized (segment) {
+            Entry entry = segment.map.remove(key);
+            if (entry == null) {
+                return;
+            }
+            entry.dead = true;
+            segment.bytes -= entry.weight;
+            if (++segment.dead > segment.clock.size() / 2) {
+                segment.clock.removeIf(slot -> slot.dead);
+                segment.dead = 0;
+            }
+        }
     }
 
     /** The cache is read-only: a trie over it must never write, and a candidate writes into its own overlay. */
@@ -391,6 +417,8 @@ final class MpfNodeCache implements NodeStore {
         private final long weight;
         /** Set by a hit, cleared by the clock hand: one more pass before eviction. */
         private volatile boolean referenced;
+        /** Invalidated: no longer in the map or the byte count; the hand drops its clock slot. Segment lock only. */
+        private boolean dead;
 
         private Entry(Key key, byte[] value) {
             this.key = key;
@@ -404,12 +432,18 @@ final class MpfNodeCache implements NodeStore {
         private final ConcurrentHashMap<Key, Entry> map = new ConcurrentHashMap<>(256);
         private final ArrayDeque<Entry> clock = new ArrayDeque<>();
         private long bytes;
+        /** Clock slots of invalidated entries not yet dropped. */
+        private int dead;
 
         /** CLOCK: second chance for a referenced entry; after two full turns the hand evicts regardless. */
         private void evictTo(long budget) {
             long turns = 2L * clock.size() + 1;
             while (bytes > budget && !clock.isEmpty()) {
                 Entry entry = clock.pollFirst();
+                if (entry.dead) {
+                    dead--;
+                    continue;
+                }
                 if (entry.referenced && turns-- > 0) {
                     entry.referenced = false;
                     clock.addLast(entry);

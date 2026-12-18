@@ -97,7 +97,7 @@ class ReproposalParallelExecutorTest extends ThreeMemberEngineHarness {
      */
     private AppBlock prepareTransfersThenReachViewOne() throws Exception {
         startGroup();
-        engines[A].proposeTick(); // nothing pooled yet: no block
+        idleTick(A);
         for (int i = 0; i < 6; i++) {
             pools[A].add(signed(signers.get(A), ParallelReferenceMachine.TRANSFER,
                     ("user" + i + ":merchant:" + (i + 1)).getBytes(StandardCharsets.UTF_8), i + 1));

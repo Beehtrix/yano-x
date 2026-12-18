@@ -7,12 +7,14 @@ import org.junit.jupiter.api.Test;
 import org.yanoproject.x.assets.cardano.support.settlement.ExitAppFixtures;
 import org.yanoproject.x.assets.contracts.ClaimLeafV1;
 
+import java.io.DataInputStream;
+import java.io.OutputStream;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -103,12 +105,43 @@ class ApiServerTest {
 
     @Test
     void aBodyOverTheLimitIsRefusedWith413() throws Exception {
-        byte[] large = new byte[ApiServer.MAX_BODY_BYTES + 10];
-        Arrays.fill(large, (byte) ' ');
-        HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create(base + "/api/discover"))
-                .POST(HttpRequest.BodyPublishers.ofByteArray(large)).build(), HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).isEqualTo(413);
-        assertThat(json(response).path("error").path("code").asText()).isEqualTo("TOO_LARGE");
+        // The server refuses on the declared length without reading the body, and the connection then closes; a
+        // client still writing the refused body can see that close (reset, broken pipe) before it reads the reply.
+        // So the request declares a length over the limit and sends only its headers.
+        try (Socket socket = new Socket("127.0.0.1", URI.create(base).getPort())) {
+            socket.setSoTimeout(30_000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /api/discover HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + (ApiServer.MAX_BODY_BYTES + 10) + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            String status = line(in);
+            int length = -1;
+            for (String header = line(in); !header.isEmpty(); header = line(in)) {
+                if (header.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                    length = Integer.parseInt(header.substring("content-length:".length()).trim());
+                }
+            }
+            assertThat(status).startsWith("HTTP/1.1 413 ");
+            byte[] body = new byte[length];
+            in.readFully(body);
+            assertThat(TestChain.JSON.readTree(body).path("error").path("code").asText()).isEqualTo("TOO_LARGE");
+        }
+    }
+
+    /** One CRLF-terminated line of an HTTP response head. */
+    private static String line(DataInputStream in) throws Exception {
+        StringBuilder line = new StringBuilder();
+        for (int b = in.read(); b != '\n'; b = in.read()) {
+            if (b < 0) {
+                throw new java.io.EOFException("the connection closed inside the response head");
+            }
+            if (b != '\r') {
+                line.append((char) b);
+            }
+        }
+        return line.toString();
     }
 
     @Test

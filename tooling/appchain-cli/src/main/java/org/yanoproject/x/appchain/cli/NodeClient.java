@@ -66,6 +66,22 @@ final class NodeClient {
         }
     }
 
+    /** An HTTP status and its JSON body (an empty object when the body is not JSON). */
+    record Reply(int status, JsonNode body) {
+    }
+
+    /** GETs JSON with its status, so a caller can tell a typed refusal (such as 410) from a failure. */
+    Reply fetch(String path) {
+        try {
+            HttpResponse<String> response = send(HttpRequest.newBuilder(URI.create(base + path)).GET());
+            JsonNode body = response.body() == null || response.body().isBlank()
+                    ? JSON.createObjectNode() : parse(response.body());
+            return new Reply(response.statusCode(), body);
+        } catch (IOException error) {
+            throw CliException.failure("Cannot reach the node at " + base + ": " + error.getMessage());
+        }
+    }
+
     /** POSTs JSON; returns the parsed body, or fails with the node's message. */
     JsonNode post(String path, Object body) {
         try {

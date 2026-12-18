@@ -62,7 +62,12 @@ import java.util.concurrent.TimeUnit;
  *   yano_appchain_peer_priority_queue{chain,peer} gauge (consensus/anchor priority lane; ADR-060 D2)
  *   yano_appchain_peer_held_back{chain,peer} gauge (ordinary messages waiting for agent room, in order)
  *   yano_appchain_stalled{chain}             gauge (0/1 — peer ahead, no progress)
- *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − last anchored height)
+ *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − newest canonical anchored height)
+ *   yano_appchain_anchor_wallet_balance_lovelace{chain} gauge (anchor leader: spendable wallet balance; NaN unknown)
+ *   yano_appchain_anchor_fee_avg_lovelace{chain} gauge (average fee of the recent anchor txs; NaN unknown)
+ *   yano_appchain_anchor_runway_hours{chain} gauge (balance / fee × interval at the recent cadence; NaN unknown)
+ *   yano_appchain_anchor_funding_state{chain} gauge (0 OK, 1 LOW runway under 24 h, 2 STALLED for funds)
+ *   yano_appchain_anchor_insufficient_funds_total{chain} function counter (builds that failed for funds)
  *   yano_appchain_sink_lag_blocks{chain,sink} gauge (tip − sink cursor)
  *   yano_appchain_composite_profile_epoch{chain} gauge
  *   yano_appchain_composite_governance_proposal_state{chain} gauge
@@ -130,6 +135,8 @@ public class AppChainMetrics {
     private final List<EffectStatsSnapshot> effectSnapshots = new CopyOnWriteArrayList<>();
     private final List<StateMetricSnapshot> stateSnapshots = new CopyOnWriteArrayList<>();
     private final List<MpfNodeCacheReading> nodeCacheReadings = new CopyOnWriteArrayList<>();
+    /** Strong refs for the state history gauges (ADR-076), as for the node-cache readings. */
+    private final List<StateHistoryReading> stateHistoryReadings = new CopyOnWriteArrayList<>();
     private volatile ScheduledExecutorService executorMeterRefresher;
 
     /** Fixed runtime states: tag cardinality cannot grow with workload data. */
@@ -226,6 +233,9 @@ public class AppChainMetrics {
                 MpfNodeCacheReading cost = new MpfNodeCacheReading(snapshot, "mpfCost");
                 nodeCacheReadings.add(cost); // strong ref — see field comment
                 registerMpfCostMetrics(chain, cost);
+                StateHistoryReading history = new StateHistoryReading(snapshot);
+                stateHistoryReadings.add(history); // strong ref — see field comment
+                registerStateHistoryMetrics(chain, history);
             }
         });
 
@@ -252,6 +262,30 @@ public class AppChainMetrics {
                         s -> s.nested("anchor", "lagBlocks"))
                 .tag("chain", chain)
                 .description("Finalized blocks not yet covered by a confirmed L1 anchor")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.wallet.balance.lovelace", snapshot,
+                        s -> s.nestedOrNaN("anchor", "walletBalanceLovelace"))
+                .tag("chain", chain)
+                .description("Anchor leader: spendable balance of the anchor wallet at its last read")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.fee.avg.lovelace", snapshot,
+                        s -> s.nestedOrNaN("anchor", "avgAnchorFeeLovelace"))
+                .tag("chain", chain)
+                .description("Anchor leader: average fee of its recent anchor transactions")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.runway.hours", snapshot,
+                        s -> s.nestedOrNaN("anchor", "runwayHours"))
+                .tag("chain", chain)
+                .description("Anchor leader: hours of anchoring the wallet can pay for at the recent fee and cadence")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.funding.state", snapshot, StatusSnapshot::anchorFundingState)
+                .tag("chain", chain)
+                .description("Anchor wallet funding: 0 OK, 1 LOW (runway under 24 h), 2 STALLED (insufficient funds)")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.anchor.insufficient.funds", snapshot,
+                        StatusSnapshot::anchorInsufficientFundsTotal)
+                .tag("chain", chain)
+                .description("Anchor builds that failed because the anchor wallet could not pay")
                 .register(registry);
         Gauge.builder("yano.appchain.composite.profile.epoch", snapshot,
                         s -> s.nested("stateMachineStatus", "currentEpoch"))
@@ -588,6 +622,140 @@ public class AppChainMetrics {
                 .register(registry);
     }
 
+    /**
+     * The state history archive's capture and queue from {@code status().storage.history} (ADR-076 D6): node-local,
+     * since the ledger opened; zeros while the archive is off.
+     */
+    private void registerStateHistoryMetrics(String chain, StateHistoryReading history) {
+        Gauge.builder("yano.appchain.storage.history.queue.bytes", history, h -> h.number("queueBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes of write records queued for the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.queue.heights", history, h -> h.number("queueHeights"))
+                .tag("chain", chain)
+                .description("Heights whose write records are queued for the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.capture.suspended", history,
+                        h -> h.flag("captureSuspended"))
+                .tag("chain", chain)
+                .description("1 while write-record capture is suspended (queue full or low free space)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.gap.heights", history, h -> h.number("gapHeights"))
+                .tag("chain", chain)
+                .description("Heights from the archive start to the tip held neither in the queue nor in a segment")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.start", history, h -> h.number("start"))
+                .tag("chain", chain)
+                .description("First height of the state history archive; 0 before it starts")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.captured", history, h -> h.number("captured"))
+                .tag("chain", chain)
+                .description("Committed heights whose write record was captured")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.skipped", history, h -> h.number("skipped"))
+                .tag("chain", chain)
+                .description("Committed heights whose write record was not captured; the skip notes in the status give the reasons")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.stage.nanos", history, h -> h.number("stageNanos"))
+                .tag("chain", chain)
+                .description("Commit-path time spent admitting and encoding write records, in nanoseconds")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.sealed.newest", history, h -> h.number("newestSealedHeight"))
+                .tag("chain", chain)
+                .description("Newest height held in a present sealed segment; 0 when none")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.lag.heights", history, h -> h.number("sealLagHeights"))
+                .tag("chain", chain)
+                .description("Heights from the archive start to the tip above the newest sealed height")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.lagging", history, h -> h.flag("lagging"))
+                .tag("chain", chain)
+                .description("1 while the oldest queued range is past twice a sealing threshold")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.failed", history,
+                        h -> "FAILED".equals(h.text("state")) ? 1d : 0d)
+                .tag("chain", chain)
+                .description("1 while the state history archive is FAILED (start check or seal)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.last.millis", history, h -> h.number("lastSealMillis"))
+                .tag("chain", chain)
+                .baseUnit("milliseconds")
+                .description("Duration of the last seal")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.seal.last.bytes", history, h -> h.number("lastSealBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Compressed bytes written by the last seal")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.seals", history, h -> h.number("seals"))
+                .tag("chain", chain)
+                .description("Segments sealed by this runtime generation")
+                .register(registry);
+        // ADR-076 D7: upload to object stores and local retention.
+        Gauge.builder("yano.appchain.storage.history.upload.backlog.objects", history,
+                        h -> h.number("uploadBacklogObjects"))
+                .tag("chain", chain)
+                .description("Segments and snapshots not yet uploaded to a history store, counted once per store")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.upload.backlog.bytes", history,
+                        h -> h.number("uploadBacklogBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes not yet uploaded to a history store, counted once per store")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.uploads", history, h -> h.number("uploads"))
+                .tag("chain", chain)
+                .description("Objects uploaded and verified by this runtime generation")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.uploaded.bytes", history,
+                        h -> h.number("uploadedBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes uploaded and verified by this runtime generation")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.upload.failing", history,
+                        h -> h.text("uploadFailure").isEmpty() ? 0d : 1d)
+                .tag("chain", chain)
+                .description("1 while an upload to a history store fails")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.awaiting.verify.segments", history,
+                        h -> h.number("awaitingVerifySegments"))
+                .tag("chain", chain)
+                .description("Local segments every store holds that stay until a newer snapshot is verified")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.awaiting.verify.bytes", history,
+                        h -> h.number("awaitingVerifyBytes"))
+                .tag("chain", chain)
+                .baseUnit("bytes")
+                .description("Bytes of local segments that stay until a newer snapshot is verified")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.storage.history.deleted.segments", history,
+                        h -> h.number("deletedSegments"))
+                .tag("chain", chain)
+                .description("Local segments deleted by retention once every store held them")
+                .register(registry);
+        // ADR-076 D11: the body archive (0 on a node without storage.history.archive-bodies).
+        Gauge.builder("yano.appchain.storage.history.bodies.cursor", history, h -> h.number("bodyCursor"))
+                .tag("chain", chain)
+                .description("Highest height whose message bodies were stripped into the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.archived.through", history,
+                        h -> h.number("archivedThrough"))
+                .tag("chain", chain)
+                .description("Highest height whose bodies the archive holds in a checked copy in every store")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.strip.held", history, h -> h.flag("stripHeld"))
+                .tag("chain", chain)
+                .description("1 while body stripping is held (see storage.history.stripHeldBy)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.segments.refused", history,
+                        h -> h.number("bodySegmentsRefused"))
+                .tag("chain", chain)
+                .description("Segments whose body part did not match this node's blocks in this run")
+                .register(registry);
+    }
+
     private static Optional<StateCommitmentIdentity> stateIdentity(AppChainGateway gateway) {
         try {
             Optional<StateCommitmentIdentity> identity = gateway.stateCommitmentIdentity();
@@ -796,6 +964,39 @@ public class AppChainMetrics {
         }
     }
 
+    /**
+     * The status's {@code storage.history} section. A status read without it keeps the last values, so a counter never
+     * dips to zero and back.
+     */
+    private static final class StateHistoryReading {
+        private final StatusSnapshot status;
+        private volatile Map<?, ?> last = Map.of();
+
+        private StateHistoryReading(StatusSnapshot status) {
+            this.status = status;
+        }
+
+        double number(String key) {
+            return section().get(key) instanceof Number n ? n.doubleValue() : 0d;
+        }
+
+        double flag(String key) {
+            return Boolean.TRUE.equals(section().get(key)) ? 1d : 0d;
+        }
+
+        String text(String key) {
+            return section().get(key) instanceof String value ? value : "";
+        }
+
+        private Map<?, ?> section() {
+            if (status.get().get("storage") instanceof Map<?, ?> storage
+                    && storage.get("history") instanceof Map<?, ?> history) {
+                last = history;
+            }
+            return last;
+        }
+    }
+
     /** Memoized status() snapshot: one gateway call feeds all gauges per scrape. */
     private static final class StatusSnapshot {
         private static final long TTL_MS = 1_000;
@@ -805,6 +1006,8 @@ public class AppChainMetrics {
 
         /** Three fixed series retain their last total across missing or failed status reads. */
         private final Map<String, Double> admissionTotals = new ConcurrentHashMap<>();
+        /** The chain's last read anchor insufficient-funds total, kept across a failed status read. */
+        private volatile double anchorInsufficientFunds;
         /** Peers whose queue gauges are registered (ADR-060). */
         private final java.util.Set<String> peerGauges = ConcurrentHashMap.newKeySet();
 
@@ -847,6 +1050,36 @@ public class AppChainMetrics {
                 return n.doubleValue();
             }
             return 0d;
+        }
+
+        /** Like {@link #nested}, but NaN when the value is absent, so an unknown value never reads as zero. */
+        double nestedOrNaN(String outer, String key) {
+            Object map = get().get(outer);
+            if (map instanceof Map<?, ?> m && m.get(key) instanceof Number n) {
+                return n.doubleValue();
+            }
+            return Double.NaN;
+        }
+
+        /** 0 OK, 1 LOW, 2 STALLED; NaN without a funding state (a failed status read, or a member). */
+        double anchorFundingState() {
+            Object map = get().get("anchor");
+            Object funding = map instanceof Map<?, ?> m ? m.get("funding") : null;
+            if (funding == null) return Double.NaN;
+            return "STALLED".equals(funding) ? 2d : "LOW".equals(funding) ? 1d : 0d;
+        }
+
+        /**
+         * The insufficient-funds total as the anchor status reports it; the last value read when the status has
+         * none (a failed read). A restarted service reports from 0 again, which Prometheus treats as a counter reset.
+         */
+        double anchorInsufficientFundsTotal() {
+            Object anchor = get().get("anchor");
+            if (anchor instanceof Map<?, ?> map && map.get("insufficientFundsFailures") instanceof Number n
+                    && Double.isFinite(n.doubleValue())) {
+                anchorInsufficientFunds = Math.max(0d, n.doubleValue());
+            }
+            return anchorInsufficientFunds;
         }
 
         double nestedBoolean(String outer, String key) {
