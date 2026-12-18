@@ -2463,16 +2463,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (group.containsAt(self, nextHeight)) {
             return;
         }
-        throw new IllegalStateException(group.containsFrom(self, nextHeight)
-                ? "This node is not an active member at height " + nextHeight + " yet: its membership "
-                        + "epoch is scheduled. Retry once status memberActiveForNextBlock is true"
-                : "This node is not an active member of app-chain '" + config.chainId()
-                        + "'; no block can include its submissions");
+        // requireNotFollower passed, so this node's epoch is scheduled after the next height
+        throw new IllegalStateException("This node is not an active member at height " + nextHeight + " yet: its "
+                + "membership epoch is scheduled. Retry once status memberActiveForNextBlock is true");
     }
 
     /**
      * Refuses an operation that signs as a member on a follower: a node whose key is in no member epoch current at
-     * the next height or scheduled after it (in the configured membership when there is no ledger).
+     * the next height or scheduled after it (in the configured membership when there is no ledger). A member added by
+     * governance is refused the same way until this node has caught up to the block that schedules its epoch.
      */
     private void requireNotFollower() {
         AppLedgerStore currentLedger = ledger;
@@ -2480,8 +2479,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (currentLedger != null ? group.containsFrom(self, currentLedger.tipHeight() + 1) : group.contains(self)) {
             return;
         }
-        throw new IllegalStateException("This node is a follower of app-chain '" + config.chainId()
-                + "': its key is not a member, so it cannot submit, govern, cancel effects or sign snapshots");
+        throw new IllegalStateException("This node is not an active member of app-chain '" + config.chainId()
+                + "'; it follows the chain and cannot submit, govern, cancel effects or sign snapshots");
     }
 
     /**

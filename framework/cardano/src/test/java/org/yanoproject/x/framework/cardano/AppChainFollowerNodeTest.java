@@ -114,12 +114,12 @@ class AppChainFollowerNodeTest {
         assertThat(status).containsEntry("role", "follower").containsEntry("memberActiveForNextBlock", false);
         // Nothing that signs as a member: submissions, governance, effect cancellation, snapshots.
         assertThatThrownBy(() -> follower.submit("ordered", "from follower".getBytes(StandardCharsets.UTF_8)))
-                .hasMessageContaining("is a follower");
+                .hasMessageContaining("it follows the chain");
         assertThatThrownBy(() -> AppLedgerTestFixtures.submitGovernance(follower, "~governance/membership",
-                new byte[]{1})).hasMessageContaining("is a follower");
-        assertThatThrownBy(() -> follower.cancelEffect(1, 0, "operator")).hasMessageContaining("is a follower");
+                new byte[]{1})).hasMessageContaining("it follows the chain");
+        assertThatThrownBy(() -> follower.cancelEffect(1, 0, "operator")).hasMessageContaining("it follows the chain");
         assertThatThrownBy(() -> follower.snapshot(directory.resolve("follower-snapshot").toString()))
-                .hasMessageContaining("is a follower");
+                .hasMessageContaining("it follows the chain");
         // The members never saw an envelope signed by the follower: it proposed, voted and timed out nothing. The
         // pause lets any envelope it did send reach the members' validators first.
         Thread.sleep(3000);
