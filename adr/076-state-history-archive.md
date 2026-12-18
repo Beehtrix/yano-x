@@ -640,6 +640,10 @@ node-local option.
   gap's start − 1, in tier `archive`, catching up by normal certified catch-up through the engine's commit path. Its
   commits capture the same records (D3). On a chain running D11, until read-back (M7) exists, its peers must keep
   every body above that start (D11, Joining).
+- The replay node is a non-member follower (PR #243): it never proposes or votes.
+- On a static-membership chain whose membership was changed through the admin API, a node cannot replay across the
+  change from an empty store; it joins from a member's ledger snapshot taken after the latest change (user guide
+  §14.2, PR #244). Governed chains are unaffected.
 - `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
   checking every imported height's root against the trusted header root; the segments keep their own names and
   ranges (D4). The tool does not write the node's ledger: the imported segments are present, so the node's coverage
@@ -1342,3 +1346,6 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - R9 → D5: a fold checks that S₁'s referenced parts exist at their sizes before reusing the list.
   - R10 → M8: a fresh archive directory and store prefix; a pre-M8 snapshot manifest is refused at start by name; no
     migration of pinned bases (preview).
+  - D9 (coordinator, after the qualification): the replay node is a non-member follower (PR #243); on a
+    static-membership chain after an admin-API membership change it joins from a member snapshot taken after the
+    latest change, not from genesis (user guide §14.2, PR #244); governed chains are unaffected.
