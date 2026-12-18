@@ -5,6 +5,7 @@ import org.yanoproject.x.framework.cardano.AppChainSubsystem;
 import com.bloxbean.cardano.client.crypto.KeyGenUtil;
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.MembershipChangeRejectedException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -70,45 +71,59 @@ class AppChainKeyRotationTest {
         assertThat(node.members()).containsExactly(pubA);
         assertThat(node.effectiveThreshold()).isEqualTo(1);
 
-        // Stage 1: add B and C (C is idempotent)
-        node.addMember(pubB);
-        node.addMember(pubC);
-        node.addMember(pubC);
-        assertThat(node.members()).containsExactlyInAnyOrder(pubA, pubB, pubC);
+        // Every epoch must certify blocks (2t - n > f, t <= n - f; f = 0): 1-of-1 cannot take B at threshold 1,
+        // and the refused change leaves the membership as it was.
+        assertThatThrownBy(() -> node.addMember(pubB, 0))
+                .isInstanceOfSatisfying(MembershipChangeRejectedException.class, refused ->
+                        assertThat(refused.code()).isEqualTo(MembershipChangeRejectedException.QUORUM_INVALID));
+        assertThat(node.members()).containsExactly(pubA);
 
-        // Stage 2: raise threshold
-        node.setThreshold(2);
+        // Stage 1: add B with its threshold in the same epoch (2-of-2), then C (2-of-3; C is idempotent)
+        node.addMember(pubB, 2);
+        node.addMember(pubC, 0);
+        node.addMember(pubC, 0);
+        assertThat(node.members()).containsExactlyInAnyOrder(pubA, pubB, pubC);
         assertThat(node.effectiveThreshold()).isEqualTo(2);
+
+        // Stage 2: re-threshold within the valid range only
+        node.setThreshold(3);
+        assertThat(node.effectiveThreshold()).isEqualTo(3);
+        node.setThreshold(2);
+        assertThatThrownBy(() -> node.setThreshold(1))
+                .isInstanceOf(MembershipChangeRejectedException.class);
         assertThatThrownBy(() -> node.setThreshold(4))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> node.setThreshold(0))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> node.addMember(pub(seed(214)), 0))
+                .isInstanceOf(MembershipChangeRejectedException.class)
+                .hasMessageContaining("2-of-4");
+        assertThat(node.effectiveThreshold()).isEqualTo(2);
 
         // Guard: can't remove the proposer
-        assertThatThrownBy(() -> node.removeMember(pubA))
+        assertThatThrownBy(() -> node.removeMember(pubA, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("proposer");
         // Guard: can't drop below threshold (3 members, threshold 2 → removing ok;
         // then removing another would leave 1 < 2). Whitespace/case variants
         // normalize like addMember (ADR 008.1 I1.4).
-        node.removeMember("  " + pubB.toUpperCase(java.util.Locale.ROOT) + "  ");
+        node.removeMember("  " + pubB.toUpperCase(java.util.Locale.ROOT) + "  ", 0);
         assertThat(node.members()).containsExactlyInAnyOrder(pubA, pubC);
-        assertThatThrownBy(() -> node.removeMember(pubC))
+        assertThatThrownBy(() -> node.removeMember(pubC, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("below threshold");
         // Guard: unknown member
-        assertThatThrownBy(() -> node.removeMember(pubB))
+        assertThatThrownBy(() -> node.removeMember(pubB, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Not a member");
         // Guard: malformed key rejected with the same validation as addMember
-        assertThatThrownBy(() -> node.removeMember("zz11"))
+        assertThatThrownBy(() -> node.removeMember("zz11", 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("32-byte hex");
 
-        // Back to a safe one-member setup and prove the chain still runs.
-        // The two admin calls occur before another proposal is admitted.
-        node.setThreshold(1);
-        node.removeMember(pubC);
+        // Back to a one-member setup in one call (2-of-2 → 1-of-1) and prove the chain still runs.
+        node.removeMember(pubC, 1);
+        assertThat(node.members()).containsExactly(pubA);
         String id2 = node.submit("t", "after".getBytes(StandardCharsets.UTF_8));
         awaitTrue("post-rotation finalized",
                 () -> node.messageHeight(HexUtil.decodeHexString(id2)).isPresent());

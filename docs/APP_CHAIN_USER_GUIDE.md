@@ -377,7 +377,7 @@ a single-chain convenience.
 | `POST /admin/drain-pool` | Drop all pending (unfinalized) messages (§14). |
 | `POST /admin/force-anchor` | Anchor the current tip now (§14). |
 | `GET /admin/members` | Effective member set + threshold (§14). |
-| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "..."}`. |
+| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "...", "threshold": N}`; `threshold` is optional, static mode only (§14.2). |
 | `POST /admin/members/reset` | Drop the persisted member override; back to the configured list (§14). |
 | `POST /admin/threshold` | Set the finality threshold (§14). Body: `{"threshold": N}`. |
 | `POST /admin/membership-handoff/cancel` | Approve cancelling the pending `membership.anchor-handoff` change (§5.3); 400 when none is pending. |
@@ -1963,38 +1963,32 @@ blocks:
   blocks from that height on and has to be restored from a snapshot (§14.6).
 - **Every epoch valid.** Each epoch must satisfy the quorum rule
   `2t − n > f` and `t ≤ n − f` (consensus guide §6.5; `f` is
-  `consensus.max-byzantine-members`, default 0). While an invalid epoch is
-  current, no block can be proposed and the node cannot restart.
+  `consensus.max-byzantine-members`, default 0). An admin call whose result
+  breaks it is refused with `400 {"code": "MEMBERSHIP_QUORUM_INVALID", …}`,
+  which lists the thresholds the new size accepts. `members/add` and
+  `members/remove` take an optional `"threshold"` applied in the same epoch.
 
 Rotating member X's key to X′ on a `t`-of-`n` chain (with `f = 0`, for
 example 2-of-3):
 
-1. **Raise the threshold by one** (2-of-3 → 3-of-3):
-   `POST /app-chain/admin/threshold {"threshold":3}`. Skip this step and step 5
-   when `t` already equals `n`: then the add alone keeps a valid epoch.
-2. **Add X′** (3-of-4):
-   `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>"}`.
-3. **Switch X's signer**: update that node's `yano.app-chain.signing-key` to
+1. **Add X′ everywhere**, with the smallest threshold the new size accepts
+   that is not below `t` (2-of-3 → 3-of-4):
+   `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>","threshold":3}`.
+   Leave `threshold` out when `t` still works for `n + 1` (2-of-2 → 2-of-3).
+2. **Switch X's signer**: update that node's `yano.app-chain.signing-key` to
    the new seed and restart it. It now signs with X′, which every node
    already accepts, and the old key falls silent.
-4. **Retire X** (3-of-3):
-   `POST /app-chain/admin/members/remove {"publicKey":"<X pub>"}`.
-5. **Lower the threshold back** (2-of-3):
-   `POST /app-chain/admin/threshold {"threshold":2}`.
+3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):
+   `POST /app-chain/admin/members/remove {"publicKey":"<X pub>","threshold":2}`.
 
-Steps 1, 2, 4 and 5 are run on every node; step 3 only on X. Resume
-submissions between steps to finalize a block, then stop them again before
-the next step. Guard rails: the fixed proposer F can't be removed and the set
-can't drop below the threshold. F and the sequencer mode are part of the
-consensus profile and fixed for the chain's life: they cannot be changed or
-removed on a live chain, and a new F means a new chain (§14.7). A 1-of-1
-chain's only member is F, so its key cannot be rotated.
-
-To grow a 1-of-1 chain to 2-of-2, the threshold cannot be raised first,
-because it is capped at the member count. Run the add and then
-`{"threshold":2}` back to back on the node, at the same tip and before any
-restart: the second call replaces the epoch at the same height, so the
-invalid 1-of-2 epoch never takes effect.
+Steps 1 and 3 are run on every node; step 2 only on X. Resume submissions
+between steps to finalize a block, then stop them again before the next step.
+Guard rails: the fixed proposer F can't be removed and the set can't drop below
+the threshold. F and the sequencer mode are part of the consensus profile and
+fixed for the chain's life: they cannot be changed or removed on a live chain,
+and a new F means a new chain (§14.7). A 1-of-1 chain's only member is F, so
+its key cannot be rotated; it grows to 2-of-2 in one call:
+`members/add {"publicKey":"<pub>","threshold":2}`.
 
 `GET /app-chain/admin/members` shows the effective set + threshold. Use static
 mode only when the deployment accepts this operator-coordinated procedure;

@@ -84,13 +84,12 @@ class StaticMembershipJoinTest {
         await("members connected", () -> connected(nodeA) && connected(nodeB) && connected(nodeC));
         finalizeEntries(List.of(nodeA, nodeB, nodeC), 1, 3);
 
-        // The static change on every member at the same tip: add D, then raise the threshold at the same height,
-        // so {A, B, C} 2-of-3 becomes {A, B, C, D} 3-of-4 without the invalid 2-of-4 taking effect.
+        // The static change on every member at the same tip: add D with its threshold in the same epoch, so
+        // {A, B, C} 2-of-3 becomes {A, B, C, D} 3-of-4 (2-of-4 would break the quorum rule).
         long changedFrom = nodeA.tipHeight() + 1;
         for (AppChainSubsystem member : List.of(nodeA, nodeB, nodeC)) {
             assertThat(member.tipHeight()).isEqualTo(changedFrom - 1);
-            member.addMember(pubD);
-            member.setThreshold(3);
+            member.addMember(pubD, 3);
             assertThat(member.members()).containsExactlyInAnyOrderElementsOf(current);
         }
         finalizeEntries(List.of(nodeA, nodeB, nodeC), 4, 6);
@@ -136,6 +135,49 @@ class StaticMembershipJoinTest {
         finalizeEntries(List.of(nodeA, nodeB, nodeD), 7, 7);
         assertThat(nodeD.tipHeight()).isEqualTo(nodeA.tipHeight());
         assertThat(wipedC.tipHeight()).isEqualTo(changedFrom - 1);
+    }
+
+    /**
+     * A static add and remove each carry their threshold, so 1-of-1 → 2-of-2 and back are single valid steps: the
+     * pair certifies blocks under 2-of-2, and A finalizes alone again after B is retired.
+     */
+    @Test
+    void addAndRemoveWithThresholdKeepFinalizing() throws Exception {
+        String pubA = publicKey(KEY_A);
+        String pubB = publicKey(KEY_B);
+        int portA = freePort();
+        int portB = freePort();
+        AppChainSubsystem nodeA = start("a", KEY_A, Set.of(pubA), 1, portA, peers(portB));
+        finalizeEntries(List.of(nodeA), 1, 2);
+
+        nodeA.addMember(pubB, 2);
+        assertThat(nodeA.members()).containsExactlyInAnyOrder(pubA, pubB);
+        assertThat(nodeA.effectiveThreshold()).isEqualTo(2);
+        Path snapshot = directory.resolve("snapshot");
+        nodeA.snapshot(snapshot.toString());
+        Path joinerBase = directory.resolve("b");
+        copyDir(snapshot, joinerBase.resolve(CHAIN_ID));
+        StringWriter err = new StringWriter();
+        int code = AppChainCutover.run(new String[]{"adopt",
+                        "--store", joinerBase.resolve(CHAIN_ID).toString(),
+                        "--from-marker", directory.resolve("a").resolve(CHAIN_ID + ".cutover.json").toString(),
+                        "--member", pubB},
+                new PrintWriter(new StringWriter()), new PrintWriter(err));
+        assertThat(code).as(err.toString()).isZero();
+        AppChainSubsystem nodeB = start("b", KEY_B, Set.of(pubA, pubB), 2, portB, peers(portA));
+        await("pair connected", () -> connected(nodeA) && connected(nodeB));
+        finalizeEntries(List.of(nodeA, nodeB), 3, 4);
+        long tip = nodeA.tipHeight();
+        assertThat(nodeA.block(tip).orElseThrow().cert().signatures()).hasSize(2);
+
+        // Retire B on both at the same tip, back to 1-of-1 in one call.
+        assertThat(nodeB.tipHeight()).isEqualTo(tip);
+        nodeA.removeMember(pubB, 1);
+        nodeB.removeMember(pubB, 1);
+        stop(nodeB);
+        finalizeEntries(List.of(nodeA), 5, 6);
+        assertThat(nodeA.members()).containsExactly(pubA);
+        assertThat(nodeA.block(nodeA.tipHeight()).orElseThrow().cert().signatures()).hasSize(1);
     }
 
     private static void finalizeEntries(List<AppChainSubsystem> members, int from, int to) throws Exception {

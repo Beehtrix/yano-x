@@ -79,7 +79,7 @@ until every node reports the same tip height and root.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `400` with `MEMBERSHIP_QUORUM_INVALID` from `admin/members/add`, `admin/members/remove`, or `admin/threshold`; the message lists the thresholds that would work | The change would leave a `t`-of-`n` that cannot certify blocks: every epoch needs `2t − n > f` and `t ≤ n − f`, where `f` is `consensus.max-byzantine-members` (default 0). Adding a member keeps the current threshold, so 2-of-3 plus one member would be 2-of-4. | Change the threshold first, wait until status reports it in `membershipActiveThreshold`, then retry. For an application set up with the setup commands, `./yano.sh appchain approve` raises the threshold first for you, for example from 2-of-3 to 3-of-4. |
+| `400` with `MEMBERSHIP_QUORUM_INVALID` from `admin/members/add`, `admin/members/remove`, or `admin/threshold`; the message lists the thresholds that would work | The change would leave a `t`-of-`n` that cannot certify blocks: every epoch needs `2t − n > f` and `t ≤ n − f`, where `f` is `consensus.max-byzantine-members` (default 0). Adding a member keeps the current threshold, so 2-of-3 plus one member would be 2-of-4. | Governed mode: change the threshold first, wait until status reports it in `membershipActiveThreshold`, then retry. Static mode: pass the threshold with the change, for example `{"publicKey":"...","threshold":3}`. For an application set up with the setup commands, `./yano.sh appchain approve` raises the threshold first for you, for example from 2-of-3 to 3-of-4. |
 | `approve` says `No threshold suits both 1 and 2 members` | No threshold certifies both one and two members with `f = 0`. | Set the application up with more members instead. |
 
 ## A member is stalled
