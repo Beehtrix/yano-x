@@ -355,11 +355,18 @@ class HistoryCommandTest {
                 }
                 """);
         String javaCommand = ProcessHandle.current().info().command().orElseThrow();
-        Process other = new ProcessBuilder(javaCommand, holder.toString(), scratch.resolve(HistoryScratch.GUARD).toString())
-                .redirectErrorStream(true).start();
+        // stderr stays apart (the JVM may print notices there, such as "Picked up JAVA_TOOL_OPTIONS")
+        Process other = new ProcessBuilder(javaCommand, holder.toString(),
+                scratch.resolve(HistoryScratch.GUARD).toString())
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
         try {
-            assertThat(new java.io.BufferedReader(new java.io.InputStreamReader(other.getInputStream(),
-                    StandardCharsets.UTF_8)).readLine()).isEqualTo("locked");
+            var output = new java.io.BufferedReader(new java.io.InputStreamReader(other.getInputStream(),
+                    StandardCharsets.UTF_8));
+            String line;
+            do {
+                line = output.readLine();
+            } while (line != null && !line.equals("locked"));
+            assertThat(line).as("the other process holds the guard").isEqualTo("locked");
             var prepared = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                 try {
                     return HistoryScratch.prepare(work);
