@@ -198,10 +198,9 @@ class AppChainEngineProposeOnCommitTest {
         engines[A].proposeTick();
         awaitAll("both heights finalize on every member", 2);
 
-        long proposalToCommitMs = TimeUnit.NANOSECONDS.toMillis(
-                finalizedAt.get(C).get(1L) - proposedAt.get(2L));
-        assertThat(proposalToCommitMs).as("C saw the height-2 proposal before it committed height 1")
-                .isPositive();
+        // In nanoseconds: on a fast host C can commit less than a millisecond after A sends the proposal.
+        assertThat(finalizedAt.get(C).get(1L)).as("C saw the height-2 proposal before it committed height 1")
+                .isGreaterThan(proposedAt.get(2L));
         long commitToPrepareMs = TimeUnit.NANOSECONDS.toMillis(preparedAt.get(C).get(2L) - finalizedAt.get(C).get(1L));
         assertThat(commitToPrepareMs).as("C prepares height 2 right after committing height 1")
                 .isLessThan(200);
