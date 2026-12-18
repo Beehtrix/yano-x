@@ -708,8 +708,8 @@ class StateHistoryFolderTest {
             assertThat(manifest.height()).isEqualTo(10L * fold);
             List<String> referenced = manifest.entryParts().stream().map(StateHistorySnapshot.EntryPart::name)
                     .toList();
-            assertThat(referenced).as("the earlier parts, by name, then the new ones").startsWith(
-                    previous.toArray(String[]::new));
+            assertThat(referenced.subList(0, previous.size())).as("the earlier parts, by name, then the new ones")
+                    .isEqualTo(previous);
             List<String> written = new ArrayList<>(entryPartNames(entries));
             written.removeAll(before);
             assertThat(referenced.subList(previous.size(), referenced.size())).containsExactlyElementsOf(written);

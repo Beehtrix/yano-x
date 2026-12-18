@@ -711,7 +711,7 @@ class HistoryCommandTest {
         Files.write(local, damaged);
         out.reset();
         assertThat(runRaw(importArgs(nodeArchive), "verify")).isEqualTo(CliException.FAILURE);
-        assertThat(err.toString()).contains("entries/" + part);
+        assertThat(out.toString()).contains("entries/" + part).contains("its verified marker is removed");
 
         out.reset();
         assertThat(runRaw(importArgs(nodeArchive), "import", "--from", archive.directory().toString()))
@@ -727,10 +727,12 @@ class HistoryCommandTest {
             copyTree(archive.directory().resolve(kind), source.resolve(kind));
         }
         Files.delete(source.resolve("entries").resolve(part));
+        out.reset();
         err.reset();
         assertThat(runRaw(importArgs(nodeArchive), "import", "--from", source.toString()))
                 .isEqualTo(CliException.FAILURE);
-        assertThat(err.toString()).contains("entries/" + part).contains("the source does not hold it");
+        assertThat(out.toString()).contains("Not restored: entries/" + part).contains("the source does not hold it");
+        assertThat(err.toString()).contains("still missing");
         assertThat(local).doesNotExist();
     }
 

@@ -176,7 +176,7 @@ final class StateHistoryTestChain implements AutoCloseable {
         if (writes.keySet().stream().noneMatch(StateHistorySnapshot::isEntryKey)) {
             Map<byte[], byte[]> withEntry = new LinkedHashMap<>(writes);
             withEntry.put(org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex
-                    .blockKey(height), ("entry-" + height).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    .blockKey(height), String.format("entry-%012d", height).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             writes = withEntry;
         }
         return commitExactly(writes, messages);

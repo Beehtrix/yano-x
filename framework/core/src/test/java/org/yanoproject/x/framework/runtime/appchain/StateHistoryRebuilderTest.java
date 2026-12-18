@@ -812,20 +812,21 @@ class StateHistoryRebuilderTest {
     @Test
     void skippingAbsentDeletesKeepsRootsAndProofs() throws Exception {
         StateHistoryTestChain chain = chain("skip");
-        chain.commitPayments(29, 4, new Random(65));
+        chain.commitPayments(30, 4, new Random(65));
         chain.sealer().runOnce();
         fold(chain, 2);
         List<byte[]> keys = new ArrayList<>();
         chain.records.values().forEach(entries -> entries.forEach(entry -> keys.add(entry.key())));
         Random random = new Random(66);
         for (int query = 0; query < 12; query++) {
-            long height = 21 + random.nextInt(8);
+            long height = 21 + random.nextInt(9);
             byte[] key = keys.get(random.nextInt(keys.size()));
             StateHistoryRebuilder skipping = rebuilder(chain, 1);
             StateHistoryRebuilder.Answer skipped = skipping.state(height, key);
             StateHistoryRebuilder plain = rebuilder(chain, 1);
             plain.skipAbsentDeletesForTesting(false);
             StateHistoryRebuilder.Answer applied = plain.state(height, key);
+            assertThat(skipped.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
             assertThat(skipped.stateRoot()).isEqualTo(applied.stateRoot()).isEqualTo(chain.root(height));
             assertThat(skipped.proofWire()).isEqualTo(applied.proofWire())
                     .isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
