@@ -361,8 +361,8 @@ final class StateHistoryQueue implements AutoCloseable {
      * seal, so it seals the rest. Refused unless every height of the range is queued and its write record cannot be
      * read: its own parts, point-read until one is absent or its read reports corruption, are none or do not decode
      * whole. A readable record is never dropped, whatever its neighbours hold. Drops run one at a time. One synced
-     * batch deletes the range and writes a skip note {@code dropped-unreadable} for it, so the heights become a gap that
-     * the status reports ({@code DEGRADED}) until {@code appchain history import} fills it.
+     * batch deletes the range and writes a skip note {@code dropped-unreadable} for it, so the heights become a gap
+     * that the status reports ({@code DEGRADED}) until {@code appchain history import} fills it.
      *
      * @return the skip note written
      * @throws IllegalArgumentException if the range is empty or not all queued
@@ -382,6 +382,7 @@ final class StateHistoryQueue implements AutoCloseable {
             throw new IllegalArgumentException("heights " + from + ".." + to + " are not all queued; only queued "
                     + "heights are dropped");
         }
+        long bytes;
         org.rocksdb.Snapshot snapshot = db.getSnapshot();
         try (ReadOptions read = new ReadOptions().setSnapshot(snapshot)) {
             for (long height = from; height <= to; height++) {
@@ -390,6 +391,7 @@ final class StateHistoryQueue implements AutoCloseable {
                             + "whose record cannot be read are dropped");
                 }
             }
+            bytes = storedBytes(snapshot, from, to);
         } finally {
             db.releaseSnapshot(snapshot);
         }
@@ -400,10 +402,32 @@ final class StateHistoryQueue implements AutoCloseable {
             batch.put(metaCf, skipKey(from), skipValue(note));
             db.write(options, batch);
         }
-        forget(from, to);
+        // The counter is an admission bound: it loses exactly the bytes deleted, or nothing when they could not be
+        // measured (it then stays above the bytes held until a restart recounts them, never below).
+        sealed(from, to, Math.max(0, bytes));
         log.warn("State history: dropped the unreadable queued heights {}..{}; they are a gap until "
                 + "'appchain history import' fills it", from, to);
         return note;
+    }
+
+    /** The value bytes the queue holds for heights {@code [from, to]} in {@code snapshot}; {@code -1} if unreadable. */
+    private long storedBytes(org.rocksdb.Snapshot snapshot, long from, long to) throws RocksDBException {
+        byte[] noCopy = new byte[0];
+        long bytes = 0;
+        try (Slice bound = new Slice(StateChangeRecordCodec.key(to + 1, 0));
+             ReadOptions options = new ReadOptions().setSnapshot(snapshot).setIterateUpperBound(bound);
+             RocksIterator iterator = db.newIterator(queueCf, options)) {
+            for (iterator.seek(StateChangeRecordCodec.key(from, 0)); iterator.isValid(); iterator.next()) {
+                bytes += iterator.value(noCopy);
+            }
+            iterator.status();
+            return bytes;
+        } catch (RocksDBException failure) {
+            if (failure.getStatus() == null || failure.getStatus().getCode() != org.rocksdb.Status.Code.Corruption) {
+                throw failure;
+            }
+            return -1;
+        }
     }
 
     /**

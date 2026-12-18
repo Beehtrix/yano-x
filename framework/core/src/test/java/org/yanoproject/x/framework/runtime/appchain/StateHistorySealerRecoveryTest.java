@@ -189,6 +189,26 @@ class StateHistorySealerRecoveryTest {
     }
 
     /**
+     * The queue counter is an admission bound: a drop debits exactly the bytes it deletes, so dropping a small record
+     * beside a large readable one leaves the counter at the bytes still held, not below them.
+     */
+    @Test
+    void droppingASmallRecordBesideALargeOneDebitsOnlyItsBytes() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(5, 10, new Random(26));
+        Map<byte[], byte[]> large = new java.util.LinkedHashMap<>();
+        for (int index = 0; index < 9; index++) {
+            large.put(("large-" + index).getBytes(), new byte[1 << 20]);
+        }
+        chain.commit(large); // height 6: about 9 MiB, readable
+        chain.queue.damagePartForTesting(5, 0);
+
+        chain.queue.dropUnreadable(5, 5);
+        assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 4}, new long[]{6, 6});
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
+    }
+
+    /**
      * ADR-076 D6: "unreadable" is judged from the height's own parts, so a damaged table block holding the next height
      * does not make a readable height droppable. (Damage in a table file is a restore: RocksDB may then refuse writes.)
      */
@@ -259,9 +279,7 @@ class StateHistorySealerRecoveryTest {
         StateHistoryQueue.SkipNote note = chain.queue.dropUnreadable(6, 6);
         assertThat(note).isEqualTo(new StateHistoryQueue.SkipNote(6, 6, "dropped-unreadable"));
         assertThat(chain.queue.queuedRanges()).containsExactly(new long[]{1, 5}, new long[]{7, 14});
-        // The counter loses the range's share of its run, as when memory forgets heights: an admission bound that
-        // may stay above the bytes held, never below them.
-        assertThat(chain.queue.queuedBytes()).isGreaterThanOrEqualTo(StateHistorySealerTest.queuedBytes(chain));
+        assertThat(chain.queue.queuedBytes()).isEqualTo(StateHistorySealerTest.queuedBytes(chain));
 
         chain.clock.addAndGet(901_000); // the range below the gap is due by age
         sealer.runOnce();
