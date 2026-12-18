@@ -137,7 +137,7 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/pause`, `POST /admin/resume` | Privileged | Pause or resume local submissions. |
 | `POST /admin/drain-pool` | Privileged | Drop all pending, unfinalized messages. |
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
-| `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record cannot be read. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. |
+| `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record is missing a part or cannot be decoded. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. RocksDB file corruption is not repaired this way: restore the ledger. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
 | `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
