@@ -330,8 +330,9 @@ the node re-sequences it: it signs the same topic, body and expiry again under
 a new seq. Its message id then changes, and `GET /messages/{id}` on this node
 points to the new id; the proof routes answer `404` with `status` and
 `currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
-per node, in memory, and gone at the message's expiry or a restart, so a plain
-`404` for an id that was answered `202` does not prove it was not included. Ids
+per node, in memory, kept past the message's expiry (bounded, oldest out
+first) and gone on a restart, so a plain `404` for an id that was answered
+`202` does not prove it was not included. Ids
 inside the body, such as a payment's intent id, never change; a non-idempotent
 application must carry its own idempotency key in the body, or set
 `message.resequence.max-attempts: 0` for stable ids. A message admission now

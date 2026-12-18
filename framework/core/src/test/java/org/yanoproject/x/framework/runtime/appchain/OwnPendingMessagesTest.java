@@ -31,7 +31,7 @@ class OwnPendingMessagesTest {
     }
 
     @Test
-    void resequencingReplacesTheEntryAndAliasesTheOldIdUntilExpiry() {
+    void resequencingReplacesTheEntryAndAliasesTheOldIdPastExpiry() {
         OwnPendingMessages pending = new OwnPendingMessages(16, 3);
         AppMessage orphan = message(10, "a", NOW + 60);
         AppMessage again = message(20, "a", NOW + 60);
@@ -54,12 +54,14 @@ class OwnPendingMessagesTest {
 
         assertThat(pending.sweepExpired(NOW + 61)).isEqualTo(1);
         assertThat(pending.pendingCount()).isZero();
-        assertThat(pending.aliasCount()).isZero();
-        assertThat(pending.currentId(orphan.getMessageIdHex())).isEqualTo(orphan.getMessageIdHex());
+        assertThat(pending.aliasCount()).as("the copy may have been finalized: its old ids keep resolving")
+                .isEqualTo(2);
+        assertThat(pending.lookup(orphan.getMessageIdHex())).isEqualTo(new OwnPendingMessages.Lookup(
+                OwnPendingMessages.State.RESEQUENCED, thirdTime.getMessageIdHex()));
     }
 
     @Test
-    void droppedStaleIsRememberedUntilExpiryAndDrainForgetsPendingOnly() {
+    void droppedStaleIsRememberedPastExpiryAndDrainForgetsPendingOnly() {
         OwnPendingMessages pending = new OwnPendingMessages(16, 3);
         AppMessage stale = message(10, "a", NOW + 30);
         AppMessage live = message(11, "b", NOW + 30);
@@ -78,7 +80,7 @@ class OwnPendingMessagesTest {
         assertThat(pending.isDroppedStale(stale.getMessageIdHex())).isTrue();
 
         assertThat(pending.sweepExpired(NOW + 31)).isZero();
-        assertThat(pending.isDroppedStale(stale.getMessageIdHex())).isFalse();
+        assertThat(pending.isDroppedStale(stale.getMessageIdHex())).as("kept until the bound evicts it").isTrue();
     }
 
     /** Codex 1: a full tracker never evicts; a replacement reuses its predecessor's slot. */

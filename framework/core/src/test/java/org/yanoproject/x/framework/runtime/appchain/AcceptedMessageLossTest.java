@@ -226,6 +226,39 @@ class AcceptedMessageLossTest {
     }
 
     /**
+     * I1.2b: the old id of a re-sequenced message still resolves to its finalized copy after the message's expiry.
+     * The benchmark audit read the accepted ids after their TTL: the expiry sweep had dropped every alias, so the old
+     * ids of copies that were finalized and executed answered a plain 404, the same as an unknown id.
+     */
+    @Test
+    void aliasOfAFinalizedCopyOutlivesTheMessageExpiry() throws Exception {
+        try (Node node = proposer("orphan-alias-expiry", 67, builder -> { })) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(67)));
+            long expiresAt = System.currentTimeMillis() / 1000 + 600;
+            AppMessage lost = signed(key, "orphan-alias-expiry", 1_000, new byte[] {'l'}, expiresAt);
+            node.runtime.ownPendingForTesting().track(lost, null);
+            String trigger = node.runtime.submit(TOPIC, new byte[] {'t'});
+            awaitTrue("trigger final", () -> isFinal(node.runtime, trigger));
+            awaitTrue("lost re-sequenced and final", () -> node.runtime.pendingMessageStatus(hex(
+                    lost.getMessageIdHex())).map(status -> isFinal(node.runtime, status.currentMessageId()))
+                    .orElse(false));
+            String again = node.runtime.pendingMessageStatus(hex(lost.getMessageIdHex())).orElseThrow()
+                    .currentMessageId();
+
+            // The runtime's periodic sweep, run once past the message's expiry.
+            node.runtime.ownPendingForTesting().sweepExpired(expiresAt + 1);
+
+            assertThat(node.runtime.pendingMessageStatus(hex(lost.getMessageIdHex())))
+                    .as("the old id still names the finalized copy")
+                    .hasValueSatisfying(status -> {
+                        assertThat(status.state()).isEqualTo(PendingMessageStatus.State.RESEQUENCED);
+                        assertThat(status.currentMessageId()).isEqualTo(again);
+                    });
+            assertThat(isFinal(node.runtime, again)).isTrue();
+        }
+    }
+
+    /**
      * I1.2b: an id the message index shows finalized is never sequenced again, even when it is (wrongly) still
      * tracked with a seq at or below the floor. Fails without the index check: the body is then finalized twice.
      */
