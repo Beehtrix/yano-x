@@ -469,6 +469,50 @@ class AppChainMetricsTest {
     }
 
     @Test
+    void anchorWalletFundingMetersComeFromTheAnchorStatus() {
+        withMetrics(gateway("chain-funded", Map::of, () -> Map.of(
+                "anchor", Map.of("funding", "STALLED", "walletBalanceLovelace", 400_000L,
+                        "avgAnchorFeeLovelace", 250_000L, "runwayHours", 0d, "insufficientFundsFailures", 4L))),
+                registry -> {
+                    assertEquals(400_000d, registry.get("yano.appchain.anchor.wallet.balance.lovelace")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(250_000d, registry.get("yano.appchain.anchor.fee.avg.lovelace")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(0d, registry.get("yano.appchain.anchor.runway.hours")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(2d, registry.get("yano.appchain.anchor.funding.state")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(4d, registry.get("yano.appchain.anchor.insufficient.funds")
+                            .tag("chain", "chain-funded").functionCounter().count());
+                });
+        // Not known yet: NaN, never a zero runway that would page an operator.
+        withMetrics(gateway("chain-new", Map::of, () -> Map.of("anchor", Map.of("funding", "OK"))),
+                registry -> {
+                    assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.runway.hours")
+                            .tag("chain", "chain-new").gauge().value()));
+                    assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.wallet.balance.lovelace")
+                            .tag("chain", "chain-new").gauge().value()));
+                    assertEquals(0d, registry.get("yano.appchain.anchor.funding.state")
+                            .tag("chain", "chain-new").gauge().value(), 0.0001d);
+                });
+    }
+
+    private static void withMetrics(AppChainGateway gateway, java.util.function.Consumer<SimpleMeterRegistry> check) {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            AppChainMetrics metrics = metrics(registry, gateway);
+            metrics.onStart(null);
+            try {
+                check.accept(registry);
+            } finally {
+                metrics.onStop(null);
+            }
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
     void parallelExecutionCountersComeFromTheStatusSnapshot() {
         AppChainGateway gateway = gateway("chain-parallel", Map::of, () -> Map.of(
                 "parallelExecution", Map.of("threads", 8, "batchFlushes", 120L, "flushFallbacks", 2L,

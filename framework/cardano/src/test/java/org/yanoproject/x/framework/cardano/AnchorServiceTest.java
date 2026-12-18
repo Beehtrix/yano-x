@@ -151,9 +151,58 @@ class AnchorServiceTest {
 
         assertThat(service.forceAnchorNow()).isFalse();
         assertThat(submitted).isEmpty();
-        assertThat(service.status().get("lastError").toString())
-                .isEqualTo("Anchor build/submit failed (errorType="
-                        + IllegalStateException.class.getName() + ")");
+        assertThat(service.status())
+                .containsEntry("lastError", AnchorService.insufficientFundsError(service.anchorAddress()))
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 1_050_000L)
+                .containsEntry("insufficientFundsFailures", 1L);
+    }
+
+    /**
+     * A build that fails for funds is explicit (STALLED, counted, one WARN), is retried on every tick rather than
+     * after the next due interval, and anchoring resumes on its own once the wallet is topped up.
+     */
+    @Test
+    void stalledForFunds_retriesEachTick_andResumesAfterTopUpWithoutRestart() throws Exception {
+        List<Utxo> wallet = new ArrayList<>();
+        Logger mockLog = mock(Logger.class);
+        // every 10 blocks or 60 minutes: tip 3 is due only by time (the first anchor)
+        AppChainConfig.AnchorConfig config = new AppChainConfig.AnchorConfig(true, "aa".repeat(32), 10, 60, 7014);
+        UtxoState utxoState = new FixedUtxoState(wallet);
+        AnchorService service = new AnchorService("test-chain", config, ledger,
+                cbor -> {
+                    submitted.add(cbor);
+                    return "txhash-" + submitted.size();
+                },
+                () -> utxoState, this::blockAt, () -> tip[0], 42, mockLog);
+        service.wireFees(() -> new AnchorService.FeeParams(MIN_FEE_A, MIN_FEE_B), () -> 500L);
+
+        service.tick();
+        service.tick();
+
+        assertThat(submitted).isEmpty();
+        assertThat(service.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 0L)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsEntry("lastError", AnchorService.insufficientFundsError(service.anchorAddress()));
+        verify(mockLog, times(1)).warn(org.mockito.ArgumentMatchers.startsWith("Anchor STALLED (insufficient funds)"),
+                org.mockito.ArgumentMatchers.<Object>any(), org.mockito.ArgumentMatchers.<Object>any());
+
+        wallet.add(utxo(0, 5_000_000)); // the operator tops the wallet up
+        service.tick();
+
+        assertThat(submitted).hasSize(1);
+        long fee = Transaction.deserialize(submitted.get(0)).getBody().getFee().longValue();
+        Map<String, Object> status = service.status();
+        assertThat(status)
+                .containsEntry("funding", "OK")
+                .containsEntry("walletBalanceLovelace", 5_000_000L - fee)
+                .containsEntry("avgAnchorFeeLovelace", fee)
+                .containsEntry("runwayAnchors", (5_000_000L - fee - 1_000_000L) / fee)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .doesNotContainKeys("lastError", "runwayHours");
+        assertThat(status.get("pendingTx")).isEqualTo("txhash-1");
     }
 
     @Test

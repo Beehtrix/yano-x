@@ -897,6 +897,58 @@ class ScriptAnchorServiceTest {
         assertThat(submitted).isEmpty();
     }
 
+    /**
+     * An advance whose fee the wallet cannot pay is an explicit STALLED status (not only a thrown exception), is
+     * retried on every tick, and anchoring resumes on its own after a top-up, with no restart.
+     */
+    @Test
+    void underfundedWalletStallsExplicitly_andAnchoringResumesAfterTopUp() throws Exception {
+        utxoState.put(wallet, List.of(walletUtxo("cc".repeat(32), 0, 100_000_000)));
+        Map<String, Object> boot = leader.bootstrap();
+        Transaction bootstrapTx = Transaction.deserialize(submitted.get(0));
+        String bootstrapHash = (String) boot.get("txHash");
+        String scriptAddress = (String) boot.get("scriptAddress");
+        leader.onL1Block(100, l1Hash(100), List.of(bootstrapHash));
+        TransactionOutput anchorOut = outputTo(bootstrapTx, scriptAddress);
+        utxoState.put(scriptAddress, List.of(anchorUtxo(bootstrapHash,
+                bootstrapTx.getBody().getOutputs().indexOf(anchorOut), anchorOut,
+                (String) boot.get("threadPolicyId"))));
+
+        // The wallet's change was spent elsewhere: first nothing, then only dust is left for the fee and collateral.
+        utxoState.put(wallet, List.of());
+        tip[0] = 9;
+        leader.tick();
+        utxoState.put(wallet, List.of(walletUtxo("dd".repeat(32), 0, 1_100_000)));
+        leader.tick();
+
+        assertThat(submitted).hasSize(1); // the bootstrap only
+        assertThat(leader.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 1_100_000L)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsEntry("lastError", AnchorService.insufficientFundsError(wallet))
+                .doesNotContainKeys("cosignPending", "pendingTx");
+
+        // Top-up: the next tick builds, co-signs with the follower and submits.
+        utxoState.put(wallet, List.of(walletUtxo("ee".repeat(32), 0, 50_000_000)));
+        leader.tick();
+
+        assertThat(submitted).hasSize(2);
+        Transaction advanceTx = Transaction.deserialize(submitted.get(1));
+        long fee = advanceTx.getBody().getFee().longValue();
+        assertThat(AnchorDatumCodec.decode(outputTo(advanceTx, scriptAddress).getInlineDatum()).height())
+                .isEqualTo(9);
+        assertThat(leader.status())
+                .containsEntry("funding", "OK")
+                .containsEntry("walletBalanceLovelace", 50_000_000L - fee)
+                .containsEntry("avgAnchorFeeLovelace", fee)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsKey("pendingTx")
+                .doesNotContainKey("lastError");
+        // A member pays no fees and reports no wallet funding.
+        assertThat(follower.status()).doesNotContainKeys("funding", "walletBalanceLovelace");
+    }
+
     @Test
     void tickContainsAndRedactsRecoverableErrorSoLaterTicksStillRun() {
         String secret = "kms-token-must-not-reach-health-or-logs";

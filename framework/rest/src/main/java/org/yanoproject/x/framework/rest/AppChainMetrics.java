@@ -63,6 +63,11 @@ import java.util.concurrent.TimeUnit;
  *   yano_appchain_peer_held_back{chain,peer} gauge (ordinary messages waiting for agent room, in order)
  *   yano_appchain_stalled{chain}             gauge (0/1 — peer ahead, no progress)
  *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − last anchored height)
+ *   yano_appchain_anchor_wallet_balance_lovelace{chain} gauge (anchor leader: spendable wallet balance; NaN unknown)
+ *   yano_appchain_anchor_fee_avg_lovelace{chain} gauge (average fee of the recent anchor txs; NaN unknown)
+ *   yano_appchain_anchor_runway_hours{chain} gauge (balance / fee × interval at the recent cadence; NaN unknown)
+ *   yano_appchain_anchor_funding_state{chain} gauge (0 OK, 1 LOW runway under 24 h, 2 STALLED for funds)
+ *   yano_appchain_anchor_insufficient_funds_total{chain} function counter (builds that failed for funds)
  *   yano_appchain_sink_lag_blocks{chain,sink} gauge (tip − sink cursor)
  *   yano_appchain_composite_profile_epoch{chain} gauge
  *   yano_appchain_composite_governance_proposal_state{chain} gauge
@@ -257,6 +262,30 @@ public class AppChainMetrics {
                         s -> s.nested("anchor", "lagBlocks"))
                 .tag("chain", chain)
                 .description("Finalized blocks not yet covered by a confirmed L1 anchor")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.wallet.balance.lovelace", snapshot,
+                        s -> s.nestedOrNaN("anchor", "walletBalanceLovelace"))
+                .tag("chain", chain)
+                .description("Anchor leader: spendable balance of the anchor wallet at its last read")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.fee.avg.lovelace", snapshot,
+                        s -> s.nestedOrNaN("anchor", "avgAnchorFeeLovelace"))
+                .tag("chain", chain)
+                .description("Anchor leader: average fee of its recent anchor transactions")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.runway.hours", snapshot,
+                        s -> s.nestedOrNaN("anchor", "runwayHours"))
+                .tag("chain", chain)
+                .description("Anchor leader: hours of anchoring the wallet can pay for at the recent fee and cadence")
+                .register(registry);
+        Gauge.builder("yano.appchain.anchor.funding.state", snapshot, StatusSnapshot::anchorFundingState)
+                .tag("chain", chain)
+                .description("Anchor wallet funding: 0 OK, 1 LOW (runway under 24 h), 2 STALLED (insufficient funds)")
+                .register(registry);
+        FunctionCounter.builder("yano.appchain.anchor.insufficient.funds", snapshot,
+                        s -> s.nested("anchor", "insufficientFundsFailures"))
+                .tag("chain", chain)
+                .description("Anchor builds that failed because the anchor wallet could not pay")
                 .register(registry);
         Gauge.builder("yano.appchain.composite.profile.epoch", snapshot,
                         s -> s.nested("stateMachineStatus", "currentEpoch"))
@@ -1000,6 +1029,21 @@ public class AppChainMetrics {
                 return n.doubleValue();
             }
             return 0d;
+        }
+
+        /** Like {@link #nested}, but NaN when the value is absent, so an unknown value never reads as zero. */
+        double nestedOrNaN(String outer, String key) {
+            Object map = get().get(outer);
+            if (map instanceof Map<?, ?> m && m.get(key) instanceof Number n) {
+                return n.doubleValue();
+            }
+            return Double.NaN;
+        }
+
+        double anchorFundingState() {
+            Object map = get().get("anchor");
+            Object funding = map instanceof Map<?, ?> m ? m.get("funding") : null;
+            return "STALLED".equals(funding) ? 2d : "LOW".equals(funding) ? 1d : 0d;
         }
 
         double nestedBoolean(String outer, String key) {
