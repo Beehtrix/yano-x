@@ -1885,7 +1885,8 @@ explicit position (`recordHeight`/`ordinal`) when a particular record matters.
 
 A `prune-history` node does not serve blocks below its history window to
 catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
-snapshot (static chains after a membership change: snapshot only, §14.2). Pruned trie versions never limit catch-up, since a catching-up peer
+snapshot (static chains after a membership change: snapshot only, §14.2).
+Pruned trie versions never limit catch-up, since a catching-up peer
 re-executes blocks. The chain status reports the tier, the windows and the
 pinned anchored heights under `storage`, with a warning when a `prune-history`
 node has no archive peer configured. On an `archive` node, `storage.history`
