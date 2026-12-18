@@ -156,6 +156,8 @@ public final class AppLedgerStore implements AutoCloseable {
             "mpf_proof_prune_watermark";
     private static final String KEY_MPF_PROOF_GC_COMPLETED_WATERMARK =
             "mpf_proof_gc_completed_watermark";
+    /** When the last completed proof-pruning pass ended: epoch milliseconds, node-local (a restart schedules from it). */
+    private static final String KEY_MPF_PROOF_GC_COMPLETED_AT = "mpf_proof_gc_completed_at_ms";
     /**
      * The anchored heights below the prune watermark whose trie versions are retained (ADR-071 D9, I14): ascending
      * {@code u64be} heights, concatenated.
@@ -1060,16 +1062,21 @@ public final class AppLedgerStore implements AutoCloseable {
         return heights;
     }
 
-    void completeMpfProofGc(long retainFromHeight) {
-        putMpfWatermark(KEY_MPF_PROOF_GC_COMPLETED_WATERMARK, retainFromHeight,
-                "complete MPF proof GC");
+    /** When the last completed proof-pruning pass ended (epoch milliseconds), or {@code 0} when none has. */
+    long mpfProofGcCompletedAtMillis() {
+        return metaLong(KEY_MPF_PROOF_GC_COMPLETED_AT, 0);
     }
 
-    private void putMpfWatermark(String key, long value, String operation) {
-        try (WriteOptions options = new WriteOptions().setSync(true)) {
-            db.put(metaCf, options, key.getBytes(StandardCharsets.UTF_8), longBytes(value));
+    /** Records a completed pass: its retained height and, in the same write, the time it ended. */
+    void completeMpfProofGc(long retainFromHeight) {
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setSync(true)) {
+            batch.put(metaCf, KEY_MPF_PROOF_GC_COMPLETED_WATERMARK.getBytes(StandardCharsets.UTF_8),
+                    longBytes(retainFromHeight));
+            batch.put(metaCf, KEY_MPF_PROOF_GC_COMPLETED_AT.getBytes(StandardCharsets.UTF_8),
+                    longBytes(System.currentTimeMillis()));
+            db.write(options, batch);
         } catch (RocksDBException failure) {
-            throw new RuntimeException("Failed to durably " + operation, failure);
+            throw new RuntimeException("Failed to durably complete MPF proof GC", failure);
         }
     }
 
@@ -1311,6 +1318,20 @@ public final class AppLedgerStore implements AutoCloseable {
         try {
             byte[] bytes = db.get(blocksCf, heightKey(height));
             return bytes != null ? Optional.of(AppBlockCodec.deserialize(bytes)) : Optional.empty();
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to read app block " + height, e);
+        }
+    }
+
+    /**
+     * The message under {@code messageId} in the block at {@code height}, read without decoding the block's other
+     * messages; empty when no block is stored there. A lookup by id (message status, inclusion proof) costs one pass
+     * over the block's bytes, not a full decode of every message.
+     */
+    Optional<AppBlockCodec.MessageLookup> blockMessage(long height, byte[] messageId) {
+        try {
+            byte[] bytes = db.get(blocksCf, heightKey(height));
+            return bytes != null ? Optional.of(AppBlockCodec.lookupMessage(bytes, messageId)) : Optional.empty();
         } catch (RocksDBException e) {
             throw new RuntimeException("Failed to read app block " + height, e);
         }
@@ -1925,8 +1946,8 @@ public final class AppLedgerStore implements AutoCloseable {
 
     Optional<MessageInclusionProof> messageInclusionProof(byte[] messageId) {
         return messageHeight(messageId)
-                .flatMap(this::block)
-                .flatMap(block -> MessageInclusionProof.fromBlock(block, messageId));
+                .flatMap(height -> blockMessage(height, messageId))
+                .flatMap(lookup -> MessageInclusionProof.fromLookup(lookup, messageId));
     }
 
     /** Read a key from the committed authenticated-state backend. */

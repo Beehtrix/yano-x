@@ -108,7 +108,8 @@ nesting).
   `archive`.
 - A `prune-history` node serves catching-up peers only above its history window. Name the archive in
   `storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
-  from an `archive` or `prune-proofs` peer, or from a snapshot.
+  from an `archive` or `prune-proofs` peer, or from a snapshot (static chains after a membership change:
+  snapshot only, see the app-chain user guide §14.2).
 - Pruned history is never restored in place. A node that pruned it does not restart in a tier that keeps more;
   restore it from an archive.
 - `retain-heights` sets how far back a node serves proofs of heights that no anchor references (default 10,000
@@ -228,9 +229,14 @@ nesting).
   node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
   status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
-- A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
-  many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
-  runs, which blocks and proofs share. Raise it on disks with IOPS to spare.
+- A prune pass reads every retained trie node once, then scans the stored nodes and deletes the ones it did not reach.
+  `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how many workers read in parallel: more workers finish
+  the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. Raise it on disks
+  with IOPS to spare.
+- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute (or
+  the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
+  is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
+  pass: the mark does not resume across restarts.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
   an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
 
@@ -357,6 +363,12 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
   mainnet only when the operator accepts the cost and the permanence.
 - Anchoring needs a funded wallet key. Keep it in a file the launcher reads, owner-only, outside
   the data directory, and treat it as a production secret. Never pass a seed on a command line.
+- Size the anchor wallet for the chain's real cadence (fee per anchor × anchors per day × days of
+  runway, plus about 5 ADA kept back for script anchors), alert on its runway, and plan who tops
+  it up. A dry wallet stops anchoring, and history stripping and the anchor pins stay at the last
+  confirmed anchor, so the disk grows. Alert from `/q/metrics` or the `appchain` health group;
+  that group is for alerting only and must never back a liveness, readiness or load-balancer probe. See the user guide, [sizing, monitoring and topping up the
+  anchor wallet](https://github.com/bloxbean/yano-x/blob/main/docs/APP_CHAIN_USER_GUIDE.md#sizing-monitoring-and-topping-up-the-anchor-wallet).
 - Only some ledgers need anchoring. Anchor the ones whose evidence must be independently checkable
   later, and leave the rest.
 - Verifiers reach the top trust level by reading the anchor datum from a Cardano source they trust

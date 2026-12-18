@@ -143,7 +143,7 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record is missing a part or cannot be decoded. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. RocksDB file corruption is not repaired this way: restore the ledger. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
-| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
+| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"...", "threshold": N}`; `threshold` is optional and static mode only, applied in the same epoch. A change whose result cannot certify blocks is a `400` with code `MEMBERSHIP_QUORUM_INVALID`; adding an existing member with a different threshold is a `400` with code `MEMBERSHIP_ALREADY_MEMBER`. |
 | `POST /admin/members/reset` | Privileged | Drop the persisted member override and return to the configured list. |
 | `POST /admin/threshold` | Privileged | Set the finality threshold. Body `{"threshold": N}`. |
 | `POST /observations/reports`, `POST /observations/wake` | Privileged | Observation reports and wake-ups. |
@@ -157,6 +157,10 @@ re-executes and verifies every block. The node ends with the same roots,
 per-block entries and outcome records as the archive. It is privileged: only a
 full API key may call it. With exactly one chain configured,
 `POST /api/v1/app-chain/replay` also works.
+
+On a static-membership chain, a replay cannot cross a membership change made
+through the admin API that the node's store does not already hold: restore a
+snapshot taken after the latest change first (user guide §14.2).
 
 ```json
 {"source": "<archive ledger directory>", "toHeight": 0}
@@ -238,10 +242,11 @@ the history window the node names only where history starts:
 ```
 
 For a short time a message can have its body stripped while the node still
-holds its id; it then answers with its position:
+holds its id; it then answers with its position and `currentMessageId`, the id
+it is finalized under (the re-sequenced copy's id when an old id was asked):
 
 ```json
-{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
+{"code": "PRUNED", "currentMessageId": "…", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
 ```
 
 | Route | When |
@@ -356,9 +361,18 @@ only. If gossip drops it and a later message from this node is finalized first,
 the node re-sequences it: it signs the same topic, body and expiry again under
 a new seq. Its message id then changes, and `GET /messages/{id}` on this node
 points to the new id; the proof routes answer `404` with `status` and
-`currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
-per node, in memory, and gone at the message's expiry or a restart, so a plain
-`404` for an id that was answered `202` does not prove it was not included. Ids
+`currentMessageId`, so fetch the proof under `currentMessageId`. `RESEQUENCED`
+only names the current id; it is not a claim that the message is still
+pending. Read the result under `currentMessageId`; the answer there (final,
+`404` after expiry = not included under that id, or `410` `PRUNED`) is the
+answer for the message. `GET /messages/{id}` is the one resolver of an old id:
+every other route keyed by a message id (proofs, `evidence/{id}`,
+`topics/receipts/{id}`, and the ledgers' own receipt routes) is keyed by the
+current id, and the framework routes answer an old id with the same `404`
+`status` and `currentMessageId`. The alias is
+per node, in memory, kept past the message's expiry (bounded, oldest out
+first) and gone on a restart, so a plain `404` for an id that was answered
+`202` does not prove it was not included. Ids
 inside the body, such as a payment's intent id, never change; a non-idempotent
 application must carry its own idempotency key in the body, or set
 `message.resequence.max-attempts: 0` for stable ids. A message admission now

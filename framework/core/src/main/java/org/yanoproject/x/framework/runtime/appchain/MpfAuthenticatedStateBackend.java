@@ -345,8 +345,8 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
      *   <li>A node created after the snapshot is not visible to the sweep. Reads of a pruned height are refused by
      *   the watermark, which moves before any delete; every other read reaches only kept nodes.</li>
      *   <li>Each step drops exactly the nodes it deleted from the node cache, so every cached node is also stored.</li>
-     *   <li>A process death mid-pass leaves deleted nodes that no retained root reaches, a watermark that can only
-     *   under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
+     *   <li>A process death or a stop mid-pass leaves deleted nodes that no retained root reaches, a watermark that
+     *   can only under-claim, and a mark column family that the next open drops; the next pass completes the sweep.</li>
      * </ul>
      */
     int pruneBefore(long requestedHeight, LockedRetention recheck, Supplier<long[]> pinned, int markThreads) {
@@ -474,7 +474,9 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
 
     /**
      * Marks every node reachable from {@code retained} into a temporary column family, then deletes the snapshot's
-     * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held.
+     * unmarked nodes in steps of {@link #SWEEP_STEP_KEYS}; returns how many it deleted. No state lock is held. An
+     * interrupt of the calling thread stops the pass, mark or sweep, within a step, with an
+     * {@link IllegalStateException} and the interrupt flag set.
      *
      * <p>Marking is bounded-memory ({@link MpfReachableMarks}). It walks the newest version first: the total work
      * does not depend on the order, but the tip's nodes are the ones live reads also touch, and every older version
@@ -504,9 +506,17 @@ final class MpfAuthenticatedStateBackend implements AuthenticatedStateBackend {
                 hook("sweep");
                 int nodeKeyLength = prefixer.namespaceStart().length + EMPTY_ROOT.length;
                 List<byte[]> step = new ArrayList<>(SWEEP_STEP_KEYS);
+                Thread sweeper = Thread.currentThread();
+                // The scan reads every node once: filling the block cache with them would only evict what blocks read.
                 try (ReadOptions options = prefixer.createNamespaceScanReadOptions();
-                     RocksIterator iterator = db.newIterator(nodes, options.setSnapshot(snapshot))) {
+                     RocksIterator iterator = db.newIterator(nodes,
+                             options.setSnapshot(snapshot).setFillCache(false))) {
                     for (iterator.seek(prefixer.namespaceStart()); iterator.isValid(); iterator.next()) {
+                        if (sweeper.isInterrupted()) {
+                            // A stop (the runtime shutting down): what is deleted so far is unreachable; the next
+                            // pass completes the sweep. The interrupt flag stays set for the caller.
+                            throw new IllegalStateException("MPF pruning pass stopped by an interrupt");
+                        }
                         byte[] key = iterator.key();
                         if (!prefixer.hasCorrectPrefix(key)) {
                             break;

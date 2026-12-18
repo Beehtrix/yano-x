@@ -667,7 +667,7 @@ class AppChainSnapshotTest {
         try {
             String id = foreign.submit("t", "foreign".getBytes(StandardCharsets.UTF_8));
             awaitTrue("foreign finalized", () -> foreign.messageHeight(HexUtil.decodeHexString(id)).isPresent());
-            foreign.addMember(pubD);
+            foreign.addMember(pubD, 2);
             foreignHeight = foreign.snapshot(foreignSnapshot.toString());
         } finally {
             foreign.close();

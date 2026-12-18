@@ -294,6 +294,36 @@ class AppPeerClientLifecycleTest {
     }
 
     /**
+     * ADR 008.1.1 re-offer: a cached message offered again while others are held back behind a full agent queue is
+     * neither skipped nor let ahead of them: it queues behind the backlog and is offered once that drains.
+     */
+    @Test
+    void reofferOfACachedMessageQueuesBehindTheHeldBackBacklog() throws Exception {
+        CapturingTransportFactory factory = new CapturingTransportFactory();
+        AppPeerClient client = client(factory, () -> { });
+        client.agentQueueLimit = 3;
+        try {
+            client.ensureConnected();
+            negotiate(factory);
+            for (int i = 1; i <= 5; i++) {
+                client.enqueue(message(i));
+            }
+            acknowledge(factory.appMsgAgent, 1);       // the peer took 1; it stays cached
+            client.enqueue(message(6));
+            assertThat(queuedSeqs(factory.appMsgAgent)).as("5 and 6 are held back").containsExactly(2L, 3L, 4L);
+
+            client.enqueue(message(1));                // the re-offer of a cached, delivered message
+            assertThat(queuedSeqs(factory.appMsgAgent)).as("not ahead of the backlog").containsExactly(2L, 3L, 4L);
+
+            acknowledge(factory.appMsgAgent, 3);
+            client.keepAliveTick();
+            assertThat(queuedSeqs(factory.appMsgAgent)).as("offered after the backlog").containsExactly(5L, 6L, 1L);
+        } finally {
+            client.shutdown();
+        }
+    }
+
+    /**
      * ADR-060 D2 with ADR 008.1.1: while ordinary messages are held back behind a full ordinary lane, a consensus
      * envelope is accepted at once into the agent's priority lane; after a reconnect the replay offers it again,
      * beside the ordinary messages in their order.

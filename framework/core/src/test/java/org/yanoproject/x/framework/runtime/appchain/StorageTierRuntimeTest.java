@@ -74,6 +74,11 @@ class StorageTierRuntimeTest {
             assertThat(three.messages()).isEmpty();
             assertThat(three.stateRoot()).isEqualTo(rootAtThree);
             assertThat(runtime.stateValue(FinalizedBlockMessageRootIndex.blockKey(3))).isPresent();
+            // The proof package reads the block once: a pruned message has none, never a package without its message.
+            assertThat(runtime.messageProofPackage(ids.get(2))).isEmpty();
+            var retained = runtime.messageProofPackage(ids.get(7)).orElseThrow();
+            assertThat(retained.suppliedMessage().getMessageId()).isEqualTo(ids.get(7));
+            assertThat(retained.messageInclusionProof().blockHeight()).isEqualTo(8L);
 
             assertThat(outcome(runtime, 3, OptionalLong.empty())).isEqualTo(OutcomeProofLookup.Status.PRUNED);
             assertThat(outcome(runtime, 3, OptionalLong.of(3))).isEqualTo(OutcomeProofLookup.Status.PRUNED);

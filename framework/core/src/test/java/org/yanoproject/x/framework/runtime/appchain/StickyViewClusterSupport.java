@@ -41,11 +41,16 @@ abstract class StickyViewClusterSupport {
         }
     }
 
+    /** The round timeout of this class's clusters; {@link #T} unless a class needs more. */
+    long roundTimeoutMs() {
+        return T;
+    }
+
     /** A cluster of {@code size} members at {@code threshold}, not yet started. */
     EngineCluster cluster(int size, int threshold) {
         cluster = new EngineCluster(directory, size);
         cluster.threshold = threshold;
-        cluster.roundTimeoutMs = T;
+        cluster.roundTimeoutMs = roundTimeoutMs();
         cluster.blockIntervalMs = 200;
         cluster.handBackInterval(K);
         cluster.set(AppChainEngine.MIN_INTERVAL_SETTING, "0");

@@ -2208,9 +2208,10 @@ public final class AppChainEngine implements AutoCloseable {
         }
         if (block.height() != expectedHeight) {
             // Ahead of our tip: our commit of height-1 may simply be in flight.
-            // The transport never re-delivers an acked message id in a session,
-            // so dropping here would lose the proposal PERMANENTLY (catch-up
-            // cannot fetch unfinalized heights) — defer and retry instead.
+            // Nothing sends this envelope again until the locked-proposal
+            // re-gossip a round timeout later (catch-up cannot fetch unfinalized
+            // heights), so dropping it would stall the height until then —
+            // defer and retry instead.
             if (block.height() == expectedHeight + 1 && Arrays.equals(block.proposer(), envelope.getSender())
                     && leadsHeldHeight(block)) {
                 holdNextHeightProposal(block.height(), envelope);

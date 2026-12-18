@@ -1034,7 +1034,7 @@ public class AppChainResource {
         /**
          * Lookup one finalized message by id: position + full content. An id this node accepted but re-sequenced
          * (ADR app-layer/008.1.1, I1.2b) answers with the finalized message under its new id and
-         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while that is pending;
+         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while none is final here;
          * an accepted id dropped as stale answers 410 {@code DROPPED_STALE}.
          */
         @GET
@@ -1116,6 +1116,7 @@ public class AppChainResource {
         private Response bodyPruned(String normalizedId, long height) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("code", "PRUNED");
+            body.put("currentMessageId", normalizedId);
             body.put("height", height);
             body.put("bodiesRetainedFrom", gateway.bodiesRetainedFrom());
             body.put("historyRetainedFrom", gateway.historyRetainedFrom());
@@ -1210,30 +1211,28 @@ public class AppChainResource {
             return gateway.messageHeight(messageId)
                     .flatMap(height -> height < gateway.bodiesRetainedFrom()
                             ? Optional.of(bodyPruned(normalizedId, height))
-                            : gateway.block(height).map(b -> {
+                            // Only this message is decoded, not the whole block (a lookup by id).
+                            : gateway.blockMessage(height, messageId).map(b -> {
                         // A prune during the read may have stripped the block (ADR-071 D9): read the horizon again
                         // rather than answer an empty body or an inconsistent index.
                         if (height < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, height);
                         }
-                        int index = 0;
-                        for (var m : b.messages()) {
-                            if (m.getMessageIdHex().equalsIgnoreCase(normalizedId)) {
-                                Map<String, Object> result = new LinkedHashMap<>();
-                                if (resequencedFrom != null) {
-                                    result.put("resequencedFrom", resequencedFrom);
-                                }
-                                result.put("messageId", m.getMessageIdHex());
-                                result.put("chainId", b.chainId());
-                                result.put("height", height);
-                                result.put("index", index);
-                                result.put("topic", m.getTopic());
-                                result.put("sender", HexUtil.encodeHexString(m.getSender()));
-                                result.put("senderSeq", m.getSenderSeq());
-                                result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
-                                return Response.ok(result).build();
+                        if (b.held()) {
+                            var m = b.message();
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            if (resequencedFrom != null) {
+                                result.put("resequencedFrom", resequencedFrom);
                             }
-                            index++;
+                            result.put("messageId", m.getMessageIdHex());
+                            result.put("chainId", b.chainId());
+                            result.put("height", height);
+                            result.put("index", b.index());
+                            result.put("topic", m.getTopic());
+                            result.put("sender", HexUtil.encodeHexString(m.getSender()));
+                            result.put("senderSeq", m.getSenderSeq());
+                            result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            return Response.ok(result).build();
                         }
                         return Response.status(Response.Status.NOT_FOUND)
                                 .entity(Map.of("error", "Message index inconsistent for " + normalizedId)).build();
@@ -1299,6 +1298,10 @@ public class AppChainResource {
             try {
                 lookup = gateway.effectProof(height, ordinal);
             } catch (IllegalStateException e) {
+                if (height >= 1 && height <= gateway.tipHeight() && !gateway.stateRetained(height)) {
+                    // ADR-071 D9: the proof needs the trie version of its height, which this node pruned.
+                    return statePruned(height);
+                }
                 return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("code", "EFFECT_PROOF_INCONSISTENT",
                                 "error", e.getMessage())).build();
@@ -1602,7 +1605,11 @@ public class AppChainResource {
 
         // --- Key rotation (ADR 006 E4.5): staged, operator-coordinated ---
 
-        public record MemberRequest(String publicKey) {
+        /** {@code threshold}: static mode only, applied in the same epoch; absent or 0 keeps the current one. */
+        public record MemberRequest(String publicKey, Integer threshold) {
+            int thresholdOrKeep() {
+                return threshold == null ? 0 : threshold;
+            }
         }
 
         public record ThresholdRequest(int threshold) {
@@ -1624,7 +1631,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.addMember(request.publicKey());
+                gateway.addMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1640,7 +1647,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.removeMember(request.publicKey());
+                gateway.removeMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1655,6 +1662,8 @@ public class AppChainResource {
             try {
                 gateway.resetMembers();
                 return listMembers();
+            } catch (MembershipChangeRejectedException e) {
+                return membershipRejected(e);
             } catch (IllegalStateException | IllegalArgumentException e) {
                 return badRequest(e.getMessage());
             }
@@ -1910,6 +1919,11 @@ public class AppChainResource {
                             .build())
                     .orElseGet(() -> {
                         String normalizedId = HexUtil.encodeHexString(messageId);
+                        PendingMessageStatus pending = gateway.pendingMessageStatus(messageId).orElse(null);
+                        if (pending != null) {
+                            // Re-sequenced or not yet final here (ADR 008.1.1): status and currentMessageId.
+                            return notFinalized(normalizedId, pending, false);
+                        }
                         Optional<Long> held = gateway.messageHeight(messageId);
                         if (held.isPresent() && held.get() < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, held.get());
@@ -2139,15 +2153,26 @@ public class AppChainResource {
                     .orElse(null));
         }
 
-        /** The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. */
+        /**
+         * The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. Keyed by
+         * the id the command was finalized under: for an id this node re-sequenced (ADR 008.1.1) a miss answers 404
+         * with {@code status} and {@code currentMessageId}.
+         */
         @GET
         @Path("topics/receipts/{messageId}")
         public Response topicReceipt(@PathParam("messageId") String messageId) {
             if (messageId == null || !messageId.matches("[0-9a-fA-F]{64}")) {
                 return badRequest("message id must be 32 bytes of hex");
             }
-            return topicRead(state -> state.receipt(messageId.toLowerCase(Locale.ROOT))
-                    .<Object>map(receipt -> receipt).orElse(null));
+            String normalizedId = messageId.toLowerCase(Locale.ROOT);
+            Response found = topicRead(state -> state.receipt(normalizedId).<Object>map(receipt -> receipt)
+                    .orElse(null));
+            if (found.getStatus() != Response.Status.NOT_FOUND.getStatusCode()) {
+                return found;
+            }
+            return gateway.pendingMessageStatus(HexUtil.decodeHexString(normalizedId))
+                    .map(pending -> notFinalized(normalizedId, pending, false))
+                    .orElse(found);
         }
 
         /**

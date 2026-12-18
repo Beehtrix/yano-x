@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessagesProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
@@ -68,6 +69,27 @@ class AppChainStorageTierResourceTest {
         assertThat(pruned.getStatus()).isEqualTo(410);
         assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
         assertThat(((Map<?, ?>) pruned.getEntity()).get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+    }
+
+    /** An effect proof at a height whose trie version was pruned is 410 STATE_PRUNED, not a 500 inconsistency. */
+    @Test
+    void anEffectProofAtAPrunedTrieVersionIsStatePruned() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.stateRetained(4)).thenReturn(false);
+        when(gateway.stateRetained(9)).thenReturn(true);
+        when(gateway.effectProof(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenThrow(new IllegalStateException("Historical state omits effect root"));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response pruned = resource.effectProof(4, 0);
+        assertThat(pruned.getStatus()).isEqualTo(410);
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("height")).isEqualTo(4L);
+
+        // A retained version that fails its cross-checks stays an integrity fault.
+        Response inconsistent = resource.effectProof(9, 0);
+        assertThat(inconsistent.getStatus()).isEqualTo(500);
+        assertThat(((Map<?, ?>) inconsistent.getEntity()).get("code")).isEqualTo("EFFECT_PROOF_INCONSISTENT");
     }
 
     @Test
@@ -150,7 +172,8 @@ class AppChainStorageTierResourceTest {
         when(gateway.historyRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.bodiesRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
-        when(gateway.block(3)).thenReturn(Optional.of(block(3)));
+        when(gateway.blockMessage(eq(3L), any())).thenReturn(Optional.of(
+                AppBlockCodec.lookupMessage(AppBlockCodec.serialize(block(3)), new byte[32])));
         when(gateway.messagesByTopic(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(gateway.messagesBySender(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());

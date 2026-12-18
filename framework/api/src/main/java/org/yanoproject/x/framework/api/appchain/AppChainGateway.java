@@ -148,6 +148,13 @@ public interface AppChainGateway {
     java.util.Optional<AppBlock> block(long height);
 
     /**
+     * The message under {@code messageId} in the finalized block at {@code height}, read without decoding the
+     * block's other messages (a lookup by id); empty when no block is stored at that height.
+     */
+    java.util.Optional<org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec.MessageLookup> blockMessage(
+            long height, byte[] messageId);
+
+    /**
      * Export a destination-independent commitment to an already finalized local block.
      * Empty when the block or genesis identity is unavailable. This envelope does not
      * itself prove finality: external verifiers still need the certificate/evidence and
@@ -670,13 +677,19 @@ public interface AppChainGateway {
     /** The effective finality threshold (config or rotated override). */
     int effectiveThreshold();
 
-    /** Stage 1: accept a new member key (idempotent). */
-    void addMember(String publicKeyHex);
+    /**
+     * Accept a new member key (idempotent). In static mode a {@code threshold} above 0 is applied in the same
+     * epoch; {@code 0} keeps the current threshold, and governed mode accepts only {@code 0}.
+     */
+    void addMember(String publicKeyHex, int threshold);
 
-    /** Stage 3: retire a key. Rejects removing the proposer or dropping below threshold. */
-    void removeMember(String publicKeyHex);
+    /**
+     * Retire a key, with an optional new threshold as for {@link #addMember}. Rejects removing the proposer or a
+     * result that cannot certify blocks.
+     */
+    void removeMember(String publicKeyHex, int threshold);
 
-    /** Stage 2: adjust the finality threshold within [1, members]. */
+    /** Adjust the finality threshold; the result must be able to certify blocks. */
     void setThreshold(int threshold);
 
     /**

@@ -261,6 +261,43 @@ class AnchoredVersionRetentionRuntimeTest {
     }
 
     /**
+     * A shutdown interrupts a running scheduled pass: that is a stop, not a failure. Pruning is not degraded, the pass
+     * is not recorded as completed, and the next pass runs it in full and records when it ended (the next start
+     * schedules its first pass from that time).
+     */
+    @Test
+    void aScheduledPassThatAStopInterruptsIsNotAFailure() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("stopped-pass", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) runtime.ledger.stateBackend();
+            backend.pruneHook = phase -> Thread.currentThread().interrupt();
+            try {
+                runtime.proofPruningTickForTesting();
+            } finally {
+                backend.pruneHook = null;
+                Thread.interrupted();
+            }
+
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(pruningStatus(runtime).containsKey("failure")).isFalse();
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isZero();
+            assertThat(runtime.ledger.mpfProofGcCompletedAtMillis()).isZero();
+
+            runtime.proofPruningTickForTesting();
+
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isPositive();
+            assertThat(runtime.ledger.mpfProofGcCompletedAtMillis()).isPositive();
+            assertRetained(runtime, 3, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
      * I14: while the stable anchored height is unknown (0: the 256-entry journal may hold only newer confirmations),
      * a prune retires no pin it already holds; a known stable anchor retires the older ones again.
      */
