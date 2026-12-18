@@ -35,6 +35,25 @@ class StorageTierSettingsTest {
                 .isEqualTo(10_000);
     }
 
+    /**
+     * A restart neither postpones a due pass by a whole interval nor repeats a recent one: the first pass follows the
+     * last completed one by an interval, at least a minute after the start and at most an interval.
+     */
+    @Test
+    void theFirstPassFollowsTheLastCompletedPassAcrossRestarts() {
+        StorageTierSettings hourly = tier("prune-proofs");
+        long now = 1_800_000_000_000L;
+
+        assertThat(hourly.firstPassDelaySeconds(0, now)).as("no completed pass").isEqualTo(60);
+        assertThat(hourly.firstPassDelaySeconds(now - 3 * 3_600_000L, now)).as("overdue").isEqualTo(60);
+        assertThat(hourly.firstPassDelaySeconds(now - 600_000L, now)).as("ten minutes ago").isEqualTo(3_000);
+        assertThat(hourly.firstPassDelaySeconds(now - 3_570_000L, now)).as("due in 30 s").isEqualTo(60);
+        assertThat(hourly.firstPassDelaySeconds(now + 600_000L, now)).as("clock moved back").isEqualTo(3_600);
+        StorageTierSettings everySecond = StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StorageTierSettings.INTERVAL_SECONDS, "1")));
+        assertThat(everySecond.firstPassDelaySeconds(0, now)).isEqualTo(1);
+    }
+
     @Test
     void thePruneTiersKeepATenThousandHeightWindow() {
         assertThat(tier("prune-proofs").retainHeights()).isEqualTo(10_000);

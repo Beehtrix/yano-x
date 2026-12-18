@@ -35,7 +35,8 @@ import java.util.OptionalLong;
  *
  * @param tier                 the configured tier
  * @param retainHeights        the trie-version window
- * @param intervalSeconds      the delay between trie-version pruning passes
+ * @param intervalSeconds      the delay between trie-version pruning passes; a node's first pass follows the last
+ *                             completed one by this delay too, across restarts ({@link #firstPassDelaySeconds})
  * @param markThreads          the workers that mark retained trie nodes in a pass, {@value #MIN_MARK_THREADS} to
  *                             {@value #MAX_MARK_THREADS}: more workers mark faster and raise random-read IOPS
  * @param archivePeers         archive nodes the operator names for this chain; without one, a
@@ -61,6 +62,8 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
     static final int DEFAULT_MARK_THREADS = 2;
     static final int MIN_MARK_THREADS = 1;
     static final int MAX_MARK_THREADS = 16;
+    /** The least delay from a start to its first pruning pass: the node first catches up and warms its caches. */
+    static final long FIRST_PASS_MIN_DELAY_SECONDS = 60;
 
     /** The storage tiers of ADR-071 D9 (ADR-076 D1). */
     enum Tier {
@@ -104,6 +107,21 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
                 StateCommitmentIdentity.fromSettings(settings).profile().id());
         return new StorageTierSettings(tier, retainHeights, intervalSeconds, (int) markThreads, archivePeers, mpf,
                 StateHistorySettings.from(settings));
+    }
+
+    /**
+     * The delay from a start to its first pruning pass: one interval after the last completed pass, so a restart
+     * neither postpones a due pass by a whole interval nor repeats a recent one. It is at least
+     * {@value #FIRST_PASS_MIN_DELAY_SECONDS} seconds and at most one interval (both capped by the interval), also
+     * when the clock moved back. A pass a restart stopped, or a node with no completed pass, is due at once.
+     *
+     * @param lastCompletedAtMillis when the last completed pass ended (epoch milliseconds), {@code 0} for none
+     */
+    long firstPassDelaySeconds(long lastCompletedAtMillis, long nowMillis) {
+        long earliest = Math.min(intervalSeconds, FIRST_PASS_MIN_DELAY_SECONDS);
+        long dueIn = lastCompletedAtMillis <= 0 ? 0
+                : intervalSeconds - Math.floorDiv(nowMillis - lastCompletedAtMillis, 1_000);
+        return Math.min(intervalSeconds, Math.max(earliest, dueIn));
     }
 
     /**

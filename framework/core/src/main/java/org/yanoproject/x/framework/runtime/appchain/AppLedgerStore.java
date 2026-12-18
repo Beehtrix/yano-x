@@ -156,6 +156,8 @@ public final class AppLedgerStore implements AutoCloseable {
             "mpf_proof_prune_watermark";
     private static final String KEY_MPF_PROOF_GC_COMPLETED_WATERMARK =
             "mpf_proof_gc_completed_watermark";
+    /** When the last completed proof-pruning pass ended: epoch milliseconds, node-local (a restart schedules from it). */
+    private static final String KEY_MPF_PROOF_GC_COMPLETED_AT = "mpf_proof_gc_completed_at_ms";
     /**
      * The anchored heights below the prune watermark whose trie versions are retained (ADR-071 D9, I14): ascending
      * {@code u64be} heights, concatenated.
@@ -1059,16 +1061,21 @@ public final class AppLedgerStore implements AutoCloseable {
         return heights;
     }
 
-    void completeMpfProofGc(long retainFromHeight) {
-        putMpfWatermark(KEY_MPF_PROOF_GC_COMPLETED_WATERMARK, retainFromHeight,
-                "complete MPF proof GC");
+    /** When the last completed proof-pruning pass ended (epoch milliseconds), or {@code 0} when none has. */
+    long mpfProofGcCompletedAtMillis() {
+        return metaLong(KEY_MPF_PROOF_GC_COMPLETED_AT, 0);
     }
 
-    private void putMpfWatermark(String key, long value, String operation) {
-        try (WriteOptions options = new WriteOptions().setSync(true)) {
-            db.put(metaCf, options, key.getBytes(StandardCharsets.UTF_8), longBytes(value));
+    /** Records a completed pass: its retained height and, in the same write, the time it ended. */
+    void completeMpfProofGc(long retainFromHeight) {
+        try (WriteBatch batch = new WriteBatch(); WriteOptions options = new WriteOptions().setSync(true)) {
+            batch.put(metaCf, KEY_MPF_PROOF_GC_COMPLETED_WATERMARK.getBytes(StandardCharsets.UTF_8),
+                    longBytes(retainFromHeight));
+            batch.put(metaCf, KEY_MPF_PROOF_GC_COMPLETED_AT.getBytes(StandardCharsets.UTF_8),
+                    longBytes(System.currentTimeMillis()));
+            db.write(options, batch);
         } catch (RocksDBException failure) {
-            throw new RuntimeException("Failed to durably " + operation, failure);
+            throw new RuntimeException("Failed to durably complete MPF proof GC", failure);
         }
     }
 

@@ -5263,6 +5263,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             proofPruningLastCompletedAt = System.currentTimeMillis();
         } catch (Throwable failure) {
             LifecycleFailures.rethrowIfProcessFatal(failure);
+            if (Thread.currentThread().isInterrupted() || !running.get()) {
+                // A stop interrupts a running pass (mark or sweep) within a step, or a pass meets a chain that is not
+                // running. What it deleted is unreachable; the next start runs a pass soon, as this one did not
+                // complete (StorageTierSettings#firstPassDelaySeconds).
+                log.info("App-chain '{}' MPF proof pruning pass stopped: the chain is stopping or not running; "
+                        + "the next start runs a pass again", config.chainId());
+                return;
+            }
             proofPruningFailure = failure.getClass().getSimpleName() + ": "
                     + String.valueOf(failure.getMessage());
             proofPruningDegraded.set(true);
@@ -5961,13 +5969,18 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         return thread;
                     });
             this.proofPruningScheduler = pruneExec;
+            AppLedgerStore currentLedger = ledger;
+            long firstPassDelay = storageTier.firstPassDelaySeconds(
+                    currentLedger == null ? 0 : currentLedger.mpfProofGcCompletedAtMillis(),
+                    System.currentTimeMillis());
             pruneExec.scheduleWithFixedDelay(this::proofPruningTick,
-                    storageTier.intervalSeconds(),
+                    firstPassDelay,
                     storageTier.intervalSeconds(), TimeUnit.SECONDS);
             log.info("App-chain '{}' storage tier {}: trie versions pruned below a window of {} heights, keeping "
-                            + "anchored versions from the latest L1-stable anchor on (intervalSeconds={})",
+                            + "anchored versions from the latest L1-stable anchor on (intervalSeconds={}, "
+                            + "first pass in {} s)",
                     config.chainId(), storageTier.tier().wire(), storageTier.retainHeights(),
-                    storageTier.intervalSeconds());
+                    storageTier.intervalSeconds(), firstPassDelay);
         }
         exec.scheduleWithFixedDelay(() -> {
             pool.sweepExpired();
