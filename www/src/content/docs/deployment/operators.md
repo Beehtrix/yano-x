@@ -156,11 +156,14 @@ file. See [optional connectors](/deployment/connectors/) and
   block first waits for a round timeout, so watch the lead.
 - **Keep the anchor wallet funded** on the node that anchors. Every anchor
   pays a fee from it, and a busy chain anchors every minute or two. When it
-  runs dry, anchoring stops, proof pruning and history stripping are held
-  back at the last confirmed anchor, and the disk keeps growing. Size it as fee per anchor × anchors per day ×
-  days of runway, alert on `yano_appchain_anchor_funding_state >= 1` (runway
+  runs dry, anchoring stops, history stripping and the anchor pins stay at
+  the last confirmed anchor, and the disk keeps growing. Size it as fee per
+  anchor × anchors per day × days of runway, plus about 5 ADA for script
+  anchors, alert on `yano_appchain_anchor_funding_state >= 1` (runway
   under 24 hours) and on `yano_appchain_anchor_insufficient_funds_total`
   rising, and top it up with pure ADA; anchoring resumes without a restart.
+  The `appchain` health group that also reports it is for alerting only:
+  never use it as a liveness, readiness or load-balancer probe.
   See [sizing, monitoring and topping up the anchor wallet](https://github.com/bloxbean/yano-x/blob/main/docs/APP_CHAIN_USER_GUIDE.md#sizing-monitoring-and-topping-up-the-anchor-wallet).
 - **Round timeout** (`consensus.round-timeout-ms`, default the larger of five
   block intervals and 10 s). A member that is not the leader runs this timer

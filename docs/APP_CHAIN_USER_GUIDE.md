@@ -499,17 +499,22 @@ weaker.)
 
 #### Sizing, monitoring and topping up the anchor wallet
 
-Anchors matter beyond verification: proof-pruning pins, state-history
-retention and stripping (ADR-076) all follow the newest **confirmed** anchor.
-If the wallet runs dry, anchoring stops, pruning and stripping are held back
-at the last confirmed anchor, and the disk keeps growing. Size the wallet for the chain's real cadence and
-alert well before it is empty.
+Anchors matter beyond verification: the anchor pins kept by proof pruning
+and the state-history stripping of ADR-076 follow the newest **confirmed**
+anchor. If the wallet runs dry, anchoring stops, those pins and the stripping
+stay at the last confirmed anchor, and the disk keeps growing (the proof
+window itself still follows the tip). Size the wallet for the chain's real
+cadence and alert well before it is empty.
 
 **Size it.** The wallet needs
 
 ```
-fee per anchor × anchors per day × days of runway  (+ 1 ADA kept back as change)
+fee per anchor × anchors per day × days of runway  + reserve
 ```
+
+The reserve is what the wallet must still hold to build an anchor: about
+1 ADA for metadata anchors (the change output) and about 5 ADA for script
+anchors (the collateral). The runway the node reports already keeps it back.
 
 - *Fee per anchor*: about 0.17–0.2 ADA for metadata anchors and about 0.35 ADA
   for script anchors (the table above). After a few anchors the node reports
@@ -536,7 +541,9 @@ fee per anchor × anchors per day × days of runway  (+ 1 ADA kept back as chang
 The node reads the balance only when it builds an anchor, from its own
 Cardano UTxO view; it adds no Cardano queries. Fee and cadence need one and
 two anchors after a start, so right after a restart the runway fields are
-absent and `funding` is `OK` until then. The same values are Prometheus
+absent and `funding` is `OK` until then. The balance is read again only at
+the next anchor build, so after a top-up `LOW` clears at that build, which on
+an idle chain can take up to `anchor.max-interval-minutes`. The same values are Prometheus
 metrics (§14.4). Each change of `funding` is logged once: a WARN when it
 becomes `LOW` (`Anchor wallet ... runway is low: about N h ...`) or
 `STALLED` (`Anchor STALLED (insufficient funds): anchor wallet ... cannot pay
@@ -555,7 +562,9 @@ DOWN.
 - `yano_appchain_anchor_lag_blocks` climbing for longer than your anchor
   interval: anchoring has stalled for any reason, funds included.
 - `GET /q/health/group/appchain` DOWN, with `<chain>.anchorFunding` naming
-  `LOW` or `STALLED`.
+  `LOW` or `STALLED`. This health group is for alerting only: never use it
+  as a liveness, readiness or load-balancer probe, or a low wallet takes the
+  node out of service.
 
 For a different warning margin than 24 hours, alert on
 `yano_appchain_anchor_runway_hours` directly (it is NaN, not 0, while the
@@ -2217,13 +2226,15 @@ connectivity is deliberately excluded — a two-node bootstrap would deadlock).
 For operational alerting use the **health group**
 `GET /q/health/group/appchain`: DOWN on stall, anchor error, anchor wallet
 funding `LOW` or `STALLED` (`<chain>.anchorFunding`), sink delivery error, or
-paused submissions, with per-chain data fields.
+paused submissions, with per-chain data fields. It is for alerting only;
+never back a liveness, readiness or load-balancer probe with it.
 
 **Anchor wallet** (anchor leader only; §5.1, "Sizing, monitoring and topping
 up the anchor wallet"): `yano_appchain_anchor_wallet_balance_lovelace`,
 `yano_appchain_anchor_fee_avg_lovelace` and `yano_appchain_anchor_runway_hours`
 (gauges, NaN while not known), `yano_appchain_anchor_funding_state` (0 `OK`,
-1 `LOW`: runway under 24 hours, 2 `STALLED`: insufficient funds) and
+1 `LOW`: runway under 24 hours, 2 `STALLED`: insufficient funds; NaN on a
+node that does not anchor or when the status cannot be read) and
 `yano_appchain_anchor_insufficient_funds_total` (anchor builds that failed for
 funds). Alert on `funding_state >= 1` and on any increase of
 `insufficient_funds_total`.

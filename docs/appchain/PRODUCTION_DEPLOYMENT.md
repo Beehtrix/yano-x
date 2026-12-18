@@ -312,8 +312,10 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - Anchoring needs a funded wallet key. Keep it in a file the launcher reads, owner-only, outside
   the data directory, and treat it as a production secret. Never pass a seed on a command line.
 - Size the anchor wallet for the chain's real cadence (fee per anchor × anchors per day × days of
-  runway), alert on its runway, and plan who tops it up. A dry wallet stops anchoring and holds
-  proof pruning and history stripping back at the last confirmed anchor. See the user guide, [sizing, monitoring and topping up the
+  runway, plus about 5 ADA kept back for script anchors), alert on its runway, and plan who tops
+  it up. A dry wallet stops anchoring, and history stripping and the anchor pins stay at the last
+  confirmed anchor, so the disk grows. Alert from `/q/metrics` or the `appchain` health group;
+  that group is for alerting only and must never back a liveness, readiness or load-balancer probe. See the user guide, [sizing, monitoring and topping up the
   anchor wallet](../APP_CHAIN_USER_GUIDE.md#sizing-monitoring-and-topping-up-the-anchor-wallet).
 - Only some ledgers need anchoring. Anchor the ones whose evidence must be independently checkable
   later, and leave the rest.
