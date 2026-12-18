@@ -303,6 +303,38 @@ class StateHistorySealerRecoveryTest {
     }
 
     /**
+     * D4: a mismatched segment is renamed out of sight before it is deleted, so a stop mid-delete leaves no partial
+     * segment under its name; the next pass deletes the leftover and seals the range anew.
+     */
+    @Test
+    void aDiscardedSegmentLeavesItsNameBeforeItsFilesGo() throws Exception {
+        StateHistoryTestChain chain = chain();
+        chain.commitPayments(6, 10, new Random(16));
+        Map<Long, byte[]> digests = digests(chain);
+        java.util.Set<StateHistorySealer.Step> armed = java.util.EnumSet.of(StateHistorySealer.Step.SEGMENTS_FSYNCED,
+                StateHistorySealer.Step.RECOVERY_DISCARD_RENAMED);
+        StateHistorySealer sealer = chain.sealer("state-history", step -> {
+            if (armed.remove(step)) {
+                throw new IllegalStateException("stop at " + step);
+            }
+        });
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at");
+        Path original = sealer.segmentDirectories().values().iterator().next();
+        Path reordered = rewriteWithHeightReversed(original, 2);
+
+        assertThatThrownBy(sealer::runOnce).hasMessageContaining("stop at RECOVERY_DISCARD_RENAMED");
+        assertThat(reordered).doesNotExist();
+        Path doomed = reordered.resolveSibling(StateHistorySegment.TEMP_PREFIX + "deleted-"
+                + reordered.getFileName());
+        assertThat(doomed).isDirectory();
+
+        sealer.runOnce();
+        assertThat(doomed).doesNotExist();
+        assertThat(manifestDigests(sealer)).isEqualTo(subMap(digests, 1, 6));
+        assertThat(chain.queue.queuedRanges()).isEmpty();
+    }
+
+    /**
      * D4: recovery requires each height's keys strictly ascending. A segment whose rows of one height are reordered is
      * not canonical: it is deleted and the range sealed anew.
      */
