@@ -574,6 +574,27 @@ class AnchorServiceTest {
         assertThat(service.inFlightTargetHeights()).isEmpty();
     }
 
+    /** A resubmission keeps the target named at every step: pending clears only once the target is being submitted. */
+    @Test
+    void aResubmissionKeepsTheInFlightTargetVisibleAtEveryStep() {
+        AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
+        long[] now = {1_000_000L};
+        service.setClock(() -> now[0]);
+        assertThat(service.forceAnchorNow()).isTrue();
+
+        // Every pending-anchor write (the clear, then the new pending anchor) observes the in-flight heights.
+        List<long[]> observed = new ArrayList<>();
+        injectMetaWriteFault(ledger, () -> observed.add(service.inFlightTargetHeights()));
+        now[0] += 130_000L;
+        service.tick();
+        injectMetaWriteFault(ledger, null);
+
+        assertThat(submitted).as("the anchor was resubmitted").hasSize(2);
+        assertThat(observed).isNotEmpty();
+        assertThat(observed).allSatisfy(heights -> assertThat(heights).contains(3));
+        assertThat(service.inFlightTargetHeights()).containsExactly(3);
+    }
+
     @Test
     void completionWaitsForTheGateAndRedeliveryIsIdempotent() {
         AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
