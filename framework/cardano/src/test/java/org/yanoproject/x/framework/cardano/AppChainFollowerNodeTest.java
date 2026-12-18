@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures;
 
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -111,8 +112,14 @@ class AppChainFollowerNodeTest {
 
         Map<String, Object> status = follower.status();
         assertThat(status).containsEntry("role", "follower").containsEntry("memberActiveForNextBlock", false);
+        // Nothing that signs as a member: submissions, governance, effect cancellation, snapshots.
         assertThatThrownBy(() -> follower.submit("ordered", "from follower".getBytes(StandardCharsets.UTF_8)))
-                .hasMessageContaining("not an active member");
+                .hasMessageContaining("is a follower");
+        assertThatThrownBy(() -> AppLedgerTestFixtures.submitGovernance(follower, "~governance/membership",
+                new byte[]{1})).hasMessageContaining("is a follower");
+        assertThatThrownBy(() -> follower.cancelEffect(1, 0, "operator")).hasMessageContaining("is a follower");
+        assertThatThrownBy(() -> follower.snapshot(directory.resolve("follower-snapshot").toString()))
+                .hasMessageContaining("is a follower");
         // The members never saw an envelope signed by the follower: it proposed, voted and timed out nothing. The
         // pause lets any envelope it did send reach the members' validators first.
         Thread.sleep(3000);

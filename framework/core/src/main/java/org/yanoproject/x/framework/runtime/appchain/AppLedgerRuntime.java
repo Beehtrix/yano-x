@@ -802,7 +802,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // (which predates it) and becomes a member via the derived governance epochs.
                 log.warn("App-chain '{}': this node's key {} is not in the genesis member list (yano.app-chain."
                                 + "members) — it follows the chain by certified catch-up and never proposes or "
-                                + "votes{}", config.chainId(), signer.publicKeyHex(),
+                                + "votes{}. If this node is meant to be a member, its signing key or the member list "
+                                + "is wrong", config.chainId(), signer.publicKeyHex(),
                         governedMode() ? " until chain-governed epochs include it" : "");
             }
             if (config.sequencingEnabled()) {
@@ -954,6 +955,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     String submitGovernance(String topic, byte[] commandBody) {
         if (!running.get())
             throw new IllegalStateException("App chain is not running");
+        requireActiveMember();
         if (commandBody.length == 0 || commandBody.length > config.maxMessageBytes())
             throw new IllegalArgumentException("Governance command is outside the message limit");
         commandBody = commandBody.clone(); // the caller's array can no longer change the pooled message
@@ -2451,6 +2453,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * include yet. Diffusion-only nodes keep their configured membership.
      */
     private void requireActiveMember() {
+        requireNotFollower();
         AppLedgerStore currentLedger = ledger;
         if (!config.sequencingEnabled() || currentLedger == null) {
             return;
@@ -2465,6 +2468,20 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         + "epoch is scheduled. Retry once status memberActiveForNextBlock is true"
                 : "This node is not an active member of app-chain '" + config.chainId()
                         + "'; no block can include its submissions");
+    }
+
+    /**
+     * Refuses an operation that signs as a member on a follower: a node whose key is in no member epoch current at
+     * the next height or scheduled after it (in the configured membership when there is no ledger).
+     */
+    private void requireNotFollower() {
+        AppLedgerStore currentLedger = ledger;
+        String self = signer.publicKeyHex();
+        if (currentLedger != null ? group.containsFrom(self, currentLedger.tipHeight() + 1) : group.contains(self)) {
+            return;
+        }
+        throw new IllegalStateException("This node is a follower of app-chain '" + config.chainId()
+                + "': its key is not a member, so it cannot submit, govern, cancel effects or sign snapshots");
     }
 
     /**
@@ -4209,6 +4226,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (!running.get() || currentLedger == null || !config.sequencingEnabled()) {
             return false;
         }
+        requireActiveMember();
         var record = currentLedger.fxRecord(height, ordinal).orElse(null);
         if (record == null || currentLedger.fxClosed(height, ordinal)
                 || record.result() != ResultPolicy.CHAIN) {
@@ -4560,6 +4578,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         if (currentLedger == null) {
             throw new IllegalStateException("App chain has no ledger (sequencing disabled)");
         }
+        requireNotFollower();
         // Signed manifest binds the checkpoint to its certified tip (008.1 I1.7).
         // Tip, root, membership and anchor are read from the checkpoint itself:
         // the live ledger may already have committed past it.

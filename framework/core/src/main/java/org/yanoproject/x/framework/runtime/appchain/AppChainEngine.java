@@ -2757,6 +2757,10 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void rebuildPoll(CompactRound round) {
         reconcileWithDurableTip();
+        if (!memberNowOrScheduled()) {
+            endCompactRound(round); // no longer a member (retired): it sends nothing, need-full included
+            return;
+        }
         if (compactRound != round || round.state != CompactState.WAITING
                 && round.state != CompactState.WAITING_FULL) {
             return;
