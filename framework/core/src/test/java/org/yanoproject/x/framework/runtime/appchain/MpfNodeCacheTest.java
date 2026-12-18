@@ -90,6 +90,46 @@ class MpfNodeCacheTest {
         assertThat(cache.stats().admitted()).isZero();
     }
 
+    /** A prune drops exactly the nodes it deleted: the rest stay cached, the byte count follows, eviction works. */
+    @Test
+    void invalidateDropsOnlyTheGivenKeys() {
+        CountingStore durable = new CountingStore();
+        long bound = 64L * 4 * (MpfNodeCache.ENTRY_OVERHEAD_BYTES + 32 + 600);
+        MpfNodeCache cache = new MpfNodeCache(durable, bound);
+        for (int seed = 0; seed < 100; seed++) {
+            cache.admitCommitted(hash(seed), branch(seed));
+        }
+        long entries = cache.stats().entries();
+        long bytes = cache.stats().bytes();
+        List<Integer> cached = new ArrayList<>();
+        for (int seed = 0; seed < 100; seed++) {
+            if (cache.contains(hash(seed))) cached.add(seed);
+        }
+        int gone = cached.getFirst();
+        int kept = cached.getLast();
+
+        cache.invalidate(hash(gone));
+        cache.invalidate(hash(5_000)); // never cached: nothing changes
+
+        assertThat(cache.contains(hash(gone))).isFalse();
+        assertThat(cache.contains(hash(kept))).isTrue();
+        assertThat(cache.stats().entries()).isEqualTo(entries - 1);
+        assertThat(cache.stats().bytes()).isEqualTo(bytes - (32 + branch(gone).length
+                + MpfNodeCache.ENTRY_OVERHEAD_BYTES));
+        assertThat(cache.stats().clears()).isZero();
+        assertThat(cache.get(hash(gone))).as("the store no longer holds it").isNull();
+
+        // Invalidate every cached key, then refill past the bound: the clock skips or compacts the dropped slots.
+        cached.forEach(seed -> cache.invalidate(hash(seed)));
+        assertThat(cache.stats().entries()).isZero();
+        assertThat(cache.stats().bytes()).isZero();
+        for (int seed = 100; seed < 400; seed++) {
+            cache.admitCommitted(hash(seed), branch(seed));
+        }
+        assertThat(cache.stats().bytes()).isPositive().isLessThanOrEqualTo(bound);
+        assertThat(cache.stats().evictions()).isPositive();
+    }
+
     @Test
     void isReadOnly() {
         MpfNodeCache cache = new MpfNodeCache(new CountingStore(), 1 << 20);

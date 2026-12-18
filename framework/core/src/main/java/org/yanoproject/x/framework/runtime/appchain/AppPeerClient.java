@@ -292,9 +292,14 @@ final class AppPeerClient implements AppPeerLink {
                 } else if (added) {
                     unoffered.addLast(message);
                     offerPendingLocked(currentAgent);
-                } else if (unoffered.isEmpty()) {
-                    // A deliberate re-send of a cached message; while older ones are held back it would overtake.
-                    currentAgent.enqueueMessage(message);
+                } else if (!unoffered.contains(message)) {
+                    // A deliberate re-send of a cached message (a re-offer): it queues behind what is held back,
+                    // never ahead of it. Moving it to the cache's end keeps unoffered an in-order subsequence of
+                    // the cache, which eviction relies on; the cached bytes are unchanged.
+                    replayQueue.remove(message);
+                    replayQueue.add(message);
+                    unoffered.addLast(message);
+                    offerPendingLocked(currentAgent);
                 }
             }
         }

@@ -38,18 +38,26 @@ public final class CanonicalCborReader {
      * A reader over {@code in} that refuses to consume more than {@code maxBytes}. The caller owns the stream.
      */
     public CanonicalCborReader(InputStream in, long maxBytes) {
+        this(in, maxBytes, BUFFER_BYTES);
+    }
+
+    private CanonicalCborReader(InputStream in, long maxBytes, int bufferBytes) {
         this.in = Objects.requireNonNull(in, "in");
         if (maxBytes < 0) {
             throw new IllegalArgumentException("maxBytes must not be negative");
         }
         this.maxBytes = maxBytes;
-        this.buffer = new byte[BUFFER_BYTES];
+        this.buffer = new byte[bufferBytes];
     }
 
-    /** A reader over a complete encoding. */
+    /**
+     * A reader over a complete encoding. Its buffer is no larger than the encoding: a small record read per row does
+     * not allocate the 64 KiB a stream reader does.
+     */
     public static CanonicalCborReader of(byte[] encoded) {
         Objects.requireNonNull(encoded, "encoded");
-        return new CanonicalCborReader(new ByteArrayInputStream(encoded), encoded.length);
+        return new CanonicalCborReader(new ByteArrayInputStream(encoded), encoded.length,
+                Math.max(1, Math.min(encoded.length, BUFFER_BYTES)));
     }
 
     /** Bytes consumed so far. */
@@ -136,6 +144,32 @@ public final class CanonicalCborReader {
         return readHead(5);
     }
 
+    /**
+     * Skips the next item, nested items included, with the same refusals as the typed reads (strings are not
+     * decoded, so their UTF-8 is not checked). Allocates nothing.
+     */
+    public void skipItem() {
+        long pending = 1;
+        while (pending > 0) {
+            pending--;
+            int major = peekMajorType();
+            if (major == 7) {
+                readNull();
+                continue;
+            }
+            if (major == 6) {
+                throw malformed("tags are not allowed");
+            }
+            long argument = readHead(major);
+            switch (major) {
+                case 2, 3 -> skipRaw(argument);
+                case 4 -> pending = Math.addExact(pending, argument);
+                case 5 -> pending = Math.addExact(pending, Math.multiplyExact(argument, 2));
+                default -> { }
+            }
+        }
+    }
+
     /** Reads {@code null}. */
     public void readNull() {
         int initial = nextByte() & 0xff;
@@ -208,6 +242,18 @@ public final class CanonicalCborReader {
             filled += copy;
         }
         return out;
+    }
+
+    private void skipRaw(long length) {
+        long left = length;
+        while (left > 0) {
+            if (bufferPosition == bufferLimit) {
+                fill();
+            }
+            int skip = (int) Math.min(left, bufferLimit - bufferPosition);
+            bufferPosition += skip;
+            left -= skip;
+        }
     }
 
     private byte peekByte() {

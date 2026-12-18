@@ -118,6 +118,26 @@ tasks.register('executorParityTest', Test) {
     }
 }
 
+// ADR-076 T19: lever 5's size (app_blocks with full messages, stubs and headers; the body part in the segment format)
+// on payment blocks. Not part of check. See adr/benchmarks/076-m5/T19.md.
+tasks.register('benchmarkAdr076T19', JavaExec) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T19 lever-5 size measurement'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.yanoproject.x.assetpayments.ledger.ArchiveBodySizeBenchmark'
+    maxHeapSize = providers.gradleProperty('adr076T19Heap').getOrElse('12g')
+    systemProperty 'adr076.t19.dir', providers.gradleProperty('adr076T19Dir')
+            .getOrElse(layout.buildDirectory.dir('adr076-t19').get().asFile.absolutePath)
+    ['wallets', 'block', 'payments', 'threads', 'generators', 'pruneEvery', 'retain', 'sampleEvery', 'checkpointEvery', 'keepStore'].each { name ->
+        def value = providers.gradleProperty("adr076T19${name.capitalize()}")
+        if (value.isPresent()) systemProperty "adr076.t19.${name}", value.get()
+    }
+    def commit = providers.exec { commandLine 'git', 'rev-parse', 'HEAD'; ignoreExitValue = true }
+            .standardOutput.asText.map { it.trim() }
+    systemProperty 'adr076.t19.commit', commit.getOrElse('unknown')
+}
+
 tasks.named('shadowJar') {
     archiveBaseName.set(rootProject.ext.artifactByPath[project.path].artifactId.toString())
     archiveClassifier.set('bundle')

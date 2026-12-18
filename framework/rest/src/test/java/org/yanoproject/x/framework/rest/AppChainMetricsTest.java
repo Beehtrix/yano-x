@@ -469,6 +469,91 @@ class AppChainMetricsTest {
     }
 
     @Test
+    void anchorWalletFundingMetersComeFromTheAnchorStatus() {
+        withMetrics(gateway("chain-funded", Map::of, () -> Map.of(
+                "anchor", Map.of("funding", "STALLED", "walletBalanceLovelace", 400_000L,
+                        "avgAnchorFeeLovelace", 250_000L, "runwayHours", 0d, "insufficientFundsFailures", 4L))),
+                registry -> {
+                    assertEquals(400_000d, registry.get("yano.appchain.anchor.wallet.balance.lovelace")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(250_000d, registry.get("yano.appchain.anchor.fee.avg.lovelace")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(0d, registry.get("yano.appchain.anchor.runway.hours")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(2d, registry.get("yano.appchain.anchor.funding.state")
+                            .tag("chain", "chain-funded").gauge().value(), 0.0001d);
+                    assertEquals(4d, registry.get("yano.appchain.anchor.insufficient.funds")
+                            .tag("chain", "chain-funded").functionCounter().count());
+                });
+        // Not known yet: NaN, never a zero runway that would page an operator.
+        withMetrics(gateway("chain-new", Map::of, () -> Map.of("anchor", Map.of("funding", "OK"))),
+                registry -> {
+                    assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.runway.hours")
+                            .tag("chain", "chain-new").gauge().value()));
+                    assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.wallet.balance.lovelace")
+                            .tag("chain", "chain-new").gauge().value()));
+                    assertEquals(0d, registry.get("yano.appchain.anchor.funding.state")
+                            .tag("chain", "chain-new").gauge().value(), 0.0001d);
+                });
+        // A failed status read, or a member without anchor funding: no state rather than 0 (OK).
+        withMetrics(gateway("chain-member", Map::of, () -> {
+                    throw new IllegalStateException("status unavailable");
+                }),
+                registry -> assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.funding.state")
+                        .tag("chain", "chain-member").gauge().value())));
+    }
+
+    @Test
+    void anchorInsufficientFundsCounterKeepsTheLastValueOnlyAcrossAFailedRead() throws Exception {
+        AtomicReference<Map<String, Object>> status = new AtomicReference<>(Map.of(
+                "anchor", Map.of("funding", "STALLED", "insufficientFundsFailures", 5L)));
+        withMetrics(gateway("chain-counted", Map::of, status::get), registry -> {
+            java.util.function.DoubleSupplier counter = () -> registry.get("yano.appchain.anchor.insufficient.funds")
+                    .tag("chain", "chain-counted").functionCounter().count();
+            assertEquals(5d, counter.getAsDouble());
+
+            status.set(Map.of()); // a failed or empty status read: the last value stays
+            expireSnapshot();
+            assertEquals(5d, counter.getAsDouble());
+            assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.funding.state")
+                    .tag("chain", "chain-counted").gauge().value()));
+
+            // An in-process restart counts from 0 again: exported as is, a counter reset for Prometheus.
+            status.set(Map.of("anchor", Map.of("funding", "OK", "insufficientFundsFailures", 0L)));
+            expireSnapshot();
+            assertEquals(0d, counter.getAsDouble());
+
+            status.set(Map.of("anchor", Map.of("funding", "STALLED", "insufficientFundsFailures", 2L)));
+            expireSnapshot();
+            assertEquals(2d, counter.getAsDouble());
+        });
+    }
+
+    /** Waits out the status snapshot's 1 s cache, so the next meter read sees the new status. */
+    private static void expireSnapshot() {
+        try {
+            Thread.sleep(1_100);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void withMetrics(AppChainGateway gateway, java.util.function.Consumer<SimpleMeterRegistry> check) {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        try {
+            AppChainMetrics metrics = metrics(registry, gateway);
+            metrics.onStart(null);
+            try {
+                check.accept(registry);
+            } finally {
+                metrics.onStop(null);
+            }
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
     void parallelExecutionCountersComeFromTheStatusSnapshot() {
         AppChainGateway gateway = gateway("chain-parallel", Map::of, () -> Map.of(
                 "parallelExecution", Map.of("threads", 8, "batchFlushes", 120L, "flushFallbacks", 2L,

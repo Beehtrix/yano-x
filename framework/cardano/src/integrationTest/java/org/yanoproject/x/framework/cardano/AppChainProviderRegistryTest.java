@@ -144,6 +144,7 @@ class AppChainProviderRegistryTest {
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("effect executor factory 'broken'")
                 .hasRootCauseMessage("factory boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = builtInSubsystem(
                 "effect-failure", base, registry, Map.of());
@@ -270,6 +271,8 @@ class AppChainProviderRegistryTest {
         subsystem.start();
         subsystem.stop();
         awaitValue(closes, 1);
+        // The failed cleanup completes after stop() returns; a start before then reports that it is still draining.
+        assertThatThrownBy(() -> subsystem.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(subsystem::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
@@ -568,6 +571,7 @@ class AppChainProviderRegistryTest {
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("state machine 'broken-machine'")
                 .hasRootCauseMessage("state init boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = subsystem(
                 baseConfig("state-init-activation").build(), base, new TestRegistry());
@@ -609,6 +613,7 @@ class AppChainProviderRegistryTest {
                 .isInstanceOf(PluginActivationException.class)
                 .hasMessageContaining("L1 observer 'broken-observer'")
                 .hasRootCauseMessage("observer factory boom");
+        awaitFailedStartCleanup(failed);
 
         AppChainSubsystem replacement = subsystem(
                 baseConfig("observer-activation").build(), base, new TestRegistry());
@@ -1079,6 +1084,9 @@ class AppChainProviderRegistryTest {
                 .anyMatch(message -> message.contains("Invalid effects.executor.* settings"))
                 .contains("ordinary sink close");
         assertThat(closes).hasValue(2);
+        // The failed cleanup can complete after start() has thrown; a start before then reports that it is still
+        // draining.
+        assertThatThrownBy(() -> failed.awaitStopped(Duration.ofSeconds(30)));
         assertThatThrownBy(failed::start)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("previous runtime cleanup failed")
@@ -1123,6 +1131,10 @@ class AppChainProviderRegistryTest {
                 .hasMessageContaining("Invalid effects.executor.* settings");
         assertThat(failure.getSuppressed())
                 .anyMatch(suppressed -> suppressed.getMessage().contains("ordinary sink close"));
+        // The rollback's sink close failure also fails the deferred cleanup; wait for it before reusing the path.
+        assertThatThrownBy(() -> failed.awaitStopped(Duration.ofSeconds(30)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("ordinary sink close");
 
         AppChainSubsystem replacement = builtInSubsystem(
                 "ordinary-close", base, new TestRegistry(), Map.of());
@@ -1141,6 +1153,13 @@ class AppChainProviderRegistryTest {
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
         assertThat(subsystem.health().status()).isEqualTo(SubsystemHealth.Status.UP);
+    }
+
+    // A failed start() can return while the engine thread is still exiting; the ledger closes when it has. A
+    // replacement on the same path must wait for that (as the host does) or RocksDB reports the lock as held.
+    private static void awaitFailedStartCleanup(AppChainSubsystem failed) {
+        assertThat(failed.awaitStopped(Duration.ofSeconds(30)))
+                .as("failed start released its ledger within 30 s").isTrue();
     }
 
     private AppChainSubsystem subsystem(String chainId, Path base,

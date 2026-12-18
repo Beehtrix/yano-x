@@ -305,6 +305,7 @@ class AppChainConfigParserTest {
         values.put("storage.tier", "prune-history");
         values.put("state.proof-pruning.retain-heights", "10000");
         values.put("state.proof-pruning.interval-seconds", "3600");
+        values.put("state.proof-pruning.mark-threads", "4");
 
         AppChainConfig config = AppChainConfigParser.parse(values);
         StateCommitmentIdentity identity = StateCommitmentIdentity.fromSettings(
@@ -318,7 +319,8 @@ class AppChainConfigParserTest {
         assertThat(config.pluginSettings())
                 .containsEntry("storage.tier", "prune-history")
                 .containsEntry("state.proof-pruning.retain-heights", "10000")
-                .containsEntry("state.proof-pruning.interval-seconds", "3600");
+                .containsEntry("state.proof-pruning.interval-seconds", "3600")
+                .containsEntry("state.proof-pruning.mark-threads", "4");
     }
 
     private static Map<String, Object> base() {

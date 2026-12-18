@@ -306,6 +306,25 @@ public final class AppLedgerKindBindings {
         }
 
         @Override
+        public boolean canList() {
+            return scope.call(delegate::canList);
+        }
+
+        @Override
+        public java.util.List<Listed> list(String prefix) throws IOException {
+            StatePublicationStore.requirePrefix(prefix);
+            return java.util.List.copyOf(Objects.requireNonNull(scope.call(() -> delegate.list(prefix)),
+                    "StatePublicationStore.list()"));
+        }
+
+        @Override
+        public Optional<InputStream> get(String key, long maxBytes) throws IOException {
+            StatePublicationStore.requireKey(key);
+            return Objects.requireNonNull(scope.call(() -> delegate.get(key, maxBytes)),
+                    "StatePublicationStore.get()");
+        }
+
+        @Override
         public void close() {
             scope.runCleanup(delegate::close);
         }

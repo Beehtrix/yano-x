@@ -489,7 +489,7 @@ class SinkRunnerLifecycleTest {
                 new byte[32],
                 FinalityCert.empty());
         try (WriteBatch batch = new WriteBatch()) {
-            ledger.commitBlock(block, root, root, batch);
+            AppLedgerTestFixtures.commitBlock(ledger, block, root, root, batch);
         }
     }
 

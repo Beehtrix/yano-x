@@ -41,6 +41,8 @@ export interface ChainMessage {
   index: number;
   /** Why the node's message entry was not well formed; its body is not decoded then. */
   malformed?: string;
+  /** The id asked for, when this node re-sequenced that message and answers with its finalized copy (I1.2b). */
+  resequencedFrom?: string;
 }
 
 export interface Block {
@@ -146,6 +148,7 @@ export function parseMessage(raw: unknown, position?: { height: number; index: n
     height: isCount(height) ? height : 0,
     index: isCount(index) ? index : 0,
     ...(problems.length ? { malformed: problems.join(', ') } : {}),
+    ...(isHex(body.resequencedFrom, 32) ? { resequencedFrom: body.resequencedFrom } : {}),
   };
 }
 

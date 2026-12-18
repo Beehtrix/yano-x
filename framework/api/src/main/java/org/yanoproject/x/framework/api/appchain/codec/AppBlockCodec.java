@@ -183,6 +183,101 @@ public final class AppBlockCodec {
         }
     }
 
+    /**
+     * One message of a stored block, for a lookup by message id: the block's chain id, height, messages root and hash,
+     * its ordered message ids, and the first message under the id with its index ({@code -1} and no message when the
+     * block does not hold the id).
+     */
+    public record MessageLookup(String chainId, long height, byte[] messagesRoot, byte[] blockHash,
+                                List<byte[]> messageIds, int index, AppMessage message) {
+        /** Whether the block holds the id. */
+        public boolean held() {
+            return message != null;
+        }
+    }
+
+    /**
+     * Finds {@code messageId} in a block this node stored (canonical bytes from {@link #serialize(AppBlock)}) without
+     * decoding the block's other messages: it reads the header, each message's id, the proposer and the
+     * justification, and decodes only the matching message. A lookup by id costs a pass over the bytes, not a full
+     * decode, re-encode and canonical check of every message. Malformed bytes are refused with an
+     * {@link IllegalArgumentException}. Not for untrusted peer bytes: use {@link #deserializeCanonical}.
+     */
+    public static MessageLookup lookupMessage(byte[] storedBlock, byte[] messageId) {
+        try {
+            return scan(storedBlock, messageId);
+        } catch (RuntimeException malformed) {
+            throw invalid("Invalid stored app block");
+        }
+    }
+
+    private static MessageLookup scan(byte[] bytes, byte[] messageId) {
+        int maxLength = (int) AppChainConfig.MAX_BLOCK_BYTES;
+        CanonicalCborReader reader = CanonicalCborReader.of(bytes);
+        reader.expectArray(15);
+        int version = reader.readUintAsInt();
+        String chainId = reader.readText(0, maxLength);
+        long height = reader.readUint();
+        byte[] contextDigest = reader.readBytes(0, maxLength);
+        long view = reader.readUint();
+        byte[] prevHash = reader.readBytes(0, maxLength);
+        long l1Slot = reader.readUint();
+        byte[] l1BlockHash = reader.readBytes(0, maxLength);
+        long timestamp = reader.readUint();
+        byte[] messagesRoot = reader.readBytes(0, maxLength);
+        byte[] stateRoot = reader.readBytes(0, maxLength);
+        long count = reader.readArrayHeader();
+        if (count > AppChainConfig.MAX_BLOCK_MESSAGES) {
+            throw invalid("Too many messages");
+        }
+        List<byte[]> ids = new ArrayList<>((int) count);
+        int index = -1;
+        AppMessage found = null;
+        for (int i = 0; i < count; i++) {
+            reader.expectArray(9);
+            int messageVersion = reader.readUintAsInt();
+            byte[] id = reader.readBytes(0, maxLength);
+            ids.add(id);
+            if (found != null || !Arrays.equals(id, messageId)) {
+                for (int field = 2; field < 9; field++) {
+                    reader.skipItem();
+                }
+                continue;
+            }
+            String messageChainId = reader.readText(0, maxLength);
+            String topic = reader.readText(0, maxLength);
+            byte[] sender = reader.readBytes(0, maxLength);
+            long senderSeq = reader.readUint();
+            long expiresAt = reader.readUint();
+            byte[] body = reader.readBytes(0, maxLength);
+            reader.expectArray(2);
+            int authScheme = reader.readUintAsInt();
+            byte[] authProof = reader.readBytes(0, maxLength);
+            index = i;
+            found = AppMessage.builder()
+                    .version(messageVersion)
+                    .messageId(id)
+                    .chainId(messageChainId)
+                    .topic(topic)
+                    .sender(sender)
+                    .senderSeq(senderSeq)
+                    .expiresAt(expiresAt)
+                    .body(body)
+                    .authScheme(authScheme)
+                    .authProof(authProof)
+                    .build();
+        }
+        byte[] proposer = reader.readBytes(0, maxLength);
+        byte[] justification = reader.readBytes(0, maxLength);
+        reader.skipItem();
+        reader.requireEnd();
+        // The hash covers the header, the proposer and the justification digest only.
+        byte[] blockHash = blockHash(new AppBlock(version, chainId, height, contextDigest, view, prevHash, l1Slot,
+                l1BlockHash, timestamp, messagesRoot, stateRoot, List.of(), proposer, justification,
+                FinalityCert.empty()));
+        return new MessageLookup(chainId, height, messagesRoot, blockHash, List.copyOf(ids), index, found);
+    }
+
     public static byte[] serializeCert(FinalityCert cert) {
         return CborSerializationUtil.serialize(certArray(cert));
     }

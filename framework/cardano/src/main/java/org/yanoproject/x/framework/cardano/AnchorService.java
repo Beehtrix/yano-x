@@ -19,6 +19,8 @@ import org.yanoproject.runtime.util.LifecycleFailures;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations.Confirmation;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 
 import java.io.ByteArrayInputStream;
@@ -35,11 +37,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -63,7 +67,11 @@ final class AnchorService {
     private static final String META_ANCHOR_TX = "anchor_last_tx";
     private static final String META_ANCHOR_SLOT = "anchor_last_slot";
     private static final String META_ANCHOR_FROM = "anchor_last_from_height";
-    static final String META_ANCHOR_HISTORY = "anchor_confirmation_history_v1";
+    /**
+     * The anchored heights of confirmations that left the bounded journal, at or above the L1-stable anchor when
+     * recorded (ADR-071 I14): proof pruning keeps their versions too. Shared by metadata and script anchors.
+     */
+    static final String META_ANCHOR_EARLIER_HEIGHTS = "anchor_confirmation_earlier_heights_v1";
     /** Durable L1 fact awaiting local completion (ADR-038 D4a); empty means none. */
     private static final String META_OBSERVED_CONFIRMATION = "anchor_observed_confirmation_v1";
     /** The submitted anchor awaiting L1 inclusion, so a restart still records it (ADR-038 D4a, F2); empty: none. */
@@ -93,6 +101,8 @@ final class AnchorService {
     private volatile PendingAnchor pending;
     /** Local completion runs only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
+    /** The latest L1-stable anchored height; {@code 0} while unknown. */
+    private volatile LongSupplier stableAnchoredHeight = () -> 0L;
     /** Best-effort notification after each local completion, from any path (ADR-038 D4a). */
     private volatile Consumer<ConfirmedAnchor> confirmationListener = confirmed -> { };
     private volatile boolean submissionInProgress;
@@ -103,6 +113,10 @@ final class AnchorService {
     private volatile long anchoredCount;
     private volatile long lastAnchoredL1Slot;
     private volatile String lastAnchorTxHash;
+    /** Clock of the anchor cadence and resubmission timeout (replaceable in tests). */
+    private volatile LongSupplier clock = System::currentTimeMillis;
+    /** Wallet balance, fee and runway signals for operators, fed by the submission path below. */
+    private final AnchorWalletRunway runway;
 
     AnchorService(String chainId,
                   AppChainConfig.AnchorConfig anchorConfig,
@@ -136,6 +150,8 @@ final class AnchorService {
             throw new IllegalArgumentException("Invalid anchor signing key", e);
         }
         this.log = log;
+        // Kept back: the min-UTxO change output every anchor tx returns.
+        this.runway = new AnchorWalletRunway(anchorAddress.getAddress(), MIN_CHANGE_LOVELACE, log);
         log.info("App-chain anchor wallet address: {}", anchorAddress.getAddress());
         this.pending = loadPending();
     }
@@ -145,8 +161,17 @@ final class AnchorService {
         this.currentSlotSupplier = currentSlot;
     }
 
+    void setClock(LongSupplier clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
     void setCompletionGate(BooleanSupplier gate) {
         this.completionGate = Objects.requireNonNull(gate, "gate");
+    }
+
+    /** The latest L1-stable anchored height, which bounds {@link #META_ANCHOR_EARLIER_HEIGHTS}. */
+    void wireStableAnchoredHeight(LongSupplier stableAnchoredHeight) {
+        this.stableAnchoredHeight = Objects.requireNonNull(stableAnchoredHeight, "stableAnchoredHeight");
     }
 
     void setConfirmationListener(Consumer<ConfirmedAnchor> listener) {
@@ -171,13 +196,13 @@ final class AnchorService {
      * confirmation is that deep or the journal is unreadable.
      */
     static long stableAnchoredHeight(AppLedgerStore ledger, long stableSlot) {
-        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
         if (stableSlot <= 0 || encoded == null || encoded.length == 0) {
             return 0L;
         }
         try {
             long height = 0L;
-            for (Confirmation confirmation : ConfirmationHistory.decode(encoded)) {
+            for (Confirmation confirmation : AnchorConfirmations.decode(encoded)) {
                 if (confirmation.l1BlockHash() != null && confirmation.l1Slot() <= stableSlot) {
                     height = Math.max(height, confirmation.toHeight());
                 }
@@ -193,13 +218,13 @@ final class AnchorService {
      * null when it is not.
      */
     static String stableAnchorAbsenceReason(AppLedgerStore ledger, long stableSlot) {
-        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
         if (encoded == null || encoded.length == 0) {
             return "no anchor confirmation is recorded yet";
         }
         List<Confirmation> history;
         try {
-            history = ConfirmationHistory.decode(encoded);
+            history = AnchorConfirmations.decode(encoded);
         } catch (IllegalArgumentException unreadable) {
             return "the anchor confirmation journal is unreadable";
         }
@@ -219,8 +244,8 @@ final class AnchorService {
             return "the recorded anchor confirmations carry no L1 inclusion block (legacy metadata "
                     + "anchor journal entries never count)";
         }
-        if (history.size() >= ConfirmationHistory.MAX_ENTRIES) {
-            return "the anchor confirmation journal keeps the last " + ConfirmationHistory.MAX_ENTRIES
+        if (history.size() >= AnchorConfirmations.MAX_ENTRIES) {
+            return "the anchor confirmation journal keeps the last " + AnchorConfirmations.MAX_ENTRIES
                     + " confirmations and all are newer than the L1-stable point; anchor less often "
                     + "or lower l1.stability-depth";
         }
@@ -286,7 +311,7 @@ final class AnchorService {
             }
             PendingAnchor current = pending;
             if (current != null) {
-                if (System.currentTimeMillis() - current.submittedAt > RESUBMIT_AFTER_MS) {
+                if (clock.getAsLong() - current.submittedAt > RESUBMIT_AFTER_MS) {
                     log.warn("Anchor tx {} not observed on L1 within {}ms — resubmitting",
                             current.txHash, RESUBMIT_AFTER_MS);
                     setPending(null);
@@ -302,10 +327,11 @@ final class AnchorService {
             }
             boolean dueByCount = tip - lastAnchored >= anchorConfig.everyBlocks();
             boolean dueByTime = lastAnchorAttemptAt > 0
-                    ? System.currentTimeMillis() - lastAnchorAttemptAt
+                    ? clock.getAsLong() - lastAnchorAttemptAt
                             >= anchorConfig.maxIntervalMinutes() * 60_000
                     : true; // first anchor: fire as soon as there is anything to anchor
-            if (dueByCount || dueByTime) {
+            // While stalled for funds, every tick retries: a top-up resumes anchoring at once.
+            if (dueByCount || dueByTime || runway.funding() == AnchorWalletRunway.Funding.STALLED) {
                 submitAnchor(lastAnchored + 1, tip);
             }
         } catch (Throwable failure) {
@@ -331,13 +357,18 @@ final class AnchorService {
             Transaction tx = buildAnchorTx(fromHeight, toHeight, blockHash, tipBlock.stateRoot());
             byte[] cbor = tx.serialize();
             String txHash = txSubmitter.apply(cbor);
-            setPending(new PendingAnchor(fromHeight, toHeight, txHash, System.currentTimeMillis()));
-            lastAnchorAttemptAt = System.currentTimeMillis();
+            lastAnchorAttemptAt = clock.getAsLong();
+            setPending(new PendingAnchor(fromHeight, toHeight, txHash, lastAnchorAttemptAt));
             lastError = null;
+            runway.submitted(lastAnchorAttemptAt, tx.getBody().getFee().longValue());
             log.info("Anchor tx submitted: {} (app blocks {}..{}, stateRoot={})",
                     txHash, fromHeight, toHeight, HexUtil.encodeHexString(tipBlock.stateRoot()));
+        } catch (InsufficientAnchorFundsException unfunded) {
+            // STALLED: tickLocked retries on every tick until a top-up arrives.
+            lastAnchorAttemptAt = clock.getAsLong();
+            recordInsufficientFunds();
         } catch (Throwable failure) {
-            lastAnchorAttemptAt = System.currentTimeMillis();
+            lastAnchorAttemptAt = clock.getAsLong();
             recordFailure("build/submit", failure);
         } finally {
             submittingTarget = 0;
@@ -360,10 +391,9 @@ final class AnchorService {
             throw new IllegalStateException("UTXO state unavailable — cannot select anchor inputs");
         }
         List<org.yanoproject.api.utxo.model.Utxo> candidates = usableUtxos(utxoState);
+        runway.observeBalance(candidates.stream().mapToLong(u -> u.lovelace().longValue()).sum());
         if (candidates.isEmpty()) {
-            throw new IllegalStateException("No usable UTxO (pure ADA, >= " + MIN_INPUT_LOVELACE
-                    + " lovelace) at anchor address " + anchorAddress.getAddress()
-                    + " — fund the anchor wallet");
+            throw new InsufficientAnchorFundsException();
         }
 
         Supplier<FeeParams> paramsSupplier = feeParamsSupplier;
@@ -391,13 +421,35 @@ final class AnchorService {
             }
 
             if (sum >= fee + MIN_CHANGE_LOVELACE) {
+                runway.funded();
                 return assembleAnchorTx(inputs, sum, fee, ttl,
                         fromHeight, toHeight, blockHash, stateRoot);
             }
         }
-        throw new IllegalStateException("Anchor wallet balance cannot cover the anchor fee plus a "
-                + "min-UTxO change output (need fee + " + MIN_CHANGE_LOVELACE + " lovelace across <= "
-                + MAX_INPUTS + " inputs) at " + anchorAddress.getAddress() + " — fund the anchor wallet");
+        // The fee plus a min-UTxO change output is not covered within MAX_INPUTS inputs.
+        throw new InsufficientAnchorFundsException();
+    }
+
+    /**
+     * The anchor wallet cannot pay the next anchor: no pure-ADA output of at least {@link #MIN_INPUT_LOVELACE}, or
+     * not enough across {@link #MAX_INPUTS} of them for the fee plus a min-UTxO change output.
+     */
+    static final class InsufficientAnchorFundsException extends IllegalStateException {
+        InsufficientAnchorFundsException() {
+            super("insufficient funds in the anchor wallet");
+        }
+    }
+
+    /** Explicit status for a build that failed for lack of funds (the runway logs the transition once). */
+    private void recordInsufficientFunds() {
+        lastError = insufficientFundsError(anchorAddress.getAddress());
+        runway.insufficientFunds();
+    }
+
+    /** The {@code lastError} of a stall for funds, shared by metadata and script anchors. */
+    static String insufficientFundsError(String walletAddress) {
+        return "Anchor STALLED (insufficient funds): top up anchor wallet " + walletAddress
+                + "; anchoring retries on its own";
     }
 
     private Transaction assembleAnchorTx(List<org.yanoproject.api.utxo.model.Utxo> inputs,
@@ -553,7 +605,7 @@ final class AnchorService {
         byteValues.put(META_ANCHOR_BLOCK_HASH, confirmation.blockHash());
         byteValues.put(META_ANCHOR_TX,
                 confirmation.txHash().getBytes(StandardCharsets.UTF_8));
-        byteValues.put(META_ANCHOR_HISTORY, ConfirmationHistory.encode(history));
+        byteValues.put(AnchorConfirmations.META_KEY, AnchorConfirmations.encode(history));
         byteValues.put(META_OBSERVED_CONFIRMATION, new byte[0]);
         ledger.metaPutAll(
                 Map.of(
@@ -612,16 +664,30 @@ final class AnchorService {
     }
 
     /**
+     * The journal's confirmation of the anchor at exactly {@code height}, if it is still on L1's canonical chain as far
+     * as this node knows: an entry whose L1 block hash is gone (an orphaned confirmation, ADR-038 D8b, or a legacy
+     * entry that never recorded one) is not reported as confirmed.
+     */
+    static Optional<Confirmation> confirmedAt(AppLedgerStore ledger, long height) {
+        return AnchorConfirmations.confirmedAt(ledger.metaBytes(AnchorConfirmations.META_KEY), height);
+    }
+
+    /** The newest confirmation of the journal that still has its L1 block hash (see {@link #confirmedAt}). */
+    static Optional<Confirmation> newestConfirmed(AppLedgerStore ledger) {
+        return AnchorConfirmations.newestConfirmed(ledger.metaBytes(AnchorConfirmations.META_KEY));
+    }
+
+    /**
      * The confirmation journal's part of an L1 evidence reconciliation (D8b): a confirmation whose recorded L1 point
      * is no longer canonical is excluded from the frontier individually, by dropping its L1 hash. Metadata and script
      * anchors share the journal, so it is judged once. Read-only. An unreadable journal is left as it is: the
      * frontier already fails closed on it.
      */
     static Consumer<WriteBatch> reconcileHistory(AppLedgerStore ledger, BiPredicate<Long, byte[]> canonicalAtSlot) {
-        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
         List<Confirmation> history;
         try {
-            history = encoded == null || encoded.length == 0 ? List.of() : ConfirmationHistory.decode(encoded);
+            history = encoded == null || encoded.length == 0 ? List.of() : AnchorConfirmations.decode(encoded);
         } catch (IllegalArgumentException unreadable) {
             return batch -> { };
         }
@@ -637,8 +703,8 @@ final class AnchorService {
         if (!changed) {
             return batch -> { };
         }
-        byte[] reconciled = ConfirmationHistory.encode(judged);
-        return batch -> ledger.stageMetaBytes(batch, META_ANCHOR_HISTORY, reconciled);
+        byte[] reconciled = AnchorConfirmations.encode(judged);
+        return batch -> ledger.stageMetaBytes(batch, AnchorConfirmations.META_KEY, reconciled);
     }
 
     private static void requireBlockHash(byte[] l1BlockHash) {
@@ -669,7 +735,7 @@ final class AnchorService {
                 survivor != null ? survivor.blockHash() : new byte[0]);
         bytes.put(META_ANCHOR_TX, (survivor != null ? survivor.txHash() : "")
                 .getBytes(StandardCharsets.UTF_8));
-        bytes.put(META_ANCHOR_HISTORY, ConfirmationHistory.encode(retained));
+        bytes.put(AnchorConfirmations.META_KEY, AnchorConfirmations.encode(retained));
         // Any in-flight range was derived from the now invalid frontier: drop it in the same write, so a retry can
         // never find the frontier rewound but the stale range still persisted.
         bytes.put(META_PENDING_ANCHOR, new byte[0]);
@@ -690,23 +756,95 @@ final class AnchorService {
                 history.add(current);
             }
         }
-        history.removeIf(item -> item.l1Slot() == next.l1Slot()
+        return appendToHistory(ledger, history, next, stableAnchoredHeight.getAsLong());
+    }
+
+    /**
+     * {@code history} with {@code next} appended, oldest first, at most {@link AnchorConfirmations#MAX_ENTRIES}
+     * entries; an entry with the same L1 slot and transaction is replaced. Before an entry leaves the journal its
+     * anchored height is recorded durably in {@link #META_ANCHOR_EARLIER_HEIGHTS} (ADR-071 I14), so proof pruning
+     * still keeps its version. Heights below {@code stableAnchoredHeight} leave that record, and so do heights below
+     * the store's oldest provable height: the prune that moved past such a height read it from the journal or the
+     * record, so its version is a held pin by now, or was not needed.
+     */
+    static List<Confirmation> appendToHistory(AppLedgerStore ledger, List<Confirmation> history, Confirmation next,
+                                              long stableAnchoredHeight) {
+        List<Confirmation> appended = new ArrayList<>(history);
+        appended.removeIf(item -> item.l1Slot() == next.l1Slot()
                 && item.txHash().equals(next.txHash()));
-        history.add(next);
-        if (history.size() > ConfirmationHistory.MAX_ENTRIES) {
-            history = new ArrayList<>(history.subList(
-                    history.size() - ConfirmationHistory.MAX_ENTRIES, history.size()));
+        appended.add(next);
+        List<Confirmation> leaving = List.of();
+        if (appended.size() > AnchorConfirmations.MAX_ENTRIES) {
+            int split = appended.size() - AnchorConfirmations.MAX_ENTRIES;
+            leaving = List.copyOf(appended.subList(0, split));
+            appended = new ArrayList<>(appended.subList(split, appended.size()));
         }
-        return history;
+        long[] recorded = earlierAnchoredHeights(ledger);
+        long keepFrom = Math.max(stableAnchoredHeight, ledger.oldestProvableStateHeight());
+        long[] updated = java.util.stream.LongStream.concat(Arrays.stream(recorded),
+                        leaving.stream().mapToLong(Confirmation::toHeight))
+                .filter(height -> height > 0 && height >= keepFrom)
+                .sorted().distinct().toArray();
+        if (!Arrays.equals(recorded, updated)) {
+            ledger.metaPutAll(Map.of(), Map.of(META_ANCHOR_EARLIER_HEIGHTS, encodeHeights(updated)));
+        }
+        return appended;
+    }
+
+    /** The heights recorded in {@link #META_ANCHOR_EARLIER_HEIGHTS}, ascending; empty when none or unreadable. */
+    static long[] earlierAnchoredHeights(AppLedgerStore ledger) {
+        return decodeHeights(ledger.metaBytes(META_ANCHOR_EARLIER_HEIGHTS));
+    }
+
+    /**
+     * Every anchored height this node has recorded as confirmed on L1 (ADR-071 I14): the confirmation journal's, and
+     * those recorded when they left it. An unreadable journal names none of its entries. The journal is read first:
+     * {@link #appendToHistory} writes the record before the journal, so a height leaving the journal between the two
+     * reads is in the record.
+     */
+    static long[] recordedAnchoredHeights(AppLedgerStore ledger) {
+        byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
+        java.util.stream.LongStream heights = Arrays.stream(earlierAnchoredHeights(ledger));
+        if (encoded != null && encoded.length > 0) {
+            try {
+                heights = java.util.stream.LongStream.concat(heights,
+                        AnchorConfirmations.decode(encoded).stream().mapToLong(Confirmation::toHeight));
+            } catch (IllegalArgumentException unreadable) {
+                // An unreadable journal names no confirmed anchor.
+            }
+        }
+        return heights.toArray();
+    }
+
+    /** Heights as consecutive big-endian longs. */
+    static byte[] encodeHeights(long[] heights) {
+        ByteBuffer encoded = ByteBuffer.allocate(heights.length * Long.BYTES);
+        for (long height : heights) {
+            encoded.putLong(height);
+        }
+        return encoded.array();
+    }
+
+    /** The inverse of {@link #encodeHeights}, ascending and distinct; empty for no value or a malformed one. */
+    static long[] decodeHeights(byte[] encoded) {
+        if (encoded == null || encoded.length == 0 || encoded.length % Long.BYTES != 0) {
+            return new long[0];
+        }
+        ByteBuffer buffer = ByteBuffer.wrap(encoded);
+        long[] heights = new long[encoded.length / Long.BYTES];
+        for (int index = 0; index < heights.length; index++) {
+            heights[index] = buffer.getLong();
+        }
+        return Arrays.stream(heights).filter(height -> height > 0).sorted().distinct().toArray();
     }
 
     private List<Confirmation> loadHistory() {
-        byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
+        byte[] encoded = ledger.metaBytes(AnchorConfirmations.META_KEY);
         if (encoded == null || encoded.length == 0) {
             return List.of();
         }
         try {
-            return ConfirmationHistory.decode(encoded);
+            return AnchorConfirmations.decode(encoded);
         } catch (Throwable failure) {
             recordFailure("confirmation history", failure);
             return List.of();
@@ -771,6 +909,7 @@ final class AnchorService {
             status.put("lastAnchorL1Slot", lastAnchoredL1Slot != 0
                     ? lastAnchoredL1Slot : ledger.metaLong(META_ANCHOR_SLOT, 0));
         }
+        status.putAll(runway.status());
         if (lastError != null) {
             status.put("lastError", lastError);
         }
@@ -855,7 +994,7 @@ final class AnchorService {
             long from = in.getLong();
             long to = in.getLong();
             int txLength = in.getInt();
-            if (from < 0 || to < from || txLength <= 0 || txLength > ConfirmationHistory.MAX_TX_HASH_BYTES
+            if (from < 0 || to < from || txLength <= 0 || txLength > AnchorConfirmations.MAX_TX_HASH_BYTES
                     || txLength != in.remaining()) {
                 throw new IllegalArgumentException("Invalid pending anchor");
             }
@@ -913,7 +1052,7 @@ final class AnchorService {
                 byte[] hash = in.readNBytes(32);
                 int txLength = in.readInt();
                 if (hash.length != 32 || from < 0 || to < from || slot < 0
-                        || txLength <= 0 || txLength > ConfirmationHistory.MAX_TX_HASH_BYTES) {
+                        || txLength <= 0 || txLength > AnchorConfirmations.MAX_TX_HASH_BYTES) {
                     throw new IllegalArgumentException("Invalid observed anchor");
                 }
                 byte[] tx = in.readNBytes(txLength);
@@ -923,122 +1062,6 @@ final class AnchorService {
                 return new ObservedConfirmation(from, to, new String(tx, StandardCharsets.UTF_8), slot, hash);
             } catch (IOException failure) {
                 throw new IllegalArgumentException("Invalid observed anchor", failure);
-            }
-        }
-    }
-
-    /**
-     * One confirmed anchor. {@code blockHash} is the anchored app block's hash; {@code l1BlockHash} is the L1
-     * inclusion block's hash, or null for a legacy entry that recorded only the inclusion slot.
-     */
-    static record Confirmation(long fromHeight, long toHeight, String txHash, long l1Slot,
-                               byte[] blockHash, byte[] l1BlockHash) {
-    }
-
-    /**
-     * Bounded restart-safe journal used to rewind every anchor above an L1 rollback point. Version 2 also records
-     * each entry's L1 inclusion block hash (ADR-038 D8a); version 1 journals still decode, as legacy entries.
-     */
-    static final class ConfirmationHistory {
-        static final int MAX_ENTRIES = 256;
-        private static final int MAGIC_V1 = 0x59414831; // YAH1
-        private static final int MAGIC = 0x59414832; // YAH2
-        private static final int MAX_TX_HASH_BYTES = 1_024;
-        private static final int MAX_ENCODED_BYTES = 512 * 1_024;
-
-        private ConfirmationHistory() {
-        }
-
-        static byte[] encode(List<Confirmation> history) {
-            Objects.requireNonNull(history, "history");
-            if (history.size() > MAX_ENTRIES) {
-                throw new IllegalArgumentException("Anchor confirmation history is too large");
-            }
-            try {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                try (DataOutputStream out = new DataOutputStream(bytes)) {
-                    out.writeInt(MAGIC);
-                    out.writeInt(history.size());
-                    for (Confirmation entry : history) {
-                        byte[] tx = entry.txHash().getBytes(StandardCharsets.UTF_8);
-                        byte[] hash = entry.blockHash();
-                        if (tx.length == 0 || tx.length > MAX_TX_HASH_BYTES
-                                || hash == null || hash.length != 32) {
-                            throw new IllegalArgumentException("Invalid anchor confirmation history entry");
-                        }
-                        byte[] l1Hash = entry.l1BlockHash();
-                        if (l1Hash != null && l1Hash.length != 32) {
-                            throw new IllegalArgumentException("Invalid anchor confirmation history entry");
-                        }
-                        out.writeLong(entry.fromHeight());
-                        out.writeLong(entry.toHeight());
-                        out.writeLong(entry.l1Slot());
-                        out.writeInt(tx.length);
-                        out.write(tx);
-                        out.write(hash);
-                        out.writeBoolean(l1Hash != null);
-                        if (l1Hash != null) {
-                            out.write(l1Hash);
-                        }
-                    }
-                }
-                byte[] encoded = bytes.toByteArray();
-                if (encoded.length > MAX_ENCODED_BYTES) {
-                    throw new IllegalArgumentException("Anchor confirmation history encoding is too large");
-                }
-                return encoded;
-            } catch (IOException impossible) {
-                throw new IllegalStateException("Anchor confirmation history encoding failed", impossible);
-            }
-        }
-
-        static List<Confirmation> decode(byte[] encoded) {
-            Objects.requireNonNull(encoded, "encoded");
-            if (encoded.length > MAX_ENCODED_BYTES) {
-                throw new IllegalArgumentException("Anchor confirmation history encoding is too large");
-            }
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(encoded))) {
-                int magic = in.readInt();
-                if (magic != MAGIC && magic != MAGIC_V1) {
-                    throw new IllegalArgumentException("Invalid anchor confirmation history magic");
-                }
-                int count = in.readInt();
-                if (count < 0 || count > MAX_ENTRIES) {
-                    throw new IllegalArgumentException("Invalid anchor confirmation history count");
-                }
-                List<Confirmation> history = new ArrayList<>(count);
-                long previousSlot = -1;
-                for (int i = 0; i < count; i++) {
-                    long from = in.readLong();
-                    long to = in.readLong();
-                    long slot = in.readLong();
-                    int txLength = in.readInt();
-                    if (from < 0 || to < from || slot <= 0 || slot < previousSlot
-                            || txLength <= 0 || txLength > MAX_TX_HASH_BYTES) {
-                        throw new IllegalArgumentException("Invalid anchor confirmation history entry");
-                    }
-                    byte[] tx = in.readNBytes(txLength);
-                    byte[] hash = in.readNBytes(32);
-                    if (tx.length != txLength || hash.length != 32) {
-                        throw new IllegalArgumentException("Truncated anchor confirmation history");
-                    }
-                    byte[] l1Hash = null;
-                    if (magic == MAGIC && in.readBoolean()) {
-                        l1Hash = in.readNBytes(32);
-                        if (l1Hash.length != 32) {
-                            throw new IllegalArgumentException("Truncated anchor confirmation history");
-                        }
-                    }
-                    history.add(new Confirmation(from, to,
-                            new String(tx, StandardCharsets.UTF_8), slot, hash, l1Hash));
-                    previousSlot = slot;
-                }
-                if (in.read() != -1) {
-                    throw new IllegalArgumentException("Trailing anchor confirmation history data");
-                }
-                return List.copyOf(history);
-            } catch (IOException failure) {
-                throw new IllegalArgumentException("Invalid anchor confirmation history", failure);
             }
         }
     }

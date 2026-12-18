@@ -24,6 +24,12 @@ dependencies {
     implementation libs.cardano.client.jmt
     implementation libs.cardano.client.crypto
     implementation libs.rocksdb
+    // ADR-076 D4: sealed state history segments and snapshots are canonical CBOR records in ZSTD chunks, compressed
+    // by aircompressor's pure-Java ZSTD (no native library). An ordinary dependency, carried once by the integrated
+    // yano.jar (the node and appchain history both run from it); it is never shaded into this module's jar.
+    implementation libs.aircompressor.v3
+    // ADR-076 D7: the history archive's uploads to a real file store.
+    testImplementation project(':connectors:publication-file')
     implementation libs.jackson.databind
     compileOnly libs.netty
     testImplementation libs.netty
@@ -106,13 +112,53 @@ dependencies {
     testFixturesApi libs.jackson.databind
     testFixturesApi(libs.yaci.core) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-core' }
     testFixturesApi libs.slf4j.api
+    // The state history archive fixture computes real MPF roots for the archive it writes.
+    testFixturesImplementation(libs.cardano.client.mpf) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
 }
 
 // ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
+// ADR-076 T4: the large-state rebuild benchmark likewise, and T20's wall-clock latency measurement.
 tasks.named('test') {
     useJUnitPlatform {
-        excludeTags 'adr073-outage'
+        excludeTags 'adr073-outage', 'adr076-benchmark', 'adr076-t20'
     }
+}
+
+tasks.register('adr076T20Benchmark', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T20 measurement: strip ticks over a cold backlog beside block commits'
+    useJUnitPlatform {
+        includeTags 'adr076-t20'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    testLogging { showStandardStreams = true }
+    outputs.upToDateWhen { false }
+}
+
+tasks.register('adr076RebuildBenchmark', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T4 state history rebuild benchmark (-Padr076Accounts, -Padr076Heights)'
+    useJUnitPlatform {
+        includeTags 'adr076-benchmark'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = providers.gradleProperty('adr076Heap').getOrElse('8g')
+    systemProperty 'adr076.accounts', providers.gradleProperty('adr076Accounts').getOrElse('1000000')
+    systemProperty 'adr076.heights', providers.gradleProperty('adr076Heights').getOrElse('10000')
+    systemProperty 'adr076.writes', providers.gradleProperty('adr076Writes').getOrElse('40')
+    // ADR-076 M8 (StateHistoryEntryPartsBenchmark): snapshot interval, payments a height, materialization heights.
+    systemProperty 'adr076.every', providers.gradleProperty('adr076Every').getOrElse('100000')
+    systemProperty 'adr076.payments', providers.gradleProperty('adr076Payments').getOrElse('2')
+    systemProperty 'adr076.materializeAt', providers.gradleProperty('adr076MaterializeAt').getOrElse('')
+    systemProperty 'adr076.dir', providers.gradleProperty('adr076Dir').getOrElse(
+            layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
+    systemProperty 'adr076.archive', providers.gradleProperty('adr076Archive').getOrElse('')
+    systemProperty 'adr076.ledgerDir', providers.gradleProperty('adr076LedgerDir').getOrElse(
+            layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
+    testLogging { showStandardStreams = true }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register('adr073OutageTest', Test) {

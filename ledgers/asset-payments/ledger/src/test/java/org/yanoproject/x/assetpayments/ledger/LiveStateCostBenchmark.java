@@ -147,7 +147,7 @@ public final class LiveStateCostBenchmark {
         Path run = config.workDir().resolve("run-" + config.mode());
         deleteTree(run);
         LargeStateHarness.checkpoint(fixture.resolve("store"), run, PaymentsHarness.CHAIN, config.settings(),
-                Math.max(wallets, 16));
+                maxBlock(wallets));
         report.put("payments", payments(config, run, wallets));
         report.put("finishedAt", Instant.now().toString());
 
@@ -157,7 +157,12 @@ public final class LiveStateCostBenchmark {
         deleteTree(run);
     }
 
-    /** Builds the fixture once: wallet registration and funding, then the prefill slices. */
+    /** A block holds every wallet's registration, or the gateway readiness facts. */
+    private static int maxBlock(int wallets) {
+        return Math.max(wallets, OpenVaultFixture.READY_MESSAGES);
+    }
+
+    /** Builds the fixture once: gateway readiness, wallet registration and funding, then the prefill slices. */
     private static Map<String, Object> fixture(Config config, Path fixture, int wallets) throws IOException {
         Path complete = fixture.resolve("ADR071-FIXTURE.json");
         ObjectMapper json = new ObjectMapper();
@@ -173,8 +178,14 @@ public final class LiveStateCostBenchmark {
         long started = System.nanoTime();
         Map<String, Object> built = new LinkedHashMap<>();
         try (LargeStateHarness harness = LargeStateHarness.open(fixture.resolve("store"), PaymentsHarness.CHAIN,
-                config.settings(), config.threads(), Math.max(wallets, 16))) {
+                config.settings(), config.threads(), maxBlock(wallets))) {
             AppStateMachine payments = harness.machine(new AssetPaymentsIngressConformanceTest.StableChainProvider());
+            // ADR-065/066 gateway readiness: the exit thread, shard bootstraps and an anchor carrying the chain's one
+            // member; without them deposits are not credited.
+            harness.apply(payments, OpenVaultFixture.readinessFacts(PaymentsHarness.settings(),
+                            List.of(harness.memberKey()), 1).stream()
+                    .map(fact -> new StateMachineConformance.CorpusMessage(fact.topic(), fact.encode())).toList(),
+                    time(harness));
             List<TestWallet> all = wallets(wallets);
             List<StateMachineConformance.CorpusMessage> registrations = new ArrayList<>();
             int nonce = 0;
@@ -321,7 +332,7 @@ public final class LiveStateCostBenchmark {
         Map<String, Object> result = new LinkedHashMap<>();
         JfrSplit.Session jfr = config.jfr() ? JfrSplit.start() : null;
         try (LargeStateHarness harness = LargeStateHarness.open(run, PaymentsHarness.CHAIN, config.settings(),
-                config.threads(), Math.max(walletCount, 16))) {
+                config.threads(), maxBlock(walletCount))) {
             AppStateMachine payments = harness.machine(new AssetPaymentsIngressConformanceTest.StableChainProvider());
             LargeStateHarness.Reading start = harness.read();
             LargeStateHarness.Reading previous = start;
@@ -420,10 +431,8 @@ public final class LiveStateCostBenchmark {
      * {@code keepBlocks}.
      */
     private static Map<String, Object> applyTier(Config config, LargeStateHarness harness) {
+        // ADR-076 D1: every tier prunes trie versions below the window; only prune-history also drops block data.
         Map<String, Object> pass = new LinkedHashMap<>();
-        if ("archive".equals(config.tier())) {
-            return pass;
-        }
         long tip = harness.tipHeight();
         long anchored = tip / config.anchorEvery() * config.anchorEvery();
         long stable = Math.max(0, anchored - config.anchorEvery());
