@@ -5972,6 +5972,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         exec.scheduleWithFixedDelay(() -> {
             pool.sweepExpired();
             sweepOwnPending(System.currentTimeMillis() / 1000);
+            generationUseOrNoop(this::reofferOwnPending);
             int capEvicted = seenMessageIds.sweep(System.currentTimeMillis() / 1000);
             if (capEvicted > 0) {
                 log.warn("App-chain '{}' seen-ids hard cap hit — evicted {} unexpired entries "
@@ -7337,6 +7338,29 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return Admission.REFUSED;
         } catch (RuntimeException unavailable) {
             return Admission.UNAVAILABLE;
+        }
+    }
+
+    /**
+     * Offer this node's own unfinalized messages to its peers again, the same envelopes under the same ids (I1.2b):
+     * each one still above the floor and pending for at least one full sweep interval, lowest seq first, bounded like
+     * a re-sequencing pass. A peer whose full pool dropped the first copy admits this one; a peer that holds it counts
+     * a duplicate. Nothing is signed again here, so one body never has two valid ids.
+     */
+    void reofferOwnPending() {
+        AppLedgerStore currentLedger = ledger;
+        if (currentLedger == null) {
+            return;
+        }
+        try {
+            long floor = currentLedger.senderSeq(signer.publicKey());
+            for (AppMessage message : ownPending.reofferable(floor, resequenceMaxPerCommit)) {
+                relay(message);
+            }
+        } catch (RuntimeException failure) {
+            // Best-effort: the next sweep offers them again. A scheduler task must not throw.
+            log.warn("App-chain '{}' re-offer pass failed (errorType={})", config.chainId(),
+                    failure.getClass().getName());
         }
     }
 

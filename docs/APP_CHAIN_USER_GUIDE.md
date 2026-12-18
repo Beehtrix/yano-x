@@ -418,8 +418,10 @@ Submission notes:
   admission now refuses, and one already re-sequenced
   `message.resequence.max-attempts` times (default 3, at most 16), is dropped:
   `GET /messages/{id}` answers **410** `DROPPED_STALE` and you can resubmit
-  it. A lost message with no later message from this node behind it expires
-  at its TTL. 202 is not finality: wait for the message (or for payments the
+  it. While a message is still pending above the node's floor, the node
+  re-offers the same envelope, under the same id, to its peers on its periodic
+  sweep (every 30 s, after one full interval pending); a peer that already
+  holds it counts a duplicate. 202 is not finality: wait for the message (or for payments the
   receipt by intent id). Before resubmitting a message that is not final
   within its TTL, look it up by its idempotency key, not by its message id.
 - **Replay protection (sender-seq)**: every envelope carries a per-sender
