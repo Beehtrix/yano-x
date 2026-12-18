@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -72,22 +73,71 @@ final class StateHistorySegment {
     }
 
     /**
-     * One chunk file of the segment.
+     * One chunk file of the segment. The two SHA-256 digests are held as 32 raw bytes: every archive view and store
+     * listing keeps an entry per chunk for the archive's life, so hex strings would double what they hold. The hex
+     * forms are made on demand, as the manifest and the checks use them.
      *
      * @param first     the first height it holds
      * @param last      the last height it holds
      * @param records   its record count
      * @param rawBytes  its uncompressed size
-     * @param rawSha256 the SHA-256 of its uncompressed bytes (its identity)
+     * @param rawDigest the SHA-256 of its uncompressed bytes (its identity)
      * @param bytes     its compressed size (the stored object's)
-     * @param sha256    the SHA-256 of its compressed bytes (the stored object's)
+     * @param digest    the SHA-256 of its compressed bytes (the stored object's)
      */
-    record FileEntry(String name, long first, long last, long records, long rawBytes, String rawSha256, long bytes,
-                     String sha256) {
+    record FileEntry(String name, long first, long last, long records, long rawBytes, byte[] rawDigest, long bytes,
+                     byte[] digest) {
         FileEntry {
             Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(rawSha256, "rawSha256");
-            Objects.requireNonNull(sha256, "sha256");
+            if (rawDigest == null || rawDigest.length != 32 || digest == null || digest.length != 32) {
+                throw new IllegalArgumentException("a chunk's SHA-256 digests are 32 bytes");
+            }
+        }
+
+        /** From the manifest's hex digests; a digest that is not 64 hex digits is refused. */
+        FileEntry(String name, long first, long last, long records, long rawBytes, String rawSha256, long bytes,
+                  String sha256) {
+            this(name, first, last, records, rawBytes, HEX.parseHex(Objects.requireNonNull(rawSha256, "rawSha256")),
+                    bytes, HEX.parseHex(Objects.requireNonNull(sha256, "sha256")));
+        }
+
+        /** The SHA-256 of its uncompressed bytes, lowercase hex. */
+        String rawSha256() {
+            return HEX.formatHex(rawDigest);
+        }
+
+        /** The SHA-256 of its compressed bytes, lowercase hex. */
+        String sha256() {
+            return HEX.formatHex(digest);
+        }
+
+        @Override
+        public byte[] rawDigest() {
+            return rawDigest.clone();
+        }
+
+        @Override
+        public byte[] digest() {
+            return digest.clone();
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof FileEntry that && name.equals(that.name) && first == that.first
+                    && last == that.last && records == that.records && rawBytes == that.rawBytes
+                    && bytes == that.bytes && Arrays.equals(rawDigest, that.rawDigest)
+                    && Arrays.equals(digest, that.digest);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(name, first, last, records, rawBytes, bytes) * 31 + Arrays.hashCode(digest);
+        }
+
+        @Override
+        public String toString() {
+            return "FileEntry[" + name + ", " + first + ".." + last + ", " + records + " records, " + rawBytes
+                    + " raw bytes " + rawSha256() + ", " + bytes + " bytes " + sha256() + "]";
         }
 
         static FileEntry of(StateHistoryChunks.Chunk chunk) {
