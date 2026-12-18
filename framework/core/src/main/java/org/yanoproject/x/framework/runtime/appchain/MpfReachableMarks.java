@@ -38,7 +38,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.BooleanSupplier;
 
 /**
  * Bounded-memory marking for MPF proof pruning: the set of node hashes reachable from the retained roots, kept in a
@@ -46,8 +45,7 @@ import java.util.function.BooleanSupplier;
  * {@code AppLedgerStore} drops at open after a process death.
  *
  * <p>The walk is depth-first over a RocksDB snapshot, shared by a few workers (node reads are random and wait on
- * the disk, so several reads in flight mark faster than one). Each worker keeps a {@link PruningPace}: it rests as
- * long as it worked, so blocks keep most of the disk. A node is marked when it is claimed, and a worker
+ * the disk, so several reads in flight mark faster than one). A node is marked when it is claimed, and a worker
  * claims a child only if it is not marked yet, as one step under a striped lock, so every node is claimed, read and
  * expanded by one worker at most once, and each worker's pending stack never holds more than the trie depth times 16
  * entries. A root that is already marked costs one lookup. The total work (one read per reachable node, one batched
@@ -250,7 +248,6 @@ final class MpfReachableMarks implements AutoCloseable {
         /** Entries queued or being walked from; the walk is done when it reaches zero. */
         private final AtomicInteger outstanding = new AtomicInteger();
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
-        private final BooleanSupplier failed = () -> failure.get() != null;
 
         private Walk(ColumnFamilyHandle nodes, byte[] namespace, ReadOptions read, int threads) {
             this.nodes = nodes;
@@ -285,10 +282,9 @@ final class MpfReachableMarks implements AutoCloseable {
             }
         }
 
-        /** One worker: walks queued entries depth-first, at its {@link PruningPace}, until the walk is done or failed. */
+        /** One worker: walks queued entries depth-first until the walk is done or failed. */
         private final class Worker implements Runnable {
             private final ArrayDeque<byte[]> stack = new ArrayDeque<>();
-            private final PruningPace pace = new PruningPace();
             private final byte[] nodeKey = Arrays.copyOf(namespace, namespace.length + HASH_BYTES);
 
             @Override
@@ -317,7 +313,7 @@ final class MpfReachableMarks implements AutoCloseable {
 
             private void walk(byte[] seed) throws RocksDBException {
                 stack.push(seed);
-                while (!stack.isEmpty() && pace.pace(failed)) {
+                while (!stack.isEmpty() && failure.get() == null) {
                     peakPending.accumulateAndGet(stack.size(), Math::max);
                     if (threads > 1 && stack.size() > 1 && queued.get() < threads) {
                         offer(stack.pollLast()); // the oldest entry: the largest subtree not started

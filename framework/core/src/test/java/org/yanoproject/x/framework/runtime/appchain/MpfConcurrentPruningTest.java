@@ -34,7 +34,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.locks.LockSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -320,30 +319,24 @@ class MpfConcurrentPruningTest {
             fillManyVersions(ledger);
             long stored = storedNodeCount(ledger.mpfNodeStore());
             MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) ledger.stateBackend();
-            Thread passThread = Thread.currentThread();
-            Thread[] stopper = new Thread[1];
+            long[] interruptedAt = new long[1];
             backend.pruneHook = phase -> {
                 if (phase.equals("sweep")) {
-                    // The stop lands while the sweep scans and deletes (or before its first step).
-                    stopper[0] = Thread.ofPlatform().start(() -> {
-                        LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(30));
-                        passThread.interrupt();
-                    });
+                    // The runtime's shutdown interrupts the pass's thread; here it lands as the sweep starts.
+                    interruptedAt[0] = System.nanoTime();
+                    Thread.currentThread().interrupt();
                 }
             };
-            long started = System.nanoTime();
             try {
-                assertThatThrownBy(() -> {
-                    ledger.pruneStateProofsBefore(15);
-                    stopper[0].join(); // the pass outran the stop: wait for it, so the next line is not reached
-                }).isInstanceOf(IllegalStateException.class).hasMessageContaining("stopped");
+                assertThatThrownBy(() -> ledger.pruneStateProofsBefore(15))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("stopped");
                 assertThat(Thread.interrupted()).as("the interrupt stays set for the caller").isTrue();
             } finally {
-                stopper[0].join();
                 Thread.interrupted();
                 backend.pruneHook = null;
             }
-            assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)).isLessThan(10);
+            assertThat(interruptedAt[0]).as("the pass reached the sweep").isPositive();
+            assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - interruptedAt[0])).isLessThan(5);
             assertThat(ledger.mpfProofGcCompletedWatermark()).as("the pass did not complete").isLessThan(15);
             assertThat(storedNodeCount(ledger.mpfNodeStore())).isGreaterThan(expected.size()).isLessThanOrEqualTo(
                     stored);

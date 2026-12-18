@@ -481,6 +481,13 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   because its random node reads wait on the disk: more workers mark faster and raise the disk's random-read IOPS. It
   never reads or marks a node twice, and a failure in any worker fails the pass before anything is deleted. A pass uses up to 256 MiB of native cache for its temporary marks. A pass with nothing
   below height 1 completes without a sweep.
+- **A stop ends a pass; the next start runs one soon (r4.9).** A runtime stop interrupts a running pass: the mark
+  or the sweep ends within a step, which is not a failure (pruning is not degraded). Everything it deleted is
+  unreachable from the retained roots, the watermark has already moved, and the next pass marks again and completes
+  the sweep: there is no checkpoint and the mark does not resume, so a pass completes only if the node stays up for
+  one whole pass. A completed pass records when it ended (node-local meta, in the same synced write as its completed
+  watermark); a start schedules its first pass one `interval-seconds` after that, at least 60 seconds after the start
+  and at most one interval, so restarts neither postpone pruning nor repeat a recent pass.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
 - Body pruning (`AppLedgerStore.pruneBodiesBelow`, `:955`) already keeps ids, header fields and certificates; it is
@@ -953,3 +960,6 @@ showcase contracts and `integrationTest`; M1, M1b and M3a run `cryptoTest`.
   exclusive state lock across the mark phase; it takes it briefly at the start of a pass and sweeps in short steps.
 - **r4.8** (2026-12-16; implementation alignment): D9 says the mark phase reads nodes with parallel workers, set by
   `state.proof-pruning.mark-threads`.
+- **r4.9** (2026-12-18; implementation alignment): D9 says a stop ends a running pass without failing it, that the
+  mark does not resume across restarts (a node must stay up for one whole pass), and that a start schedules its first
+  pass one interval after the last completed pass.

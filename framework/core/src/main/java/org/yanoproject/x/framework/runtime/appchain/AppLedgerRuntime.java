@@ -5268,7 +5268,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 // running. What it deleted is unreachable; the next start runs a pass soon, as this one did not
                 // complete (StorageTierSettings#firstPassDelaySeconds).
                 log.info("App-chain '{}' MPF proof pruning pass stopped: the chain is stopping or not running; "
-                        + "the next start runs a pass again", config.chainId());
+                        + "the next start runs a pass again ({}: {})", config.chainId(),
+                        failure.getClass().getSimpleName(), failure.getMessage());
                 return;
             }
             proofPruningFailure = failure.getClass().getSimpleName() + ": "

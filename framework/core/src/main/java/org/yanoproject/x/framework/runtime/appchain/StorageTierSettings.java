@@ -118,6 +118,9 @@ record StorageTierSettings(Tier tier, long retainHeights, long intervalSeconds, 
      * @param lastCompletedAtMillis when the last completed pass ended (epoch milliseconds), {@code 0} for none
      */
     long firstPassDelaySeconds(long lastCompletedAtMillis, long nowMillis) {
+        if (lastCompletedAtMillis > 0 && nowMillis <= lastCompletedAtMillis) {
+            return intervalSeconds; // the clock moved back, or the pass ended this very millisecond
+        }
         long earliest = Math.min(intervalSeconds, FIRST_PASS_MIN_DELAY_SECONDS);
         long dueIn = lastCompletedAtMillis <= 0 ? 0
                 : intervalSeconds - Math.floorDiv(nowMillis - lastCompletedAtMillis, 1_000);

@@ -52,6 +52,11 @@ class StorageTierSettingsTest {
         StorageTierSettings everySecond = StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
                 Map.of(StorageTierSettings.INTERVAL_SECONDS, "1")));
         assertThat(everySecond.firstPassDelaySeconds(0, now)).isEqualTo(1);
+        StorageTierSettings longest = StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StorageTierSettings.INTERVAL_SECONDS, Long.toString(Long.MAX_VALUE))));
+        assertThat(longest.firstPassDelaySeconds(now + 1, now)).as("clock back, longest interval")
+                .isEqualTo(Long.MAX_VALUE);
+        assertThat(longest.firstPassDelaySeconds(now, now)).isEqualTo(Long.MAX_VALUE);
     }
 
     @Test
