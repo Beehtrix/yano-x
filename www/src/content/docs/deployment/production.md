@@ -144,7 +144,8 @@ nesting).
   rewritten by the node: `verify` names it and refuses the snapshots referencing it without marking them bad, and
   `appchain history import` restores it. If a part is lost after the local segments for its heights were deleted and
   before any snapshot referencing it reached a store, the fold holds on `entryPartMissing` until those segments are
-  copied back into `segments/` (or imported with `appchain history import`). An archive directory or store prefix holding a snapshot written before entry parts
+  copied back into `segments/`; `appchain history import` cannot help here, because the store holds those heights'
+  segments (so the node reports no gap) and no copy of the part. An archive directory or store prefix holding a snapshot written before entry parts
   (manifest version 1) is refused by name: start from fresh ones. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.
