@@ -63,8 +63,9 @@ public final class AppChainCli {
               topics resolve|delegate   check a topic's policy; issue a session-key credential
 
             Archive operators:
-              history prove|state|verify|serve  historical state from a state history archive, checked against
-                                        the state roots of your own node (history --help)
+              history prove|state|verify|block|serve|import
+                                        historical state and archived blocks from a state history archive, checked
+                                        against your own node (history --help)
 
             Upgrading an existing chain (every member stopped):
               cutover report|plan|mark  the stop-all cutover to this release (cutover --help)

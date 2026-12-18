@@ -342,7 +342,7 @@ class StorageTierRuntimeTest {
         AppLedgerRuntime runtime = runtime(directory.resolve("overtaken"), "prune-history");
         try {
             oneMessagePerBlock(runtime, BLOCKS);
-            runtime.ledger.metaPutLong("anchor_last_height", 10);
+            confirmAnchors(runtime, canonical(runtime, 10));
             java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean(true);
             runtime.ledger.afterHistoryCursorReadForTesting = () -> {
                 if (once.getAndSet(false)) {
@@ -357,11 +357,54 @@ class StorageTierRuntimeTest {
         }
     }
 
+    /**
+     * Retention follows the newest anchor confirmation still on L1's canonical chain: with the newest anchor rolled
+     * back on L1 (its confirmation reconciled without an L1 block hash, while {@code anchor_last_height} still names
+     * it), the node prunes only below the canonical confirmation less keep-blocks.
+     */
+    @Test
+    void retentionDoesNotPrunePastAnAnchorRolledBackOnL1() throws Exception {
+        AppLedgerRuntime runtime = runtime(directory.resolve("rolled-back-anchor"), "prune-history");
+        try {
+            oneMessagePerBlock(runtime, BLOCKS);
+            AnchorConfirmations.Confirmation orphaned = canonical(runtime, 10);
+            confirmAnchors(runtime, canonical(runtime, 6), new AnchorConfirmations.Confirmation(
+                    orphaned.fromHeight(), orphaned.toHeight(), orphaned.txHash(), orphaned.l1Slot(),
+                    orphaned.blockHash(), null));
+            runtime.ledger.metaPutLong("anchor_last_height", 10);
+
+            runtime.retentionTickForTesting();
+
+            // keep-blocks 4 below the canonical anchor at 6: heights through 1 go, not through 5.
+            assertThat(runtime.historyRetainedFrom()).isEqualTo(3);
+            assertThat(runtime.ledger.pruneCursor()).isEqualTo(2);
+
+            confirmAnchors(runtime);
+            runtime.retentionTickForTesting();
+            assertThat(runtime.historyRetainedFrom()).as("no confirmed anchor prunes nothing more").isEqualTo(3);
+        } finally {
+            runtime.close();
+        }
+    }
+
     private static void prune(AppLedgerRuntime runtime, long anchorHeight, long retainFrom) {
         // keep-blocks 4: in the prune-history tier, bodies, ids and outcomes below the anchor minus 4 go.
-        runtime.ledger.metaPutLong("anchor_last_height", anchorHeight);
+        confirmAnchors(runtime, canonical(runtime, anchorHeight));
         runtime.retentionTickForTesting();
         runtime.pruneStateProofsBefore(retainFrom);
+    }
+
+    /** A confirmation of the anchor at {@code height} that is on L1's canonical chain. */
+    private static AnchorConfirmations.Confirmation canonical(AppLedgerRuntime runtime, long height) {
+        byte[] l1BlockHash = new byte[32];
+        Arrays.fill(l1BlockHash, (byte) height);
+        return new AnchorConfirmations.Confirmation(1, height, "%064x".formatted(height), 100 + height,
+                AppBlockCodec.blockHash(runtime.block(height).orElseThrow()), l1BlockHash);
+    }
+
+    private static void confirmAnchors(AppLedgerRuntime runtime, AnchorConfirmations.Confirmation... confirmations) {
+        runtime.ledger.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY,
+                AnchorConfirmations.encode(List.of(confirmations))));
     }
 
     private static OutcomeProofLookup.Status outcome(AppLedgerRuntime runtime, int height, OptionalLong at) {

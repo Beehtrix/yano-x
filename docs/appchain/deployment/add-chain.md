@@ -118,7 +118,7 @@ curl -fsS http://127.0.0.1:9195/api/v1/app-chain/chains/orders/status \
 Submitting through the observer is refused with HTTP `503`:
 
 ```json
-{"error":"This node is not an active member of app-chain 'orders'; no block can include its submissions"}
+{"error":"This node is not an active member of app-chain 'orders'; it follows the chain and cannot submit, govern, cancel effects or sign snapshots"}
 ```
 
 This `503` does not clear with time, so applications must submit through a
@@ -244,7 +244,7 @@ new chain. If bob moves, each other operator runs:
 | `orders: still waiting for …` and exit code 3 | The chain has not made enough blocks yet, or other operators have not approved. Send traffic, or run again later. |
 | `dave.member was made for another application (invite …)` | The card was made for a different `.chain`. Ask dave to run `request supply.chain`. |
 | `The sealed roster of supply already lists carol` from `request` | A replacement node cannot reuse a sealed name. Remove the old member, then request under a new name such as `carol-2`. |
-| `This node is not an active member of app-chain 'orders'; no block can include its submissions` (HTTP `503`) | This node is an [observer](#follow-a-chain-without-joining-it), or a member that was removed. Submit through a member. |
+| `This node is not an active member of app-chain 'orders'; it follows the chain and cannot submit, govern, cancel effects or sign snapshots` (HTTP `503`) | This node is an [observer](#follow-a-chain-without-joining-it), a member that was removed, or a member added by governance that has not yet caught up to the block that adds it. Submit through a member, or wait for catch-up. |
 | `alice is the fixed proposer of orders; the runtime refuses to remove it.` | With fixed sequencing the lead cannot be removed. Losing the lead's key means sealing a new application. |
 
 **Next:** [run your node on a server](operators.md).

@@ -372,6 +372,91 @@ class StateHistoryImportTest {
     }
 
     /** Rewrites the changes chunk entry of a one-chunk segment with another range, under a matching name and id. */
+    /**
+     * D9 (r16a): a snapshot imported brings the shared entry parts it references that the node lacks, each checked
+     * against its manifest and installed (with {@code entries/} fsynced) before the snapshot; the node then reads it.
+     * A source part that does not match the manifest naming it refuses the import, by the part's path, and installs
+     * nothing.
+     */
+    @Test
+    void anImportedSnapshotBringsTheEntryPartsItReferences() throws Exception {
+        StateHistorySettings folding = REPLAY.withSnapshots(10, 10);
+        StateHistoryFolder folder = replay.store.stateHistoryFolder(folding, StateHistoryArchiveFixture.CHAIN_ID,
+                replay.clock::get, () -> Long.MAX_VALUE, StateHistoryFolder.Faults.NONE);
+        for (int pass = 0; pass < 4; pass++) {
+            folder.runOnce();
+        }
+        replay.store.stopStateHistoryFolderForTesting();
+        Path replayEntries = archive(replay).resolve(StateHistorySnapshot.ENTRIES);
+        String first;
+        try (Stream<Path> listed = Files.list(replayEntries)) {
+            first = listed.map(path -> path.getFileName().toString()).filter(name -> name.startsWith("1-10-"))
+                    .findFirst().orElseThrow();
+        }
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        byte[] original = Files.readAllBytes(replayEntries.resolve(first));
+        byte[] damaged = original.clone();
+        damaged[damaged.length / 2] ^= 0x04;
+        Files.write(replayEntries.resolve(first), damaged);
+        List<String> before = segmentNames(node);
+        assertThatThrownBy(() -> StateHistoryImport.run(request(gaps), message -> { }))
+                .isInstanceOf(StateHistoryRefusal.class).hasMessageContaining("entries/" + first);
+        assertThat(segmentNames(node)).isEqualTo(before);
+        assertThat(archive(node).resolve(StateHistorySnapshot.ENTRIES).resolve(first)).doesNotExist();
+
+        Files.write(replayEntries.resolve(first), original);
+        StateHistoryImport.Report report = StateHistoryImport.run(request(gaps), message -> { });
+        assertThat(report.snapshots()).isNotEmpty();
+        assertThat(report.entryPartsImported()).contains(first);
+        for (String snapshot : report.snapshots()) {
+            for (StateHistorySnapshot.EntryPart part : StateHistoryFolderTest.manifest(archive(node)
+                    .resolve(StateHistorySnapshot.SNAPSHOTS).resolve(snapshot)).entryParts()) {
+                assertThat(Files.readAllBytes(archive(node).resolve(part.path())))
+                        .isEqualTo(Files.readAllBytes(archive(replay).resolve(part.path())));
+            }
+        }
+        try (StateHistoryRebuilder rebuilder = rebuilder(StateHistorySource.local(archive(node)), trust())) {
+            StateHistoryRebuilder.VerifyReport verified = rebuilder.verify(1, HEIGHTS, message -> { });
+            assertThat(verified.passed()).as(verified.failure()).isTrue();
+            assertThat(verified.snapshotsVerified()).isNotEmpty();
+        }
+    }
+
+    /**
+     * T7, r16a: a rerun of an import stopped after its entry parts got their names, before {@code entries/} was fsynced,
+     * finds the parts present and stages none; it still fsyncs {@code entries/} before renaming a snapshot directory.
+     */
+    @Test
+    void aRerunWithItsEntryPartsAlreadyInPlaceStillFsyncsEntriesBeforeTheSnapshots() throws Exception {
+        StateHistorySettings folding = REPLAY.withSnapshots(10, 10);
+        StateHistoryFolder folder = replay.store.stateHistoryFolder(folding, StateHistoryArchiveFixture.CHAIN_ID,
+                replay.clock::get, () -> Long.MAX_VALUE, StateHistoryFolder.Faults.NONE);
+        for (int pass = 0; pass < 4; pass++) {
+            folder.runOnce();
+        }
+        replay.store.stopStateHistoryFolderForTesting();
+        Path entries = Files.createDirectories(archive(node).resolve(StateHistorySnapshot.ENTRIES));
+        try (Stream<Path> listed = Files.list(archive(replay).resolve(StateHistorySnapshot.ENTRIES))) {
+            for (Path part : listed.filter(path -> StateHistorySnapshot.isEntryPartName(
+                    path.getFileName().toString())).toList()) {
+                Files.copy(part, entries.resolve(part.getFileName()));
+            }
+        }
+        List<String> fsyncs = new ArrayList<>();
+        StateHistoryImport.Report report = StateHistoryImport.run(request(node.queue.gaps(HEIGHTS)), message -> { },
+                path -> {
+                    fsyncs.add(path.toAbsolutePath().toString());
+                    StateHistorySealer.Fsync.DEFAULT.fsync(path);
+                });
+        assertThat(report.snapshots()).isNotEmpty();
+        assertThat(report.entryPartsImported()).isEmpty();
+        int entriesSynced = fsyncs.indexOf(entries.toAbsolutePath().toString());
+        int snapshotsSynced = fsyncs.indexOf(archive(node).resolve(StateHistorySnapshot.SNAPSHOTS).toAbsolutePath()
+                .toString());
+        assertThat(entriesSynced).as("entries/ fsynced").isNotNegative();
+        assertThat(snapshotsSynced).as("snapshots/ fsynced").isGreaterThan(entriesSynced);
+    }
+
     private static void relabelChanges(Path segment, long first, long last) throws Exception {
         StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
                 StateHistorySegment.parseName(segment).orElseThrow());

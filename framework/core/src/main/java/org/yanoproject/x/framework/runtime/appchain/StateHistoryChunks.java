@@ -33,6 +33,8 @@ import java.util.Objects;
  *   <li>write record: {@code [height, entries]}, {@code entries} = {@code [[key, value / null], ...]} in bytewise key
  *       order, exactly D2's digest preimage;</li>
  *   <li>block row: {@code [height, blockHash, timestampMs, stateRoot, prevStateRoot / null, rowCount, digest]};</li>
+ *   <li>body record (D11): {@code [height, ordinal, message]}, {@code message} the envelope's CBOR array exactly as
+ *       the block carries it, in block order;</li>
  *   <li>snapshot entry: {@code [key, value]}, in bytewise key order.</li>
  * </ul>
  *
@@ -47,6 +49,17 @@ final class StateHistoryChunks {
     static final String SUFFIX = ".zst";
     /** The most uncompressed bytes one chunk can have: what one Java array holds. */
     static final long MAX_RAW_BYTES = Integer.MAX_VALUE - 16;
+    /**
+     * The most uncompressed bytes a reader accepts for one body chunk (D11): the chunk bound, or one record of the
+     * largest message a block can carry.
+     */
+    static final long MAX_BODY_CHUNK_BYTES = Math.max(CHUNK_MAX_BYTES,
+            (long) org.yanoproject.x.framework.api.appchain.AppChainConfig.MAX_MESSAGE_BYTES + 64);
+    /** Structural limits of one archived message: the envelope is a flat array of scalars and byte strings. */
+    private static final org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight.Limits
+            MESSAGE_LIMITS = new org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight.Limits(
+            (int) org.yanoproject.x.framework.api.appchain.AppChainConfig.MAX_BLOCK_BYTES, 4, 64, 32,
+            (int) org.yanoproject.x.framework.api.appchain.AppChainConfig.MAX_BLOCK_BYTES);
     private static final HexFormat HEX = HexFormat.of();
 
     private StateHistoryChunks() {
@@ -195,6 +208,170 @@ final class StateHistoryChunks {
     static void encodeEntry(byte[] key, byte[] value, RecordBuffer out) {
         out.reset();
         new CanonicalCborWriter(out).writeArrayHeader(2).writeBytes(key).writeBytes(value);
+    }
+
+    /**
+     * The envelope of {@code message} as a block carries it: {@code AppMsgSubmissionSerializers.serializeAppMessage}
+     * in canonical CBOR, the bytes {@code AppBlockCodec.serialize} writes for it.
+     */
+    static byte[] encodeMessage(com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage message) {
+        return com.bloxbean.cardano.yaci.core.util.CborSerializationUtil.serialize(
+                com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.serializers.AppMsgSubmissionSerializers
+                        .serializeAppMessage(message));
+    }
+
+    /**
+     * Decodes an archived envelope (D11), refusing ({@link IllegalArgumentException}) anything that is not one
+     * envelope in exactly the canonical encoding a block carries.
+     */
+    static com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage decodeMessage(byte[] encoded) {
+        if (!org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight.accepts(encoded,
+                MESSAGE_LIMITS)) {
+            throw new IllegalArgumentException("an archived message is not one bounded CBOR item");
+        }
+        com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage message;
+        try {
+            message = com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.serializers.AppMsgSubmissionSerializers
+                    .deserializeAppMessage((co.nstant.in.cbor.model.Array)
+                            com.bloxbean.cardano.yaci.core.util.CborSerializationUtil.deserializeOne(encoded));
+        } catch (RuntimeException malformed) {
+            throw new IllegalArgumentException("an archived message is not an app message envelope", malformed);
+        }
+        if (!Arrays.equals(encoded, encodeMessage(message))) {
+            throw new IllegalArgumentException("an archived message is not in its canonical encoding");
+        }
+        return message;
+    }
+
+    /** Encodes the body record {@code [height, ordinal, message]} into {@code out}, which is reset first. */
+    static void encodeBodyRecord(long height, int ordinal, byte[] message, RecordBuffer out) {
+        out.reset();
+        new CanonicalCborWriter(out).writeArrayHeader(3).writeUint(height).writeUint(ordinal).writeRaw(message);
+    }
+
+    /** One body record (D11): the message's envelope bytes as the block carries them. */
+    record BodyRecord(long height, int ordinal, byte[] message) {
+    }
+
+    /**
+     * The body records of one decoded chunk, read one at a time. The header {@code [height, ordinal, …]} must be
+     * canonical, and the message one bounded CBOR item; the message's own shape is checked by
+     * {@link #decodeMessage} or by comparing its bytes. Anything else is an {@link IllegalArgumentException}.
+     */
+    static final class BodyRecords {
+        private final byte[] chunk;
+        private int at;
+
+        BodyRecords(byte[] chunk) {
+            this.chunk = chunk;
+        }
+
+        boolean hasNext() {
+            return at < chunk.length;
+        }
+
+        BodyRecord next() {
+            if ((chunk[at] & 0xff) != 0x83) {
+                throw new IllegalArgumentException("a body record is not a three-element array");
+            }
+            at++;
+            long height = readUint();
+            long ordinal = readUint();
+            if (ordinal >= org.yanoproject.x.framework.api.appchain.AppChainConfig.MAX_BLOCK_MESSAGES) {
+                throw new IllegalArgumentException("a body record's ordinal " + ordinal + " is above any block's");
+            }
+            int start = at;
+            at = itemEnd(chunk, start, chunk.length);
+            return new BodyRecord(height, (int) ordinal, Arrays.copyOfRange(chunk, start, at));
+        }
+
+        /** A canonical (shortest form) unsigned integer. */
+        private long readUint() {
+            if (at >= chunk.length) {
+                throw new IllegalArgumentException("a body record ends early");
+            }
+            int initial = chunk[at++] & 0xff;
+            if (initial >>> 5 != 0) {
+                throw new IllegalArgumentException("a body record's header is not an unsigned integer");
+            }
+            int info = initial & 0x1f;
+            if (info < 24) {
+                return info;
+            }
+            if (info > 27) {
+                throw new IllegalArgumentException("a body record's header is malformed");
+            }
+            int length = 1 << (info - 24);
+            if (at + length > chunk.length) {
+                throw new IllegalArgumentException("a body record ends early");
+            }
+            long value = 0;
+            for (int index = 0; index < length; index++) {
+                value = value << 8 | chunk[at++] & 0xff;
+            }
+            long minimum = info == 24 ? 24 : 1L << (8 * (length / 2));
+            if (value < minimum) {
+                throw new IllegalArgumentException("a body record's header is not in its shortest form");
+            }
+            return value;
+        }
+    }
+
+    /**
+     * The offset just past the one CBOR data item at {@code offset}, which must end by {@code end}. Definite lengths
+     * only; every length is checked against the bytes left before anything is skipped.
+     */
+    static int itemEnd(byte[] bytes, int offset, int end) {
+        long pending = 1;
+        int at = offset;
+        while (pending > 0) {
+            if (at >= end) {
+                throw new IllegalArgumentException("a CBOR item ends early");
+            }
+            int initial = bytes[at++] & 0xff;
+            int major = initial >>> 5;
+            int info = initial & 0x1f;
+            long argument;
+            if (info < 24) {
+                argument = info;
+            } else if (info <= 27) {
+                int length = 1 << (info - 24);
+                if (at + length > end) {
+                    throw new IllegalArgumentException("a CBOR item ends early");
+                }
+                argument = 0;
+                for (int index = 0; index < length; index++) {
+                    argument = argument << 8 | bytes[at++] & 0xff;
+                }
+                if (argument < 0) {
+                    throw new IllegalArgumentException("a CBOR length is out of range");
+                }
+            } else {
+                throw new IllegalArgumentException("an indefinite or reserved CBOR item");
+            }
+            pending--;
+            long left = end - at;
+            switch (major) {
+                case 2, 3 -> {
+                    if (argument > left) {
+                        throw new IllegalArgumentException("a CBOR string is longer than its record");
+                    }
+                    at += (int) argument;
+                }
+                case 4, 5 -> {
+                    long items = major == 4 ? argument : argument * 2;
+                    if (items > left || argument > left) {
+                        throw new IllegalArgumentException("a CBOR container is longer than its record");
+                    }
+                    pending += items;
+                }
+                case 6 -> pending++;
+                default -> {
+                    // Integers and simple values: the argument was their whole content.
+                }
+            }
+        }
+        return at;
     }
 
     /** A decoded write record and D2's digest of it. */

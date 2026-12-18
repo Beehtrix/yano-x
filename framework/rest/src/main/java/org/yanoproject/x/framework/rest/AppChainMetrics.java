@@ -62,7 +62,7 @@ import java.util.concurrent.TimeUnit;
  *   yano_appchain_peer_priority_queue{chain,peer} gauge (consensus/anchor priority lane; ADR-060 D2)
  *   yano_appchain_peer_held_back{chain,peer} gauge (ordinary messages waiting for agent room, in order)
  *   yano_appchain_stalled{chain}             gauge (0/1 — peer ahead, no progress)
- *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − last anchored height)
+ *   yano_appchain_anchor_lag_blocks{chain}   gauge (tip − newest canonical anchored height)
  *   yano_appchain_sink_lag_blocks{chain,sink} gauge (tip − sink cursor)
  *   yano_appchain_composite_profile_epoch{chain} gauge
  *   yano_appchain_composite_governance_proposal_state{chain} gauge
@@ -705,6 +705,25 @@ public class AppChainMetrics {
                         h -> h.number("deletedSegments"))
                 .tag("chain", chain)
                 .description("Local segments deleted by retention once every store held them")
+                .register(registry);
+        // ADR-076 D11: the body archive (0 on a node without storage.history.archive-bodies).
+        Gauge.builder("yano.appchain.storage.history.bodies.cursor", history, h -> h.number("bodyCursor"))
+                .tag("chain", chain)
+                .description("Highest height whose message bodies were stripped into the state history archive")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.archived.through", history,
+                        h -> h.number("archivedThrough"))
+                .tag("chain", chain)
+                .description("Highest height whose bodies the archive holds in a checked copy in every store")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.strip.held", history, h -> h.flag("stripHeld"))
+                .tag("chain", chain)
+                .description("1 while body stripping is held (see storage.history.stripHeldBy)")
+                .register(registry);
+        Gauge.builder("yano.appchain.storage.history.bodies.segments.refused", history,
+                        h -> h.number("bodySegmentsRefused"))
+                .tag("chain", chain)
+                .description("Segments whose body part did not match this node's blocks in this run")
                 .register(registry);
     }
 

@@ -497,6 +497,7 @@ public final class AppLedgerStore implements AutoCloseable {
                 settings.directory(path), clockMs, faults, log);
         sealer.storeCoverage(uploader::coverage);
         folder.storeCopies(uploader);
+        sealer.bodies().ifPresent(bodies -> bodies.stores(uploader));
         this.stateHistoryUploader = uploader;
         return uploader;
     }
@@ -1631,10 +1632,25 @@ public final class AppLedgerStore implements AutoCloseable {
      * @return number of blocks pruned
      */
     int pruneBodiesBelow(long toHeight) {
+        return pruneBodiesBelow(toHeight, Long.MAX_VALUE, Long.MAX_VALUE);
+    }
+
+    /**
+     * As {@link #pruneBodiesBelow(long)}, stopping, checked between blocks, after {@code maxBlocks} blocks or once
+     * {@code budgetNanos} have passed (ADR-076 D11 rule 4): each block is one batch with the cursor, so stopping
+     * anywhere is safe and the next call continues from the cursor.
+     */
+    int pruneBodiesBelow(long toHeight, long maxBlocks, long budgetNanos) {
         long from = pruneCursor() + 1;
         int pruned = 0;
+        long started = System.nanoTime();
+        long examined = 0;
         try {
             for (long h = from; h <= toHeight; h++) {
+                if (examined >= maxBlocks || examined > 0 && System.nanoTime() - started >= budgetNanos) {
+                    break;
+                }
+                examined++;
                 byte[] bytes = db.get(blocksCf, heightKey(h));
                 if (bytes == null) {
                     continue;

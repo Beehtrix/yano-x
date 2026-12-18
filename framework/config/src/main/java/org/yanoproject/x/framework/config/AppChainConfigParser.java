@@ -106,7 +106,7 @@ public final class AppChainConfigParser {
                     "storage.history.segment-max-seconds",
                     "storage.history.snapshot-every-heights", "storage.history.snapshot-keep",
                     "storage.history.public-url", "storage.history.stores", "storage.history.local-retention",
-                    "storage.history.upload-max-mbps"));
+                    "storage.history.upload-max-mbps", "storage.history.archive-bodies"));
 
     /*
      * Runtime-owned exact keys inside OPEN namespaces. The namespace stays open for plugin

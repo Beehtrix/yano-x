@@ -419,6 +419,9 @@ class AppChainProofResourceTest {
         if (type == char.class) {
             return '\0';
         }
+        if (type == long.class) {
+            return 0L;
+        }
         return 0;
     }
 

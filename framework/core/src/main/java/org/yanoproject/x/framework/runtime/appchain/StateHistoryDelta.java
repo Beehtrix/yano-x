@@ -23,6 +23,12 @@ final class StateHistoryDelta implements AutoCloseable {
         void accept(byte[] key, byte[] value) throws Exception;
     }
 
+    /** Receives each height's per-block entry put, in height order. */
+    @FunctionalInterface
+    interface BlockEntrySink {
+        void accept(long height, byte[] key, byte[] value) throws Exception;
+    }
+
     private final StateHistoryScratch store;
     private long rows;
 
@@ -36,10 +42,25 @@ final class StateHistoryDelta implements AutoCloseable {
      */
     static StateHistoryDelta build(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces,
                                    long maxHeightBytes, Path directory, BooleanSupplier stopping) throws Exception {
+        return build(view, pieces, maxHeightBytes, directory, stopping, null);
+    }
+
+    /**
+     * As {@link #build(StateHistoryArchiveView, List, long, Path, BooleanSupplier)}; with {@code blockEntries}, each
+     * height's per-block entry put (its one write under the entry prefix, which the reader checked) goes to it in
+     * height order instead of into the delta: a fold writes those to entry parts (D5, r16).
+     */
+    static StateHistoryDelta build(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces,
+                                   long maxHeightBytes, Path directory, BooleanSupplier stopping,
+                                   BlockEntrySink blockEntries) throws Exception {
         StateHistoryDelta delta = new StateHistoryDelta(StateHistoryScratch.create(directory));
         try (WriteBatch batch = new WriteBatch()) {
             view.readHeights(pieces, maxHeightBytes, stopping, (height, entries) -> {
                 for (StateChangeRecordCodec.Entry entry : entries) {
+                    if (blockEntries != null && StateHistorySnapshot.isEntryKey(entry.key())) {
+                        blockEntries.accept(height, entry.key(), entry.value());
+                        continue;
+                    }
                     byte[] value = entry.value();
                     byte[] tagged = new byte[value == null ? 1 : value.length + 1];
                     tagged[0] = value == null ? DELETE : PUT;

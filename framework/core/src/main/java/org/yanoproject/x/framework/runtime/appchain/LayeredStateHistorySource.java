@@ -48,6 +48,17 @@ final class LayeredStateHistorySource implements StateHistorySource {
     }
 
     @Override
+    public long entrySize(String name) throws IOException {
+        long size = local.entrySize(name);
+        return size >= 0 ? size : fallback.entrySize(name);
+    }
+
+    @Override
+    public Path entryFile(String name) throws IOException {
+        return local.entrySize(name) >= 0 ? local.entryFile(name) : fallback.entryFile(name);
+    }
+
+    @Override
     public boolean marked(String marker, Kind kind, String name) {
         return local.marked(marker, kind, name);
     }
