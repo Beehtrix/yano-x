@@ -521,6 +521,131 @@ class StateHistoryBodyArchiveTest {
         assertThat(again.chain.store.block(2_001).orElseThrow().messages().get(0).getBody()).isNotEmpty();
     }
 
+    /**
+     * N8: a coverage pass spends at most its time budget on segments it has not checked yet, and always checks one;
+     * the next pass continues, so a large backlog is checked over several passes.
+     */
+    @Test
+    void aCoveragePassStopsAtItsTimeBudgetAndTheNextContinues() throws Exception {
+        Fixture fixture = fixture("budget", SETTINGS, new MemoryHistoryStore());
+        commit(fixture.chain, 22, 2);
+        fixture.sealer.runOnce(); // 1-5, 6-10, 11-15, 16-20
+        fixture.uploader.runOnce();
+        fixture.bodies().horizon(() -> 22);
+        // Every reading of the clock is a budget later: each pass makes the one check it always may, then stops.
+        fixture.bodies().nanoClock(() -> fixture.nanos().addAndGet(StateHistoryBodyArchive.PASS_BUDGET_NANOS + 1));
+        for (long through : new long[]{5, 10, 15}) {
+            fixture.sealer.checkNow();
+            StateHistoryBodyArchive.Published published = fixture.bodies().published().orElseThrow();
+            assertThat(published.through()).isEqualTo(through);
+            assertThat(published.heldBy()).contains("time budget is spent at height " + (through + 1));
+        }
+        fixture.sealer.checkNow();
+        assertThat(fixture.bodies().published().orElseThrow().through()).isEqualTo(20);
+        assertThat(fixture.bodies().published().orElseThrow().heldBy()).doesNotContain("time budget");
+        assertThat(fixture.status()).containsEntry("bodySegmentsChecked", 4).containsEntry("bodySegmentsStoreChecked",
+                4);
+    }
+
+    /**
+     * T20's latency clause: with a cold backlog of large blocks, each strip tick on the runtime's single-thread
+     * executor stops at 1,000 blocks or about 250 ms, and a proposal sharing that executor waits at most for one
+     * tick; the median proposal waits as long as without strips.
+     */
+    @Test
+    void aColdLargeBacklogKeepsEveryTickBoundedAndProposalsWaitAtMostOneTick() throws Exception {
+        int backlog = 2_400;
+        StateHistoryTestChain building = StateHistoryTestChain.open(directory.resolve("cold"),
+                SETTINGS.withSealing(10_000, 1L << 30, 900));
+        for (int height = 0; height < backlog; height++) {
+            building.commit(Map.of(), StateHistoryTestChain.signedMessages(CHAIN, "payments", senderSeq + 1, 16,
+                    4_096));
+            senderSeq += 16;
+        }
+        // Cold: a restart, so no block of the backlog is in the store's caches.
+        StateHistoryTestChain chain = building.reopen();
+        closing.add(chain);
+        java.util.concurrent.ScheduledExecutorService executor =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        closing.add(executor::shutdownNow);
+        long proposalPeriodMs = 100;
+
+        List<Long> baseline = proposals(chain, executor, proposalPeriodMs, 20, null);
+
+        List<long[]> ticks = java.util.Collections.synchronizedList(new ArrayList<>());
+        Runnable tick = () -> {
+            long before = chain.store.pruneCursor();
+            if (before >= backlog) {
+                return;
+            }
+            long started = System.nanoTime();
+            chain.store.pruneBodiesBelow(backlog, AppLedgerRuntime.BODY_STRIP_MAX_BLOCKS,
+                    AppLedgerRuntime.BODY_STRIP_BUDGET_NANOS);
+            ticks.add(new long[]{chain.store.pruneCursor() - before, System.nanoTime() - started});
+        };
+        List<Long> stripping = proposals(chain, executor, proposalPeriodMs, Integer.MAX_VALUE,
+                () -> chain.store.pruneCursor() >= backlog, tick);
+
+        assertThat(chain.store.pruneCursor()).isEqualTo(backlog);
+        assertThat(ticks).as("the backlog takes more than one tick").hasSizeGreaterThan(1);
+        for (long[] one : ticks) {
+            assertThat(one[0]).as("blocks in one tick").isLessThanOrEqualTo(AppLedgerRuntime.BODY_STRIP_MAX_BLOCKS);
+            // About 250 ms: the budget is checked between blocks, so one cold block may run past it.
+            assertThat(TimeUnit.NANOSECONDS.toMillis(one[1])).as("one tick, ms").isLessThan(500);
+        }
+        // A proposal never waits longer than one tick, and the median one meets none.
+        long slowestTick = ticks.stream().mapToLong(one -> one[1]).max().orElse(0);
+        assertThat(median(stripping)).as("median proposal wait, ns").isLessThanOrEqualTo(
+                2 * median(baseline) + TimeUnit.MILLISECONDS.toNanos(25));
+        assertThat(java.util.Collections.max(stripping)).as("longest proposal wait, ns").isLessThanOrEqualTo(
+                Math.max(java.util.Collections.max(baseline), slowestTick) + TimeUnit.MILLISECONDS.toNanos(200));
+        System.out.printf("T20 latency: %d ticks, slowest %d ms; proposal wait p50/max %d/%d ms without a strip,"
+                        + " %d/%d ms with it%n", ticks.size(), TimeUnit.NANOSECONDS.toMillis(slowestTick),
+                TimeUnit.NANOSECONDS.toMillis(median(baseline)),
+                TimeUnit.NANOSECONDS.toMillis(java.util.Collections.max(baseline)),
+                TimeUnit.NANOSECONDS.toMillis(median(stripping)),
+                TimeUnit.NANOSECONDS.toMillis(java.util.Collections.max(stripping)));
+    }
+
+    /**
+     * Commits a small block {@code periodMs} after the previous one ended, on {@code executor}, as the runtime
+     * schedules its proposal, and returns how long each waited past its due time to start: {@code count} of them, or,
+     * with {@code tick} also run on the executor every 20 periods (the retention tick's 30 s against 1 s blocks,
+     * scaled), until {@code done}. A commit's own duration (a slow fsync) is not a wait; only what holds the
+     * executor is.
+     */
+    private List<Long> proposals(StateHistoryTestChain chain, java.util.concurrent.ScheduledExecutorService executor,
+                                 long periodMs, int count, java.util.function.BooleanSupplier done, Runnable... tick)
+            throws Exception {
+        List<Long> waits = java.util.Collections.synchronizedList(new ArrayList<>());
+        java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
+        long period = TimeUnit.MILLISECONDS.toNanos(periodMs);
+        long[] due = {System.nanoTime() + period};
+        java.util.concurrent.ScheduledFuture<?> proposing = executor.scheduleWithFixedDelay(() -> {
+            waits.add(Math.max(0, System.nanoTime() - due[0]));
+            chain.commit(Map.of(), StateHistoryTestChain.signedMessages(CHAIN, "payments", ++senderSeq, 1, 40));
+            due[0] = System.nanoTime() + period;
+            if (waits.size() >= count || done != null && done.getAsBoolean()) {
+                finished.countDown();
+            }
+        }, periodMs, periodMs, TimeUnit.MILLISECONDS);
+        java.util.concurrent.ScheduledFuture<?> ticking = tick.length == 0 ? null
+                : executor.scheduleWithFixedDelay(tick[0], periodMs / 2, 20 * periodMs, TimeUnit.MILLISECONDS);
+        assertThat(finished.await(240, TimeUnit.SECONDS)).isTrue();
+        proposing.cancel(false);
+        if (ticking != null) {
+            ticking.cancel(false);
+        }
+        executor.submit(() -> { }).get(); // the last run has finished
+        return new ArrayList<>(waits);
+    }
+
+    private static long median(List<Long> values) {
+        List<Long> sorted = new ArrayList<>(values);
+        java.util.Collections.sort(sorted);
+        return sorted.get(sorted.size() / 2);
+    }
+
     /** D11: without a store the archive is DEGRADED and nothing is strippable. */
     @Test
     void noStoreIsDegradedAndStripsNothing() throws Exception {

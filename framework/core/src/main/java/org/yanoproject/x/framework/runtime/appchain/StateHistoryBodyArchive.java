@@ -37,10 +37,11 @@ import java.util.function.LongSupplier;
  * </ul>
  * <p>The walk is contiguous from the body cursor and stops at the first height without such a segment (a gap, a
  * segment without a body part, a check that failed or is not yet made), and it only looks at segments the horizon of
- * rules 1 and 2 has reached, so the checks run as segments enter it. It never passes a height this node still has
- * queued for sealing (it stops below the oldest one, whatever a store holds), and a segment that ends above this
- * node's tip is not yet a candidate. Where a local copy covers a height only local copies are tried; a segment is
- * fetched only for a height no local copy covers. Nothing is persisted: after a restart
+ * rules 1 and 2 has reached, so the checks run as segments enter it; a pass checks new segments for at most
+ * {@link #PASS_BUDGET_NANOS} (at least one), and the next pass continues where it stopped. It never passes a height
+ * this node still has queued for sealing (it stops below the oldest one, whatever a store holds), and a segment that
+ * ends above this node's tip is not yet a candidate. Where a local copy covers a height only local copies are tried;
+ * a segment is fetched only for a height no local copy covers. Nothing is persisted: after a restart
  * archived-through starts at the body cursor. The value is published with its monotonic time; the retention tick
  * ignores one older than two coverage passes ({@link #strippableThrough}). Nothing here strips: the tick does, on
  * the runtime's executor.</p>
@@ -92,6 +93,13 @@ final class StateHistoryBodyArchive {
      */
     record Published(long cursor, long through, long atMs, long atNanos, String heldBy) {
     }
+
+    /**
+     * The time one coverage pass may spend on segments it has not checked yet (fetches, node-side and store checks):
+     * once spent, the pass publishes what it reached and the next pass continues, so a large backlog is checked over
+     * several passes and the sealer thread goes on sealing. A pass always makes at least one such check.
+     */
+    static final long PASS_BUDGET_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
 
     static final String NO_STORE = "no history store is configured (storage.history.stores): with the body archive, "
             + "bodies are stripped only once every store holds a checked copy";
@@ -214,6 +222,8 @@ final class StateHistoryBodyArchive {
         long sealedBelow = oldestQueued.getAsLong();
         long at = cursor;
         String heldBy = null;
+        boolean checked = false;
+        walk:
         while (!stopping) {
             long next = at + 1;
             if (next > tip || next > rules) {
@@ -256,6 +266,14 @@ final class StateHistoryBodyArchive {
             String reason = null;
             StateHistoryArchiveView.Segment passed = null;
             for (StateHistoryArchiveView.Segment candidate : candidates) {
+                boolean unchecked = !nodeChecked.contains(candidate.name())
+                        || !storeChecked.contains(candidate.name());
+                if (unchecked && checked && nanoClock.getAsLong() - nowNanos > PASS_BUDGET_NANOS) {
+                    heldBy = "this coverage pass's time budget is spent at height " + next + "; the next pass "
+                            + "continues";
+                    break walk;
+                }
+                checked |= unchecked;
                 String why = qualify(candidate, localSegments, cursor, current);
                 if (why == null) {
                     passed = candidate;
