@@ -2259,6 +2259,10 @@ starts with the original genesis list and derives its own membership from the
 chain. `POST /admin/members/reset` is a loudly logged local trust-model
 deviation for ordinary governed-membership chains and is disabled when a
 governed composite profile requires authenticated membership continuity.
+Do not add a removed key back within `yano.app-chain.max-ttl-seconds` of its
+removal: a removed member answers its own pending messages `410` (resubmit)
+on the assumption that the key stays out, and a re-added key could still get
+such a message finalized after the client resubmitted it.
 
 **Static mode runbook (the property's default; `./yano.sh appchain new`
 defaults to `--membership governed`)**: staged and operator-coordinated. The
@@ -2293,11 +2297,12 @@ example 2-of-3):
 2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
    the new seed, add X′ to its `yano.app-chain.members` list, set its
    `yano.app-chain.threshold` to the threshold now in effect (`GET
-   /app-chain/admin/members`), and restart it. A static node whose own key is
-   not in its configured list starts as a follower (`role: follower`) and
-   never votes; check status after the restart. The configured list and
-   threshold are validated together at start; once started, the persisted
-   epochs override both.
+   /app-chain/admin/members`), and restart it. A node whose key is not in
+   the membership in effect (the persisted epochs once a static change has
+   been applied, otherwise the configured list) starts as a follower
+   (`role: follower`) and never votes; check status after the restart. The
+   configured list and threshold are validated together at start; once
+   started, the persisted epochs override both.
    It now signs with X′, which every node already accepts, and the old key
    falls silent.
 3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):

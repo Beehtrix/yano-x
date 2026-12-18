@@ -67,9 +67,9 @@ The ledger checks this node's settings when it starts. A refusal names the setti
     counted);
   - on a mainnet domain, at least one target must be `independent=true`.
 
-  Proof pruning needs no setting here. Every tier prunes trie versions below its window, and every tier keeps the
-  trie version of every anchored height from the latest L1-stable anchor on (ADR-071 D9), which holds the spent
-  anchor's root the change-set check reads.
+  Proof pruning needs no setting here. On an MPF chain every tier prunes trie versions below its window (a
+  `classic-jmt` chain keeps every version), and every tier keeps the trie version of every anchored height from the
+  latest L1-stable anchor on (ADR-071 D9), which holds the spent anchor's root the change-set check reads.
 - **`published`**, on the anchoring node, when the chain has `forced.*` settings:
   `anchor.max-interval-minutes + anchor.publication.publish-timeout-ms + anchor.publication.verify-timeout-ms` must be
   at most a tenth of `min(forced.heartbeat-timeout-ms, forced.deadline-ms)`.

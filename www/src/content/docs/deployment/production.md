@@ -243,8 +243,8 @@ nesting).
   the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
   is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
   pass: the mark does not resume across restarts.
-- When upgrading: on its first start with this build, an existing node on the default `archive` tier runs its first
-  trie prune about 60 seconds after the start. To keep older trie versions through the upgrade, set
+- When upgrading: on its first start with this build, an existing node of an MPF chain on the default `archive` tier
+  runs its first trie prune about 60 seconds after the start. To keep older trie versions through the upgrade, set
   `state.proof-pruning.retain-heights` before that first start.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
   an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
