@@ -361,8 +361,11 @@ public final class AppChainClient {
     /**
      * The id a message accepted as {@code messageId} is carried under on this node, read through
      * {@code GET messages/{id}}, the one resolver of re-sequenced ids (ADR 008.1.1 I1.2b): the finalized message's id,
-     * or the node's {@code currentMessageId} while none is final here. Every other message-id-keyed read (receipts,
-     * proofs) is keyed by that id. Empty when this node knows nothing of the id.
+     * or the node's {@code currentMessageId} while none is final here or its body was pruned (410 {@code PRUNED}).
+     * Every other message-id-keyed read (receipts, proofs) is keyed by that id. Empty when this node knows nothing of
+     * the id, or when it pruned the message ids of the id's range (410 {@code PRUNED} without a current id).
+     *
+     * @throws AppChainClientException when the node dropped the message as stale: it can never be finalized; resubmit
      */
     public Optional<String> currentMessageId(byte[] messageId) {
         byte[] requested = Objects.requireNonNull(messageId, "messageId").clone();
@@ -379,6 +382,10 @@ public final class AppChainClient {
             }
             JsonNode body = response.body().isBlank() ? objectMapper.createObjectNode()
                     : objectMapper.readTree(response.body());
+            if ("DROPPED_STALE".equals(body.path("status").asText())) {
+                throw new AppChainClientException("Message " + Hex.encode(requested)
+                        + " was dropped as stale; resubmit");
+            }
             String current = body.path(status == 200 ? "messageId" : "currentMessageId").asText("");
             return current.matches("[0-9a-f]{64}") ? Optional.of(current) : Optional.empty();
         } catch (AppChainClientException e) {

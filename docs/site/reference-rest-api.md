@@ -234,10 +234,11 @@ the history window the node names only where history starts:
 ```
 
 For a short time a message can have its body stripped while the node still
-holds its id; it then answers with its position:
+holds its id; it then answers with its position and `currentMessageId`, the id
+it is finalized under (the re-sequenced copy's id when an old id was asked):
 
 ```json
-{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
+{"code": "PRUNED", "currentMessageId": "…", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
 ```
 
 | Route | When |

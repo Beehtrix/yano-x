@@ -5,6 +5,8 @@ import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.api.model.Utxo;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.yanoproject.x.assetpayments.contracts.AssetControlsV1;
 import org.yanoproject.x.assetpayments.contracts.AssetPaymentsContract;
 import org.yanoproject.x.assetpayments.contracts.ControlRecords;
@@ -116,6 +118,7 @@ import java.util.Set;
  * {@code GOVERNED}.
  */
 final class AssetPaymentsDomainApi implements DomainApi {
+    private static final Logger LOG = LoggerFactory.getLogger(AssetPaymentsDomainApi.class);
     static final String BASE = "chains/{chain_id}/payments/";
     static final String INFO = "payments.info";
     static final String ACCOUNT = "payments.account";
@@ -627,6 +630,10 @@ final class AssetPaymentsDomainApi implements DomainApi {
                 || lookup.status() == OutcomeProofLookup.Status.STATE_PRUNED)) {
             // Newer than the latest anchor, or the anchor's root version is not held on this node: prove it under
             // this response's committed root instead, labelled so.
+            if (lookup.status() == OutcomeProofLookup.Status.STATE_PRUNED) {
+                LOG.debug("Receipt {} on chain '{}': the latest anchor's root at height {} is not held here; proved "
+                        + "under the committed root", intentId.hex(), chain.id(), anchor.get().anchoredHeight());
+            }
             anchor = Optional.empty();
             lookup = lookup(chain, source, intentId, recordHeight, recordOrdinal, committed);
         }

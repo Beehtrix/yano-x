@@ -13,6 +13,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Demo-only walkthrough of the release-matched Java client against a running
@@ -219,30 +220,20 @@ public final class ShowcaseAuthMapClientDemo {
         int applied = 0;
         int rejected = 0;
         long deadline = System.currentTimeMillis() + 120_000;
+        StdlibAppChainClient.VerifiedOutcome<AuthenticatedMapContract.Receipt> last = null;
         for (String messageId : accepted) {
-            byte[] id = HEX.parseHex(messageId);
-            while (true) {
-                var receipt = stdlib.authenticatedMapReceipt(id);
-                if (receipt.isPresent()) {
-                    if (receipt.get().value().status()
-                            == AuthenticatedMapContract.RECEIPT_APPLIED) {
-                        applied++;
-                    } else {
-                        rejected++;
-                    }
-                    break;
-                }
-                if (System.currentTimeMillis() > deadline) {
-                    throw new IllegalStateException(
-                            "finality polling timed out with " + applied
-                                    + " applied so far");
-                }
-                Thread.sleep(500);
+            int appliedSoFar = applied;
+            last = awaitReceipt(stdlib, HEX.parseHex(messageId), deadline).orElseThrow(() ->
+                    new IllegalStateException("finality polling timed out with " + appliedSoFar
+                            + " applied so far"));
+            if (last.value().status() == AuthenticatedMapContract.RECEIPT_APPLIED) {
+                applied++;
+            } else {
+                rejected++;
             }
         }
         long totalMillis = (System.nanoTime() - started) / 1_000_000;
-        long height = stdlib.authenticatedMapReceipt(HEX.parseHex(accepted.peek()))
-                .orElseThrow().proof().stateHeight();
+        long height = last == null ? 0 : last.proof().stateHeight();
         System.out.printf(
                 "finalized: %d applied, %d rejected in %d ms end to end "
                         + "(%.1f applied/s), committed height now %d%n",
@@ -304,39 +295,45 @@ public final class ShowcaseAuthMapClientDemo {
     }
 
     /**
-     * Polls the command's receipt. Receipts are keyed by the id the message was finalized under: on the first miss the
-     * accepted id is resolved once through {@code GET messages/{id}}, since the node may have re-sequenced it under a
-     * new id (ADR 008.1.1 I1.2b), and the current id is polled from then on.
+     * Polls a command's receipt until {@code deadlineMillis}. Receipts are keyed by the id the message was finalized
+     * under, and the node may re-sequence an accepted message under a new id (ADR 008.1.1 I1.2b), even more than
+     * once: after every miss the id is resolved again through {@code GET messages/{id}} and the answer is polled
+     * next. A message the node dropped as stale fails here. Empty when the deadline passes.
      */
+    private static Optional<StdlibAppChainClient.VerifiedOutcome<AuthenticatedMapContract.Receipt>> awaitReceipt(
+            StdlibAppChainClient stdlib, byte[] messageId, long deadlineMillis) throws InterruptedException {
+        byte[] current = messageId;
+        while (true) {
+            var receipt = stdlib.authenticatedMapReceipt(current);
+            if (receipt.isPresent()) {
+                return receipt;
+            }
+            byte[] asked = current;
+            current = stdlib.client().currentMessageId(asked).map(HEX::parseHex).orElse(asked);
+            if (!Arrays.equals(current, asked)) {
+                System.out.println("message re-sequenced: " + HEX.formatHex(asked) + " -> "
+                        + HEX.formatHex(current));
+                continue; // read the receipt under the new id at once
+            }
+            if (System.currentTimeMillis() > deadlineMillis) {
+                return Optional.empty();
+            }
+            Thread.sleep(500);
+        }
+    }
+
     private static void awaitApplied(StdlibAppChainClient stdlib, byte[] messageId)
             throws InterruptedException {
-        boolean resolved = false;
-        for (int attempt = 0; attempt < 60; attempt++) {
-            var receipt = stdlib.authenticatedMapReceipt(messageId);
-            if (receipt.isEmpty() && !resolved) {
-                resolved = true;
-                byte[] asked = messageId;
-                messageId = stdlib.client().currentMessageId(asked).map(HEX::parseHex).orElse(asked);
-                if (!Arrays.equals(messageId, asked)) {
-                    System.out.println("message re-sequenced: " + HEX.formatHex(asked) + " -> "
-                            + HEX.formatHex(messageId));
-                    receipt = stdlib.authenticatedMapReceipt(messageId);
-                }
-            }
-            if (receipt.isPresent()) {
-                var value = receipt.get().value();
-                System.out.println("state machine "
-                        + (value.status() == AuthenticatedMapContract.RECEIPT_APPLIED
-                        ? "APPLIED" : "REJECTED (error " + value.errorCode() + ")")
-                        + " at height " + value.height());
-                if (value.status() != AuthenticatedMapContract.RECEIPT_APPLIED) {
-                    throw new IllegalStateException("command was rejected");
-                }
-                return;
-            }
-            Thread.sleep(1_000);
+        var value = awaitReceipt(stdlib, messageId, System.currentTimeMillis() + 60_000)
+                .orElseThrow(() -> new IllegalStateException("command did not finalize within 60 seconds"))
+                .value();
+        System.out.println("state machine "
+                + (value.status() == AuthenticatedMapContract.RECEIPT_APPLIED
+                ? "APPLIED" : "REJECTED (error " + value.errorCode() + ")")
+                + " at height " + value.height());
+        if (value.status() != AuthenticatedMapContract.RECEIPT_APPLIED) {
+            throw new IllegalStateException("command was rejected");
         }
-        throw new IllegalStateException("command did not finalize within 60 seconds");
     }
 
     private static void printEntry(StdlibAppChainClient stdlib, String collectionId,

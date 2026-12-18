@@ -6,18 +6,25 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
+import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.PendingMessageStatus;
+import org.yanoproject.x.framework.api.appchain.evidence.EvidenceBundle;
+import org.yanoproject.x.framework.api.appchain.topics.TopicState;
+import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
 import org.yanoproject.x.framework.api.appchain.proof.MessageProofPackageV1;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** GET messages/{id} for ids this node accepted but did not finalize under that id (ADR 008.1.1, I1.2b). */
 class AppChainMessageStatusResourceTest {
@@ -96,6 +103,11 @@ class AppChainMessageStatusResourceTest {
                 assertEquals(NEW, body.get("currentMessageId"));
             }
         }
+        for (Response response : List.of(resource.evidence(NEW), resource.topicReceipt(NEW))) {
+            try (response) {
+                assertEquals(200, response.getStatus(), "served under the current id");
+            }
+        }
         AppChainResource.ChainScopedResource unknown = resource(null, Optional.empty());
         for (Response response : List.of(unknown.evidence(OLD), unknown.topicReceipt(OLD))) {
             try (response) {
@@ -141,6 +153,7 @@ class AppChainMessageStatusResourceTest {
     }
 
     /** A gateway whose only finalized message is {@code finalized} at height 7. */
+    @SuppressWarnings("unchecked")
     private static AppChainResource.ChainScopedResource resource(AppMessage finalized,
                                                                  Optional<PendingMessageStatus> pending) {
         AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(AppChainGateway.class.getClassLoader(),
@@ -150,13 +163,33 @@ class AppChainMessageStatusResourceTest {
                             ? Optional.of(7L) : Optional.empty();
                     case "block" -> Optional.of(block(finalized));
                     case "pendingMessageStatus" -> pending;
-                    case "messageInclusionProof", "messageProofPackage", "evidence" -> Optional.empty();
-                    case "readTopics" -> null;
+                    case "messageInclusionProof", "messageProofPackage" -> Optional.empty();
+                    case "evidence" -> finalized != null
+                            && HexUtil.encodeHexString((byte[]) args[0]).equals(finalized.getMessageIdHex())
+                            ? Optional.of(evidence(finalized)) : Optional.empty();
+                    case "readTopics" -> ((Function<TopicState, ?>) args[0]).apply(topics(finalized));
                     case "chainId" -> "status-chain";
                     case "historyRetainedFrom", "bodiesRetainedFrom" -> 1L;
                     default -> throw new AssertionError("Unexpected gateway operation: " + method.getName());
                 });
         return new AppChainResource.ChainScopedResource(gateway);
+    }
+
+    /** Topic state holding a command receipt for {@code finalized} only. */
+    private static TopicState topics(AppMessage finalized) {
+        TopicState state = mock(TopicState.class);
+        when(state.receipt(anyString())).thenReturn(Optional.empty());
+        if (finalized != null) {
+            when(state.receipt(finalized.getMessageIdHex())).thenReturn(Optional.of(new TopicWire.Receipt("OK", 0)));
+        }
+        return state;
+    }
+
+    private static EvidenceBundle evidence(AppMessage message) {
+        AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "status-chain", 7, AppBlock.GENESIS_PREV_HASH, 0,
+                new byte[0], 1234, new byte[32], new byte[32], List.of(message), new byte[32], FinalityCert.empty());
+        return new EvidenceBundle("status-chain", message.getMessageIdHex(), List.of(block), List.of("cc".repeat(32)),
+                1, null);
     }
 
     private static AppBlock block(AppMessage message) {

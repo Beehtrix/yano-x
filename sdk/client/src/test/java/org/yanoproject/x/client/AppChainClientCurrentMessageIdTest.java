@@ -37,6 +37,11 @@ class AppChainClientCurrentMessageIdTest {
                 "22".repeat(32), new Object[] {404, "{\"status\":\"RESEQUENCED\",\"currentMessageId\":\"" + COPY
                         + "\"}"},
                 "33".repeat(32), new Object[] {404, "{\"error\":\"No finalized message\"}"},
+                "55".repeat(32), new Object[] {410, "{\"status\":\"DROPPED_STALE\",\"currentMessageId\":\""
+                        + "55".repeat(32) + "\"}"},
+                "66".repeat(32), new Object[] {410, "{\"code\":\"PRUNED\",\"currentMessageId\":\"" + COPY
+                        + "\",\"height\":3}"},
+                "77".repeat(32), new Object[] {410, "{\"code\":\"PRUNED\",\"historyRetainedFrom\":9}"},
                 "44".repeat(32), new Object[] {500, "{}"});
         start(answers);
         AppChainClient client = AppChainClient.builder(baseUrl()).chainId("c1").build();
@@ -45,6 +50,11 @@ class AppChainClientCurrentMessageIdTest {
         assertThat(client.currentMessageId(id("aa"))).as("finalized under its copy").contains(COPY);
         assertThat(client.currentMessageId(id("22"))).as("re-sequenced, copy not final yet").contains(COPY);
         assertThat(client.currentMessageId(id("33"))).isEmpty();
+        assertThatThrownBy(() -> client.currentMessageId(id("55")))
+                .isInstanceOf(AppChainClient.AppChainClientException.class)
+                .hasMessageContaining("dropped as stale; resubmit");
+        assertThat(client.currentMessageId(id("66"))).as("finalized, body pruned here").contains(COPY);
+        assertThat(client.currentMessageId(id("77"))).as("message ids of its range pruned").isEmpty();
         assertThatThrownBy(() -> client.currentMessageId(id("44")))
                 .isInstanceOf(AppChainClient.AppChainClientException.class);
     }

@@ -1095,6 +1095,7 @@ public class AppChainResource {
          */
         private Response bodyPruned(String normalizedId, long height) {
             return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
+                    "currentMessageId", normalizedId,
                     "height", height, "bodiesRetainedFrom", gateway.bodiesRetainedFrom(),
                     "historyRetainedFrom", gateway.historyRetainedFrom(),
                     "error", "Message " + normalizedId + " is finalized at height " + height

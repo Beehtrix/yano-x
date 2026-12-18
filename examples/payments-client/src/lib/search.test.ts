@@ -64,6 +64,13 @@ describe('resolving a search', () => {
     expect(await resolveSearch(api, parseSearch('ab'.repeat(32), 0), CTX)).toEqual({ page: 'tx', messageId: 'cd'.repeat(32) });
   });
 
+  it('says a re-sequenced message that is not final yet is to be tried again', async () => {
+    const api = fakeApi({ message: vi.fn(async () => {
+      throw new ApiError(404, '', 're-sequenced', { status: 'RESEQUENCED', currentMessageId: 'cd'.repeat(32) });
+    }) });
+    await expect(resolveSearch(api, parseSearch('ab'.repeat(32), 0), CTX)).rejects.toThrow(/re-sequenced.*try again/);
+  });
+
   it('finds an intent through its receipt height and the envelope hash computed here', async () => {
     const block = { height: 10, messages: [WITHDRAW_MESSAGE] } as unknown as Block;
     const api = fakeApi({ receipt: vi.fn(async () => ({ found: true, receipt: { height: 10 } })),

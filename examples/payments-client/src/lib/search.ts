@@ -114,6 +114,9 @@ export async function resolveSearch(api: SearchApi, query: SearchQuery, ctx: Dec
         }
       } catch (error) {
         if (!notFound(error)) throw error;
+        if ((error as ApiError).body.status === 'RESEQUENCED') {
+          throw new Error('This message was re-sequenced and is not final yet; try again.');
+        }
       }
       const receipt = await api.receipt(query.hex);
       const height = receipt.found ? receipt.receipt?.height : undefined;
