@@ -2052,8 +2052,8 @@ checks; otherwise it refuses and names `h`. A `--trust` node that no longer
 holds the messages of `h` (a `prune-history` node below its history horizon,
 `"messagesPruned": true`) cannot check them: the command stops (exit 1) and
 concludes nothing. It works with `--archive`, the store options, or both.
-`verify` checks the body part of every segment it
-covers in the same way, and `serve` also answers
+`verify` checks in the same way the body part of every
+segment in range that has one, also where another segment overlaps it, and `serve` also answers
 `GET /api/v1/app-chain/chains/<chain-id>/blocks/<h>`.
 
 **Filling a gap: a replay archive node and `import`.** A gap (capture

@@ -557,7 +557,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         // D11: the body parts of the heights whose roots passed, against the trusted stubs, then by id and signature.
         long[] bodyHeights = {0};
         try {
-            checkBodyParts(view, cover.pieces(), failed[0] >= 0 ? failed[0] - 1 : last, progress, bodyHeights);
+            checkBodyParts(view, start.height() + 1, failed[0] >= 0 ? failed[0] - 1 : last, progress, bodyHeights);
         } catch (StateHistoryRefusal refused) {
             failed[0] = refused.height();
             failure[0] = refused.getMessage();
@@ -696,26 +696,36 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     }
 
     /**
-     * D11 in {@code verify}: the body part of each piece's segment, for its heights up to {@code through}, checked as
-     * {@link #block} checks one height. A segment without a body part is skipped: the body part is optional.
+     * D11 in {@code verify}: the body part of every segment that has one, for its heights in {@code from..through},
+     * checked as {@link #block} checks one height. Every such segment is read, also one the cover passes over, so an
+     * overlapping segment cannot hide a damaged body chunk. A segment without a body part is skipped: the body part
+     * is optional. {@code checked} counts each height once.
      */
-    private void checkBodyParts(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces, long through,
-                                Consumer<String> progress, long[] checked) throws StateHistoryRefusal, IOException {
-        for (StateHistoryArchiveView.Piece piece : pieces) {
-            if (piece.from() > through || !piece.segment().hasBodies()) {
+    private void checkBodyParts(StateHistoryArchiveView view, long from, long through, Consumer<String> progress,
+                                long[] checked) throws StateHistoryRefusal, IOException {
+        // The view's segments are sorted by their first height: one that reaches countedThrough covers every height
+        // of a later segment up to it, so a height above it is new.
+        long[] countedThrough = {from - 1};
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            long first = Math.max(segment.from(), from);
+            long end = Math.min(segment.to(), through);
+            if (first > end || !segment.hasBodies()) {
                 continue;
             }
-            progress.accept("checking the body part of " + piece.segment().name());
+            progress.accept("checking the body part of " + segment.name());
             try {
-                view.readBodies(piece.segment(), piece.from(), Math.min(piece.to(), through),
-                        () -> Thread.currentThread().isInterrupted(), (height, messages) -> {
+                view.readBodies(segment, first, end, () -> Thread.currentThread().isInterrupted(),
+                        (height, messages) -> {
                             checkArchived(height, chain.chainId(), trustedMessages(height), messages);
-                            checked[0]++;
+                            if (height > countedThrough[0]) {
+                                checked[0]++;
+                                countedThrough[0] = height;
+                            }
                         });
             } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
                 throw failure;
             } catch (Exception failure) {
-                throw new IOException("checking the body part of " + piece.segment().name() + " failed: "
+                throw new IOException("checking the body part of " + segment.name() + " failed: "
                         + failure.getMessage(), failure);
             }
         }

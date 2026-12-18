@@ -104,6 +104,50 @@ class StateHistoryBodyCheckTest {
         }
     }
 
+    /**
+     * {@code verify} reads the body part of every segment that has one, also one an overlapping segment hides from the
+     * cover: a body segment 1-10 beside a state-only segment 1-15, with a body chunk changed in place at the same size.
+     */
+    @Test
+    void anOverlappingSegmentDoesNotHideADamagedBodyChunk() throws Exception {
+        StateHistoryTestChain bodies = chain("overlap-bodies",
+                StateHistoryBodyArchiveTest.SETTINGS.withSealing(10, 1L << 30, 900), 15); // seals 1-10
+        StateHistoryTestChain stateOnly = chain("overlap-state",
+                StateHistoryFolderTest.SETTINGS.withSealing(15, 1L << 30, 900), 15); // seals 1-15
+        Path archive = StateHistoryFolderTest.archive(bodies);
+        Path bodySegment = segmentHolding(archive, 1);
+        assertThat(StateHistorySegment.parseName(bodySegment.getFileName().toString()).orElseThrow())
+                .containsExactly(1, 10);
+        Path stateSegment = segmentHolding(StateHistoryFolderTest.archive(stateOnly), 15);
+        Path copied = archive.resolve(StateHistorySegment.SEGMENTS).resolve(stateSegment.getFileName());
+        Files.createDirectories(copied);
+        try (var files = Files.list(stateSegment)) {
+            for (Path file : files.toList()) {
+                Files.copy(file, copied.resolve(file.getFileName()));
+            }
+        }
+
+        StateHistoryRebuilder.VerifyReport intact = rebuilder(bodies, StateHistorySource.local(archive))
+                .verify(1, 15, progress -> { });
+        assertThat(intact.failure()).isNull();
+        assertThat(intact.bodyHeightsChecked()).isEqualTo(10);
+
+        StateHistorySegment.FileEntry chunk = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(bodySegment).orElseThrow()).files().stream()
+                .filter(StateHistorySegment.FileEntry::bodies).findFirst().orElseThrow();
+        Path chunkFile = bodySegment.resolve(chunk.name());
+        byte[] content = Files.readAllBytes(chunkFile);
+        content[content.length / 2] ^= 1;
+        Files.write(chunkFile, content);
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(bodies, StateHistorySource.local(archive))
+                .verify(1, 15, progress -> { });
+        assertThat(report.passed()).isFalse();
+        assertThat(report.failedHeight()).isEqualTo(1);
+        assertThat(report.failure()).contains(bodySegment.getFileName() + "/" + chunk.name())
+                .contains("SHA-256");
+    }
+
     /** A height whose archived messages add up to more than a block holds is refused there, before its messages. */
     @Test
     void aHeightWithMoreMessageBytesThanABlockIsRefused() throws Exception {
@@ -161,11 +205,14 @@ class StateHistoryBodyCheckTest {
     // ---- helpers ----------------------------------------------------------------------------------------------
 
     private StateHistoryTestChain chain(String name) throws Exception {
-        StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve(name),
-                StateHistoryBodyArchiveTest.SETTINGS);
+        return chain(name, StateHistoryBodyArchiveTest.SETTINGS, 12);
+    }
+
+    private StateHistoryTestChain chain(String name, StateHistorySettings settings, int heights) throws Exception {
+        StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve(name), settings);
         closing.add(chain);
         long seq = 0;
-        for (int height = 1; height <= 12; height++) {
+        for (int height = 1; height <= heights; height++) {
             chain.commit(StateHistoryTestChain.payments(height, 2, new java.util.Random(height)),
                     StateHistoryTestChain.signedMessages(CHAIN, "payments", seq + 1, 3, 40));
             seq += 3;
