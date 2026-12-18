@@ -372,7 +372,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private volatile long proofPruningLastCompletedAt;
     private volatile long proofPruningLastRetainFrom;
     private volatile long proofPruningLastStableAnchorHeight;
-    /** Why the last pass was deferred (its pins could not be read); null once a pass runs. */
+    /** Why the last read of the pins failed, which deferred its pass; null once a read succeeds. */
     private volatile String proofPruningDeferred;
     /** The anchored heights the last prune asked to keep below its window (ADR-071 D9, I14). */
     private volatile long[] proofPruningLastPins = new long[0];
@@ -3473,7 +3473,6 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AtomicReference<String> deferral = new AtomicReference<>();
             int deleted = currentLedger.pruneStateProofsBefore(requested, retentionRecheck(),
                     () -> pinsForPruning(deferral), storageTier.markThreads());
-            proofPruningDeferred = deferral.get();
             if (deferral.get() != null) {
                 throw new IllegalStateException("MPF proof pruning deferred, nothing was pruned: "
                         + deferral.get());
@@ -3487,8 +3486,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * anchor on, and the pins already held from it on. Recorded for the status. The caller holds a generation lease;
      * a prune pass calls it under the MPF backend's write lock, so it reads memory, ledger meta and the L1 chain
      * store, never the state backend. When they cannot be read (a failed read, or a journal that cannot account for
-     * them), it records why in {@code deferral} and returns null, which defers the pass: the backend then changes
-     * nothing. The next pass reads them again.
+     * them), it records why in {@code deferral} and in the status and returns null, which defers the pass: the backend
+     * then changes nothing. The next pass reads them again; a successful read clears the status.
      */
     private long[] pinsForPruning(AtomicReference<String> deferral) {
         long stable;
@@ -3499,10 +3498,12 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         } catch (RuntimeException unreadable) {
             String reason = unreadable.getClass().getSimpleName() + ": " + unreadable.getMessage();
             deferral.set(reason);
+            proofPruningDeferred = reason;
             log.warn("App-chain '{}' MPF proof pruning pass deferred: the anchored heights could not be read ({})",
                     config.chainId(), reason);
             return null;
         }
+        proofPruningDeferred = null;
         proofPruningLastStableAnchorHeight = stable;
         AppLedgerStore currentLedger = ledger;
         long[] held = currentLedger == null ? new long[0] : currentLedger.mpfProofPinnedHeights();
@@ -5458,9 +5459,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                                 () -> pinsForPruning(deferral),
                                 storageTier.markThreads())};
             });
-            proofPruningDeferred = deferral.get();
-            if (deferral.get() != null) {
-                // Nothing changed; the next scheduled pass tries again. Not a completed pass.
+            if (proofPruningDeferred != null) {
+                // This pass deferred, or returned before it read the pins while the last read failed: nothing
+                // changed, and it is not a completed pass. The next scheduled pass tries again.
                 return;
             }
             proofPruningLastRetainFrom = outcome[0];

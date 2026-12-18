@@ -383,6 +383,72 @@ class AnchoredVersionRetentionRuntimeTest {
     }
 
     /**
+     * A scheduled pass reads its height before it takes the pruning lock. An operator prune that moves the watermark
+     * past that height in between leaves the pass nothing to do: it prunes nothing and does not degrade pruning.
+     */
+    @Test
+    void aScheduledPassOvertakenByAnOperatorPruneDoesNotDegrade() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("overtaken", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            addBlocks(runtime, 2);
+            MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) runtime.ledger.stateBackend();
+            // The tick asks for 13 (tip 14, window 2); an operator prune to 14 gets the lock first.
+            backend.beforePruneLockHook = () -> {
+                backend.beforePruneLockHook = null;
+                assertThat(runtime.pruneStateProofsBefore(14)).isPositive();
+            };
+            runtime.proofPruningTickForTesting();
+            assertThat(backend.beforePruneLockHook).as("the operator prune ran first").isNull();
+
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(14);
+            assertThat(runtime.stateRetained(3)).isTrue();
+            assertThat(pruningStatus(runtime).get("degraded")).isEqualTo(false);
+            assertThat(pruningStatus(runtime).containsKey("failure")).isFalse();
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
+     * A pass that returns before it reads the pins (here: an export lease holds the window) leaves the deferral
+     * reported while the last read failed, and is not recorded as completed.
+     */
+    @Test
+    void aPassThatDoesNotReadThePinsKeepsTheDeferralReported() throws Exception {
+        SimpleEventBus events = new SimpleEventBus();
+        AppLedgerRuntime runtime = runtime("deferral-kept", new AtomicLong(3), new AtomicReference<>(new long[]{3}),
+                events);
+        try {
+            fill(runtime);
+            anchoredReadFailure.set(new IllegalStateException("the anchor confirmation journal is unreadable"));
+            runtime.proofPruningTickForTesting();
+            assertThat((String) pruningStatus(runtime).get("deferred")).contains("journal is unreadable");
+
+            // An export lease at the oldest provable height: the next pass returns before it reads the pins.
+            try (StateExporter.Lease lease = runtime.ledger.stateExporter().lease(1, 1_000)) {
+                runtime.proofPruningTickForTesting();
+                assertThat(lease.active()).isTrue();
+            }
+            assertThat((String) pruningStatus(runtime).get("deferred")).contains("journal is unreadable");
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isZero();
+            assertThat(runtime.oldestProvableHeight()).isEqualTo(1);
+
+            anchoredReadFailure.set(null);
+            runtime.proofPruningTickForTesting();
+            assertThat(pruningStatus(runtime).containsKey("deferred")).isFalse();
+            assertThat(((Number) pruningStatus(runtime).get("lastCompletedAt")).longValue()).isPositive();
+            assertRetained(runtime, 3, 11, 12);
+        } finally {
+            runtime.close();
+            events.close();
+        }
+    }
+
+    /**
      * A diffusion-only node (no sequencer) opens no ledger, so no prune pass is scheduled: pruning neither runs nor
      * degrades.
      */

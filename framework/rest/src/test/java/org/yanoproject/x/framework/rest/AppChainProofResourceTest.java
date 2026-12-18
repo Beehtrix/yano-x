@@ -62,19 +62,22 @@ class AppChainProofResourceTest {
     }
 
     @Test
-    void statusCommitmentViewKeepsTheMpfNodeCacheCounters() {
+    void statusCommitmentViewKeepsTheMpfNodeCacheCountersAndProofPruningStatus() {
         StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
                 StateCommitmentProfiles.MPF, filled(0x22, 32));
         byte[] root = filled(0x41, 32);
         Map<String, Object> nodeCache = Map.of("enabled", true, "maxBytes", 268_435_456L,
                 "bytes", 4_096L, "entries", 12L, "hits", 90L, "misses", 10L, "hitRate", 0.9d,
                 "evictions", 3L, "admitted", 15L, "clears", 0L);
+        Map<String, Object> proofPruning = Map.of("enabled", true, "degraded", false,
+                "deferred", "IllegalStateException: the anchor confirmation journal is unreadable");
         AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
                 AppChainGateway.class.getClassLoader(),
                 new Class<?>[]{AppChainGateway.class},
                 (proxy, method, arguments) -> switch (method.getName()) {
                     case "status" -> Map.of("stateCommitment",
-                            Map.of("profile", "mpf-blake2b256-v1", "mpfNodeCache", nodeCache));
+                            Map.of("profile", "mpf-blake2b256-v1", "mpfNodeCache", nodeCache,
+                                    "proofPruning", proofPruning));
                     case "stateCommitmentIdentity" -> Optional.of(identity);
                     case "tipHeight" -> 7L;
                     case "stateRoot" -> root;
@@ -94,6 +97,7 @@ class AppChainProofResourceTest {
         assertEquals(3L, commitment.get("oldestProvableHeight"));
         assertEquals(HexUtil.encodeHexString(identity.digest()), commitment.get("generationId"));
         assertEquals(nodeCache, commitment.get("mpfNodeCache"));
+        assertEquals(proofPruning, commitment.get("proofPruning"));
     }
 
     @Test
