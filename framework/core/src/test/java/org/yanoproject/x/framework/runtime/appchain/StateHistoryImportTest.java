@@ -245,11 +245,55 @@ class StateHistoryImportTest {
             assertThat(range[0] <= gaps.getFirst()[1] && range[1] >= gaps.getFirst()[0]).isTrue();
         });
         assertThat(report.uncovered()).containsExactly(gaps.getFirst());
+        assertThat(report.whyUncovered()).isEqualTo(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
         assertThat(segmentNames(node)).isEqualTo(before);
         assertThat(stagingDirectories()).isEmpty();
         // The same source imports on a node without the body archive.
         assertThat(StateHistoryImport.run(request(gaps, false), message -> { }).segments())
                 .containsExactlyInAnyOrderElementsOf(report.withoutBodies());
+    }
+
+    /** ADR-076 D11: a node that archives bodies imports a replay node's segments that have a body part. */
+    @Test
+    void aNodeThatArchivesBodiesImportsSegmentsWithABodyPart() throws Exception {
+        StateHistoryTestChain bodyReplay = open(StateHistoryTestChain.withTrieRoots(directory.resolve("body-replay"),
+                StateHistoryBodyArchiveTest.SETTINGS));
+        for (Map<byte[], byte[]> writes : blocks) {
+            bodyReplay.commit(writes);
+        }
+        bodyReplay.clock.addAndGet(900_000);
+        bodyReplay.sealer().runOnce();
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+
+        StateHistoryImport.Report report = StateHistoryImport.run(request(gaps, true, bodyReplay), message -> { });
+
+        assertThat(report.withoutBodies()).isEmpty();
+        assertThat(report.segments()).isNotEmpty();
+        assertThat(report.uncovered()).isEmpty();
+        StateHistorySource imported = StateHistorySource.local(archive(node));
+        for (String name : report.segments()) {
+            assertThat(StateHistorySegment.hasBodies(StateHistorySegment.readManifest(name,
+                    imported.manifest(StateHistorySource.Kind.SEGMENT, name)).files())).as(name).isTrue();
+        }
+    }
+
+    /** Why a gap stays: the left-out segments without a body part hold all of it, some of it, or none of it. */
+    @Test
+    void theReportSaysWhyAGapStays() {
+        List<String> withoutBodies = List.of("1-10-0123456789abcdef", "11-20-0123456789abcdef");
+        assertThat(report(withoutBodies, new long[]{5, 20}).whyUncovered())
+                .isEqualTo(StateHistoryImport.Report.Uncovered.NO_BODY_PART);
+        assertThat(report(withoutBodies, new long[]{15, 25}).whyUncovered())
+                .isEqualTo(StateHistoryImport.Report.Uncovered.BOTH);
+        assertThat(report(withoutBodies, new long[]{21, 25}).whyUncovered())
+                .isEqualTo(StateHistoryImport.Report.Uncovered.NOT_SEALED);
+        assertThat(report(List.of(), new long[]{1, 5}).whyUncovered())
+                .isEqualTo(StateHistoryImport.Report.Uncovered.NOT_SEALED);
+    }
+
+    private static StateHistoryImport.Report report(List<String> withoutBodies, long[] uncovered) {
+        return new StateHistoryImport.Report(List.of(), List.of(), List.of(), List.of(), withoutBodies, 0,
+                List.<long[]>of(uncovered), List.of(), List.of(), List.of(), List.of());
     }
 
     /** A segment the source holds above the trusted tip is not imported: its roots cannot be checked yet. */
@@ -505,7 +549,12 @@ class StateHistoryImportTest {
     }
 
     private StateHistoryImport.Request request(List<long[]> gaps, boolean archiveBodies) {
-        return new StateHistoryImport.Request(archive(node), StateHistorySource.local(archive(replay)),
+        return request(gaps, archiveBodies, replay);
+    }
+
+    private StateHistoryImport.Request request(List<long[]> gaps, boolean archiveBodies,
+                                               StateHistoryTestChain source) {
+        return new StateHistoryImport.Request(archive(node), StateHistorySource.local(archive(source)),
                 StateHistoryArchiveFixture.CHAIN_ID, genesis(), profile(), trust(), gaps, directory.resolve("work"),
                 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES, archiveBodies);
     }

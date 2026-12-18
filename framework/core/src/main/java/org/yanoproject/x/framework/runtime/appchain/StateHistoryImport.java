@@ -86,6 +86,35 @@ public final class StateHistoryImport {
                          List<long[]> uncovered, List<String> problems,
                          List<String> entryPartsRestored, List<String> entryPartsUnrestored,
                          List<String> entryPartsImported) {
+
+        /** Why heights are still uncovered: no segment of the source yet, segments without a body part, or both. */
+        public enum Uncovered { NOT_SEALED, NO_BODY_PART, BOTH }
+
+        /** Whether {@link #uncovered} heights lie in the {@link #withoutBodies} segments, in none, or in some. */
+        public Uncovered whyUncovered() {
+            List<long[]> merged = new ArrayList<>();
+            withoutBodies.stream().map(name -> StateHistorySegment.parseName(name).orElseThrow())
+                    .sorted(java.util.Comparator.comparingLong(range -> range[0])).forEach(range -> {
+                        long[] last = merged.isEmpty() ? null : merged.getLast();
+                        if (last != null && range[0] <= last[1] + 1) {
+                            last[1] = Math.max(last[1], range[1]);
+                        } else {
+                            merged.add(new long[]{range[0], range[1]});
+                        }
+                    });
+            long total = 0;
+            long inWithoutBodies = 0;
+            for (long[] gap : uncovered) {
+                total += gap[1] - gap[0] + 1;
+                for (long[] range : merged) {
+                    long from = Math.max(gap[0], range[0]);
+                    long to = Math.min(gap[1], range[1]);
+                    inWithoutBodies += Math.max(0, to - from + 1);
+                }
+            }
+            return inWithoutBodies == 0 ? Uncovered.NOT_SEALED
+                    : inWithoutBodies == total ? Uncovered.NO_BODY_PART : Uncovered.BOTH;
+        }
     }
 
     private StateHistoryImport() {

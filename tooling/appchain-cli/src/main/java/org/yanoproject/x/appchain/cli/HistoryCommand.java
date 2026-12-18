@@ -426,11 +426,14 @@ final class HistoryCommand {
             terminal.warn("The node lists only its first gaps; run import again for the rest");
         }
         if (!report.uncovered().isEmpty()) {
-            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + (report.withoutBodies().isEmpty()
-                    ? ". The source holds no segment for these heights yet; wait until the replay archive node has "
-                    + "sealed past them and import again"
-                    : ". The source's segments for these heights have no body part; set "
-                    + "storage.history.archive-bodies on the replay archive node too, replay, and import again"));
+            String bodies = "set storage.history.archive-bodies on the replay archive node, replay, and import again";
+            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + switch (report.whyUncovered()) {
+                case NOT_SEALED -> ". The source holds no segment for these heights yet; wait until the replay "
+                        + "archive node has sealed past them and import again";
+                case NO_BODY_PART -> ". The source's segments for these heights have no body part (" + bodies + ")";
+                case BOTH -> ". Some of the source's segments for these heights have no body part (" + bodies
+                        + "); the rest are not sealed yet";
+            });
         }
         if (!report.entryPartsUnrestored().isEmpty()) {
             throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "
