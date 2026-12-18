@@ -41,6 +41,7 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         assertThat(cluster.leaderOf(C)).isIn(A, B);
 
         cluster.bringUp(A, B);
+        awaitFixedProposerCaughtUp();
         long handBack = nextHandBackAfter(tip() + 2);
         awaitTip(handBack + 2);
         assertBlock(handBack, A, 0);
@@ -69,6 +70,7 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         assertBlock(missed + 1, B, 0);
 
         cluster.isolated.remove(A); // it catches up and takes the next opportunity
+        awaitFixedProposerCaughtUp();
         long next = nextHandBackAfter(tip() + 2);
         awaitTip(next + 1);
         assertBlock(next, A, 0);
@@ -88,6 +90,7 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         awaitTip(3);
         failFixedProposer();
         cluster.bringUp(A, B);
+        awaitFixedProposerCaughtUp();
         long handBack = nextHandBackAfter(tip() + 3);
         // No view-0 commit at the hand-back height is delivered: the value prepares but does not finalize at view 0.
         cluster.dropRule = (from, to, envelope) -> ConsensusCodec.TOPIC_COMMIT.equals(envelope.getTopic())
@@ -174,8 +177,11 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         long lastBeforeHandBack = K - 1;
         while (tip() < lastBeforeHandBack) {
             long now = tip();
-            cluster.fillNext(5);
+            // One message, drained: a larger batch can split across two blocks, and its remainder would let F
+            // propose the hand-back height before it is taken down.
+            cluster.fillNext(1);
             awaitTip(now + 1);
+            awaitDrained();
         }
         assertThat(tip()).isEqualTo(lastBeforeHandBack);
         cluster.takeDown(A);
@@ -187,10 +193,11 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
     }
 
     /**
-     * T13 (§7.5): 4 members at threshold 3, F back and caught up. At a hand-back height only C and D have work: they
-     * time out view 0, the idle B times out on their timeouts, and its vote is required to install view 1 (F, the
-     * idle view-0 leader, never times out). B, the sticky leader, then proposes at view 1 and stays s; F leads view 0
-     * at the next hand-back height once it has the work.
+     * T13 (§7.5): 4 members at threshold 3, F back and caught up. At a hand-back height only the two members other
+     * than F and the sticky leader s have work: they time out view 0, the idle s times out on their timeouts, and its
+     * vote is required to install view 1 (F, the idle view-0 leader, never times out). s then proposes at view 1 and
+     * stays s; F leads view 0 at the next hand-back height once it has the work. s is B unless a member's stalled
+     * durable writes cost one of the setup blocks a view change; the scenario holds for any s other than F.
      */
     @Test
     void theIdleThirdFollowersTimeoutCompletesTheQuorumThatSkipsAnIdleFixedProposer() throws Exception {
@@ -203,17 +210,22 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
         long handBack = idleJustBeforeAHandBack(2);
         cluster.bringUp(A, B);
         assertThat(cluster.engines[A].tipHeight()).isEqualTo(handBack - 1);
-        assertThat(cluster.stickyOf(A)).isEqualTo(B);
-        assertThat(cluster.leaderOf(B)).isEqualTo(A);
+        int sticky = cluster.stickyOf(A);
+        assertThat(sticky).isNotEqualTo(A);
+        for (int member : new int[]{B, C, D}) {
+            assertThat(cluster.stickyOf(member)).isEqualTo(sticky);
+        }
+        assertThat(cluster.leaderOf(sticky)).isEqualTo(A);
+        int[] busy = java.util.stream.IntStream.of(B, C, D).filter(member -> member != sticky).toArray();
 
-        int first = cluster.fillNextOnly(5, C, D);
-        await("view 1 is installed on B", 60_000, () -> cluster.currentView(B) == 1);
-        for (int member : new int[]{A, B}) {
+        int first = cluster.fillNextOnly(5, busy);
+        await("view 1 is installed on s", 60_000, () -> cluster.currentView(sticky) == 1);
+        for (int member : new int[]{A, sticky}) {
             cluster.fillOnly(first, 5, member);
         }
         awaitTip(handBack);
         AppBlock skipped = block(handBack);
-        assertBlock(handBack, B, 1);
+        assertBlock(handBack, sticky, 1);
         CertifiedConsensusCodec.NewViewCertificate newView =
                 CertifiedConsensusCodec.decodeNewView(skipped.justification());
         Set<String> signers = newView.timeouts().stream()
@@ -225,12 +237,20 @@ class StickyViewHandBackTest extends StickyViewClusterSupport {
 
         cluster.fillNext(5);
         awaitTip(handBack + 1);
-        assertBlock(handBack + 1, B, 0);
+        assertBlock(handBack + 1, sticky, 0);
 
         cluster.startLoad(40);
         long next = handBack + K;
         awaitTip(next + 1);
         assertBlock(next, A, 0);
         assertBlock(next + 1, A, 0);
+    }
+
+    /**
+     * F (A) holds every block B holds. Under load the chain moves on while F catches up, and the runtime's catch-up
+     * of a member still behind waits a second and a half: the hand-back height a test picks must come after it.
+     */
+    private void awaitFixedProposerCaughtUp() throws InterruptedException {
+        await("A caught up", 60_000, () -> cluster.engines[A].tipHeight() >= cluster.engines[B].tipHeight());
     }
 }
