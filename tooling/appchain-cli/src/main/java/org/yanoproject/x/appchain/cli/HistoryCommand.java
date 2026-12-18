@@ -255,6 +255,12 @@ final class HistoryCommand {
             for (String bad : report.snapshotsBad()) {
                 terminal.warn("Snapshot " + bad + " does not rebuild its trusted root; marked bad");
             }
+            for (String refused : report.snapshotsRefused()) {
+                // A damaged or missing file (a shared entry part): restore it, nothing is marked bad.
+                terminal.warn("Snapshot " + refused + "; its verified marker is removed. Restore the file with "
+                        + "appchain history import --from <store | dir> (or let the node rewrite it from its "
+                        + "segments), then verify again");
+            }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());
             }
@@ -266,7 +272,7 @@ final class HistoryCommand {
                         + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
                         + "served by the trusted node yet");
             }
-            if (!report.snapshotsBad().isEmpty()) {
+            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()) {
                 return CliException.FAILURE;
             }
             terminal.ok("The archive matches the trusted roots");
@@ -363,11 +369,10 @@ final class HistoryCommand {
                     + (history.has("reason") ? ": " + history.path("reason").asText() : ""));
         }
         List<long[]> gaps = gaps(history);
-        if (gaps.isEmpty()) {
-            terminal.ok("The trusted node reports no gap in its archive; nothing to import");
-            return 0;
-        }
-        terminal.say("Gaps to fill: " + ranges(gaps));
+        // With or without a gap: entry parts the archive's snapshots reference that are missing or damaged are
+        // restored from the source (ADR-076 D9, r16a).
+        terminal.say(gaps.isEmpty() ? "The trusted node reports no gap in its archive; checking its entry parts"
+                : "Gaps to fill: " + ranges(gaps));
         StoreStateHistorySource store = null;
         Path fetched = null;
         StateHistoryImport.Report report;
@@ -409,6 +414,9 @@ final class HistoryCommand {
                 : "; " + report.alreadyPresent().size() + " already present"));
         report.segments().forEach(name -> terminal.say("  segments/" + name));
         report.snapshots().forEach(name -> terminal.say("  snapshots/" + name));
+        report.entryPartsImported().forEach(name -> terminal.say("  entries/" + name));
+        report.entryPartsRestored().forEach(path -> terminal.say("Restored " + path));
+        report.entryPartsUnrestored().forEach(problem -> terminal.warn("Not restored: " + problem));
         if (history.path("gapsTruncated").asBoolean(false)) {
             terminal.warn("The node lists only its first gaps; run import again for the rest");
         }
@@ -416,6 +424,15 @@ final class HistoryCommand {
             throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". The source holds no "
                     + "segment for these heights yet; wait until the replay archive node has sealed past them and "
                     + "import again");
+        }
+        if (!report.entryPartsUnrestored().isEmpty()) {
+            throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "
+                    + "damaged; import them from a source that holds them");
+        }
+        if (gaps.isEmpty()) {
+            terminal.ok(report.entryPartsRestored().isEmpty() ? "Nothing to import or restore"
+                    : "The entry parts are restored; run appchain history verify to mark the snapshots verified again");
+            return 0;
         }
         terminal.ok("The gaps are covered; the node reports them closed at its next archive check. Run "
                 + "appchain history verify to mark the imported segments verified");

@@ -131,7 +131,14 @@ nesting).
   `storage.history.snapshot-keep` (default 2) plus the newest verified snapshot and its base, and the archive's
   oldest snapshot when it does not start at height 1. A snapshot holds every live key once (about the size of the
   live state, compressed), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
-  a fold waits for `min-free-mb` free there. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
+  a fold waits for `min-free-mb` free there. The per-block entries (one per height, never changed) are not part of
+  each snapshot: every fold appends only its own interval's entries to `entries/` as shared parts that later
+  snapshots reference by path and SHA-256, and the folder never deletes them, so `entries/` grows with the chain's
+  height (compressed, roughly 100 bytes a height) and every store holds one copy of it. A referenced part that is
+  missing or damaged holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it from local
+  segments or `appchain history import` restores it; `verify` names it and refuses the snapshots referencing it
+  without marking them bad. An archive directory or store prefix holding a snapshot written before entry parts
+  (manifest version 1) is refused by name: start from fresh ones. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.
 - Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` on a schedule, for
@@ -151,7 +158,9 @@ nesting).
   `directory`; an `ipfs` or read-only `s3` target stops the start with a message naming
   `storage.history.stores`, and so does a `file` target whose directory holds the archive directory or lies inside
   it. A `file` target's directory is made by the first upload, so a volume missing at start shows as an upload
-  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status).
+  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status):
+  `segments/`, `snapshots/` and `entries/`, each entry part sent to each store once, before the snapshot manifests
+  that reference it, and again only when the store's listing no longer shows it at its size.
   An uploader thread sends one object at a time, files first and the manifest last, verifies each file (the
   store's SHA-256, or a read-back) and only then writes `markers/uploaded/<alias>/`. A store that fails is retried
   with backoff up to 5 minutes; the status shows `DEGRADED` with `uploadFailure`, while commits, sealing and
@@ -200,8 +209,9 @@ nesting).
   block above that height. It catches up through certified catch-up and seals the same records. Once its
   `newestSealedHeight` is past the gap, run `yano.sh appchain history import --archive <dir> --from <replay node's
   archive dir> --chain <id> --trust <your node>` (or the store options instead of `--from`). It copies the segments
-  and snapshots that overlap the gaps your node reports, after checking every height they hold against your node's
-  roots, and installs nothing if any check fails; the gap closes at the node's next archive check, without a restart.
+  and snapshots that overlap the gaps your node reports, with the entry parts those snapshots reference, after
+  checking every height they hold against your node's roots, and installs nothing if any check fails; with or without
+  a gap it also restores in place an entry part your snapshots reference that is missing or damaged; the gap closes at the node's next archive check, without a restart.
   A crash while the objects are renamed in leaves a smaller, valid import, and rerunning `import` completes it.
   After importing heights below the archive's start, `storage.history.start` and the reported coverage still
   describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay

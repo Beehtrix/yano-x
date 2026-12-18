@@ -109,7 +109,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
 
     /** Where a rebuild spent its time (ADR-076 T4), in milliseconds, and how much it moved. */
     public record Timings(long materializeMs, long checkpointMs, long foldMs, long applyMs, long proveMs,
-                          long baseEntries, long deltaRows, long deltaKeys) {
+                          long baseEntries, long deltaRows, long deltaKeys, long deltaDeletes,
+                          long deletesSkipped) {
     }
 
     /**
@@ -129,14 +130,18 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     /**
      * What {@code verify} found.
      *
+     * @param snapshotsRefused snapshots refused for a file, not a root (D5, r16a): a missing or damaged entry part or
+     *                         state part, each with the reason naming it; not marked bad, and their {@code verified}
+     *                         marker removed
      * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
      * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
-                               List<String> snapshotsVerified, List<String> snapshotsBad, long failedHeight,
-                               long gapAt, String failure, long bodyHeightsChecked) {
+                               List<String> snapshotsVerified, List<String> snapshotsBad,
+                               List<String> snapshotsRefused, long failedHeight, long gapAt, String failure,
+                               long bodyHeightsChecked) {
         public boolean passed() {
-            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty();
+            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty() && snapshotsRefused.isEmpty();
         }
     }
 
@@ -152,6 +157,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
     private final AtomicLong sequence = new AtomicLong();
     private final Object basesLock = new Object();
+    /** D8 (r16): a net-delta delete of a key the base lacks is dropped; off only to measure it (T4, T22). */
+    private volatile boolean skipAbsentDeletes = true;
 
     /**
      * @param chainId          the chain whose archive this is
@@ -176,6 +183,11 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         Files.createDirectories(workParent);
         this.workDir = Files.createDirectory(workParent.resolve("yano-history-" + ProcessHandle.current().pid()
                 + "-" + System.nanoTime()));
+    }
+
+    /** Turns D8's skip of deletes of keys absent from the base on or off (T4 and T22 measure both). */
+    void skipAbsentDeletesForTesting(boolean skip) {
+        this.skipAbsentDeletes = skip;
     }
 
     /** Manifests parsed so far (tests). */
@@ -251,9 +263,14 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      */
     private Optional<Acquired> acquire(StateHistoryArchiveView view, long height)
             throws StateHistoryRefusal, IOException {
+        StateHistoryRefusal refusedHere = null;
         while (true) {
             Optional<Candidate> candidate = candidate(view, height);
             if (candidate.isEmpty()) {
+                if (refusedHere != null) {
+                    // Every base this query tried was refused: the refusal names why (a damaged entry part, say).
+                    throw refusedHere;
+                }
                 return Optional.empty();
             }
             Candidate chosen = candidate.get();
@@ -264,6 +281,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             } catch (StateHistoryRefusal refused) {
                 if (chosen.snapshot() != null) {
                     failedBases.add(chosen.snapshot().name());
+                    refusedHere = refusedHere == null ? refused : refusedHere;
                     continue;
                 }
                 throw refused;
@@ -405,7 +423,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             long checkpointMs = (System.nanoTime() - checkpointStarted) / 1_000_000;
             try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
                 long foldStarted = System.nanoTime();
-                TrieWriter writer = new TrieWriter(store, base.root);
+                TrieWriter writer = new TrieWriter(store, base.root, skipAbsentDeletes);
                 long deltaRows;
                 long deltaKeys;
                 long applyNanos;
@@ -432,7 +450,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 long proveMs = (System.nanoTime() - proveStarted) / 1_000_000;
                 return new Answer(Status.ANSWERED, height, root, key.clone(), value, proof, base.height,
                         new Timings(materializeMs, checkpointMs, foldMs, applyNanos / 1_000_000, proveMs,
-                                base.entries, deltaRows, deltaKeys), null);
+                                base.entries, deltaRows, deltaKeys, writer.deletes(), writer.deletesSkipped()), null);
             }
         } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
             throw failure;
@@ -461,9 +479,17 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> segmentsVerified = new ArrayList<>();
         List<String> snapshotsVerified = new ArrayList<>();
         List<String> snapshotsBad = new ArrayList<>();
+        List<String> snapshotsRefused = new ArrayList<>();
         if (last < first) {
-            return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad, -1, -1,
-                    "nothing sealed in range", 0);
+            return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad,
+                    snapshotsRefused, -1, -1, "nothing sealed in range", 0);
+        }
+        // r16a: every readable manifest in range, also one whose own files are not all there.
+        for (StateHistoryArchiveView.IncompleteSnapshot incomplete : view.incompleteSnapshots()) {
+            if (incomplete.height() >= first && incomplete.height() <= last) {
+                refuse(incomplete.name(), "its file " + incomplete.missing() + " is missing or of another size",
+                        snapshotsRefused);
+            }
         }
         // Snapshots in range: each is materialized and checked on its own.
         for (StateHistoryArchiveView.Snapshot snapshot : view.snapshots()) {
@@ -471,7 +497,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 continue;
             }
             progress.accept("checking snapshot " + snapshot.name());
-            checkSnapshot(view, snapshot, snapshotsVerified, snapshotsBad);
+            checkSnapshot(view, snapshot, snapshotsVerified, snapshotsBad, snapshotsRefused);
         }
         view = view();
         // A base at or below first - 1 whose root matches; bad ones are marked and skipped.
@@ -488,7 +514,15 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 start = candidate;
             } catch (StateHistoryRefusal refused) {
                 failedBases.add(candidate.name());
-                markBad(candidate.snapshot(), snapshotsBad, refused.getMessage());
+                if (refused.entryPart() != null) {
+                    // A damaged shared part, not a bad snapshot: the next older base is tried.
+                    if (candidate.snapshot() != null && !snapshotsRefused.contains(candidate.name() + ": "
+                            + refused.getMessage())) {
+                        refuse(candidate.name(), refused.getMessage(), snapshotsRefused);
+                    }
+                } else {
+                    markBad(candidate.snapshot(), snapshotsBad, refused.getMessage());
+                }
             }
         }
         StateHistoryArchiveView.Cover cover = view.cover(start.height(), last);
@@ -577,7 +611,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             failure[0] = "height " + gapAt + " is in no present segment";
         }
         return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
-                failed[0], gapAt, failure[0], bodyHeights[0]);
+                snapshotsRefused, failed[0], gapAt, failure[0], bodyHeights[0]);
     }
 
     /**
@@ -886,7 +920,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 base.store.checkpoint(checkpoint);
             }
             try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
-                TrieWriter writer = new TrieWriter(store, base.root);
+                TrieWriter writer = new TrieWriter(store, base.root, skipAbsentDeletes);
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, acquired.get().candidate().pieces(),
                         maxHeightBytes, workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
                     delta.forEach(writer::add);
@@ -914,14 +948,26 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         return checked[0];
     }
 
+    /**
+     * Checks one snapshot (D5): materialized from its state parts and the entry parts it references (each read
+     * checked by size and SHA-256, compressed and decoded) and compared with the trusted root, then its own files by
+     * compressed size and SHA-256. A root that differs, or a state part that does not match, marks it bad. A missing
+     * or damaged entry part refuses it and names the part, without a bad marker (r16a): its {@code verified} marker
+     * goes, and the next successful check writes it again.
+     */
     private void checkSnapshot(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot snapshot,
-                               List<String> verified, List<String> bad) throws IOException {
+                               List<String> verified, List<String> bad, List<String> refusedSnapshots)
+            throws IOException {
         Base base;
         try {
             base = materialize(view, snapshot);
         } catch (StateHistoryRefusal refused) {
             failedBases.add(snapshot.name());
-            markBad(snapshot, bad, refused.getMessage());
+            if (refused.entryPart() != null) {
+                refuse(snapshot.name(), refused.getMessage(), refusedSnapshots);
+            } else {
+                markBad(snapshot, bad, refused.getMessage());
+            }
             return;
         }
         try {
@@ -969,6 +1015,12 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             return file + " does not match its manifest's SHA-256";
         }
         return null;
+    }
+
+    /** A snapshot refused for a file (r16a): its {@code verified} marker goes; it is not marked bad. */
+    private void refuse(String snapshot, String reason, List<String> refused) throws IOException {
+        source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SNAPSHOT, snapshot);
+        refused.add(snapshot + ": " + reason);
     }
 
     private void markBad(StateHistoryArchiveView.Snapshot snapshot, List<String> bad, String reason)
@@ -1034,24 +1086,48 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         StateHistorySegment.deleteTree(workDir);
     }
 
-    /** Applies mutations to a trie over a scratch store in fixed-size batches, each written as one RocksDB batch. */
+    /**
+     * Applies mutations to a trie over a scratch store in fixed-size batches, each written as one RocksDB batch.
+     *
+     * <p>With {@code skipAbsentDeletes} (D8, r16), used to apply a net delta above a base, a delete is first looked up
+     * in the trie and dropped when the key is absent. A net delta holds one entry per key, so when a key is looked up
+     * the trie still holds the base's value for it (no pending mutation touches it); a key the base lacks is absent at
+     * the height with or without the delete, and the MPF root depends only on the final key/value set, so the root and
+     * every proof are unchanged (H3, H4). The saving is the trie writes of deleting an absent key, which re-persists
+     * every node on its path; the lookup only reads.</p>
+     */
     static final class TrieWriter {
         private final StateHistoryScratch store;
         private final RocksDbNodeStore nodes;
         private final MpfTrie trie;
+        private final boolean skipAbsentDeletes;
         private final List<MpfTrie.Mutation> pending = new ArrayList<>(APPLY_BATCH);
         private long pendingBytes;
         private int flushes;
+        private long deletes;
+        private long deletesSkipped;
 
         TrieWriter(StateHistoryScratch store, byte[] root) {
+            this(store, root, false);
+        }
+
+        TrieWriter(StateHistoryScratch store, byte[] root, boolean skipAbsentDeletes) {
             this.store = store;
             this.nodes = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
             this.trie = StateHistoryRebuilder.trie(nodes, root);
+            this.skipAbsentDeletes = skipAbsentDeletes;
         }
 
         void add(byte[] key, byte[] value) throws Exception {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("stopping");
+            }
+            if (value == null) {
+                deletes++;
+                if (skipAbsentDeletes && trie.get(key) == null) {
+                    deletesSkipped++;
+                    return;
+                }
             }
             pending.add(value == null ? MpfTrie.Mutation.delete(key) : MpfTrie.Mutation.put(key, value));
             pendingBytes += key.length + (value == null ? 0 : value.length);
@@ -1079,6 +1155,16 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         /** Batches applied so far (tests). */
         int flushes() {
             return flushes;
+        }
+
+        /** Deletes given to {@link #add}. */
+        long deletes() {
+            return deletes;
+        }
+
+        /** Deletes dropped because the key was absent (D8). */
+        long deletesSkipped() {
+            return deletesSkipped;
         }
 
         byte[] finish() throws Exception {

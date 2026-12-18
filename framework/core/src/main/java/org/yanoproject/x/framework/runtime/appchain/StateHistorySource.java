@@ -28,6 +28,9 @@ public interface StateHistorySource {
         }
     }
 
+    /** The directory (or key prefix) of the shared per-block entry parts (ADR-076 D4, D5, r16): files, not objects. */
+    String ENTRIES = "entries";
+
     /** A marker {@code appchain history verify} writes for an object that matched its trusted roots. */
     String VERIFIED = "verified";
     /** A marker {@code appchain history verify} writes for a snapshot that did not; it is never used again. */
@@ -44,6 +47,12 @@ public interface StateHistorySource {
 
     /** A local path of one file of an object, fetched into a local cache first by a remote source. */
     Path file(Kind kind, String name, String file) throws IOException;
+
+    /** The size of the entry part {@code entries/<name>}; {@code -1} when it is absent. */
+    long entrySize(String name) throws IOException;
+
+    /** A local path of the entry part {@code entries/<name>}, fetched into a local cache first by a remote source. */
+    Path entryFile(String name) throws IOException;
 
     /** Whether the local marker {@code marker} exists for an object. */
     boolean marked(String marker, Kind kind, String name);
