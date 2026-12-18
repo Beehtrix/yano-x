@@ -596,6 +596,38 @@ class HistoryCommandTest {
         assertThat(err.toString()).contains("the tip moved, run again");
     }
 
+    /** {@code serve} answers with {@code prove}'s Q-A package, with the same anchor choices and refusals. */
+    @Test
+    void serveAnswersWithTheQaPackage() throws Exception {
+        anchors.put(15L, archive.roots().get(15L));
+        anchors.put(10L, archive.roots().get(10L));
+        Args args = new Args(new String[]{"serve", "--archive", archive.directory().toString(), "--chain",
+                archive.chainId(), "--trust", "http://127.0.0.1:" + node.getAddress().getPort()},
+                Set.of("archive", "chain", "trust"), Set.of());
+        try (HistoryCommand.Server server = HistoryCommand.Server.start(HistoryCommand.Session.open(args),
+                "127.0.0.1", 0)) {
+            String base = "http://127.0.0.1:" + server.port() + "/api/v1/app-chain/chains/" + archive.chainId()
+                    + "/state/proof/" + HEX.formatHex("acct/1".getBytes(StandardCharsets.UTF_8)) + "?height=13";
+            HttpResponse<String> tip = get(base);
+            assertThat(tip.statusCode()).as(tip.body()).isEqualTo(200);
+            JsonNode atTip = JSON.readTree(tip.body());
+            assertThat(atTip.path("trustedRoot").path("source").asText()).isEqualTo("certified-header");
+            assertThat(atTip.path("trustedRoot").path("height").asLong()).isEqualTo(23);
+            verifyPackage(atTip, 13);
+
+            HttpResponse<String> anchored = get(base + "&anchor=15");
+            assertThat(anchored.statusCode()).as(anchored.body()).isEqualTo(200);
+            JsonNode at15 = JSON.readTree(anchored.body());
+            assertThat(at15.path("trustedRoot").path("source").asText()).isEqualTo("l1-anchor");
+            assertThat(at15.path("trustedRoot").path("height").asLong()).isEqualTo(15);
+            verifyPackage(at15, 13);
+
+            assertThat(get(base + "&anchor=17").statusCode()).isEqualTo(404);
+            assertThat(get(base + "&anchor=10").statusCode()).isEqualTo(409);
+            assertThat(get(base + "&anchor=soon").statusCode()).isEqualTo(400);
+        }
+    }
+
     /** Checks a package as an independent verifier does, from its fields alone. */
     private void verifyPackage(JsonNode answer, long height) {
         byte[] trusted = HEX.parseHex(answer.path("trustedRoot").path("stateRoot").asText());
