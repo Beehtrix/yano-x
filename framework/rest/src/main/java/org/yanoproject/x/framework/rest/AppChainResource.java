@@ -1268,6 +1268,10 @@ public class AppChainResource {
             try {
                 lookup = gateway.effectProof(height, ordinal);
             } catch (IllegalStateException e) {
+                if (height >= 1 && height <= gateway.tipHeight() && !gateway.stateRetained(height)) {
+                    // ADR-071 D9: the proof needs the trie version of its height, which this node pruned.
+                    return statePruned(height);
+                }
                 return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("code", "EFFECT_PROOF_INCONSISTENT",
                                 "error", e.getMessage())).build();
