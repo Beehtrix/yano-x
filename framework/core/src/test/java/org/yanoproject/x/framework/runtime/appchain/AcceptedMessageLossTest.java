@@ -29,17 +29,22 @@ import org.yanoproject.x.framework.config.AppChainConfigParser;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -256,6 +261,127 @@ class AcceptedMessageLossTest {
                     });
             assertThat(isFinal(node.runtime, again)).isTrue();
         }
+    }
+
+    /**
+     * Zero loss of 202-accepted messages, end to end on three members: overload, a view change and the expiry sweep.
+     * F goes down; a burst at the ingress I gets 202s up to its local limit and 429s after it. The backup B's full
+     * pool drops the relayed copies of the last two 202s, and B, leading after the view change, finalizes the rest.
+     * I's next messages, finalized by B, orphan those two: I sequences them again; the first new copy is lost on the
+     * way to B as well, is orphaned in turn and sequenced a second time. After the sweep runs past every expiry, each
+     * id I answered 202 for resolves to a message finalized exactly once, directly or through its current id.
+     * Fails without aliases that outlive the expiry: the old ids of the re-sequenced copies answer as unknown.
+     */
+    @Test
+    void everyAcceptedMessageEndsFinalThroughOverloadViewChangeAndExpiry() throws Exception {
+        try (Mesh mesh = new Mesh("zero-loss", 74)) {
+            AppLedgerRuntime ingress = mesh.ingress().runtime;
+            AppLedgerRuntime backup = mesh.backup().runtime;
+            Map<String, byte[]> accepted = new LinkedHashMap<>(); // 202: id -> body
+            String warmUp = ingress.submit(TOPIC, new byte[] {'w'});
+            accepted.put(warmUp, new byte[] {'w'});
+            awaitTrue("warm-up final under F", () -> isFinal(ingress, warmUp) && isFinal(backup, warmUp));
+            long tip = ingress.tipHeight();
+            assertThat(mesh.memberOf(ingress.block(tip).orElseThrow().proposer())).isEqualTo(Mesh.FIXED);
+
+            // F goes down. Until the round times out nothing is finalized, so the burst overloads I's admission.
+            mesh.isolate(Mesh.FIXED);
+            List<byte[]> refused = new ArrayList<>();
+            List<String> burst = new ArrayList<>();
+            for (int index = 0; index < 12; index++) {
+                byte[] body = {'a', (byte) index};
+                try {
+                    String id = ingress.submit(TOPIC, body);
+                    accepted.put(id, body);
+                    burst.add(id);
+                } catch (PoolFullException overloaded) {
+                    refused.add(body); // 429
+                }
+            }
+            assertThat(burst).as("202 up to the local limit").hasSize(Mesh.INGRESS_LOCAL_LIMIT);
+            assertThat(refused).as("429 after it").hasSize(12 - Mesh.INGRESS_LOCAL_LIMIT);
+            awaitTrue("B's full pool dropped the relayed copies of the last two 202s",
+                    () -> drops(backup).getOrDefault("pool_full", 0L) == 2);
+            assertThat(burst).as("B's pool still holds six: nothing of the burst finalized yet")
+                    .noneMatch(id -> isFinal(backup, id));
+            AppMessage firstOrphan = pooled(ingress, burst.get(6));
+            AppMessage secondOrphan = pooled(ingress, burst.get(7));
+            // The first new copy of the first orphan is lost on its way to B, as in B's full pool.
+            AtomicReference<AppMessage> lostCopy = new AtomicReference<>();
+            mesh.dropToBackup(message -> Arrays.equals(message.getBody(), firstOrphan.getBody())
+                    && message.getSenderSeq() != firstOrphan.getSenderSeq() && lostCopy.compareAndSet(null, message));
+
+            // View change: B leads and finalizes what its pool holds. The two dropped copies stay pending on I.
+            awaitTrue("B finalizes the first six after the view change",
+                    () -> burst.subList(0, 6).stream().allMatch(id -> isFinal(ingress, id)));
+            AppBlock afterViewChange = ingress.block(ingress.messageHeight(hex(burst.get(0))).orElseThrow())
+                    .orElseThrow();
+            assertThat(mesh.memberOf(afterViewChange.proposer())).isEqualTo(Mesh.BACKUP);
+            assertThat(afterViewChange.view()).as("proposed after a view change").isPositive();
+            assertThat(isFinal(ingress, firstOrphan.getMessageIdHex())).isFalse();
+            assertThat(isFinal(ingress, secondOrphan.getMessageIdHex())).isFalse();
+
+            // More load: B finalizes I's later seqs, which orphans the two.
+            for (int index = 0; index < 4; index++) {
+                byte[] body = {'b', (byte) index};
+                accepted.put(ingress.submit(TOPIC, body), body);
+            }
+            awaitTrue("every 202 resolves to a finalized message",
+                    () -> accepted.keySet().stream().allMatch(id -> finalizedAs(ingress, id) != null));
+            awaitTrue("nothing left pending on I", () -> ingress.ownPendingForTesting().pendingCount() == 0);
+            assertThat(lostCopy.get()).as("the first new copy was lost on its way to B").isNotNull();
+            assertThat(resequenced(ingress)).as("two orphans, the first of them twice").isEqualTo(3L);
+            assertThat(drops(ingress)).containsEntry("own_orphaned", 3L).doesNotContainKeys("own_dropped_stale",
+                    "own_expired");
+
+            // The expiry sweep, run past every accepted message's expiry.
+            long lastExpiry = accepted.keySet().stream().mapToLong(id -> finalizedMessage(ingress,
+                    finalizedAs(ingress, id)).getExpiresAt()).max().orElseThrow();
+            ingress.ownPendingForTesting().sweepExpired(lastExpiry + 1);
+
+            for (Map.Entry<String, byte[]> entry : accepted.entrySet()) {
+                String id = entry.getKey();
+                String finalId = finalizedAs(ingress, id);
+                assertThat(finalId).as("202 id %s resolves to a finalized message after the sweep", id).isNotNull();
+                assertThat(finalizedMessage(ingress, finalId).getBody()).isEqualTo(entry.getValue());
+                assertThat(isFinal(backup, finalId)).as("finalized on B too").isTrue();
+                assertThat(finalizedBodies(ingress, entry.getValue())).as("applied once: %s", id).isEqualTo(1);
+                assertThat(finalizedBodies(backup, entry.getValue())).as("applied once on B: %s", id).isEqualTo(1);
+            }
+            // The first orphan went through two copies: its id and the lost copy's both name the second copy.
+            String lostId = lostCopy.get().getMessageIdHex();
+            String secondCopy = finalizedAs(ingress, firstOrphan.getMessageIdHex());
+            assertThat(isFinal(ingress, lostId)).isFalse();
+            assertThat(finalizedAs(ingress, lostId)).isEqualTo(secondCopy);
+            assertThat(secondCopy).isNotIn(firstOrphan.getMessageIdHex(), lostId);
+            for (byte[] body : refused) {
+                assertThat(finalizedBodies(ingress, body)).as("a 429 is never applied").isZero();
+            }
+        }
+    }
+
+    /**
+     * The id {@code accepted} ends as: itself once finalized, or the copy its current id leads to (as a client follows
+     * {@code currentMessageId}, at most four hops). Null while it is not finalized under either.
+     */
+    private static String finalizedAs(AppLedgerRuntime runtime, String accepted) {
+        String id = accepted;
+        for (int hop = 0; hop <= 4; hop++) {
+            if (isFinal(runtime, id)) {
+                return id;
+            }
+            Optional<PendingMessageStatus> status = runtime.pendingMessageStatus(hex(id));
+            if (status.isEmpty() || status.get().currentMessageId().equals(id)) {
+                return null;
+            }
+            id = status.get().currentMessageId();
+        }
+        return null;
+    }
+
+    private static AppMessage pooled(AppLedgerRuntime runtime, String id) {
+        return runtime.pendingMessagesForTesting().stream().filter(m -> m.getMessageIdHex().equals(id)).findFirst()
+                .orElseThrow();
     }
 
     /**
@@ -638,6 +764,135 @@ class AcceptedMessageLossTest {
                 follower.close();
             } finally {
                 proposer.close();
+            }
+        }
+    }
+
+    /**
+     * Three members linked in process, every direction one FIFO link. Sorted by key they are F (the fixed proposer),
+     * B (the backup: F's successor, so it leads view 1 once F is down) and I (the ingress). B's pool holds six
+     * messages, so it drops relayed copies under a burst; I's local submission limit is eight.
+     */
+    private final class Mesh implements AutoCloseable {
+        static final int FIXED = 0;
+        static final int BACKUP = 1;
+        static final int INGRESS = 2;
+        static final int INGRESS_LOCAL_LIMIT = 8;
+
+        private final String[] keys = new String[3];
+        private final Node[] nodes = new Node[3];
+        private final ExecutorService[][] links = new ExecutorService[3][3];
+        private final Set<Integer> isolated = ConcurrentHashMap.newKeySet();
+        private volatile Predicate<AppMessage> dropToBackup = message -> false;
+
+        Mesh(String chainId, int fill) {
+            List<byte[]> seeds = new ArrayList<>(List.of(seed(fill), seed(fill + 1), seed(fill + 2)));
+            seeds.sort(Comparator.comparing(AcceptedMessageLossTest::publicKeyHex));
+            for (int member = 0; member < 3; member++) {
+                keys[member] = publicKeyHex(seeds.get(member));
+                for (int to = 0; to < 3; to++) {
+                    links[member][to] = Executors.newSingleThreadExecutor();
+                }
+            }
+            for (int member = 0; member < 3; member++) {
+                Map<String, String> settings = new HashMap<>(Map.of(AppLedgerOperatingProfile.SETTING,
+                        AppLedgerOperatingProfile.STANDALONE.id(), "consensus.round-timeout-ms", "2000"));
+                if (member == INGRESS) {
+                    settings.put(AppLedgerRuntime.LOCAL_SUBMIT_LIMIT_PERCENT_SETTING, "50");
+                }
+                List<AppChainConfig.AppPeer> peers = new ArrayList<>();
+                Set<String> endpoints = new HashSet<>();
+                for (int other = 0; other < 3; other++) {
+                    if (other != member) {
+                        peers.add(new AppChainConfig.AppPeer("m" + other, 1));
+                        endpoints.add("m" + other + ":1");
+                    }
+                }
+                AppChainConfig config = baseConfig(chainId, seeds.get(member)).memberKeysHex(Set.of(keys))
+                        .proposerKeyHex(keys[FIXED]).threshold(2).blockIntervalMs(200).maxBlockMessages(4)
+                        .poolMaxMessages(member == BACKUP ? 6 : member == INGRESS ? 16 : 10_000).peers(peers)
+                        .pluginSettings(settings).build();
+                nodes[member] = new Node(config, directory.resolve(chainId + "-" + member).toString(), null, null);
+                nodes[member].runtime.wireSharedTransport(new Port(chainId, member, endpoints), endpoints);
+            }
+            for (Node node : nodes) {
+                node.start();
+            }
+        }
+
+        Node backup() {
+            return nodes[BACKUP];
+        }
+
+        Node ingress() {
+            return nodes[INGRESS];
+        }
+
+        int memberOf(byte[] proposer) {
+            return Arrays.asList(keys).indexOf(HexFormat.of().formatHex(proposer));
+        }
+
+        /** Cut a member off: nothing it sends or is sent arrives. */
+        void isolate(int member) {
+            isolated.add(member);
+        }
+
+        void dropToBackup(Predicate<AppMessage> predicate) {
+            this.dropToBackup = predicate;
+        }
+
+        @Override
+        public void close() {
+            try {
+                for (int member = 2; member >= 0; member--) {
+                    if (nodes[member] != null) {
+                        nodes[member].close();
+                    }
+                }
+            } finally {
+                for (ExecutorService[] row : links) {
+                    for (ExecutorService link : row) {
+                        link.shutdownNow();
+                    }
+                }
+            }
+        }
+
+        /** One member's side of the mesh. */
+        private final class Port extends SharedAppTransport {
+            private final int from;
+
+            Port(String chainId, int from, Set<String> endpoints) {
+                super(AppMsgSubmissionConfig.builder().chainIds(Set.of(chainId)).build(), endpoints,
+                        LoggerFactory.getLogger("in-process-mesh"));
+                this.from = from;
+            }
+
+            @Override
+            boolean isUp(String endpointKey) {
+                return true;
+            }
+
+            @Override
+            AgentOffer.Result enqueue(String endpointKey, AppMessage message) {
+                int to = Integer.parseInt(endpointKey.substring(1, endpointKey.indexOf(':')));
+                if (isolated.contains(from) || isolated.contains(to)
+                        || from == INGRESS && to == BACKUP && dropToBackup.test(message)) {
+                    return AgentOffer.Result.ACCEPTED; // lost on the way
+                }
+                AppLedgerRuntime receiver = nodes[to].runtime;
+                try {
+                    links[from][to].execute(() -> receiver.onInboundMessages(List.of(message)));
+                } catch (RejectedExecutionException closing) {
+                    // the mesh is closing
+                }
+                return AgentOffer.Result.ACCEPTED;
+            }
+
+            @Override
+            boolean requestCatchUp(String endpointKey, String chainId, long fromHeight, long toHeight,
+                                   AppPeerClient.CatchUpHandler handler) {
+                return false;
             }
         }
     }
