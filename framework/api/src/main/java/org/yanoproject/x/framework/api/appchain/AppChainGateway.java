@@ -284,9 +284,10 @@ public interface AppChainGateway {
 
     /**
      * The first height whose block still carries its message bodies on this node (ADR-071 D9): above both the body
-     * and the history prune cursors; {@code 1} unless the node is in the {@code prune-history} tier. Below it a
-     * finalized message's content is gone. The {@code prune-history} pass strips bodies just before it drops ids,
-     * so for a moment a message's id and position may still be known without its content.
+     * and the history prune cursors; {@code 1} unless the node is in the {@code prune-history} tier or sets
+     * {@code storage.history.archive-bodies}, which strips the bodies its archive holds. Below it a finalized
+     * message's content is gone from this node's ledger. The {@code prune-history} pass strips bodies just before it
+     * drops ids, so for a moment a message's id and position may still be known without its content.
      */
     default long bodiesRetainedFrom() {
         return 1;

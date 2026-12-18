@@ -59,6 +59,11 @@ final class LayeredStateHistorySource implements StateHistorySource {
     }
 
     @Override
+    public boolean local(Kind kind, String name) {
+        return local.local(kind, name);
+    }
+
+    @Override
     public boolean marked(String marker, Kind kind, String name) {
         return local.marked(marker, kind, name);
     }

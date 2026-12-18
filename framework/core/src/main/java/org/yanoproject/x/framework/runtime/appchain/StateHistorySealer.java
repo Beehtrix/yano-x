@@ -79,7 +79,9 @@ final class StateHistorySealer implements AutoCloseable {
         /** Recovery: a complete segment matched the queued records; its range is still queued. */
         RECOVERY_VERIFIED,
         /** Recovery: the matched range is deleted from the queue; the counter is not yet lowered. */
-        RECOVERY_RANGE_DELETED
+        RECOVERY_RANGE_DELETED,
+        /** Recovery: a mismatched segment is renamed out of sight and {@code segments/} fsynced, not yet deleted. */
+        RECOVERY_DISCARD_RENAMED
     }
 
     @FunctionalInterface
@@ -535,12 +537,21 @@ final class StateHistorySealer implements AutoCloseable {
 
     private void deleteTemporaryDirectories() throws IOException {
         createSegmentsDirectory();
+        List<Path> temporary = new ArrayList<>();
         try (var entries = Files.list(segmentsDir)) {
             for (Path entry : (Iterable<Path>) entries::iterator) {
                 if (entry.getFileName().toString().startsWith(StateHistorySegment.TEMP_PREFIX)) {
-                    StateHistorySegment.deleteTree(entry);
+                    temporary.add(entry);
                 }
             }
+        }
+        if (temporary.isEmpty()) {
+            return;
+        }
+        // A segment renamed aside by a pass whose fsync then failed: the rename is made durable before its files go.
+        fsync.fsync(segmentsDir);
+        for (Path entry : temporary) {
+            StateHistorySegment.deleteTree(entry);
         }
     }
 
@@ -622,8 +633,14 @@ final class StateHistorySealer implements AutoCloseable {
                             + mismatch.reason() + "); it is deleted and the range sealed anew";
                     log.error("State history: {}", message);
                     queue.recordError(message);
-                    StateHistorySegment.deleteTree(located.directory());
+                    // Renamed out of sight first, so a stop mid-delete never leaves a partial segment under its name;
+                    // a leftover temporary directory is deleted at the next start.
+                    Path doomed = segmentsDir.resolve(StateHistorySegment.TEMP_PREFIX + "deleted-" + name);
+                    StateHistorySegment.deleteTree(doomed);
+                    Files.move(located.directory(), doomed, StandardCopyOption.ATOMIC_MOVE);
                     fsync.fsync(segmentsDir);
+                    faults.at(Step.RECOVERY_DISCARD_RENAMED);
+                    StateHistorySegment.deleteTree(doomed);
                     discarded++;
                     continue;
                 }

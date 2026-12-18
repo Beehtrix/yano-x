@@ -285,6 +285,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private final ReentrantLock[] inboundSenderOrder = newStripes(64);
     /** Test seam: runs on an inbound thread after first sighting, under the sender stripe. */
     volatile Consumer<AppMessage> afterInboundSightingForTesting = ignored -> { };
+    /** Runs between the first membership check of an own-message pass and its snapshot of the tracker (tests). */
+    volatile Runnable afterOwnMembershipCheckForTesting = () -> { };
     /** Tests only (ADR-070): inbound ordinary messages this selects never reach this node's pool or its relay. */
     private volatile java.util.function.Predicate<AppMessage> droppedInboundForTesting = ignored -> false;
     /** Tests only (ADR-070): inbound consensus messages this selects are kept back from the engine (never released). */
@@ -7546,12 +7548,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * already finalized under its id is never sequenced again, and one sequenced {@link #resequenceMaxAttempts} times
      * is dropped as stale.
      */
-    private void resequenceOwnOrphans() {
+    void resequenceOwnOrphans() {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null) {
             return;
         }
         try {
+            if (dropOwnPendingUnlessActiveMember(currentLedger)) {
+                return;
+            }
             long floor = currentLedger.senderSeq(signer.publicKey());
             long now = System.currentTimeMillis() / 1000;
             int actioned = 0; // entries skipped for unavailable admission do not count
@@ -7620,6 +7625,45 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         }
     }
 
+    /**
+     * Peers refuse a sender that is not a member at the next height or in an epoch scheduled after it, so a node
+     * retired from the member set can no longer get its own messages finalized: each one it still tracks ends as
+     * dropped-stale (the client resubmits through a member), and nothing is sequenced or offered again. One finalized
+     * meanwhile is only forgotten. Membership is checked again after the tracker is read: a node that became active
+     * meanwhile (an epoch activated by catch-up, a static add) may have accepted messages that must not be dropped.
+     *
+     * @return true when this node is not an active member and the pass stops
+     */
+    private boolean dropOwnPendingUnlessActiveMember(AppLedgerStore currentLedger) {
+        String self = signer.publicKeyHex();
+        if (group.containsFrom(self, currentLedger.tipHeight() + 1)) {
+            return false;
+        }
+        afterOwnMembershipCheckForTesting.run();
+        List<OwnPendingMessages.Pending> snapshot = ownPending.atOrBelow(Long.MAX_VALUE, Integer.MAX_VALUE);
+        long nextHeight = currentLedger.tipHeight() + 1;
+        if (group.containsFrom(self, nextHeight)) {
+            return false;
+        }
+        int dropped = 0;
+        for (OwnPendingMessages.Pending tracked : snapshot) {
+            AppMessage message = tracked.message();
+            if (currentLedger.finalizedId(message.getMessageId())) {
+                ownPending.forget(message.getMessageIdHex());
+                continue;
+            }
+            pool.remove(List.of(message));
+            ownPending.dropStale(message);
+            countDrop("own_dropped_stale");
+            dropped++;
+        }
+        if (dropped > 0) {
+            AppMessageLog.LOG.info("App-chain '{}': this node is not an active member at height {} — {} own pending "
+                    + "message(s) dropped as stale", config.chainId(), nextHeight, dropped);
+        }
+        return true;
+    }
+
     private enum Admission { ADMITTED, REFUSED, UNAVAILABLE }
 
     /**
@@ -7661,6 +7705,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return;
         }
         try {
+            if (dropOwnPendingUnlessActiveMember(currentLedger)) {
+                return;
+            }
             long floor = currentLedger.senderSeq(signer.publicKey());
             for (AppMessage message : ownPending.reofferable(floor, resequenceMaxPerCommit)) {
                 relay(message);

@@ -263,6 +263,11 @@ final class HistoryCommand {
                         + "appchain history import --from <store | dir> (the node rewrites from its segments only a "
                         + "missing part or one of the wrong size), then verify again");
             }
+            for (String refused : report.segmentsRefused()) {
+                // A damaged local copy: another segment may cover its heights, but the copy itself does not pass.
+                terminal.warn("Segment " + refused + ". Move it out of the archive, run appchain history import "
+                        + "--from <store | dir> if no other segment covers its heights, then verify again");
+            }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());
             }
@@ -274,7 +279,8 @@ final class HistoryCommand {
                         + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
                         + "served by the trusted node yet");
             }
-            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()) {
+            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()
+                    || !report.segmentsRefused().isEmpty()) {
                 return CliException.FAILURE;
             }
             terminal.ok("The archive matches the trusted roots");
@@ -371,6 +377,8 @@ final class HistoryCommand {
                     + (history.has("reason") ? ": " + history.path("reason").asText() : ""));
         }
         List<long[]> gaps = gaps(history);
+        // ADR-076 D11: a node that archives bodies takes only segments with a body part.
+        boolean archiveBodies = history.path("archiveBodies").asBoolean(false);
         // With or without a gap: entry parts the archive's snapshots reference that are missing or damaged are
         // restored from the source (ADR-076 D9, r16a).
         terminal.say(gaps.isEmpty() ? "The trusted node reports no gap in its archive; checking its entry parts"
@@ -388,8 +396,8 @@ final class HistoryCommand {
                 from = store;
             }
             report = StateHistoryImport.run(new StateHistoryImport.Request(archive, from, trusted.chainId(),
-                    trusted.genesisId(), trusted.profile(), trusted.trust(), gaps, work, bases, maxRecordBytes),
-                    err::println);
+                    trusted.genesisId(), trusted.profile(), trusted.trust(), gaps, work, bases, maxRecordBytes,
+                    archiveBodies), err::println);
         } catch (StateHistoryRefusal refused) {
             throw CliException.failure("Refused at height " + refused.height() + ": " + refused.getMessage()
                     + ". Nothing was imported.");
@@ -409,6 +417,8 @@ final class HistoryCommand {
         report.problems().forEach(problem -> err.println("Ignored: " + problem));
         report.aboveTip().forEach(name -> terminal.warn("Not imported: " + name + " reaches above the trusted "
                 + "tip; import again once the node has committed past it"));
+        report.withoutBodies().forEach(name -> terminal.warn("Not imported: " + name + " has no body part, and the "
+                + "node sets storage.history.archive-bodies; its body archive could never pass these heights"));
         terminal.say("Imported " + report.segments().size() + " segment(s) and " + report.snapshots().size()
                 + " snapshot(s), " + report.heightsChecked() + " heights checked against "
                 + trusted.trust().describe() + (report.alreadyPresent().isEmpty() ? ""
@@ -422,9 +432,24 @@ final class HistoryCommand {
             terminal.warn("The node lists only its first gaps; run import again for the rest");
         }
         if (!report.uncovered().isEmpty()) {
-            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". The source holds no "
-                    + "segment for these heights yet; wait until the replay archive node has sealed past them and "
-                    + "import again");
+            Set<StateHistoryImport.Report.Uncovered> causes = report.whyUncovered();
+            String some = causes.size() > 1 ? "some of " : "";
+            List<String> why = new ArrayList<>();
+            if (causes.contains(StateHistoryImport.Report.Uncovered.NO_BODY_PART)) {
+                why.add("the source's segments for " + some + "these heights have no body part (set "
+                        + "storage.history.archive-bodies on the replay archive node, replay, and import again)");
+            }
+            if (causes.contains(StateHistoryImport.Report.Uncovered.ABOVE_TIP)) {
+                why.add("the source's segments for " + some + "these heights reach above the trusted tip (import "
+                        + "again once the node has committed past them)");
+            }
+            if (causes.contains(StateHistoryImport.Report.Uncovered.NOT_SEALED)) {
+                why.add("the source holds no segment for " + some + "these heights yet (wait until the replay "
+                        + "archive node has sealed past them and import again)");
+            }
+            String reason = String.join("; ", why);
+            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". "
+                    + Character.toUpperCase(reason.charAt(0)) + reason.substring(1));
         }
         if (!report.entryPartsUnrestored().isEmpty()) {
             throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "

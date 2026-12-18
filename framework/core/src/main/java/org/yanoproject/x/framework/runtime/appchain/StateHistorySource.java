@@ -63,6 +63,14 @@ public interface StateHistorySource {
     /** Removes a marker of an object, if there is one. */
     void unmark(String marker, Kind kind, String name) throws IOException;
 
+    /**
+     * Whether the object is in a local archive directory, as opposed to only in a store. A store lists an object whose
+     * upload is still in progress; a local directory names only complete ones (written aside, then renamed in).
+     */
+    default boolean local(Kind kind, String name) {
+        return false;
+    }
+
     /** The archive directory {@code directory}, as the node writes it. */
     static StateHistorySource local(Path directory) {
         return new LocalStateHistorySource(directory);

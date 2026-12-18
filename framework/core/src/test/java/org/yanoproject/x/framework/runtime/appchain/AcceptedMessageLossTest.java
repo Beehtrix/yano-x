@@ -736,6 +736,92 @@ class AcceptedMessageLossTest {
         }
     }
 
+    /**
+     * A node that is not an active member (retired, or its key never in the member set) neither sequences nor offers
+     * its own messages again: peers refuse its sender. Each pass on its own drops every tracked message as stale, so
+     * its id answers DROPPED_STALE and the client resubmits through a member; nothing is relayed or signed again.
+     */
+    @Test
+    void aNodeOutsideTheMemberSetDropsItsOwnPendingMessagesAsStale() throws Exception {
+        try (Node node = follower("retired-own", 75, builder -> builder
+                .memberKeysHex(Set.of(publicKeyHex(seed(175)))).threshold(1))) {
+            assertThat(node.runtime.status()).containsEntry("role", "follower");
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(75)));
+            AppMessage first = signed(key, "retired-own", 1, new byte[] {'o'});
+            AppMessage second = signed(key, "retired-own", 2, new byte[] {'p'});
+
+            // The re-sequencing pass alone (floor 0: no orphan, so only the membership check can drop it).
+            node.runtime.ownPendingForTesting().track(first, null);
+            node.runtime.resequenceOwnOrphans();
+            assertDroppedStale(node.runtime, first);
+            assertThat(node.runtime.ownPendingForTesting().pendingCount()).isZero();
+
+            // The re-offer pass alone.
+            node.runtime.ownPendingForTesting().track(second, null);
+            node.runtime.reofferOwnPending();
+            assertDroppedStale(node.runtime, second);
+            assertThat(node.runtime.ownPendingForTesting().pendingCount()).isZero();
+
+            assertThat(node.transport.relayed(m -> Arrays.equals(m.getSender(), key.publicKey()))).isEmpty();
+            assertThat(resequenced(node.runtime)).isZero();
+            assertThat(drops(node.runtime)).containsEntry("own_dropped_stale", 2L);
+        }
+    }
+
+    /**
+     * A node that becomes a member between a pass's first membership check and its read of the tracker (here a static
+     * add, as a catch-up block activating its epoch would) keeps the message it accepted meanwhile: the check is made
+     * again after the read.
+     */
+    @Test
+    void aNodeThatBecomesAMemberDuringThePassKeepsWhatItAccepted() throws Exception {
+        try (Node node = follower("joining-own", 76, builder -> builder
+                .memberKeysHex(Set.of(publicKeyHex(seed(176)))).threshold(1))) {
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(76)));
+            AppMessage accepted = signed(key, "joining-own", 1, new byte[] {'a'});
+            node.runtime.afterOwnMembershipCheckForTesting = () -> {
+                node.runtime.afterOwnMembershipCheckForTesting = () -> { };
+                node.runtime.addMember(publicKeyHex(seed(76)), 2);
+                node.runtime.ownPendingForTesting().track(accepted, null);
+            };
+
+            node.runtime.reofferOwnPending();
+
+            assertThat(node.runtime.status()).containsEntry("role", "member");
+            assertThat(node.runtime.pendingMessageStatus(hex(accepted.getMessageIdHex())))
+                    .hasValueSatisfying(status -> assertThat(status.state())
+                            .isEqualTo(PendingMessageStatus.State.PENDING));
+            assertThat(drops(node.runtime)).doesNotContainKey("own_dropped_stale");
+        }
+    }
+
+    /** A still-tracked message whose id is already finalized is only forgotten by a retired node, never dropped. */
+    @Test
+    void aRetiredNodeForgetsAFinalizedMessageInsteadOfDroppingIt() throws Exception {
+        try (Cluster cluster = new Cluster("retired-final", 77, true)) {
+            AppLedgerRuntime follower = cluster.follower.runtime;
+            String id = follower.submit(TOPIC, new byte[] {'f'});
+            awaitTrue("final on the follower", () -> isFinal(follower, id));
+            awaitTrue("settled on the follower", () -> follower.ownPendingForTesting().pendingCount() == 0);
+            follower.ownPendingForTesting().track(finalizedMessage(follower, id), null);
+            follower.removeMember(publicKeyHex(seed(177)), 1); // static: this node retires itself from tip + 1
+            assertThat(follower.status()).containsEntry("role", "follower");
+
+            follower.reofferOwnPending();
+
+            assertThat(follower.ownPendingForTesting().pendingCount()).isZero();
+            assertThat(follower.ownPendingForTesting().isDroppedStale(id)).isFalse();
+            assertThat(follower.pendingMessageStatus(hex(id))).isEmpty();
+            assertThat(drops(follower)).doesNotContainKey("own_dropped_stale");
+        }
+    }
+
+    private static void assertDroppedStale(AppLedgerRuntime runtime, AppMessage message) {
+        assertThat(runtime.pendingMessageStatus(hex(message.getMessageIdHex())))
+                .hasValueSatisfying(status -> assertThat(status.state())
+                        .isEqualTo(PendingMessageStatus.State.DROPPED_STALE));
+    }
+
     /** I1.2b: an expired orphan is dropped, not sequenced again; with re-sequencing off it reports DROPPED_STALE. */
     @Test
     void expiredOrphanIsDroppedAndDisabledResequencingReportsDroppedStale() throws Exception {

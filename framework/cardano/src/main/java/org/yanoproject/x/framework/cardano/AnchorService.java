@@ -314,6 +314,9 @@ final class AnchorService {
                 if (clock.getAsLong() - current.submittedAt > RESUBMIT_AFTER_MS) {
                     log.warn("Anchor tx {} not observed on L1 within {}ms — resubmitting",
                             current.txHash, RESUBMIT_AFTER_MS);
+                    // Name the target as being submitted before the pending anchor clears, so an in-flight reader
+                    // always finds it in one of the two.
+                    submittingTarget = current.toHeight;
                     setPending(null);
                     submitAnchor(current.fromHeight, current.toHeight);
                 }
@@ -875,18 +878,23 @@ final class AnchorService {
      * loses its version before it confirms.
      */
     long[] inFlightTargetHeights() {
-        List<Long> heights = new ArrayList<>(3);
+        // Writers (under anchorLock) hand the target over in two directions: a submission sets submittingTarget,
+        // then pending, then clears submittingTarget; a resubmission sets submittingTarget, then clears pending.
+        // Reading pending, then submittingTarget, then pending again finds the target across either hand-over.
+        List<Long> heights = new ArrayList<>(4);
+        PendingAnchor before = pending;
+        if (before != null && before.toHeight > 0) heights.add(before.toHeight);
         long submitting = submittingTarget;
         if (submitting > 0) heights.add(submitting);
-        PendingAnchor current = pending;
-        if (current != null && current.toHeight > 0) heights.add(current.toHeight);
+        PendingAnchor after = pending;
+        if (after != null && after.toHeight > 0) heights.add(after.toHeight);
         try {
             ObservedConfirmation observed = loadObservedConfirmation();
             if (observed != null && observed.toHeight() > 0) heights.add(observed.toHeight());
         } catch (IllegalArgumentException unreadable) {
             // The status reports an unreadable fact; the pending anchor still pins its target.
         }
-        return heights.stream().mapToLong(Long::longValue).toArray();
+        return heights.stream().mapToLong(Long::longValue).distinct().toArray();
     }
 
     Map<String, Object> status() {

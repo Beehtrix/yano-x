@@ -51,10 +51,12 @@ public final class StateHistoryImport {
      * @param work           where the check's scratch directory is made
      * @param bases          materialized snapshots the check keeps at once
      * @param maxRecordBytes the node's {@code storage.history.max-record-mb}, in bytes
+     * @param archiveBodies  the node sets {@code storage.history.archive-bodies} (D11): a segment without a body part
+     *                       is not imported, since the node's body archive cannot pass its heights
      */
     public record Request(Path archive, StateHistorySource from, String chainId, String genesisIdHex,
                           String stateProfile, StateHistoryRebuilder.Trust trust, List<long[]> gaps, Path work,
-                          int bases, long maxRecordBytes) {
+                          int bases, long maxRecordBytes, boolean archiveBodies) {
         public Request {
             Objects.requireNonNull(archive, "archive");
             Objects.requireNonNull(from, "from");
@@ -70,6 +72,7 @@ public final class StateHistoryImport {
      * @param snapshots      the snapshots imported
      * @param alreadyPresent objects of the source the archive already holds under the same name (same content)
      * @param aboveTip       segments of the source that reach above the trusted tip; not imported
+     * @param withoutBodies  segments of the source without a body part, on a node that archives bodies; not imported
      * @param heightsChecked heights replayed and checked
      * @param uncovered      the heights of {@code gaps} that no segment of the archive holds after the import
      * @param problems       objects of the source that were ignored (unreadable, incomplete, another chain)
@@ -79,9 +82,54 @@ public final class StateHistoryImport {
      * @param entryPartsImported   entry parts installed with the imported snapshots
      */
     public record Report(List<String> segments, List<String> snapshots, List<String> alreadyPresent,
-                         List<String> aboveTip, long heightsChecked, List<long[]> uncovered, List<String> problems,
+                         List<String> aboveTip, List<String> withoutBodies, long heightsChecked,
+                         List<long[]> uncovered, List<String> problems,
                          List<String> entryPartsRestored, List<String> entryPartsUnrestored,
                          List<String> entryPartsImported) {
+
+        /**
+         * Why heights are still uncovered: a segment of the source holds them but has no body part, or reaches above
+         * the trusted tip, or no segment of the source holds them yet.
+         */
+        public enum Uncovered { NO_BODY_PART, ABOVE_TIP, NOT_SEALED }
+
+        /** The causes that apply to some {@link #uncovered} height; empty when nothing is uncovered. */
+        public java.util.Set<Uncovered> whyUncovered() {
+            List<String> heldElsewhere = new ArrayList<>(withoutBodies);
+            heldElsewhere.addAll(aboveTip);
+            java.util.Set<Uncovered> causes = java.util.EnumSet.noneOf(Uncovered.class);
+            for (long[] gap : uncovered) {
+                if (heightsIn(gap, withoutBodies) > 0) {
+                    causes.add(Uncovered.NO_BODY_PART);
+                }
+                if (heightsIn(gap, aboveTip) > 0) {
+                    causes.add(Uncovered.ABOVE_TIP);
+                }
+                if (heightsIn(gap, heldElsewhere) < gap[1] - gap[0] + 1) {
+                    causes.add(Uncovered.NOT_SEALED);
+                }
+            }
+            return causes;
+        }
+
+        /** How many heights of {@code gap} the named segments hold together. */
+        private static long heightsIn(long[] gap, List<String> segments) {
+            List<long[]> merged = new ArrayList<>();
+            segments.stream().map(name -> StateHistorySegment.parseName(name).orElseThrow())
+                    .sorted(java.util.Comparator.comparingLong(range -> range[0])).forEach(range -> {
+                        long[] last = merged.isEmpty() ? null : merged.getLast();
+                        if (last != null && range[0] <= last[1] + 1) {
+                            last[1] = Math.max(last[1], range[1]);
+                        } else {
+                            merged.add(new long[]{range[0], range[1]});
+                        }
+                    });
+            long held = 0;
+            for (long[] range : merged) {
+                held += Math.max(0, Math.min(gap[1], range[1]) - Math.max(gap[0], range[0]) + 1);
+            }
+            return held;
+        }
     }
 
     private StateHistoryImport() {
@@ -143,15 +191,25 @@ public final class StateHistoryImport {
         List<StateHistoryArchiveView.Snapshot> snapshots = new ArrayList<>();
         List<String> alreadyPresent = new ArrayList<>();
         List<String> aboveTip = new ArrayList<>();
+        List<String> withoutBodies = new ArrayList<>();
         for (StateHistoryArchiveView.Segment segment : source.segments()) {
             if (!overlaps(request.gaps(), segment.from(), segment.to())) {
                 continue;
             }
             if (local.present(StateHistorySource.Kind.SEGMENT, segment.name())) {
                 alreadyPresent.add(segment.name());
-            } else if (segment.to() > tip) {
+                continue;
+            }
+            boolean above = segment.to() > tip;
+            // Its heights would hold the node's body archive back for good: they could never be archived.
+            boolean noBodies = request.archiveBodies() && !segment.hasBodies();
+            if (above) {
                 aboveTip.add(segment.name());
-            } else {
+            }
+            if (noBodies) {
+                withoutBodies.add(segment.name());
+            }
+            if (!above && !noBodies) {
                 local.requireAbsent(StateHistorySource.Kind.SEGMENT, segment.name());
                 segments.add(segment);
             }
@@ -169,7 +227,7 @@ public final class StateHistoryImport {
             }
         }
         if (segments.isEmpty() && snapshots.isEmpty()) {
-            return new Report(List.of(), List.of(), alreadyPresent, aboveTip, 0,
+            return new Report(List.of(), List.of(), alreadyPresent, aboveTip, withoutBodies, 0,
                     uncovered(request.archive(), chain, request.gaps()), source.problems(), restored, unrestored,
                     List.of());
         }
@@ -246,7 +304,7 @@ public final class StateHistoryImport {
                 fsync.fsync(parent);
                 (kind == StateHistorySource.Kind.SEGMENT ? importedSegments : importedSnapshots).add(name);
             }
-            return new Report(importedSegments, importedSnapshots, alreadyPresent, aboveTip, checked,
+            return new Report(importedSegments, importedSnapshots, alreadyPresent, aboveTip, withoutBodies, checked,
                     uncovered(request.archive(), chain, request.gaps()), source.problems(), restored, unrestored,
                     List.copyOf(stagedEntryParts.keySet()));
         } finally {

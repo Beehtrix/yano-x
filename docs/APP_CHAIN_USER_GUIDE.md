@@ -222,8 +222,9 @@ EOF
 
 Run once per member (and once more for the anchor wallet if you enable
 anchoring). Keep private seeds secret; collect all **public** keys into the
-member list. **Keys are required, explicit configuration** — the node fails
-fast at startup if its own public key is not in the member list.
+member list. **Keys are required, explicit configuration** — a node whose own
+public key is not in the member list starts as a follower (`role: follower`)
+and never votes; check status after it starts.
 
 ### 3.2 Configure node A (the sequencer)
 
@@ -1876,8 +1877,18 @@ an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
 folder never folds from a bad snapshot. A snapshot refused because an entry
 part it references is missing or damaged is not marked bad: its `verified`
 marker is removed, the part is named and the run exits 1; restore the part
-(`import`, below) and run `verify` again. It stops at the first height that
-fails. By default it replays from height 1, which takes longer as the chain
+(`import`, below) and run `verify` again. Every segment in range has each of
+its files checked against its manifest by size and SHA-256, also one another
+segment covers. A segment whose file is missing, of another size, unreadable
+or different is named and the run exits 1; move it out of the archive and
+import it again if nothing else covers its heights. A store is written files
+first, manifest last: a store segment whose manifest is not listed yet is
+reported as ignored (its upload may still be in progress), and one whose
+manifest is listed but a file is missing or of another size is refused like a
+local one. A segment removed while the run is in progress (local retention,
+for example) is reported, not refused. It stops at the first height that
+fails and checks no segment that starts at or above it.
+By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the last height the last
 passing run checked (it prints `Checked heights <from>..<to>`), so each run
 replays from the snapshot below and checks what is new. Advance a scheduled
@@ -2052,8 +2063,8 @@ checks; otherwise it refuses and names `h`. A `--trust` node that no longer
 holds the messages of `h` (a `prune-history` node below its history horizon,
 `"messagesPruned": true`) cannot check them: the command stops (exit 1) and
 concludes nothing. It works with `--archive`, the store options, or both.
-`verify` checks the body part of every segment it
-covers in the same way, and `serve` also answers
+`verify` checks in the same way the body part of every
+segment in range that has one, also where another segment overlaps it, and `serve` also answers
 `GET /api/v1/app-chain/chains/<chain-id>/blocks/<h>`.
 
 **Filling a gap: a replay archive node and `import`.** A gap (capture
@@ -2074,7 +2085,10 @@ The node never rewrites its own archive to fill one. Instead:
    yet: start it from a ledger snapshot. Point its `peers` at nodes that
    keep every block above that height (`archive` or `prune-proofs`). It
    catches up through certified catch-up and the normal commit path, so it
-   captures and seals the same records your node would have.
+   captures and seals the same records your node would have. If your node
+   sets `storage.history.archive-bodies`, set it on the replay node too:
+   `import` takes no segment without a body part into a node that archives
+   bodies, since its body archive could never pass those heights.
 2. Wait until its `storage.history.newestSealedHeight` is past the gap's last
    height.
 3. On the archive node's host, import from its archive directory, or from the
@@ -2089,7 +2103,10 @@ The node never rewrites its own archive to fill one. Instead:
 
 `import` reads the gaps from your node's status (and the heights below its
 archive start), and selects the source's segments that overlap them and its
-snapshots inside them, of this chain, at or below the node's tip. It copies
+snapshots inside them, of this chain, at or below the node's tip. When the
+node reports `"archiveBodies": true`, it leaves out every segment without a
+body part and names each (`Not imported: … has no body part`); if that leaves
+a gap, it exits 1. It copies
 each into a staging directory inside the archive (`.import-…`, which nothing
 else reads), checks every file against its manifest by size and SHA-256,
 rebuilds the state below each segment from the archive, replays the segment
@@ -2253,6 +2270,10 @@ starts with the original genesis list and derives its own membership from the
 chain. `POST /admin/members/reset` is a loudly logged local trust-model
 deviation for ordinary governed-membership chains and is disabled when a
 governed composite profile requires authenticated membership continuity.
+Do not add a removed key back within `yano.app-chain.max-ttl-seconds` of its
+removal: a removed member answers its own pending messages `410` (resubmit)
+on the assumption that the key stays out, and a re-added key could still get
+such a message finalized after the client resubmitted it.
 
 **Static mode runbook (the property's default; `./yano.sh appchain new`
 defaults to `--membership governed`)**: staged and operator-coordinated. The
@@ -2287,10 +2308,12 @@ example 2-of-3):
 2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
    the new seed, add X′ to its `yano.app-chain.members` list, set its
    `yano.app-chain.threshold` to the threshold now in effect (`GET
-   /app-chain/admin/members`), and restart it. A static node refuses to start
-   when its own key is not in its configured list, and the configured list
-   and threshold are validated together at start; once started, the persisted
-   epochs override both.
+   /app-chain/admin/members`), and restart it. A node whose key is not in
+   the membership in effect (the persisted epochs once a static change has
+   been applied, otherwise the configured list) starts as a follower
+   (`role: follower`) and never votes; check status after the restart. The
+   configured list and threshold are validated together at start; once
+   started, the persisted epochs override both.
    It now signs with X′, which every node already accepts, and the old key
    falls silent.
 3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):

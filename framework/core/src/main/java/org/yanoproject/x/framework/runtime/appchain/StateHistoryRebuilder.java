@@ -134,13 +134,19 @@ public final class StateHistoryRebuilder implements AutoCloseable {
      *                         marker removed
      * @param failedHeight the first height whose root differed from the trusted root; {@code -1} when none
      * @param gapAt        the first height in range the archive does not hold; {@code -1} when none
+     * @param segmentsRefused segments in range refused for a file, each with the reason naming it: a segment left
+     *                        out of the archive (incomplete or unreadable) that is local or whose manifest a store
+     *                        lists (one a store lists without its manifest is not counted, its upload may be in
+     *                        progress), or a present segment that did not pass by replay (another segment covered
+     *                        its heights) whose files do not all match its manifest
      */
     public record VerifyReport(long from, long to, long heightsVerified, List<String> segmentsVerified,
                                List<String> snapshotsVerified, List<String> snapshotsBad,
                                List<String> snapshotsRefused, long failedHeight, long gapAt, String failure,
-                               long bodyHeightsChecked) {
+                               long bodyHeightsChecked, List<String> segmentsRefused) {
         public boolean passed() {
-            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty() && snapshotsRefused.isEmpty();
+            return failedHeight < 0 && gapAt < 0 && snapshotsBad.isEmpty() && snapshotsRefused.isEmpty()
+                    && segmentsRefused.isEmpty();
         }
     }
 
@@ -476,9 +482,24 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> snapshotsVerified = new ArrayList<>();
         List<String> snapshotsBad = new ArrayList<>();
         List<String> snapshotsRefused = new ArrayList<>();
+        List<String> segmentsRefused = new ArrayList<>();
+        // A local segment is complete once it has its name. A store is written files first, manifest last: a segment
+        // whose manifest it lists is complete there too, and one without is an upload in progress (ignored). A store
+        // listing in pages, or a local copy renamed away during a layered scan, can leave a whole segment out: only
+        // what a fresh scan still leaves out is refused.
+        List<StateHistoryArchiveView.LeftOutSegment> refusable = refusableLeftOut(view, first, to);
+        if (!refusable.isEmpty()) {
+            List<StateHistoryArchiveView.LeftOutSegment> fresh = refusableLeftOut(view(), first, to);
+            for (StateHistoryArchiveView.LeftOutSegment segment : fresh) {
+                if (refusable.stream().anyMatch(earlier -> earlier.name().equals(segment.name()))) {
+                    source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                    segmentsRefused.add(segment.name() + ": " + segment.reason());
+                }
+            }
+        }
         if (last < first) {
             return new VerifyReport(first, last, 0, segmentsVerified, snapshotsVerified, snapshotsBad,
-                    snapshotsRefused, -1, -1, "nothing sealed in range", 0);
+                    snapshotsRefused, -1, -1, "nothing sealed in range", 0, segmentsRefused);
         }
         // r16a: every readable manifest in range, also one whose own files are not all there.
         for (StateHistoryArchiveView.IncompleteSnapshot incomplete : view.incompleteSnapshots()) {
@@ -557,7 +578,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         // D11: the body parts of the heights whose roots passed, against the trusted stubs, then by id and signature.
         long[] bodyHeights = {0};
         try {
-            checkBodyParts(view, cover.pieces(), failed[0] >= 0 ? failed[0] - 1 : last, progress, bodyHeights);
+            checkBodyParts(view, start.height() + 1, failed[0] >= 0 ? failed[0] - 1 : last, progress, bodyHeights);
         } catch (StateHistoryRefusal refused) {
             failed[0] = refused.height();
             failure[0] = refused.getMessage();
@@ -579,35 +600,56 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 // A segment that failed this check keeps no verified marker from an earlier one.
                 source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
             }
-            if (range != null && range[0] <= segment.from() && range[1] >= segment.to() && trusted != null) {
-                String stored = null;
-                for (StateHistorySegment.FileEntry file : segment.files()) {
-                    stored = stored != null ? stored : storedDiffers(StateHistorySource.Kind.SEGMENT, segment.name(),
-                            file.name(), file.bytes(), file.sha256());
+            boolean passed = range != null && range[0] <= segment.from() && range[1] >= segment.to()
+                    && trusted != null;
+            // Every segment in range has its files checked, also one the cover passed over (an overlapping segment
+            // reaches further) or used only in part: a damaged file never hides behind another segment. The range
+            // ends below a failed height, as for the body parts.
+            long checkedTo = failed[0] >= 0 ? Math.min(last, failed[0] - 1) : last;
+            if (!passed && (segment.to() < first || segment.from() > checkedTo)) {
+                continue;
+            }
+            String stored = storedProblem(segment);
+            if (!passed) {
+                if (stored != null && stored.endsWith(MISSING)) {
+                    if (!manifestPresent(segment.name())
+                            && !source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
+                        // Removed during the run (retention renames a whole directory away): nothing is left to refuse.
+                        progress.accept("segment " + segment.name() + " was removed during the run; not checked");
+                        continue;
+                    }
+                    // Its manifest is still there. A store listing taken while its upload was in progress may lack
+                    // the file: list again and check once more.
+                    source.names(StateHistorySource.Kind.SEGMENT);
+                    stored = storedProblem(segment);
                 }
                 if (stored != null) {
-                    // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one
-                    // its manifest lists: it is not marked verified (an earlier marker goes), and the run does not
-                    // pass.
                     source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
-                    if (failed[0] < 0) {
-                        failed[0] = segment.from();
-                        failure[0] = "segment " + segment.name() + ": " + stored;
-                    }
-                    continue;
+                    segmentsRefused.add(segment.name() + ": " + stored);
                 }
-                // The root recorded is the trusted root the segment's last height was compared with.
-                mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
-                        trusted);
-                segmentsVerified.add(segment.name());
+                continue;
             }
+            if (stored != null) {
+                // Its records rebuilt the trusted roots, but a stored file (a block chunk, say) is not the one its
+                // manifest lists: it is not marked verified (an earlier marker goes), and the run does not pass.
+                source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                if (failed[0] < 0) {
+                    failed[0] = segment.from();
+                    failure[0] = "segment " + segment.name() + ": " + stored;
+                }
+                continue;
+            }
+            // The root recorded is the trusted root the segment's last height was compared with.
+            mark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name(), segment.to(),
+                    trusted);
+            segmentsVerified.add(segment.name());
         }
         long gapAt = cover.complete() ? -1 : cover.gapAt();
         if (failure[0] == null && gapAt >= 0) {
             failure[0] = "height " + gapAt + " is in no present segment";
         }
         return new VerifyReport(first, last, verified[0], segmentsVerified, snapshotsVerified, snapshotsBad,
-                snapshotsRefused, failed[0], gapAt, failure[0], bodyHeights[0]);
+                snapshotsRefused, failed[0], gapAt, failure[0], bodyHeights[0], segmentsRefused);
     }
 
     /**
@@ -696,26 +738,36 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     }
 
     /**
-     * D11 in {@code verify}: the body part of each piece's segment, for its heights up to {@code through}, checked as
-     * {@link #block} checks one height. A segment without a body part is skipped: the body part is optional.
+     * D11 in {@code verify}: the body part of every segment that has one, for its heights in {@code from..through},
+     * checked as {@link #block} checks one height. Every such segment is read, also one the cover passes over, so an
+     * overlapping segment cannot hide a damaged body chunk. A segment without a body part is skipped: the body part
+     * is optional. {@code checked} counts each height once.
      */
-    private void checkBodyParts(StateHistoryArchiveView view, List<StateHistoryArchiveView.Piece> pieces, long through,
-                                Consumer<String> progress, long[] checked) throws StateHistoryRefusal, IOException {
-        for (StateHistoryArchiveView.Piece piece : pieces) {
-            if (piece.from() > through || !piece.segment().hasBodies()) {
+    private void checkBodyParts(StateHistoryArchiveView view, long from, long through, Consumer<String> progress,
+                                long[] checked) throws StateHistoryRefusal, IOException {
+        // The view's segments are sorted by their first height: one that reaches countedThrough covers every height
+        // of a later segment up to it, so a height above it is new.
+        long[] countedThrough = {from - 1};
+        for (StateHistoryArchiveView.Segment segment : view.segments()) {
+            long first = Math.max(segment.from(), from);
+            long end = Math.min(segment.to(), through);
+            if (first > end || !segment.hasBodies()) {
                 continue;
             }
-            progress.accept("checking the body part of " + piece.segment().name());
+            progress.accept("checking the body part of " + segment.name());
             try {
-                view.readBodies(piece.segment(), piece.from(), Math.min(piece.to(), through),
-                        () -> Thread.currentThread().isInterrupted(), (height, messages) -> {
+                view.readBodies(segment, first, end, () -> Thread.currentThread().isInterrupted(),
+                        (height, messages) -> {
                             checkArchived(height, chain.chainId(), trustedMessages(height), messages);
-                            checked[0]++;
+                            if (height > countedThrough[0]) {
+                                checked[0]++;
+                                countedThrough[0] = height;
+                            }
                         });
             } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
                 throw failure;
             } catch (Exception failure) {
-                throw new IOException("checking the body part of " + piece.segment().name() + " failed: "
+                throw new IOException("checking the body part of " + segment.name() + " failed: "
                         + failure.getMessage(), failure);
             }
         }
@@ -990,6 +1042,51 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
     }
 
+    /** The left-out segments of {@code view} in range that are local or whose manifest a store lists. */
+    private List<StateHistoryArchiveView.LeftOutSegment> refusableLeftOut(StateHistoryArchiveView view, long first,
+                                                                         long to) throws IOException {
+        List<StateHistoryArchiveView.LeftOutSegment> refusable = new ArrayList<>();
+        for (StateHistoryArchiveView.LeftOutSegment segment : view.leftOutSegments()) {
+            if (segment.to() >= first && segment.from() <= to
+                    && (source.local(StateHistorySource.Kind.SEGMENT, segment.name()) || source.size(
+                            StateHistorySource.Kind.SEGMENT, segment.name(), StateHistorySegment.MANIFEST) >= 0)) {
+                refusable.add(segment);
+            }
+        }
+        return refusable;
+    }
+
+    /** Whether the source still holds the manifest of segment {@code name}: a live read on every source. */
+    private boolean manifestPresent(String name) throws IOException {
+        try {
+            source.manifest(StateHistorySource.Kind.SEGMENT, name);
+            return true;
+        } catch (java.nio.file.NoSuchFileException gone) {
+            return false;
+        }
+    }
+
+    /** The ending of a stored problem that is a missing file. */
+    private static final String MISSING = " is missing";
+
+    /** The first file of {@code segment} that is missing, unreadable or differs from its manifest; null when none. */
+    private String storedProblem(StateHistoryArchiveView.Segment segment) {
+        for (StateHistorySegment.FileEntry file : segment.files()) {
+            try {
+                String differs = storedDiffers(StateHistorySource.Kind.SEGMENT, segment.name(), file.name(),
+                        file.bytes(), file.sha256());
+                if (differs != null) {
+                    return differs;
+                }
+            } catch (java.nio.file.NoSuchFileException missing) {
+                return file.name() + MISSING;
+            } catch (IOException unreadable) {
+                return file.name() + " cannot be read: " + unreadable.getMessage();
+            }
+        }
+        return null;
+    }
+
     /**
      * D4, D7: whether a stored file differs from its manifest entry by compressed size or SHA-256 (the bytes a store
      * holds and coverage counts); {@code null} when it matches.
@@ -1002,7 +1099,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             path = source.file(kind, name, file);
             size = Files.size(path);
         } catch (java.nio.file.NoSuchFileException missing) {
-            return file + " is missing";
+            return file + MISSING;
         }
         if (size != bytes) {
             return file + " has " + size + " bytes, not the " + bytes + " its manifest lists";
