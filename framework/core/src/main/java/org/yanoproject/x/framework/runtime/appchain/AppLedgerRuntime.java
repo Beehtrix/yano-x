@@ -1551,24 +1551,26 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
-        catchUpSelection.replied();
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
             emptyCatchUpReplies.incrementAndGet();
         }
         AppChainEngine currentEngine = engine;
-        if (currentEngine != null && !blocks.isEmpty()) {
-            log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
-                    blocks.size(), peerId, serverTipHeight);
-            // Pipelined: once the batch moved the tip and the peer is still ahead, ask for the next range at once
-            // instead of at the next tick. The selection keeps one request in flight.
-            currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
-                if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
-                    requestCatchUpNow();
-                }
-            });
+        if (currentEngine == null || blocks.isEmpty()) {
+            catchUpSelection.replied();
+            return;
         }
+        log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
+                blocks.size(), peerId, serverTipHeight);
+        // Pipelined: once the batch is applied, the next request may go; if it moved the tip and the peer is still
+        // ahead, ask for the next range at once instead of at the next tick. One request is in flight at a time.
+        currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
+            catchUpSelection.replied();
+            if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
+                requestCatchUpNow();
+            }
+        });
     }
 
     private void requestCatchUpNow() {
@@ -1610,7 +1612,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         private long inFlightSince = -1;
 
         CatchUpSelection() {
-            this(System::currentTimeMillis);
+            this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
         }
 
         CatchUpSelection(java.util.function.LongSupplier clock) {
