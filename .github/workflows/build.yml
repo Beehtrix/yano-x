@@ -102,7 +102,18 @@ jobs:
             "-PyanoVersion=$ORG_GRADLE_PROJECT_yanoVersion" "-PyanoXVersion=$x_version" \
             "-PyanoRepository=$repositories" --no-parallel --stacktrace
       - name: Build and test JVM extensions
+        id: jvm-check
         run: ./gradlew check -PskipSigning=true --stacktrace
+      - name: Upload JVM test reports
+        if: failure() && steps.jvm-check.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-test-reports
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
       # Fails the PR, not release day, when a module starts or stops publishing without the Central
       # deployment scope (config/artifacts-v1.json, gradle/publishing.gradle) following it.
       - name: Verify Maven Central publication scope
