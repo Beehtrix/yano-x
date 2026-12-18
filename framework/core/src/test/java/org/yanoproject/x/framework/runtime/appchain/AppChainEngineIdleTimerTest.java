@@ -518,7 +518,7 @@ class AppChainEngineIdleTimerTest {
         startWithObservationTicks(ROUND_TIMEOUT_MS, new AppMsgPool(100, 4, poolNanos::get));
         long halfTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(ROUND_TIMEOUT_MS / 2);
         long sentAtPoolMillis = -1;
-        for (long anchor = 1; anchor <= 4 && sentAtPoolMillis < 0; anchor++) {
+        for (long anchor = 1; anchor <= 8 && sentAtPoolMillis < 0; anchor++) {
             poolNanos.set((anchor - 1) * halfTimeoutNanos);
             // Healthy members keep emitting newer hints; each replaces its sender's previous one.
             for (AppMessageSigner member : List.of(viewOneLeader, self)) {
@@ -536,7 +536,9 @@ class AppChainEngineIdleTimerTest {
             }
         }
         assertThat(timeoutTargetViews).containsOnly(1L);
-        assertThat(sentAtPoolMillis).isLessThan(2 * ROUND_TIMEOUT_MS);
+        // The first hint inherited its arrival to every replacement: the vote goes out at the first tick at which it is
+        // one round timeout old (the third hint), well within two timeouts. Without the inheritance it never goes out.
+        assertThat(sentAtPoolMillis).isEqualTo(ROUND_TIMEOUT_MS);
     }
 
     // ------------------------------------------------------------------
