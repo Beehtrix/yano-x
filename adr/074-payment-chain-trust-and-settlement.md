@@ -1,7 +1,7 @@
 # ADR-074 — Payment-chain trust model and settlement assurance profiles
 
-- **Status** — Proposed, 2026-12-15; revised in r2 (2026-12-18, see the revision history). No runtime or script
-  change in this proposal.
+- **Status** — Proposed, 2026-12-15; revised in r2 and r3 (2026-12-18, see the revision history). No runtime or
+  script change in this proposal.
 - **Risk** — medium. It changes no consensus rule, script or wire format. It defines the trust claims that every
   client surface shows and the classification they are derived from, so a wrong mapping would misstate custody to
   users.
@@ -37,8 +37,8 @@ a payout and how to recover the evidence needed for an exit.
 - the mapping to the existing D18 labels (D7).
 
 The rest restates ADR-059 and is cited, not changed: the federated reference profile (D8, D18), `PROOF_ONLY` as a
-future option (D8e), the escape-hatch triggers (D8g §3), the data-availability modes (D8g §7) and the threat table
-(§13, which already says that a ZK profile helps only if it also disables proof-free `Settle` and co-signed
+future option (D8e), the escape-hatch triggers (D8g §3), the data-availability modes (D8g §7) and the guarantee table
+(§13a, which already says that a ZK profile helps only if it also disables proof-free `Settle` and co-signed
 `Accept`).
 
 ### D1. State three guarantees separately
@@ -73,12 +73,15 @@ withdrawals only or acceptance as well. An existing vault would need a separatel
 including outstanding claims (ADR-059 D8d `MIGRATE`, which needs framework addition 7).
 
 **What proof-only buys.** Proof-only does not stop a colluding threshold, because members still certify the root.
-It changes where a false payout must appear. Every payout must be committed in an anchored, threshold-signed root
-before L1 releases value, and it must wait out the maturity delay and the brake (ADR-059 D8a, D8e). A false payout
-is then attributable to the signers of one specific anchored root, and it is visible for the length of the delay.
-Detecting that the root itself is false needs executable publication: full transactions that a third party can
-re-execute. The redacted publication of D4 does not provide that, and this ADR defers it to a dedicated design
-(see Alternatives).
+It changes where a false payout must appear: every payout must be proven under an anchored, threshold-signed root
+before L1 releases value. A false payout is then attributable to the signers of one specific anchored root. It does
+**not** guarantee a public-visibility window before payment. In NORMAL mode the vault measures maturity from the
+claim's own `reservedAtMs` (`AssetVaultValidator.claimsProved`), a value the root asserts, so a fabricated claim can
+already be mature when it is first anchored. In EXIT mode user claims carry no maturity check at all. A window
+measured from first anchoring would need an L1 record of when each claim was first anchored, which the scripts do
+not keep. This ADR does not propose one. Detecting that the root itself is false needs executable publication: full
+transactions that a third party can re-execute. The redacted publication of D4 does not provide that, and this ADR
+defers it to a dedicated design (see Alternatives).
 
 These names describe requirements. They do not introduce a
 `settlement.mode` switch. A relayer choosing proof transactions cannot upgrade a vault whose
@@ -98,14 +101,14 @@ The open vault adds `RefundReleased`.
 |---|---|---|---|---|
 | Anchor thread (`AnchorValidatorV2`) · advance, heartbeat, member handoff (ADR-059 D8b) | — | Threshold of the anchored member set | Permitted | Permitted. This is the root-validity assumption, not a custody path |
 | Vault · `Settle` | NORMAL | Threshold signatures (V9); `USER_WITHDRAWAL` claims only; no proof; one shard insert per claim | Permitted | Removed (D8e) |
-| Vault · `Exit` | NORMAL | Claim leaf under the anchor root; `exitDelayMs` elapsed and status `ACTIVE`, or a user claim past its maximum age; governed `SWEEP_OPERATIONAL` only with `ACTIVE` | Permitted | Permitted (proof-backed; delay per D8e) |
-| Vault · `Exit` | EXIT | User claims under the frozen root; no delay or status check | Permitted | Permitted (user path) |
+| Vault · `Exit` | NORMAL | Claim leaf under the anchor root; `reservedAtMs + exitDelayMs` elapsed and status `ACTIVE`, or a user claim past its maximum age; governed `SWEEP_OPERATIONAL` only with `ACTIVE`; no user signature (it pays the claim's recipient) | Permitted | Permitted (proof-backed; delay per D8e) |
+| Vault · `Exit` | EXIT | User claims under the frozen root; no delay or status check; no user signature | Permitted | Permitted (user path) |
 | Vault · `SweepExit` | NORMAL | Governed `SWEEP_UNATTRIBUTED` claim under the anchor root for one unaccepted outpoint; `ACTIVE` and `exitDelayMs` elapsed | Permitted | Permitted (proof-backed) |
 | Vault · `AcceptCosigned` | NORMAL | Threshold signatures; deposit-shaped inputs merge into custody; no proof | Permitted | Removed under Q1 option A; kept under option B |
 | Vault · `AcceptProved` | NORMAL, EXIT | Credit record under the anchor root (NORMAL) or the frozen root (EXIT) | Permitted | Permitted |
-| Open vault · `RefundReleased` | NORMAL | `UNCREDITED(RELEASED)` record under the anchor root (ADR-065) | Permitted | Permitted |
-| Vault · `RefundAbsent`, `RefundUncredited` | EXIT | Absence, or an `UNCREDITED` record, under the frozen root | Permitted | Permitted (user path) |
-| Vault · `BalanceExit` | EXIT | Exit leaf under the frozen root; one escape-id insert | Permitted | Permitted (user path) |
+| Open vault · `RefundReleased` | NORMAL | `UNCREDITED(RELEASED)` record under the anchor root (ADR-065); the deposit's `refundKeyHash` signs | Permitted | Permitted |
+| Vault · `RefundAbsent`, `RefundUncredited` | EXIT | Absence, or an `UNCREDITED` record, under the frozen root; the deposit's `refundKeyHash` signs | Permitted | Permitted (user path) |
+| Vault · `BalanceExit` | EXIT | Exit leaf under the frozen root; one escape-id insert; the holder's `holderKeyHash` signs | Permitted | Permitted (user path) |
 | Vault · `Consolidate` | EXIT | Permissionless merge of accepted inputs; no payout | Permitted | Permitted (no value leaves custody) |
 | Vault · `Follow` | — | Never an action | — | — |
 | Shard (`AssetShardValidator`, `ProgrammableShardValidator`) · `InsertBatch` | Any | Only with its vault's spend; ids absent, then inserted | Follows the vault action | Follows the vault action |
@@ -197,17 +200,24 @@ and operational prerequisites. The timeouts are ADR-059 D8g §8 script parameter
 ### D6. Establish the source of each claim
 
 Derive descriptions from the sealed identity and verified script artifacts in the deployment
-ceremony. A manifest is a discovery aid. An unknown script, unsupported version or conflicting
+ceremony. The identity may come from the sealed file, a manifest pinned by digest, or a node of the client's own
+organisation (the [ADR-076 §3](076-state-history-archive.md) trusted-node rule). The label is always computed from that
+identity, never copied from `info.trust`. An unpinned manifest is a discovery aid. An unknown script, unsupported version or conflicting
 identity must leave assurance unknown and prevent a readiness claim. Never infer enforcement from
 an operator setting, the latest observed transaction, or a successful proof download.
 
 **One classifier.** One deterministic Java classifier is the single source. It lives in
 `capabilities/asset-gateway-cardano-support`, next to `GatewayDerivation`, which the `appchain gateway` commands and
-the exit-app builder already share. Its input is the sealed identity and the verified script hashes. Its output is:
+the exit-app builder already share. Its inputs are the sealed identity, the verified script hashes and, for the
+threshold, verified anchor evidence: the canonical anchor datum (member keys and threshold) at a stated L1
+observation point. Genesis and script hashes give only the initial roster, because an ADR-059 D8b handoff changes the
+member set and threshold without changing any script hash (`AnchorValidatorV2` authorizes an advance against the
+spent datum; `MpfAnchorLib.signedByThreshold` checks `Settle` and `AcceptCosigned` against the referenced anchor's
+members). Its output is:
 - the custody label (D7);
 - the permitted custody paths per the D2 inventory;
 - the data-availability mode, with ADR-075's independent minimum;
-- the domain and the applicable threshold.
+- the domain, and the applicable threshold with the anchor height and L1 point it was read at.
 
 A versioned vector file in that module's test resources is asserted by the Java test. The TypeScript clients import
 the same file and test their mirror of the classifier against it, as they do today with
@@ -236,7 +246,8 @@ wire vocabulary is introduced.
 | `ISSUER_CONTROLLED`, `ISSUER_CAN_FREEZE_ACCOUNTS`, `ISSUER_CAN_FORCE_TRANSFERS`, `ISSUER_CAN_PAUSE_TRANSFERS`, `KYC_POLICY` | Per vault, `trustLabels` in the vault and controls views | Asset rules (D1). Unchanged. Shown per asset next to the profile |
 
 **What carries the classification.** The classifier (D6) computes the custody label and the data-availability mode
-from the sealed identity and the verified script hashes. `info.trust` remains the node's statement. It also carries
+from the identity (D6: the sealed file, a manifest pinned by digest, or a node of the client's own organisation) and
+the verified script hashes. The label is always computed from that identity, never copied from `info.trust`. `info.trust` remains the node's statement. It also carries
 the node-local notices that only the node can know, such as `independentStoreLagging` and "no independent store
 declared"; clients keep showing those as the node's observations. The exit app already words the data-availability
 label from the pinned manifest rather than from the builder. The payments client changes from rendering
@@ -296,8 +307,10 @@ versioned artifacts and qualification against the runbook's mainnet gates.
     be anchored.
   - *Option B:* no. Proof-only covers withdrawals only. Its label states that acceptance stays co-signed, so a
     colluding threshold can still merge a deposit into custody without an anchored record.
-  - *Lean:* A. The profile then means one thing: every movement of custody value is committed in an anchored root
-    first. The acceptance delay is bounded by the anchor interval. Decide no later than the proof-only validator ADR.
+  - *Lean:* A. The profile then means one thing: every movement of custody value is proven under an anchored root
+    first. The cost is acceptance latency: a deposit waits until its credit is in an anchored root. That wait is not
+    bounded by the anchor interval, because heartbeats can continue while root advances stall (ADR-059 D8g §7: "A
+    fresh anchor no longer means a current root"). Decide no later than the proof-only validator ADR.
     D2, the inventory table and acceptance step 3 are written to stay valid under either option.
 
 ## Revision history
@@ -321,3 +334,15 @@ versioned artifacts and qualification against the runbook's mainnet gates.
   - C4 → D2 conformance fixture: an asset without the `FORCED_TRANSFER` power and no issuer command.
   - C6 → D5: trigger (b) and (c) rows rewritten as eligibility windows; the pause deadline is not irreversible.
     Acceptance step 2 adds the late-record and late-resume cases.
+- **r3** (2026-12-18; responds to the review of `136228a07`: Fable approved the design with nits; Codex raised two
+  P1, three P2 and three P3, numbered C9–C16 across both ADRs in the order given; Fable's are F-P2-2 to F-P3-8):
+  - C9 (P1) → D2 "What proof-only buys": maturity runs from the root-asserted `reservedAtMs`
+    (`AssetVaultValidator.claimsProved`), EXIT has no maturity check, so proof-only gives attributability, not a
+    visibility window. No validator change is proposed.
+  - C11 (P2) → D6: verified anchor evidence is a classifier input for the threshold, which D8b handoffs change
+    without changing script hashes.
+  - F-P2-3 → D6, D7: the identity may come from the sealed file, a digest-pinned manifest or an own-organisation node
+    (ADR-076 §3); the label is always computed, never copied from `info.trust`.
+  - F-P3-7 → "What is new here": §13 → §13a.
+  - C14 (P3) → D2 inventory: the user signatures (`refundKeyHash` on refunds, `holderKeyHash` on `BalanceExit`).
+  - C15 (P3) → Q1 lean: acceptance latency is not bounded by the anchor interval.

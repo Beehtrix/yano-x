@@ -1,10 +1,10 @@
 # ADR-075 — Independent publication and continuous verification of payment exits
 
-- **Status** — Proposed, 2026-12-15; revised in r2 (2026-12-18, see the revision history). All new settings and
+- **Status** — Proposed, 2026-12-15; revised in r2 and r3 (2026-12-18, see the revision history). All new settings and
   checks below are design proposals.
 - **Risk** — high. It adds a condition to the anchor signing path of the deployments that select it, adds one sealed
-  payment setting that joins the settings digest of every payments chain, and makes exit mode the expected outcome
-  of a long enough outage of the independent operators (Trade-off).
+  payment setting that joins the settings digest of every payments chain, and makes exit mode available to anyone
+  after a long enough outage of the independent operators (Trade-off).
 - **Tracking** — [Payments roadmap #227](https://github.com/bloxbean/yano-x/issues/227).
 - **Baseline** — [Integration #224](https://github.com/bloxbean/yano-x/pull/224) at `3f1f45827`.
 - **Builds on** — [ADR-059 D8g §7](059-cardano-asset-gateway-and-multi-asset-payments.md),
@@ -18,11 +18,12 @@
   [`docs/appchain/STATE_PUBLICATION.md`](../docs/appchain/STATE_PUBLICATION.md) "Mainnet and test networks" (the
   sentence "The independent store is not needed at signing time …") and the override section of
   [`docs/appchain/ANCHOR_LEADER_HANDOVER.md`](../docs/appchain/ANCHOR_LEADER_HANDOVER.md).
-  Also adds one `AppStateMachine` method (D1) and an `operator-id` field on the shared store target definition (D2).
+  Also adds one `AppStateMachine` method (D1) and an `operator-id` field on the shared store target definition (D2),
+  and makes the leader always write the change set's CID in the pointer (D2).
 
 ## Problem and scope
 
-Suppose two member-run buckets serve the current change set while the independent IPFS pin is unavailable.
+Suppose two member-run buckets serve the current change set while the independent operator's bucket is unavailable.
 With a read minimum of two, today's members can sign. If both member organizations then disappear
 before backfill, an observer may have every object except the one needed for the frozen root.
 
@@ -57,21 +58,30 @@ machines.asset-payments.data-availability.min-independent-retrievable=1
 anchor.publication.min-retrievable=2
 ```
 
-- **Default 0 keeps today's behaviour**: ADR-059 D8g §7 applies unchanged, including the override.
+- **Default 0 keeps today's behaviour**: ADR-059 D8g §7 applies unchanged, including the override, apart from the
+  always-written CID (D2).
 - **I ≥ 1 selects the strict rules** of D2–D4. It is valid only with `mode=published`, and I ≤ 8. Any other
-  combination is refused at seal and at node start.
+  combination is refused at seal and at node start. I ≤ 8 is a sanity bound on a sealed integer, not a derived limit.
+  Raising it later changes no existing chain's digest.
 - Under I ≥ 1, each signer uses **T**, its local `anchor.publication.min-retrievable`, which must be at least
-  `max(2, I)`, or the node refuses to start. Independent reads are a subset of total reads. Two independent successes
-  satisfy both minima when T = 2 and I = 1.
+  `max(2, I)`, or the node refuses to start. Under I ≥ 1, T counts distinct operators, not targets (D2). Independent
+  operators are a subset of the counted operators. One member organization and one independent operator satisfy both
+  minima when T = 2 and I = 1.
 
 For example, raising only the local `anchor.publication.min-retrievable` to three requires that
-signer to read three targets. It leaves the sealed independent minimum unchanged. A client can
+signer to read copies held by three operators. It leaves the sealed independent minimum unchanged. A client can
 rely only on the shared minimum under the honest-signer assumption.
 
 **Digest.** The field always joins the payment settings digest, its default included, as the data-availability mode
 and checkpoint interval already do (`AssetPaymentsSettings.digest()`, `DataAvailability.digestFields()`, ADR-059
-r28). Every payments chain's settings digest therefore changes once. As with ADR-071 D12, the change applies in place
-to new chains only. Existing preview deployments are redeployed, and there is no dual-digest or legacy path. A node
+r28). Every payments chain's settings digest therefore changes once. The domain record and every pinned
+settings-digest vector (for example `R28BaselineTest`) are regenerated; no script hash changes. The settings digest
+goes into the genesis domain record and the capability manifest. The script parameters come from the configured
+genesis id, which `seal` computes over the sealed settings text (ADR-072 D1), so the default, which is not written
+there, leaves every derived hash as it was. A deployment that seals an explicit I ≥ 1 has different sealed settings
+and therefore its own genesis id and script hashes, as with any other sealed setting. As with ADR-071 D12, the change
+applies in place to new chains only. Existing preview deployments are redeployed, and there is no dual-digest or
+legacy path. A node
 that does not know the key refuses it, as `DataAvailability.parse` already refuses unknown `data-availability.*`
 keys. Carry I through preparation, seal, join, component configuration, deployment manifest and client verification
 (ADR-072). Add negative vectors for a node that silently omits the setting from its digest. A change to I requires a
@@ -102,37 +112,43 @@ of the organizations controlling the stores.
 - a target without a read endpoint never counts (`PublicationStores.open`);
 - a mainnet co-signer in `published` refuses to start without an independent target.
 
+**What changes for every `published` chain:**
+- **The CID is always written.** Today the leader writes the pointer's field 3, the change set's CID, only when it
+  has an IPFS target itself (`pointerForRound`, `worker.anyIpfs()`). An `ipfs` copy can be found only by that CID, and
+  `RebuildClient.fetch` reads by CID only from the pointer. So a member's own `ipfs` copy can be unlocatable from L1.
+  The leader always writes field 3. Every export already has its in-house CID (`ObjectDigest.cid`), and members
+  already refuse a pointer CID other than their own, so this costs one field of metadata and changes no member rule.
+
 **What changes under I ≥ 1:**
 - **`operator-id`.** A new field on the shared target definition,
   `state-publication-stores.<type>.targets.<alias>.operator-id`, beside `target-id` and `independent`. It is required
-  on every `independent=true` target and names the external organization controlling retention. Count at most one
-  independent success per operator, even across providers. ADR-076 history stores (proposed, PR #230), which reuse the target definition
-  through `storage.history.stores`, ignore it.
+  on every counted target. On an `independent=true` target it names the external organization controlling
+  retention. On a member's own target it names that member organization. [ADR-076](076-state-history-archive.md)
+  history stores, which reuse the target definition through `storage.history.stores`, ignore it.
+- **Both minima count operators.** T counts distinct operators among the successful targets, and I counts distinct
+  operators among the successful independent targets. Several targets or providers of one operator count once.
+  Without this, two external targets under one independent operator would meet T = 2 and I = 1 together, and losing
+  that operator could remove every retrievable copy.
 - **`file` targets** never count, on any network. The current file-based demo stays available with I = 0.
 - **Explicit `target-id`** on every counted target. Multiple aliases, mirrors of the same bucket and gateways to one
   pin must share it.
 - **Conflicting declarations** are refused at startup, for example one `target-id` with two `operator-id` values or
   two `independent` flags.
-- **IPFS.** Subject to Q4 (lean: option A), an `ipfs` target counts toward T but never toward I. A gateway read by
-  CID (`IpfsPublicationStore.open`) can be served from any node that holds the object, a member's pin included, so it
-  does not show that the independent operator retains it.
-- **Locatable from L1.** A counted copy must be one that a reader can find from L1 data. An `ipfs` copy is found
-  only by the CID in the pointer's field 3, and `RebuildClient.fetch` reads by CID only from the pointer. Today the
-  leader writes field 3 only when it has an IPFS target itself (`pointerForRound`, `worker.anyIpfs()`). Under I ≥ 1
-  the leader always writes field 3, and a member counts an `ipfs` read only when the pointer carries that CID (members
-  already refuse a CID other than their own).
-- **Startup feasibility.** Co-signers and leaders must have enough readable, counted targets for both minima: at
-  least T distinct `target-id`s, and at least I distinct `operator-id`s among the independent ones. Otherwise the node
-  refuses to start. A temporary outage after startup leaves signing pending and permits repair. A read-only observer
+- **IPFS.** Subject to Q4 (lean: option A), an `ipfs` target counts toward neither minimum. It is still written,
+  mirrored and discoverable by its CID. A gateway read by CID (`IpfsPublicationStore.open`) can be served from any node
+  that holds the object, a member's pin included, so it cannot be attributed to the operator whose target it is.
+- **Startup feasibility.** Co-signers and leaders must have enough readable, counted (non-`file`, non-`ipfs`) targets
+  for both minima: at least T distinct `operator-id`s, of which at least I belong to independent targets. Otherwise
+  the node refuses to start. A temporary outage after startup leaves signing pending and permits repair. A read-only observer
   can verify without write credentials.
 - **Reviewed mapping.** Record the reviewed mapping between targets, operators, storage accounts and shared failure
   domains in the deployment evidence. Review it again on rotation. A common administrator or deletion authority can
   defeat nominal independence. The software cannot infer ownership from URLs, IP addresses, CIDs or labels.
 
-**Sizing.** Tolerating the outage of one store needs one target more than T. Tolerating the outage of one
-independent *operator* needs at least **I + 1** independent operators. For T = 2 and I = 1, use one member target and
-two external targets run by two different independent operators. Two member targets and one external target, or two
-external targets under one operator, meet the minimum only while that operator is reachable.
+**Sizing.** Tolerating the outage of one operator needs one counted operator more than T. Tolerating the outage of
+one independent operator needs at least **I + 1** independent operators. For T = 2 and I = 1, use one member target
+and two external targets run by two different independent operators. Two member targets and one external target, or
+two external targets under one operator, meet the minima only while that operator is reachable.
 
 ## D3. Apply both checks to every non-heartbeat advance
 
@@ -144,17 +160,22 @@ before signing, and for every co-signer, including retries, catch-up, resume and
 1. Compute the canonical local export and compare its identity, base, target, hash, length and
    CIDs with the proposed pointer. A mismatched proposal is refused.
 2. Read via the public retrieval path with the existing bounds and verify the bytes. A missing,
-   corrupt or timed-out store contributes nothing. Try other targets. Continue after T total
-   successes if the independent count is still short.
-3. Within one verification attempt, let S be the distinct successful target ids and E the distinct
-   external operator ids of the independent targets in S. Permit signing only when
-   `size(S) >= T && size(E) >= I` and all other signing checks pass. Otherwise stay pending,
+   corrupt or timed-out store contributes nothing. Try other targets. Continue after T operators
+   have succeeded if the independent count is still short.
+3. Within one verification attempt, let S be the successful targets, O the distinct operator ids in S, and E the
+   distinct operator ids of the independent targets in S. Permit signing only when
+   `size(O) >= T && size(E) >= I` and all other signing checks pass. Otherwise stay pending,
    report which minimum failed and retry with the existing backoff (30 s doubling to 5 min). Preserve the pinned
    target and the existing step-size, timing and abandonment rules.
 4. Evidence comes from one verification attempt: the set of target ids that served the bytes. It is keyed as today
    by spent anchor, target root and content hash, and stays usable when the leader asks again. Successes from
    different attempts are never unioned. Restart, a target or operator-mapping change, or a rolled-back spent anchor
    clears it.
+5. Detected corruption or loss of a counted copy invalidates it. The worker already re-reads stored objects
+   (`readsBack`, during backfill and periodic revalidation) and records each failure per object and target. Under
+   I ≥ 1 it also reports the failure to the gate, which removes that target from the cached evidence for that content
+   hash. If what remains no longer meets T and I, `evaluate` answers PENDING and starts a fresh attempt instead of
+   reusing the cached success. The fresh attempt's result replaces the evidence; it is never unioned with it.
 
 **Timing.** A co-sign round ends after 30 s (`ScriptAnchorService.COSIGN_ROUND_TIMEOUT_MS`). One verification
 attempt may take up to `anchor.publication.verify-timeout-ms`, 600 s by default
@@ -165,7 +186,7 @@ content hash. It is not discarded. The leader abandons a pinned target only afte
 
 **The override (subject to Q2).** The lean is to refuse the one-store administrative override under I ≥ 1, and not
 to honor a persisted override on startup. Expose the refusal and both effective minima. Restore service by repairing
-or replacing targets and re-verifying them, or let the Trade-off's exit-mode outcome take its course. The
+or replacing targets and re-verifying them, or accept that the Trade-off's exit-mode window may open. The
 [existing override](../docs/appchain/ANCHOR_LEADER_HANDOVER.md) stays unchanged with I = 0.
 
 Pure heartbeats do not change state and keep their current behavior. They must never advance a
@@ -240,7 +261,7 @@ Report whether the union of approved independent sources suffices and which indi
 can rebuild alone. In particular, meeting the independent minimum for every delta need not give that many complete
 replicas. Test loss of each provider separately before advertising single-provider fault tolerance.
 
-**The verification report** is defined once, here. ADR-074 D1, D3 and D6 consume it. It is a canonical JSON document,
+**The verification report** is defined once, here. ADR-074 D1, D3 and D6 consume it. It is a JSON document,
 schema `exit-data-verification-v1`, with these fields:
 
 | Field | Content |
@@ -258,9 +279,9 @@ schema `exit-data-verification-v1`, with these fields:
 | `outcome` | `VERIFIED`, `FAILED` with a reason, or `INCONCLUSIVE` with a reason (timeout, unknown L1 view) |
 | `verifier` | Tool name and version, and the verifier operator's name |
 
-**Attribution.** The verifier operator signs the canonical bytes with an Ed25519 key that the deployment evidence
-lists for that operator. A client shows an unsigned report, or one signed by an unlisted key, as unattributed. A
-report describes one root at one time, and a client shows its date.
+**Publication and attribution.** The verifier operator publishes the dated report at its own URL. Signing is deferred
+(Q5). A client shows a report as published by that operator at that URL, unsigned, with its date. A report describes
+one root at one time.
 
 Expose the configured and observed minima, pending reason and age, last stable and verified heights,
 last successful clean rebuild time and duration, verification lag, root age, backfill and independent
@@ -278,22 +299,26 @@ must not leave a permanent green status.
 | I = 2 with two independent operators; one becomes unreachable after startup | Total passes, the independent count is one, signing stays pending and reports the independent minimum. Restoring the operator releases the gate |
 | An independent read completes after its co-sign round (for example 45 s against the 30 s round) | The evidence is used when the leader asks again for the same spent anchor, target root and content hash, and the member signs |
 | Target A succeeds in one attempt and target B in a later one, neither attempt meeting the minima alone | No signature: successes from different attempts are never unioned |
-| A corrupt independent copy, a restart, a target or operator-mapping change, a rolled-back spent anchor | No signature based on earlier evidence. Recovery requires matching fresh reads |
+| A corrupt independent copy read in an attempt | It contributes nothing to that attempt |
+| A counted copy found corrupt or missing by the worker after the evidence was cached, before the member signs | The gate drops that target from the evidence, answers PENDING if the minima no longer hold, and signs only after a fresh attempt meets them |
+| A restart, a target or operator-mapping change, a rolled-back spent anchor | No signature based on earlier evidence. Recovery requires matching fresh reads |
+| T = 2, I = 1 with only two external targets under one independent operator (no member target) | Startup refuses: one operator cannot meet T = 2 |
 | An override request under I ≥ 1 | Per Q2. With the lean (option A), refused, also when persisted from before a restart |
-| An independent `ipfs` target whose gateway fetches the object from a member's pin | It never counts toward I (Q4 option A). It counts toward T only when the pointer carries its CID |
-| The leader has no `ipfs` target and a member counts its own `ipfs` copy | Under I ≥ 1 the pointer always carries the CID, and the copy is retrievable by `RebuildClient` from L1 data |
+| An independent `ipfs` target whose gateway fetches the object from a member's pin | Under I ≥ 1 it counts toward neither minimum (Q4 option A) |
+| The leader has no `ipfs` target and a member writes its own `ipfs` copy | The pointer carries the CID anyway, and `RebuildClient` finds the copy from L1 data |
 | A checkpoint is missing a part on an independent target, but previous history survives | The cutoff stays put. Earlier reconstruction succeeds and the checkpoint alarm remains |
 | Different independent stores hold successive deltas | The report gives union recovery separately from individual failures |
 | A required delta disappears everywhere outside the members | The clean rebuild fails even if member APIs work. Repair, verify and record recovery time |
 | Heartbeats continue during a store outage, with an unanchored advance pending on the gate and a forced request (or an anchored pause) approaching its deadline | Root age grows, the deadline alert fires before the deadline, and the verifier never reports the tip as covered |
-| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending | No root advance. Trigger (b) becomes available and exit mode is entered at the last anchored root. Exits from published data succeed with member APIs offline. Repeat with I + 1 operators and one down: advances continue and the request is recorded |
+| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No root advance. Trigger (b) becomes available. Enter exit mode at the last anchored root. Exits succeed from the member organization's store counted under T, with member APIs offline; with that store also gone, only saved proofs work. Separately, restore the operator before anyone enters exit mode: the request is recorded and the window closes. Repeat with I + 1 operators and one down: advances continue and the request is recorded |
 | L1 rollback or freeze during verification | Discard orphaned evidence and rebuild the canonical or frozen target |
 | Every member API is offline | Rebuild from independent stores and L1, generate an eligible exit, verify the L1 payout and reconcile. Repeat with one external provider down |
 
 Implement and review in three increments under #227.
 
 1. Add the setting, the `AppStateMachine` method, identity vectors, CLI and manifest validation, `operator-id`,
-   target counting and the signing gate. Verify that I = 0 behaves exactly as today, and that app-ledger replay is
+   the always-written CID, operator counting and the signing gate. Verify that I = 0 behaves as today apart from the
+   CID, and that app-ledger replay is
    identical across different local store layouts.
 2. Add the operator-aware cutoff, backfill and retention tests, the verifier's `verify` mode with its report, and
    status reporting. Reuse the file demo with I = 0. Exercise I ≥ 1 with S3-compatible and pinned IPFS providers,
@@ -306,13 +331,21 @@ Implement and review in three increments under #227.
 respond would make each one a veto. A warning alone permits the original failure. The two minima
 allow redundancy while making the cost explicit.
 
-The stall has a terminal consequence. If fewer than I independent operators are reachable, no root advances. A forced
+The stall can end in exit mode. If fewer than I independent operators are reachable, no root advances. A forced
 request then cannot be recorded before `forcedDeadlineMs` (72 h by default), and an anchored pause cannot be cleared
-before `maxPauseMs` (7 d by default). Once either deadline passes, anyone can enter exit mode (ADR-059 D8g §3,
-triggers (b) and (c); trigger (a) instead if heartbeats stop too), and exit mode is terminal. Exits then run at the last anchored root, whose data was read from
-an independent operator before it was signed. With no forced request or pause pending, withdrawals stop while
-heartbeats continue, and any user can post a forced request to reach the same outcome. Under the lean of Q2 this is
-the intended safe outcome, and the remedy is sizing: tolerating one operator outage needs at least I + 1 independent
+before `maxPauseMs` (7 d by default). The eligibility windows of ADR-074 D5 then open. Trigger (b) needs a pending
+request, its deadline passed, an anchor update after the deadline (heartbeats provide it) and the record still absent
+under the current root. Trigger (c) needs the anchored pause past `maxPauseMs`. If heartbeats stop too, trigger (a)
+opens once the anchor is stale. A record or resume anchored after the operators return closes (b) or (c), unless
+someone has already entered exit mode, which is terminal. The outage alone therefore makes exit mode available to
+anyone; it does not cause it. With no forced request or pause pending, withdrawals stop while heartbeats continue,
+and any user can post a forced request to open the window.
+
+An exit in that state is not guaranteed by this ADR. It needs, at the last anchored root, either a retrievable copy
+of the history (a member organization's store counted under T, a member API, or the independent operator's store once
+it returns) or the user's saved proofs. Counting T by operator makes it true at signing time that at least T
+organizations held each change set. It does not make them keep it. Under the lean of Q2 an exit-mode outcome is
+accepted, and the remedy is sizing: tolerating one independent operator's outage needs at least I + 1 independent
 operators (D2).
 
 A colluding threshold can bypass an off-chain gate. Enforcing availability against that adversary requires a separate
@@ -321,27 +354,36 @@ L1-verifiable protocol.
 ## Open questions
 
 - **Q2. The override under I ≥ 1, and exit mode as the outcome of a long independent outage.**
-  - *Option A:* no override. A long enough outage of the independent operators ends in exit mode at the last
-    anchored root (Trade-off). Operators size for I + 1 operators.
+  - *Option A:* no override. A long enough outage of the independent operators makes exit mode available at the
+    last anchored root (Trade-off). Operators size for I + 1 operators.
   - *Option B:* a restricted override. It is per member, persisted, at most 24 h, lowers only I to 0 and leaves T
     unchanged. The trust label shows the reduced guarantee until backfill reaches the independent targets. It buys
     liveness during exactly the window in which the guarantee is missing.
   - *Option C:* keep the existing override (a floor of one store) unchanged.
-  - *Lean:* A. The point of I is that operators cannot sign around it, and the exit-mode outcome is safe because its
-    data was independently read. D3 and D6 are written to the lean and name Q2.
+  - *Lean:* A. The point of I is that operators cannot sign around it. An exit-mode outcome is accepted. Exits then
+    need a retrievable copy or saved proofs, which T counted by operator makes likely but does not guarantee
+    (Trade-off). D3 and D6 are written to the lean and name Q2.
 - **Q3. One sealed field, or a policy name plus a count?**
   - *Option A:* one integer, `min-independent-retrievable`, default 0 (D1 as written).
   - *Option B:* r1's `publication-policy=independent-v1` plus the count. A named policy could change rules without a
     new count field.
   - *Lean:* A. One field is simpler, the default is today's behaviour, and any later rule change needs a new
     deployment anyway. This is a preview, so neither option needs a legacy path.
-- **Q4. When can an IPFS copy count as independent?**
-  - *Option A:* never. `ipfs` targets count toward T only (D2 as written).
+- **Q4. When can an IPFS copy count under I ≥ 1?**
+  - *Option A:* never. `ipfs` targets count toward neither minimum (D2 as written), because a gateway read cannot be
+    attributed to an operator and both minima count operators.
   - *Option B:* only when read through the independent operator's own gateway configured not to fetch from the
     network (Kubo `Gateway.NoFetch`), declared and reviewed in the deployment evidence.
   - *Option C:* only after a pin-status check against the operator's pinning service (IPFS Pinning Service API),
     which needs credentials.
   - *Lean:* A now. Add B later if a deployment needs an IPFS-only independent operator.
+- **Q5. Signing the verification report.** D5 publishes the report unsigned at the verifier operator's URL.
+  - Open: where the list of verifier keys lives (the sealed identity, a digest-pinned manifest, or deployment
+    evidence only); the canonical form that is signed (canonical JSON, or deterministic CBOR as the publication
+    formats use); and how clients find and fetch reports (a URL in the pinned manifest, or a well-known path under
+    the operator's URL).
+  - *Lean:* keys and report URLs in the digest-pinned manifest, deterministic CBOR, fetched from the manifest's URL.
+    Decide before any client shows a report as attributed.
 
 ## Revision history
 
@@ -370,3 +412,24 @@ L1-verifiable protocol.
   - C7 → D6: the unreachable duplicate-operator row replaced by a startup refusal row and a second operator lost
     after startup.
   - C8 → D6: the heartbeat row adds an unanchored advance and an approaching forced or pause deadline.
+- **r3** (2026-12-18; responds to the review of `136228a07`: Fable approved the design with nits; Codex raised two
+  P1, three P2 and three P3, numbered C9–C16 across both ADRs in the order given; Fable's are F-P2-2 to F-P3-8):
+  - C10 (P1) → D2, D3: under I ≥ 1, T counts distinct operators as well (member targets carry their organization's
+    `operator-id`), so two targets of one operator no longer meet T = 2. The Trade-off states plainly what an exit
+    needs during an outage (a retrievable copy or saved proofs) and no longer implies it is guaranteed. New startup
+    row in D6; drill row says where exits get their data.
+  - C12 (P2) → D3 step 5: detected corruption or loss of a counted copy removes it from the cached evidence; the gate
+    answers PENDING if the minima no longer hold. D6 splits the corruption row.
+  - C13 (P2) → Trade-off rewritten with ADR-074 D5's eligibility windows: the outage makes exit mode available, a
+    later anchored record or resume closes the window; Q2 and the Risk line reworded to match.
+  - C16 (P3), F-P3-6 → D2: "ADR-076 history stores" (Accepted, merged).
+  - Fable I ≤ 8 → D1: labelled a sanity bound; raising it changes no existing digest.
+  - F-P2-2 → D5: the report is published unsigned at the verifier operator's URL; signing deferred to new Q5 (key
+    list, canonical form, how clients fetch).
+  - F-P3-4 → D1 Digest: the domain record and pinned settings-digest vectors are regenerated; no script hash changes
+    (checked: the settings digest feeds the domain record and capability manifest; script parameters come from the
+    genesis id computed over the sealed settings text, ADR-072 D1).
+  - F-P3-5 → D2: the leader always writes the CID (field 3) on every `published` chain; members already compare it
+    with their own.
+  - F-P3-8 → Problem example uses an independent bucket; startup feasibility counts the I operators among
+    non-`ipfs` independent targets, and under I ≥ 1 `ipfs` counts toward neither minimum (Q4 reworded).
