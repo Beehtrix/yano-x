@@ -1,13 +1,13 @@
 # ADR-077 — One-command node bootstrap from a signed ledger snapshot
 
-- **Status:** Proposed (2026-12-18, r2). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
-  (`7d7682931`); see the revision history.
+- **Status:** Proposed (2026-12-18, r3). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+  (`7d7682931`), r3 the Codex review of r2 (`b2ff0224f`) with Fable's rulings; see the revision history.
 - **Builds on:** ADR app-layer/006 E5.3 (ledger snapshot and restore), ADR app-layer/008.1 I1.7 (the signed snapshot
   manifest and the start-time tip check), ADR-068 D7 and §8 (cutover markers, snapshot resync), ADR-071 D9 (storage
   tiers; "a tier is never raised in place"), ADR-076 (PR #230 at `b5db7f1ef`: D1 tiers and archive start, D7 stores,
   D11 "Joining", whose default is a ledger checkpoint, option C, and §11 "Fast sync … a later ADR").
-- **Amends:** the snapshot manifest (D2: per-file sizes, three pruning fields and the donor's cutover marker, in place
-  at version 2);
+- **Amends:** the snapshot manifest (D2: per-file sizes, the signed membership schedule, three pruning fields and the
+  donor's cutover marker, in place at version 2);
   `POST /app-chain/snapshot` (D3: the node chooses the directory); user guide §14.3 (the manual steps become one
   command; the start-time checks are unchanged).
 - **Scope:** the `appchain` CLI (`tooling/appchain-cli`), the snapshot routes of `framework/rest`, and
@@ -152,9 +152,8 @@ root and recompute it (D6), and bind the block bodies and other data outside the
    node ready to start, or starts it (`--start`).
 2. The new node accepts `(H, blockHash, stateRoot)` only when a quorum of members whose keys it knows without
    trusting the snapshot certified it, and accepts the state only when it recomputes to that root (D5, D6). For the
-   data outside the state root, the joiner trusts the manifest's signer. When the signer is the operator's own node,
-   the trust model covers everything; otherwise the joiner trusts one member for that data, as today, and the command
-   says which case applies (r2, D5).
+   data outside the state root, the joiner trusts the manifest's signer, and the command prints whether that signer
+   is the node the operator named as trusted or another member (r3, §3).
 3. A TB-scale transfer survives interruption and resumes without refetching verified files (D4).
 4. Reuse the snapshot format, the manifest, the start-time checks and the cutover adopt step. No new on-disk format.
    No new node setting.
@@ -176,27 +175,31 @@ root and recompute it (D6), and bind the block bodies and other data outside the
 
 ## 3. Threat model and trust assumptions
 
-- **Permissioned members.** Consensus safety assumes fewer than a threshold of faulty members, as elsewhere. A quorum
-  certificate on block `H` under the membership in effect at `H` makes `H` the chain's block at that height.
-- **The operator trusts its own organisation's node** (the ADR-076 §3 rule for `appchain history --trust`). A node
-  named with `--trust`, or the donor node when the source is one (donor routes are same-organisation only, D3), is
-  believed about headers, its member key, its membership schedule and its L1-confirmed anchor records; the command
-  does not re-verify them.
-- **Two cases, decided by the manifest's signer (r2).**
-  - **Own-organisation signer**: `signerKey` equals the trusted node's member key. The trust model covers all the
-    data in the snapshot.
-  - **One-member case**: any other signer. `(H, blockHash, stateRoot)` and the state are still bound to a quorum
-    (D5 steps 2–3, D6), but the data outside the root (table below) rests on that one member, as it does today. A new
-    organisation joining a chain where it runs no node yet is always in this case. The command prints which case
-    applies before the transfer.
+- **Permissioned members.** Consensus safety assumes at most `consensus.max-byzantine-members` faulty members
+  (`ConsensusQuorum`, `framework/api/.../consensus/ConsensusQuorum.java:13-20`), as elsewhere. A quorum certificate on
+  block `H` under the membership in effect at `H` makes `H` the chain's block at that height.
+- **The trusted node** (the ADR-076 §3 rule for `appchain history --trust`) is the node the operator names with
+  `--trust`, or, without `--trust`, the donor named with `--donor` (r3: donor routes need the full admin key, so a
+  donor is the operator's own node, D3). It is believed about headers, its member key and its L1-confirmed anchor
+  records; the command does not re-verify them. With a donor and no `--trust`, D5 steps 2 and 4 are confirmed by the
+  donor itself. A copy (`--from`) is never a trusted node.
+- **Two cases, decided by the manifest's signer (r2, wording r3).** The command prints one of two facts before the
+  transfer:
+  - **"signed by the node you named as trusted"**: `signerKey` equals the trusted node's member key. The trust the
+    operator placed in that node then covers all the data in the snapshot.
+  - **"signed by another member <key>"**: `(H, blockHash, stateRoot)` and the state are still bound to a quorum (D5
+    steps 2–3, D6), but the data outside the root (table below) rests on that one member, as it does today. A new
+    organisation joining a chain where it runs no node yet is always in this case. Naming another organisation's
+    node with `--trust` makes that node trusted for headers; it does not change what the operator knows about who
+    runs it.
   - A trusted node cannot vouch for another node's manifest: a checkpoint's files (SST numbering, compaction) differ
     from node to node, so no node can confirm another's file hashes or manifest digest.
 - **Donors and files.** A donor or a copy may be faulty: another organisation's node, a bucket, a bad disk. Against
   everything bound to a quorum it can cause only a refusal or a slow start. Against the data outside the root it is
-  believed in the one-member case; the worst cases are in the table.
+  believed when it is "another member"; the worst cases are in the table.
 - **A joiner fed by a faulty donor counts toward the fault bound.** It behaves like a faulty member in the ways the
-  table lists, and every joiner restored from the same faulty copy counts. This is why the own-organisation case is
-  the recommended one.
+  table lists, and every joiner restored from the same faulty copy counts toward `consensus.max-byzantine-members`.
+  This is why a snapshot signed by the operator's own node is the recommended one.
 - **Confidentiality.** A checkpoint holds everything the node holds, message bodies included. Donor routes need the
   full admin key (D3); a copy is exactly as private as where the operator puts it (ADR-076 Q7's rule applies). API
   keys are operator-local and never logged.
@@ -205,12 +208,13 @@ root and recompute it (D6), and bind the block bodies and other data outside the
   §5.3, §5.4). A metadata anchor is signed by the anchor wallet only (§5, §5.2) and proves nothing about members. In
   this ADR the anchor only informs a freshness warning (D9); Q2 records why it is not a root in v1.
 
-**Data outside the state root** (r2). "Signer" means bound only by the manifest signature and file hashes; a store
-restored by its own organisation's signer is trusted for every row.
+**Data outside the state root** (r2). "Signer" means bound only by the manifest signature and file hashes; a snapshot
+signed by the node the operator named as trusted is trusted for every row.
 
-| Item | Bound by | Worst case if the signer is faulty (one-member case) |
+| Item | Bound by | Worst case if the signer is faulty ("signed by another member") |
 |---|---|---|
-| Block headers and certificates | hash chain `1..H` to the certified tip (D5 step 3) | none: a broken or short chain is refused (certificates below `H` are not checked) |
+| Block headers | hash chain `1..H` to the certified tip (D5 step 3) | none: a broken or short chain is refused |
+| Finality certificates below `H` | the signer (r3: `blockHash` does not cover the certificate) | peers cannot catch up from this joiner; they check each certificate and refuse the blocks |
 | Message bodies | header `messagesRoot` over message ids; bytes by the signer | the joiner serves wrong bodies; a reader that recomputes ids (`EvidenceVerifier`) refuses them, a reader that does not is misled |
 | Outcome records | per-block outcome root in state (D6); rows by the signer | wrong or missing outcome answers from the joiner; proof-checking clients refuse them |
 | Query index | derived from blocks; the signer | wrong or missing lookups by id, topic or sender |
@@ -218,48 +222,58 @@ restored by its own organisation's signer is trusted for every row.
 | Sender sequence floors (`sender_seq_*` meta, `core/AppLedgerStore.java` `senderSeq`) | the signer | raised: the joiner rejects genuine later blocks and stalls; lowered: it may vote for a block that replays a sender sequence |
 | Envelope dedupe set (`app_envelope_dedupe_v1`) | the signer | missing ids: it may vote for a replayed envelope; extra ids: it rejects genuine blocks |
 | Governed pending approvals and handoff (`GovernedMembership.restore`, `:217-234` at `b0972425e`) | the signer | its governance activations diverge from the chain; it votes against or stalls on the blocks where they differ |
-| Membership schedule (`member_epochs`) | D5 step 2 for the epoch at `H` and later; the signer for earlier epochs | historical certificate checks on the joiner use wrong keys for heights below `H` |
+| Membership schedule (`member_epochs`), epoch at `H` | D5 step 2 (configuration, or the trusted header at `H`) | none |
+| Membership schedule, completeness after `H` (r3) | the signer: an epoch scheduled after `H` and omitted from the snapshot is not detected (D5 step 2 checks only the epochs present) | the joiner stalls at the first block of the omitted epoch; recover by bootstrapping again from another snapshot |
+| Membership schedule, epochs below `H` | the signer | historical certificate checks on the joiner use wrong keys for heights below `H` |
 | Observation and fx runtime column families | the observation journal is replaced at the first start (ADR-068 §8, `importResyncSidecar`, `core/AppLedgerRuntime.java:6320-6345`); fx runtime by the signer | the joiner's delivery or effect progress differs; it re-delivers or skips its own deliveries |
 | Consensus records above the tip | discarded at the first start for any donor other than the member itself (`importResyncSidecar`) | none |
 | Anchor confirmation journal | the signer | wrong anchor status and retention horizon on the joiner until its own L1 view reconciles it |
 | Pruning cursors | bound by `verifyPostOpen` to the stored values (D2) | a store whose data was removed while its cursors say 0 is accepted for a tier it cannot serve; the joiner then answers "missing" where the tier promises data |
 | Cutover marker | manifest field (D2); `adopt` checks the target block against the store, which the header chain binds | wrong legacy bounds; the joiner refuses to vote at the legacy height |
 
-v1 adds no body, outcome or index checks; the own-organisation case is the remedy.
+v1 adds no body, outcome or index checks; a snapshot signed by the trusted node is the remedy.
 
 ## 4. Decisions
 
 ### D1. One command: `appchain bootstrap`
 
 ```
-yano.sh appchain bootstrap --from <source> [--node-dir yano-node] [--chain <id>]
-                           [--trust <node-url>] [--api-key <key>] [--trust-api-key <key>] [--timeout <s>]
-                           [--start] [--yes]
+yano.sh appchain bootstrap (--donor <node-url> [--api-key <key>] | --from <dir | file:<dir> | https://<copy>>)
+                           [--node-dir yano-node] [--chain <id>]
+                           [--trust <node-url>] [--trust-api-key <key>] [--timeout <s>] [--start] [--yes]
 ```
 
-`<source>` is a donor node of the operator's organisation (`https://host:port`, D3), a copy of a snapshot directory
-read over `https://` (with `Range`) or `file:<dir>`, or a local directory. The command reads the node directory that
+The source is explicit (r3), and `--donor` and `--from` are mutually exclusive:
+
+- `--donor` names a node of the operator's organisation and its admin key (D3). Without `--trust`, the donor is the
+  trusted node (§3).
+- `--from` names a copy: a local directory, `file:<dir>`, or an `https://` base URL serving the files with `Range`. A
+  copy is never sent an API key and is never a trusted node.
+- An explicit `--trust` is the trusted node in both cases, replacing the donor.
+
+The command reads the node directory that
 `appchain join` set up (`cli/NodeDir.java`; `yano.app-chain.storage.path` is written by `cli/NodeConfig.java:76`)
 for the chain id, configured members and threshold, storage tier, store path and the member's public key. In order:
 
 1. Take the run lock (D8). Refuse unless the node is stopped and `<storage.path>/<chain-id>` is absent or empty, or
    holds an installed, unstarted store from an earlier run (D8).
 2. Fetch the manifest and signature; run the manifest checks (D5 step 1, without file hashes yet), the membership
-   rule (D5 step 2's schedule part), the trust case (§3) and the tier check (D7) **before any file is transferred**;
+   rule on the signed schedule (D5 step 2, D2), the trust case (§3), the marker checks (D8) and the tier check (D7)
+   **before any file is transferred**;
    show height, total size (signed, D2), file count, the trust case and the freshness warning (D9), and ask (or
    `--yes`).
 3. Transfer the files into the work directory, resumably (D4).
 4. Verify the staged copy (D5, D6) and the marker (D8).
-5. Install: rename into the store path, then write the member's cutover marker from the manifest's (D8).
+5. Install: rename the work directory's `store/` into the store path, then write the member's cutover marker from the
+   manifest's (D8).
 6. Release the donor's snapshot (D3) and print `Next: yano.sh appchain start`, or, with `--start`, start the node
    (the `start` command's launch, `cli/StartCommand.java`) and wait while the restore makes progress (below).
 
 The first start runs today's checks unchanged (§1.2), so a store installed by the command and one copied by hand are
 judged by one rule. That start hashes every file once more before opening (§1.4: minutes per TB), so `--start` does
 not use `start`'s fixed 300 s deadline (`cli/StartCommand.java:29`, `waitReady` `:149-176` at `b0972425e`): it waits
-as long as the node process runs and its restore log advances (the pre-open check logs progress every 1,000 files and
-at each later step), and fails when the process exits or the log stops advancing for `--timeout` (default 300 s)
-(r2).
+while the node process is alive, until the node is ready or the process exits, with no deadline (r3). `--timeout`
+(default 300 s) applies only to the wait for the trusted node (D5 step 4).
 
 Rejected: folding this into `appchain join` (a resyncing or rebuilt node needs it without a new `join`); a node-side
 "bootstrap on first start" setting (a setting, and a TB transfer inside the node's start-up).
@@ -275,6 +289,9 @@ Rejected: folding this into `appchain join` (a resyncing or rebuilt node needs i
   `mpfProofPruneWatermark`, `:703`), read from the checkpoint like the tip. `verifyPostOpen` binds them to the
   stored values. They let the command refuse a tier mismatch before transfer (D7); `requireStoreHolds` at start stays
   the authority.
+- **Signed schedule (r3).** The manifest carries the encoded `member_epochs` value as `memberEpochs`, replacing
+  `memberEpochsHash`; `verifyPostOpen` binds it to the stored value. The command can then apply D5 step 2 before
+  transfer.
 - **Cutover marker as a field (r2).** The writer (the runtime and the offline `cutover snapshot`) puts its own
   `<chain-id>.cutover.json` document into the manifest as `cutoverMarker`, so the signature covers it and the snapshot
   directory gains no file. Installation adopts from it (D8).
@@ -289,8 +306,11 @@ chunks with hashes; a container would add a format and a re-pack of a TB.
 
 - **Reserved work directory (r2).** All bootstrap and donor work lives under `<storage.path>/_work/`. A chain id must
   start with a letter or digit (`CHAIN_ID`, `tooling/appchain-formats/.../Names.java:15`), so `_work` can never be a
-  chain's store.
-- **On demand from a donor node (the default).** Donor routes are for the operator's own organisation: they need the
+  chain's store. Inside it, each chain's bootstrap work is one directory, `_work/bootstrap/<chain-id>/` (D4), so no
+  file of one chain's run can carry another chain's name (r3).
+- **The donor must be a member node (r3).** Its snapshot is signed with its member key, and a signer that is not a
+  configured member is refused (D5 step 1); a non-member node cannot donate.
+- **On demand from a donor node (the default, `--donor`).** Donor routes are for the operator's own organisation: they need the
   full admin key (`PRIVILEGED`), which no other organisation should hold. Across organisations, use a copy (below).
   `POST /app-chain[/chains/{id}]/snapshot` no longer takes a path: the node writes the checkpoint under
   `<storage.path>/_work/snapshots/<chain-id>/<height>-<id>/` and answers `202` with the id; manifest writing (which
@@ -321,11 +341,16 @@ same-organisation route needs); serving the live store's files directly (they ch
 
 ### D4. Transfer: per file, resumable, verified before install
 
-- **Work directory** `<storage.path>/_work/bootstrap/<chain-id>/`, on the store's filesystem, so install is a rename.
-  It holds an ownership record (the chain id, the source, the donor's snapshot id when there is one, and the pinned
-  manifest's SHA-256), the pinned manifest and signature, each completed file under its name, and at most one
-  partial file per transfer stream as `<name>.part`. The command deletes a work directory only if its ownership record
-  names this chain.
+- **Work directory** `<storage.path>/_work/bootstrap/<chain-id>/`, on the store's filesystem, so install is a rename
+  (r3 layout):
+  - `lock`: the run lock (D8);
+  - `owner.json`: the ownership record (the chain id, the source, the donor's snapshot id when there is one, and the
+    pinned manifest's SHA-256), with the pinned manifest and signature beside it;
+  - `store/`: the payload, holding each completed file under its name and at most one partial file per transfer
+    stream as `<name>.part`.
+  Only `store/` is ever renamed (D8); the lock and the ownership record stay in the work directory, so an
+  interruption at any point leaves them with the payload. The command deletes a work directory only if its
+  ownership record names this chain.
 - **Path boundary (r2).** A manifest entry is accepted only if its name matches the RocksDB allowlist the offline
   snapshot already uses (`CURRENT`, `IDENTITY`, `MANIFEST-<digits>`, `OPTIONS-<digits>`, `<digits>.sst|log|blob`;
   `AppChainCutover.rocksDbFile`, `core/AppChainCutover.java:1064-1067`): no separator, no `.` or `..`, no restore
@@ -355,24 +380,26 @@ The staged copy is accepted only when all of these hold:
    anchor, pruning fields and marker.
 2. **Quorum certificate at `H` under a known membership.** `verifyTipCert`'s rule
    (`core/AppLedgerRuntime.java:6445-6504`): the tip hash recomputes, its consensus context equals the context at
-   `H`, and its certificate holds a threshold of valid, distinct member signatures. The membership schedule must be
-   known without trusting the snapshot (r2):
+   `H`, and its certificate holds a threshold of valid, distinct member signatures. The epoch at `H` must be known
+   without trusting the snapshot; the epochs after `H` are checked as the signed schedule lists them (D2), and that
+   the list is complete rests on the signer (§3, r3):
    - **Without a trusted node**: the epoch in effect at `H` and every epoch that starts after `H` must equal the
      configured members and threshold. (This also accepts a static chain that rotated and rotated back, and a
      governed chain whose current epoch is the configured one; r1's "genesis epoch only" did not.)
    - **With a trusted node**: the trusted node's header at `H` (step 4) commits to the members and threshold at `H`
      through its consensus context digest (`AppChainEngine.consensusContextDigest`, `core/AppChainEngine.java:405-419`,
      which uses only the epoch at that height). Any epoch with `fromHeight > H` is refused: no header yet commits to
-     it. The command says to retry once the chain is past that height.
+     it. The command says to take a newer snapshot or copy.
    - Otherwise the command refuses: "the membership at H differs from this node's configuration; name a node you
      trust with --trust".
 3. **Header chain (r2: contiguous).** The snapshot holds a header at every height `1..H`, and each links by
    `prevHash` to the one below, so every stored header is the certified tip's ancestor. (Every tier keeps every
    header, ADR-071 D9 floor.) Certificates below `H` are not checked; a node never needs them to start, and peers
    catching up from this node check each block's certificate themselves.
-4. **Trusted node.** With `--trust`, or the donor when the source is a donor node: its block at `H` has the same hash
+4. **Trusted node.** The `--trust` node, or the donor when there is no `--trust`: its block at `H` has the same hash
    and state root (its block routes, as `cli/NodeTrust.java` reads them on #237). If its tip is below `H` the command
-   waits up to `--timeout`, then refuses. Its member key decides the trust case (§3), which is printed.
+   waits up to `--timeout`, then refuses. Its member key decides which fact §3 prints. With a donor and no `--trust`,
+   this step and step 2's header check are confirmed by the donor itself (r3).
 5. **State.** The trie below `stateRoot(H)` recomputes (D6).
 
 The manifest signer stays required in both cases: it authenticates the data outside the root (§3). The L1 anchor
@@ -400,8 +427,11 @@ mismatch, naming the node's path. Two more checks (r2):
 - **Leaf keys.** A leaf's stored original key is not part of its commitment (`SnapshotMpfIntegrity.commitment`,
   `:71-96` at `b0972425e`), so each leaf's full path must be 64 nibbles and equal Blake2b-256 of its stored key, the
   check state export already makes (`MpfTrieWalker.entry`, `core/MpfTrieWalker.java:179-187` at `b0972425e`).
-- **Depth bound.** The walk refuses a path longer than 64 nibbles, which also bounds extension chains (the reference
-  verifier keeps a cycle set for them, `:82-84`); with that bound no visited set is needed.
+- **Depth bound (r3).** The decoder accepts an extension whose path is empty, and following one consumes no nibble.
+  So the walk refuses an extension with an empty path, and counts nibbles inside the loop that folds extension chains
+  into one commitment (the reference verifier's loop keeps a cycle set instead, `:82-84`), refusing any path longer
+  than 64 nibbles. Every step then consumes at least one nibble, so the walk ends within 64 levels and needs no
+  visited set.
 
 Unlike `SnapshotMpfIntegrity` it keeps no set of visited nodes: a depth-first walk holds one path of at most 64
 nibbles of nodes, so memory is a few MiB whatever the state size, inside the 2 GB heap minimum. Shared subtrees, if
@@ -442,7 +472,8 @@ node (also hashes pruned versions, and cannot detect a missing node).
   `app_state_changes` queue and its `history/start` key (`ledgerFormat` 6 on #237, `core/SnapshotManifest.java:80-81`
   at `b0972425e`; `StateHistoryQueue` reloads both, `core/StateHistoryQueue.java:788-799`), and at `b0972425e` the
   sealer and uploader start (`core/AppLedgerRuntime.java:5661-5677`) before the restore is bound (`:5703`). So on a
-  restore's first start the node clears that queue and sets the archive start to `H + 1` in one batch, and starts the
+  restore's first start the node clears that queue and the donor's `history/skipped/*` notes (`SKIP_PREFIX`,
+  `core/StateHistoryQueue.java:48` at `b0972425e`; r3) and sets the archive start to `H + 1` in one batch, and starts the
   archive workers only after the restore is bound. Heights up to `H` are then a reported gap until `appchain history
   import` or a shared store prefix fills them (ADR-076 D9, D11 "Joining"). The command prints that next step.
 - **MPF only.** `classic-jmt` chains have no D6 walk; the command refuses them and the manual §14.3 flow stays
@@ -450,20 +481,25 @@ node (also hashes pruned versions, and cannot detect a missing node).
 
 ### D8. Installation and the cutover marker
 
-- **Run lock (r2).** The command holds `<storage.path>/_work/bootstrap/<chain-id>.lock` (an OS file lock) for the
-  whole run, so two runs for one chain cannot interleave between verification and rename.
+- **Run lock (r2; path r3).** The command holds `_work/bootstrap/<chain-id>/lock` (an OS file lock) for the whole
+  run, so two runs for one chain cannot interleave between verification and rename.
 - **Target.** The store path must be absent, an empty directory, or an installed, unstarted store from an earlier run
   (a manifest, no `.restore-in-progress`, no `.manifest-verified-v2`, no legacy marker). Anything else is refused,
   naming user guide §14.6 (resync) and §14.3 (move it aside first).
-- **Before the rename (r2)**, the command checks everything that `adopt` would check later: the manifest's
-  `cutoverMarker` is for this chain and is well formed; the staged store's block at the marker's target height has the
-  target hash (the `adopt` rule, `core/AppChainCutover.java:983-998`); and no sibling marker exists, or it is exactly
-  the one `adopt` would write (`alreadyWritten`, `:1019-1036`).
-- Install is `rename(_work/bootstrap/<chain-id> → <chain-id>)` on one filesystem, then a directory fsync; the
-  work-only files (ownership record, pinned manifest copy) are moved out first.
+- **Before the rename (r2, r3)**, the command builds the marker `adopt` would write (the prospective local marker,
+  from the manifest's `cutoverMarker` and the member's key) and runs on it, against the staged store and the joined
+  configuration, the same code the node's first start runs: `requireCutoverMarker`'s chain and configuration checks
+  (`block.max-bytes`, `max-message-bytes`; `core/AppLedgerRuntime.java:6222-6259`) and `verifyCutoverMarker`'s
+  target-block and post-target membership checks (`:6268-6290`). M1 moves those checks into one method that both the
+  start and the command call, so they are not restated. It also checks that no sibling marker exists, or that it is
+  exactly the prospective one (`alreadyWritten`, `core/AppChainCutover.java:1019-1036`). `verify-snapshot` runs the
+  same preflight (D10).
+- Install is `rename(_work/bootstrap/<chain-id>/store → <chain-id>)` on one filesystem, then a directory fsync. Only
+  the payload moves; the lock and the ownership record stay where they are (D4).
 - The member's marker is then written by `AppChainCutover.adopt` from the manifest's `cutoverMarker` and the member's
   public key.
-- **No shortcut on a rerun (r2).** If the run stopped after the rename, a rerun finds an installed, unstarted store and
+- **No shortcut on a rerun (r2).** If the run stopped before the rename, the rerun finds the complete payload under
+  its ownership record and verifies it again before renaming. If it stopped after the rename, a rerun finds an installed, unstarted store and
   verifies it again (D5, D6; the files are unchanged because nothing has opened them read-write) before it adopts. A
   hand-copied store in the same state gets the same full verification.
 - The command never writes `.manifest-verified-v2`: only a successful first start does (§1.2).
@@ -497,7 +533,7 @@ threshold, state identity, consensus profiles, tier) and a trusted node, `verify
 | Signers | stake pool operators, by a stake-weighted lottery (`k`, `m`, `phi_f`) | the chain's permissioned members, a fixed threshold |
 | What is signed | a message over the immutable files, chained to the previous certificate's AVK | each block header (finality certificate); the snapshot manifest by one member |
 | Block history | the immutable files, i.e. the whole block history, are threshold-certified | headers `1..H` are chained to the certified tip; bodies and other data outside the root are bound by the manifest's signer (r2) |
-| Trust root | a genesis certificate signed with a genesis key; the client walks back with at least one certificate per epoch | the configured membership, or a node of the operator's own organisation when membership changed (D5) |
+| Trust root | a genesis certificate signed with a genesis key; the client walks back with at least one certificate per epoch | the configured membership, or a node the operator names as trusted when membership changed (D5) |
 | Ledger state | optional "ancillary" files (needed for fast bootstrap) that "can't be currently signed by the Mithril protocol", signed with one Ed25519 key | the state root is in the certified header; the trie is recomputed (D6); the rest is signed by one member key |
 | L1 role | none (Mithril certifies L1 itself) | the newest L1 anchor informs a freshness warning (D9); script anchors could become a root later (Q2) |
 | Distribution | aggregator and CDN, public | a same-organisation donor's admin routes, or a copy the operator makes (D3) |
@@ -514,7 +550,7 @@ the bodies and other data outside the root are bound by the manifest's signer.
 | ID | Invariant | Constrains |
 |---|---|---|
 | I1 | The command installs nothing, and never writes the store path, unless every check of D5, D6, D7 and D8's pre-rename checks passed on the staged files that are installed. | D4, D5, D6, D7, D8 |
-| I2 | A snapshot is accepted only if the certificate of block `H` holds a threshold of the membership at `H`, and that membership and every later epoch are known without the snapshot: equal to the configuration, or (with a trusted node) committed by the trusted header at `H` with no epoch after `H`. | D5 |
+| I2 | A snapshot is accepted only if the certificate of block `H` holds a threshold of the membership at `H`, and that membership is known without the snapshot: equal to the configuration, or committed by the trusted node's header at `H`. The epochs after `H` that the signed schedule lists equal the configuration (without a trusted node) or are absent (with one); that the list is complete rests on the signer (r3). | D5 |
 | I3 | The installed trie below `stateRoot(H)` is complete, every reachable node's commitment recomputes, and every leaf's key hashes to its path. | D6 |
 | I4 | A file counts as transferred only when its size and SHA-256 equal the pinned manifest's; resume never mixes files of two manifests; no file outside the RocksDB allowlist is written or served. | D3, D4 |
 | I5 | The tier check before transfer and `requireStoreHolds` at start agree, because they read the same values through the same method (D2's fields are bound by `verifyPostOpen`). | D2, D7 |
@@ -522,16 +558,16 @@ the bodies and other data outside the root are bound by the manifest's signer.
 | I7 | Donor snapshot routes need the full admin key and serve only exact manifest entries; a donor creates one snapshot at a time per chain, keeps at most two, and none longer than 24 hours after its last read. | D3 |
 | I8 | *(withdrawn in r2: freshness is a warning, D9)* | — |
 | I9 | The command's memory does not grow with file size or state size (streamed hashing, bounded transfer buffers, a walk of at most 64 levels). | D2, D4, D6 |
-| I10 | The command prints the trust case (own-organisation signer or one member) before transfer, and a store is never reported as own-organisation unless `signerKey` equals the trusted node's member key. (r2) | §3, D5 |
+| I10 | Before transfer the command prints either "signed by the node you named as trusted" or "signed by another member <key>", and prints the first only when `signerKey` equals the trusted node's member key. A copy is never sent an API key and is never the trusted node. (r2, r3) | §3, D1, D5 |
 | I11 | A restored `archive` node captures write records only for heights above `H`; no donor queue record is sealed or uploaded. (r2) | D7 |
 
 ## 7. Compatibility
 
-- **Manifest.** Version 2 changes in place: `files` entries carry a size, three pruning fields and `cutoverMarker`
-  are added. Snapshots written before are refused by the new verifier (preview rule); take a new one.
+- **Manifest.** Version 2 changes in place: `files` entries carry a size, `memberEpochs` replaces
+  `memberEpochsHash`, three pruning fields and `cutoverMarker` are added. Snapshots written before are refused by the new verifier (preview rule); take a new one.
 - **REST.** `POST /snapshot` loses `path` (the QA `appchain-extensions` snapshot step and the user guide change with
   it); three privileged routes are added. No consensus or peer-protocol change; old and new nodes interoperate.
-- **CLI.** New verb `bootstrap`; `cutover verify-snapshot` takes `--node-dir` and `--trust` instead of `--chain` and
+- **CLI.** New verb `bootstrap` (`--donor` or `--from`, r3); `cutover verify-snapshot` takes `--node-dir` and `--trust` instead of `--chain` and
   `--members`, and gains D5–D8's checks.
 - **Startup.** A restore's first start resets the donor's history queue and starts the archive workers after binding
   (D7).
@@ -545,7 +581,7 @@ also compared with a node that executed every block (T14).
 | ID | Test | Milestone |
 |---|---|---|
 | T1 | Tampered file: flip one byte in one SST of a staged copy; the command refuses naming the file, installs nothing. I1, I4 | M1 |
-| T2 | Tampered trie: rewrite one MPF node value and fix up the manifest hashes and signature with a member key; D6 refuses naming the node's path. Also a leaf whose stored key does not hash to its path, and a path deeper than 64 nibbles. I3 | M1 |
+| T2 | Tampered trie: rewrite one MPF node value and fix up the manifest hashes and signature with a member key; D6 refuses naming the node's path. Also a leaf whose stored key does not hash to its path, a path deeper than 64 nibbles, an extension with an empty path, and an extension chain that exceeds 64 nibbles inside the folding loop (r3). I3, I9 | M1 |
 | T3 | Wrong chain: a snapshot of another chain (different chain id; same id, different genesis id); refused before transfer. | M1 |
 | T4 | Signer not a configured member; signature over different bytes; both refused before transfer. | M1 |
 | T5 | Changed membership: a governed chain after a member add; without `--trust` refused with D5 step 2's message; with `--trust` accepted. A static chain that rotated a key and rotated back is accepted without `--trust`. I2 | M1 |
@@ -559,11 +595,11 @@ also compared with a node that executed every block (T14).
 | T13 | Scale: 1 M and 10 M accounts on the 250 M benchmark state; time of transfer, hashing and D6; heap stays flat. I9 | M2 |
 | T14 | End to end on the devnet cluster: bootstrap a third node from a member, `--start`, it catches up and votes; its state root at a later height equals the others'; the same with a `prune-history` donor and with a copy read over `https://` and `file:`. I6 | M2 |
 | T15 | Donor limits: a second creation while one runs answers `409 BUSY`; a third ready snapshot replaces the least recently read; a 24 h unread snapshot is removed; READ and scoped keys get 403 on every route; a file name not in the manifest gets 404. I7 | M2 |
-| T16 | Crash after the rename and before the marker: the rerun verifies the installed store again (count D6's node reads) and then adopts; a hand-copied unstarted store gets the same verification; a pre-existing different sibling marker, or a marker whose target block is not in the store, is refused before the rename. I1, I6 | M1 |
-| T17 | Membership schedule (r2): with `--trust`, a snapshot whose `member_epochs` holds an epoch starting above `H` is refused; without `--trust`, a schedule whose epoch at `H` or later differs from the configuration is refused. I2 | M1 |
+| T16 | Crash just before the rename (r3): the rerun finds the payload under its ownership record and lock, verifies it and installs it. Crash after the rename and before the marker: the rerun verifies the installed store again (count D6's node reads) and then adopts; a hand-copied unstarted store gets the same verification. Refused before the rename: a pre-existing different sibling marker, a marker whose target block is not in the store, a marker whose `block.max-bytes` or `max-message-bytes` differ from the joined configuration, and (at `H` = target) a post-target membership that differs (r3). I1, I6 | M1 |
+| T17 | Membership schedule (r2): with `--trust`, a snapshot whose signed schedule lists an epoch starting above `H` is refused before transfer; without `--trust`, a schedule whose epoch at `H` or later differs from the configuration is refused before transfer; a manifest `memberEpochs` that differs from the stored `member_epochs` is refused at `verifyPostOpen` (r3). I2 | M1 |
 | T18 | Path boundary (r2): manifest entries `../x`, `a/b.sst`, `.restore-in-progress`, `.manifest-verified`, `LOCK` and a symlinked `.part` are refused before any write; the donor route refuses names outside the manifest. I4 | M1, M2 |
-| T19 | Archive restore (r2): an `archive` donor with a non-empty history queue; the joiner's first start seals nothing at or below `H` and reports its archive start as `H + 1`. I11 | M1 |
-| T20 | Trust case (r2): own-organisation signer reported as such; another member's signer reported as one-member; a run lock held by another run refuses. I10 | M1 |
+| T19 | Archive restore (r2): an `archive` donor with a non-empty history queue and a skip note through `H`; the joiner's first start seals nothing at or below `H`, reports its archive start as `H + 1`, and a skip of its own at `H + 1` starts a new note rather than extending the donor's (r3). I11 | M1 |
+| T20 | Trust case (r2, r3): a snapshot signed by the trusted node prints "signed by the node you named as trusted"; one signed by another member prints its key; `--donor` with `--trust` uses the `--trust` node; `--from` with an `https://` copy sends no API key; `--donor` and `--from` together are a usage error; a run lock held by another run refuses. I10 | M1, M2 |
 
 ## 9. Milestones
 
@@ -576,7 +612,7 @@ also compared with a node that executed every block (T14).
 
 ## 10. Risks
 
-- **One-member case.** A joiner whose snapshot was signed by another organisation's member trusts that member for
+- **Signed by another member.** A joiner whose snapshot was signed by another organisation's member trusts that member for
   the data outside the root (§3 table) and counts toward the fault bound if that member is faulty. Mitigation: the
   case is printed; the recommended path is a snapshot from the operator's own node.
 - **Long verification.** Hashing, D6 and the first start's second hashing pass add minutes to tens of minutes on
@@ -592,7 +628,9 @@ also compared with a node that executed every block (T14).
 
 - The manifest signer must be a configured member key (`core/SnapshotManifest.java:158-162`, `configuredMembers`).
   If every configured member has since been removed from the chain, no remaining member can sign a snapshot a fresh
-  joiner accepts; the joiner's configuration must then be regenerated with current members (Q3).
+  joiner accepts, and there is no supported fresh bootstrap for that chain (r3). Rejoining reproduces the sealed
+  roster, and resealing with the current members changes the genesis id (the sealed settings, members and threshold
+  included, feed `SealCommand.chainGenesisId`, `cli/SealCommand.java:238-247`), which D5 step 1 checks (Q3).
 - `cutover verify-snapshot` on the base reads the raw `anchor_last_*` metadata; #237 moves it to the confirmation
   journal. M1 builds on #237.
 - The legacy `.manifest-verified` marker path (`core/SnapshotManifest.java:40-45`, `:174-179`) predates the preview
@@ -607,10 +645,10 @@ All six were resolved in the r1 review (maintainer-delegated decision by Fable, 
 - **Q2. L1 as a trust source in the CLI.** *Resolved: not in v1.* A script-anchor datum gives members and threshold
   at `A`, threshold-chained to the thread mint, and could later root D5 step 2 when membership changed and no trusted
   node exists.
-- **Q3. Signer set.** *Resolved:* keep "a configured member"; document that the joiner's configuration must name a
-  current member who can donate, and the dead end when none remains (§11).
+- **Q3. Signer set.** *Resolved:* keep "a configured member"; document that some configured member must still be a
+  member to sign a snapshot, and that there is no supported fresh bootstrap once none remains (§11, r3).
 - **Q4. Store retention for published copies.** *Moot:* no publishing tool (D3).
-- **Q5. Verification depth for a same-organisation donor.** *Resolved:* D6 always runs.
+- **Q5. Verification depth for a donor of the operator's own organisation.** *Resolved:* D6 always runs.
 - **Q6. Command name.** *Resolved:* `bootstrap`.
 
 ## 13. Pinned references
@@ -662,3 +700,26 @@ All six were resolved in the r1 review (maintainer-delegated decision by Fable, 
   - 18 → §5, §13: block-history row; ancillary files optional; "Mithril-style" is one certificate per epoch; the
     0.7.6 output re-checked (illustrative).
   - Q1–Q6 resolved (§12).
+- **r3** (2026-12-18; responds to the Codex review of `b2ff0224f`, with Fable's rulings final):
+  - 1 (Codex 2) → D1, §3, D5 step 4, I10, T20: `--donor` and `--from` are explicit and exclusive; a copy gets no key
+    and is never trusted; an explicit `--trust` replaces the donor; with a donor alone, D5 steps 2 and 4 are confirmed
+    by the donor itself; the "own-organisation" label is replaced by the printed facts.
+  - 2 (Codex 3) → D2, D1 step 2, T17: the manifest carries the encoded `member_epochs` as `memberEpochs`, bound by
+    `verifyPostOpen`; the schedule check runs before transfer.
+  - 3 (Codex 1) → §3 table, D5 step 2, I2: completeness of the schedule after `H` rests on the signer (worst case: a
+    stall at the omitted epoch's first block, then a new bootstrap); no new trusted-node route.
+  - 4 (Codex 4) → D4, D8, T16: `_work/bootstrap/<chain-id>/` holds `lock`, `owner.json` and `store/`; only `store/` is
+    renamed; T16 interrupts just before the rename.
+  - 5 (Codex 5) → D8, D10, T16: the start's own marker checks run on the prospective marker before the rename and in
+    `verify-snapshot`. The configuration limits are in `requireCutoverMarker` and the post-target membership check is
+    in `verifyCutoverMarker`; M1 moves both into one method the start and the command share.
+  - 6 (Codex 6) → D6, T2: an extension with an empty path is refused; depth is counted inside the folding loop.
+  - 7 (Codex 7) → §3: certificates below `H` are bound by the signer (peers cannot catch up from the joiner); the
+    fault bound is `consensus.max-byzantine-members`.
+  - 8 (Codex 9) → §11, Q3: no supported fresh bootstrap once every configured signer is gone; resealing changes the
+    genesis id.
+  - 9 → §3, D5 step 2: the trusted node is not believed about the schedule; "take a newer snapshot or copy".
+  - 10 → D3: the donor must be a member node.
+  - 11 (Codex 8) → D1: `--start` waits while the process is alive until ready or exit; `--timeout` is only the
+    trusted-node wait.
+  - 12 (Codex 10) → D7, T19: the donor's `history/skipped/*` notes are cleared in the same reset batch.
