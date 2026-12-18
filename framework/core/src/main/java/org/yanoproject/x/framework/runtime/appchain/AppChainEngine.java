@@ -3334,8 +3334,8 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     private void broadcastTimeout(long height, long targetView) {
-        if (targetView > currentView + maxFutureViewLead) {
-            return;
+        if (targetView > currentView + maxFutureViewLead || !group.containsAt(signer.publicKeyHex(), height)) {
+            return; // a scheduled joiner signs no timeout, nor counts one of its own, before its epoch starts
         }
         Map<String, CertifiedConsensusCodec.SignedTimeout> collected =
                 timeoutVotes.computeIfAbsent(targetView, ignored -> new LinkedHashMap<>());

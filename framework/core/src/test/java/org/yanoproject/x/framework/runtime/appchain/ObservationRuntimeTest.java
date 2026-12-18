@@ -87,6 +87,58 @@ class ObservationRuntimeTest {
         }
     }
 
+    /** A node whose key is not an active member acquires, reports and diffuses nothing (a follower). */
+    @Test
+    void aNonMemberNodeNeverAcquires(@TempDir Path directory) throws Exception {
+        AppMessageSigner signer = new AppMessageSigner(MEMBER_SEED);
+        AppMessageSigner attestor = new AppMessageSigner("71".repeat(32));
+        MemberGroup members = new MemberGroup(Set.of(signer.publicKeyHex()), 1);
+        ObservationDefinition definition = new ObservationDefinition(1, "delivery", 1,
+                filled(1), filled(2), filled(3), filled(4), ObservationReporterMode.ACTIVE_MEMBERS,
+                ObservationHashes.reporterSetDigest(List.of(signer.publicKey())), 0, 1, 1, false,
+                ObservationProviders.HTTPS_MERKLE, ObservationSourceConfiguration.merkleAttestedHttpsSourceDigest(
+                "https://example.com/receipts", "GET", "source", List.of(attestor.publicKey())), "identity-v1",
+                ObservationMerkleEvidence.VERIFIER_ID, ObservationSettings.EXACT_POLICY,
+                filled(6), filled(7), "one-source-v1", "source-version-v1", "inline-v1",
+                1, 1024, 1024, 1024, 1, 1);
+        ObservationProfileV1 profile = profile(definition);
+        AppChainConfig config = AppChainConfig.builder(CHAIN_ID).signingKeyHex(MEMBER_SEED)
+                .memberKeysHex(Set.of(signer.publicKeyHex())).proposerKeyHex(signer.publicKeyHex())
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(ObservationSettings.PROFILE_HEX, HexUtil.encodeHexString(profile.encode()),
+                        "observations.attestors.delivery", attestor.publicKeyHex(),
+                        "observations.providers.delivery.source-id", "source",
+                        "observations.providers.delivery.type", ObservationProviders.HTTPS_MERKLE,
+                        "observations.providers.delivery.url", "https://example.com/receipts")).build();
+        ObservationSettings settings = ObservationSettings.from(config, members);
+        EffectsSettings effects = EffectsSettings.from(config);
+        AppChainConsensusProfile consensus = effects.consensusProfile(config);
+        SystemInputKernel kernel = kernel(settings, effects, consensus);
+        AppStateMachine machine = machine();
+        byte[] subscription = ObservationHashes.subscriptionId(TestStateCommitments.MPF.genesisId(),
+                1, 0, definition.digest(), new byte[0]);
+        AtomicInteger attempts = new AtomicInteger();
+        AppMessageSigner follower = new AppMessageSigner("72".repeat(32));
+        List<byte[]> diffused = new CopyOnWriteArrayList<>();
+        try (AppLedgerStore ledger = ledger(directory)) {
+            apply(ledger, kernel, machine, 1, List.of());
+            apply(ledger, kernel, machine, 2, List.of());
+            assertThat(ledger.observationReader().openRoundCount()).isPositive();
+            try (ObservationRuntime runtime = runtime(settings, request -> {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("a follower must not acquire");
+            }, ledger, follower, members, consensus, diffused)) {
+                runtime.tick();
+                runtime.wake(subscription);
+                await(() -> runtime.status().get("coordinatorQueued") == 0, Duration.ofSeconds(5));
+                Thread.sleep(200);
+                assertThat(attempts).hasValue(0);
+                assertThat(runtime.status().get("acquisitionAttempts")).isZero();
+                assertThat(diffused).isEmpty();
+            }
+        }
+    }
+
     @Test
     void merkleHintsCannotOpenRoundsAndPeriodicAcquisitionSurvivesMissingHints(@TempDir Path directory)
             throws Exception {
