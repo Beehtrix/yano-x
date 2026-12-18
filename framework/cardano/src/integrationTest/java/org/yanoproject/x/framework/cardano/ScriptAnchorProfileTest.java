@@ -39,6 +39,7 @@ import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
@@ -363,9 +364,9 @@ class ScriptAnchorProfileTest {
                 heartbeat.getBody().getOutputs().indexOf(heartbeatOut), heartbeatOut, fixture.policy(), 300)));
         assertThat(tickConfirmed(pair.follower())).isNull();
         assertThat(pair.follower().status()).containsEntry("lastAnchorTx", heartbeatHash);
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                pair.followerLedger().metaBytes("anchor_confirmation_history_v1")))
-                .extracting(AnchorService.Confirmation::toHeight).containsExactly(9L, 9L);
+        assertThat(AnchorConfirmations.decode(
+                pair.followerLedger().metaBytes(AnchorConfirmations.META_KEY)))
+                .extracting(AnchorConfirmations.Confirmation::toHeight).containsExactly(9L, 9L);
         // A rollback of the heartbeat restores the advance as the frontier.
         pair.follower().onL1Rollback(250);
         assertThat(pair.follower().lastAnchoredHeight()).isEqualTo(9);

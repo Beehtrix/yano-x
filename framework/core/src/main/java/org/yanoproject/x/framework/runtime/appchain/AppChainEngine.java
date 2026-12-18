@@ -457,6 +457,16 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     /**
+     * Whether this node's key is a member at the next height or in an epoch scheduled after it. A node in neither (a
+     * follower, such as a replay archive node, ADR-076 D9) never proposes, votes, times out or answers for finality:
+     * it follows the chain only by certified catch-up. A scheduled joiner keeps taking part, and its votes count only
+     * from its epoch's first height. Engine thread only.
+     */
+    private boolean memberNowOrScheduled() {
+        return group.containsFrom(signer.publicKeyHex(), ledger.tipHeight() + 1);
+    }
+
+    /**
      * ADR-068 D7/D11 gate on every vote this member could send: open once its tip has reached the cutover target
      * {@code T}, the block at {@code T} carries the agreed hash, and the reserve floor holds for the membership in
      * effect after the tip and for every scheduled epoch. Engine thread only.
@@ -1191,7 +1201,7 @@ public final class AppChainEngine implements AutoCloseable {
         }
         try {
             reconcileWithDurableTip();
-            if (!votingAllowed()) {
+            if (!memberNowOrScheduled() || !votingAllowed()) {
                 return;
             }
             restoreOwnTimeoutVoteOnce();
@@ -2128,6 +2138,9 @@ public final class AppChainEngine implements AutoCloseable {
         taskLabel = "consensus " + message.getTopic();
         try {
             reconcileWithDurableTip();
+            if (!memberNowOrScheduled()) {
+                return; // a follower takes no part in consensus: certified catch-up brings it every block
+            }
             if (!votingAllowed()) {
                 // ADR-068 D7: below the cutover target this member only answers for heights it has finalized.
                 if (ConsensusCodec.TOPIC_TIMEOUT.equals(message.getTopic())) {
@@ -2195,9 +2208,10 @@ public final class AppChainEngine implements AutoCloseable {
         }
         if (block.height() != expectedHeight) {
             // Ahead of our tip: our commit of height-1 may simply be in flight.
-            // The transport never re-delivers an acked message id in a session,
-            // so dropping here would lose the proposal PERMANENTLY (catch-up
-            // cannot fetch unfinalized heights) — defer and retry instead.
+            // Nothing sends this envelope again until the locked-proposal
+            // re-gossip a round timeout later (catch-up cannot fetch unfinalized
+            // heights), so dropping it would stall the height until then —
+            // defer and retry instead.
             if (block.height() == expectedHeight + 1 && Arrays.equals(block.proposer(), envelope.getSender())
                     && leadsHeldHeight(block)) {
                 holdNextHeightProposal(block.height(), envelope);
@@ -2744,6 +2758,10 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void rebuildPoll(CompactRound round) {
         reconcileWithDurableTip();
+        if (!memberNowOrScheduled()) {
+            endCompactRound(round); // no longer a member (retired): it sends nothing, need-full included
+            return;
+        }
         if (compactRound != round || round.state != CompactState.WAITING
                 && round.state != CompactState.WAITING_FULL) {
             return;
@@ -3317,8 +3335,8 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     private void broadcastTimeout(long height, long targetView) {
-        if (targetView > currentView + maxFutureViewLead) {
-            return;
+        if (targetView > currentView + maxFutureViewLead || !group.containsAt(signer.publicKeyHex(), height)) {
+            return; // a scheduled joiner signs no timeout, nor counts one of its own, before its epoch starts
         }
         Map<String, CertifiedConsensusCodec.SignedTimeout> collected =
                 timeoutVotes.computeIfAbsent(targetView, ignored -> new LinkedHashMap<>());
@@ -3469,6 +3487,9 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void respondWithKnownFinality(AppMessage envelope,
                                           CertifiedConsensusCodec.Timeout timeout) {
+        if (!group.containsAt(signer.publicKeyHex(), timeout.height())) {
+            return; // only a member at that height can answer for its finality
+        }
         AppBlock block = ledger.block(timeout.height()).orElse(null);
         if (block == null || !block.cert().supportedScheme()) {
             return;

@@ -38,7 +38,7 @@ class ConsensusProfileGuardTest {
             byte[] root = trie.getRootHash();
             AppBlock block = block(root);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), root, batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), root, batch);
             }
 
             assertThatCode(() -> guard.verifyRetained(ledger, config.chainId()))
@@ -84,7 +84,7 @@ class ConsensusProfileGuardTest {
             byte[] root = trie.getRootHash();
             AppBlock block = block(root);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), root, batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), root, batch);
             }
             assertThatThrownBy(() -> new ConsensusProfileGuard(profile).verifyRetained(ledger, config.chainId()))
                     .isInstanceOf(IllegalStateException.class)
@@ -97,7 +97,7 @@ class ConsensusProfileGuardTest {
         try (AppLedgerStore ledger = ledger(directory)) {
             AppBlock block = block(new byte[32]);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
             }
 
             AppChainConfig config = config();

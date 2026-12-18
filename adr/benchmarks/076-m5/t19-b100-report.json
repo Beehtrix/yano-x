@@ -1,0 +1,1794 @@
+{
+  "test" : "ADR-076 T19",
+  "commit" : "91e33077fa0200356b5dbf715f66cd1787ada9be",
+  "startedAt" : "2026-12-17T09:16:40.173671Z",
+  "machine" : {
+    "os" : "Mac OS X 26.0.1 aarch64",
+    "cpus" : 16,
+    "maxHeapBytes" : 8589934592,
+    "java" : "OpenJDK 64-Bit Server VM 25.0.2",
+    "jvmArguments" : [ "-Dadr076.t19.block=100", "-Dadr076.t19.checkpointEvery=2500", "-Dadr076.t19.commit=91e33077fa0200356b5dbf715f66cd1787ada9be", "-Dadr076.t19.dir=<dir>", "-Dadr076.t19.payments=1000000", "-Dadr076.t19.pruneEvery=1000", "-Dadr076.t19.retain=300", "-Dadr076.t19.wallets=100000", "-Xmx8g", "-Dfile.encoding=UTF-8", "-Duser.country=SG", "-Duser.language=en", "-Duser.variant" ]
+  },
+  "config" : {
+    "paymentsPerBlock" : 100,
+    "wallets" : 100000,
+    "envelopeTtlSeconds" : 300,
+    "triePruneEvery" : 1000,
+    "trieRetainHeights" : 300,
+    "blockIntervalMs" : 1000,
+    "payments" : 1000000,
+    "intentTtlMs" : 300000,
+    "flushThreads" : 8
+  },
+  "fixture" : {
+    "seconds" : 59.5396145,
+    "height" : 201,
+    "fundedWalletsChecked" : 2000
+  },
+  "baseline" : {
+    "app_blocks" : {
+      "liveSstBytes" : 23326,
+      "entries" : 201,
+      "rawKeyBytes" : 3216,
+      "rawValueBytes" : 40579,
+      "dataBytes" : 22201,
+      "compression" : "ZSTD_COMPRESSION"
+    },
+    "app_envelope_dedupe_v1" : {
+      "liveSstBytes" : 11579468,
+      "entries" : 300006,
+      "rawKeyBytes" : 13100246,
+      "rawValueBytes" : 1600048,
+      "dataBytes" : 11530473,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_epoch_observations_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_fx_records" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_fx_runtime" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_meta" : {
+      "liveSstBytes" : 1573,
+      "entries" : 14,
+      "rawKeyBytes" : 406,
+      "rawValueBytes" : 226,
+      "dataBytes" : 486,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_msgs" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "ZSTD_COMPRESSION"
+    },
+    "app_observation_runtime_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_observations_v1" : {
+      "liveSstBytes" : 1107,
+      "entries" : 1,
+      "rawKeyBytes" : 10,
+      "rawValueBytes" : 8,
+      "dataBytes" : 27,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_outcomes" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "ZSTD_COMPRESSION"
+    },
+    "app_query_index" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "ZSTD_COMPRESSION"
+    },
+    "app_snapshot_builds_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_snapshot_lifecycle_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_snapshot_nodes_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_snapshot_roots_v1" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "app_state_changes" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "ZSTD_COMPRESSION"
+    },
+    "default" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "jmt_metadata" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "jmt_nodes" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "jmt_roots" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "jmt_stale" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "jmt_values" : {
+      "liveSstBytes" : 0,
+      "entries" : 0,
+      "rawKeyBytes" : 0,
+      "rawValueBytes" : 0,
+      "dataBytes" : 0,
+      "compression" : "SNAPPY_COMPRESSION"
+    },
+    "mpf_nodes" : {
+      "liveSstBytes" : 89140341,
+      "entries" : 533450,
+      "rawKeyBytes" : 21871450,
+      "rawValueBytes" : 89843718,
+      "dataBytes" : 88702511,
+      "compression" : "SNAPPY_COMPRESSION"
+    }
+  },
+  "payments" : {
+    "fromHeight" : 202,
+    "toHeight" : 10201,
+    "blocks" : 10000,
+    "seconds" : 817.618619667,
+    "applyMsPerBlock" : 55.941075403099994,
+    "checks" : {
+      "envelopesVerified" : 20000,
+      "heightsVerified" : 200,
+      "balancesExact" : 2000
+    }
+  },
+  "bodyPart" : {
+    "part" : {
+      "heights" : 10000,
+      "messages" : 1000000,
+      "messageBytes" : 568998726,
+      "rawBytes" : 574753326,
+      "bytes" : 315281314,
+      "chunks" : 35
+    },
+    "seconds" : 4.146433833,
+    "messageBytesPerPayment" : 568.998726,
+    "rawBytesPerPayment" : 574.753326,
+    "bytesPerPayment" : 315.281314,
+    "ratio" : 1.8229856971479128
+  },
+  "checkpoints" : [ {
+    "height" : 2701,
+    "payments" : 250000,
+    "seal" : {
+      "queuedBytes" : 22844000,
+      "segments" : 2,
+      "sealedHeights" : 2000,
+      "changeRawBytes" : 92180765,
+      "changeBytes" : 42150839,
+      "blockRowBytes" : 220841
+    },
+    "families" : {
+      "app_blocks" : {
+        "liveSstBytes" : 78999579,
+        "entries" : 2701,
+        "rawKeyBytes" : 43216,
+        "rawValueBytes" : 142800216,
+        "dataBytes" : 78974900,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_envelope_dedupe_v1" : {
+        "liveSstBytes" : 6292524,
+        "entries" : 160206,
+        "rawKeyBytes" : 6809246,
+        "rawValueBytes" : 1040848,
+        "dataBytes" : 6265547,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_epoch_observations_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_records" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_runtime" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_meta" : {
+        "liveSstBytes" : 1590,
+        "entries" : 15,
+        "rawKeyBytes" : 427,
+        "rawValueBytes" : 234,
+        "dataBytes" : 502,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_msgs" : {
+        "liveSstBytes" : 9098980,
+        "entries" : 250000,
+        "rawKeyBytes" : 10000000,
+        "rawValueBytes" : 2000000,
+        "dataBytes" : 9089375,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_observation_runtime_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_observations_v1" : {
+        "liveSstBytes" : 1109,
+        "entries" : 1,
+        "rawKeyBytes" : 10,
+        "rawValueBytes" : 8,
+        "dataBytes" : 28,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_outcomes" : {
+        "liveSstBytes" : 28749040,
+        "entries" : 502500,
+        "rawKeyBytes" : 19292500,
+        "rawValueBytes" : 45955991,
+        "dataBytes" : 28705688,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_query_index" : {
+        "liveSstBytes" : 17408621,
+        "entries" : 500000,
+        "rawKeyBytes" : 24250000,
+        "rawValueBytes" : 16000000,
+        "dataBytes" : 17390987,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_snapshot_builds_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_lifecycle_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_nodes_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_roots_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_state_changes" : {
+        "liveSstBytes" : 10361537,
+        "entries" : 500,
+        "rawKeyBytes" : 10000,
+        "rawValueBytes" : 22844000,
+        "dataBytes" : 10355816,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "default" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_metadata" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_nodes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_roots" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_stale" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_values" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "mpf_nodes" : {
+        "liveSstBytes" : 75301730,
+        "entries" : 446716,
+        "rawKeyBytes" : 18315356,
+        "rawValueBytes" : 78216723,
+        "dataBytes" : 74913943,
+        "compression" : "SNAPPY_COMPRESSION"
+      }
+    },
+    "grownBytes" : {
+      "app_blocks" : 78976253,
+      "app_envelope_dedupe_v1" : -5286944,
+      "app_epoch_observations_v1" : 0,
+      "app_fx_records" : 0,
+      "app_fx_runtime" : 0,
+      "app_meta" : 17,
+      "app_msgs" : 9098980,
+      "app_observation_runtime_v1" : 0,
+      "app_observations_v1" : 2,
+      "app_outcomes" : 28749040,
+      "app_query_index" : 17408621,
+      "app_snapshot_builds_v1" : 0,
+      "app_snapshot_lifecycle_v1" : 0,
+      "app_snapshot_nodes_v1" : 0,
+      "app_snapshot_roots_v1" : 0,
+      "app_state_changes" : 10361537,
+      "default" : 0,
+      "jmt_metadata" : 0,
+      "jmt_nodes" : 0,
+      "jmt_roots" : 0,
+      "jmt_stale" : 0,
+      "jmt_values" : 0,
+      "mpf_nodes" : -13838611
+    }
+  }, {
+    "height" : 5201,
+    "payments" : 500000,
+    "seal" : {
+      "queuedBytes" : 0,
+      "segments" : 5,
+      "sealedHeights" : 5000,
+      "changeRawBytes" : 225008765,
+      "changeBytes" : 102011440,
+      "blockRowBytes" : 551816
+    },
+    "families" : {
+      "app_blocks" : {
+        "liveSstBytes" : 157976404,
+        "entries" : 5201,
+        "rawKeyBytes" : 83216,
+        "rawValueBytes" : 285559904,
+        "dataBytes" : 157928072,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_envelope_dedupe_v1" : {
+        "liveSstBytes" : 6340340,
+        "entries" : 160206,
+        "rawKeyBytes" : 6809246,
+        "rawValueBytes" : 1040848,
+        "dataBytes" : 6313327,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_epoch_observations_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_records" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_runtime" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_meta" : {
+        "liveSstBytes" : 1590,
+        "entries" : 15,
+        "rawKeyBytes" : 427,
+        "rawValueBytes" : 234,
+        "dataBytes" : 502,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_msgs" : {
+        "liveSstBytes" : 18039536,
+        "entries" : 500000,
+        "rawKeyBytes" : 20000000,
+        "rawValueBytes" : 4000000,
+        "dataBytes" : 18020743,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_observation_runtime_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_observations_v1" : {
+        "liveSstBytes" : 1109,
+        "entries" : 1,
+        "rawKeyBytes" : 10,
+        "rawValueBytes" : 8,
+        "dataBytes" : 28,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_outcomes" : {
+        "liveSstBytes" : 57331845,
+        "entries" : 1005000,
+        "rawKeyBytes" : 38585000,
+        "rawValueBytes" : 91928179,
+        "dataBytes" : 57248394,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_query_index" : {
+        "liveSstBytes" : 34814935,
+        "entries" : 1000000,
+        "rawKeyBytes" : 48500000,
+        "rawValueBytes" : 32000000,
+        "dataBytes" : 34781286,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_snapshot_builds_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_lifecycle_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_nodes_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_roots_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_state_changes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "default" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_metadata" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_nodes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_roots" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_stale" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_values" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "mpf_nodes" : {
+        "liveSstBytes" : 76082247,
+        "entries" : 449929,
+        "rawKeyBytes" : 18447089,
+        "rawValueBytes" : 78840267,
+        "dataBytes" : 75691549,
+        "compression" : "SNAPPY_COMPRESSION"
+      }
+    },
+    "grownBytes" : {
+      "app_blocks" : 157953078,
+      "app_envelope_dedupe_v1" : -5239128,
+      "app_epoch_observations_v1" : 0,
+      "app_fx_records" : 0,
+      "app_fx_runtime" : 0,
+      "app_meta" : 17,
+      "app_msgs" : 18039536,
+      "app_observation_runtime_v1" : 0,
+      "app_observations_v1" : 2,
+      "app_outcomes" : 57331845,
+      "app_query_index" : 34814935,
+      "app_snapshot_builds_v1" : 0,
+      "app_snapshot_lifecycle_v1" : 0,
+      "app_snapshot_nodes_v1" : 0,
+      "app_snapshot_roots_v1" : 0,
+      "app_state_changes" : 0,
+      "default" : 0,
+      "jmt_metadata" : 0,
+      "jmt_nodes" : 0,
+      "jmt_roots" : 0,
+      "jmt_stale" : 0,
+      "jmt_values" : 0,
+      "mpf_nodes" : -13058094
+    }
+  }, {
+    "height" : 7701,
+    "payments" : 750000,
+    "seal" : {
+      "queuedBytes" : 22844000,
+      "segments" : 7,
+      "sealedHeights" : 7000,
+      "changeRawBytes" : 313560765,
+      "changeBytes" : 141920668,
+      "blockRowBytes" : 772350
+    },
+    "families" : {
+      "app_blocks" : {
+        "liveSstBytes" : 236953247,
+        "entries" : 7701,
+        "rawKeyBytes" : 123216,
+        "rawValueBytes" : 428319570,
+        "dataBytes" : 236881331,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_envelope_dedupe_v1" : {
+        "liveSstBytes" : 6337931,
+        "entries" : 160206,
+        "rawKeyBytes" : 6809246,
+        "rawValueBytes" : 1040848,
+        "dataBytes" : 6310989,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_epoch_observations_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_records" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_runtime" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_meta" : {
+        "liveSstBytes" : 1590,
+        "entries" : 15,
+        "rawKeyBytes" : 427,
+        "rawValueBytes" : 234,
+        "dataBytes" : 502,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_msgs" : {
+        "liveSstBytes" : 26963396,
+        "entries" : 750000,
+        "rawKeyBytes" : 30000000,
+        "rawValueBytes" : 6000000,
+        "dataBytes" : 26935718,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_observation_runtime_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_observations_v1" : {
+        "liveSstBytes" : 1109,
+        "entries" : 1,
+        "rawKeyBytes" : 10,
+        "rawValueBytes" : 8,
+        "dataBytes" : 28,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_outcomes" : {
+        "liveSstBytes" : 85897778,
+        "entries" : 1507500,
+        "rawKeyBytes" : 57877500,
+        "rawValueBytes" : 137900345,
+        "dataBytes" : 85771051,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_query_index" : {
+        "liveSstBytes" : 52222004,
+        "entries" : 1500000,
+        "rawKeyBytes" : 72750000,
+        "rawValueBytes" : 48000000,
+        "dataBytes" : 52171736,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_snapshot_builds_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_lifecycle_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_nodes_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_roots_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_state_changes" : {
+        "liveSstBytes" : 10378897,
+        "entries" : 500,
+        "rawKeyBytes" : 10000,
+        "rawValueBytes" : 22844000,
+        "dataBytes" : 10373093,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "default" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_metadata" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_nodes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_roots" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_stale" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_values" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "mpf_nodes" : {
+        "liveSstBytes" : 76841465,
+        "entries" : 452975,
+        "rawKeyBytes" : 18571975,
+        "rawValueBytes" : 79454981,
+        "dataBytes" : 76447641,
+        "compression" : "SNAPPY_COMPRESSION"
+      }
+    },
+    "grownBytes" : {
+      "app_blocks" : 236929921,
+      "app_envelope_dedupe_v1" : -5241537,
+      "app_epoch_observations_v1" : 0,
+      "app_fx_records" : 0,
+      "app_fx_runtime" : 0,
+      "app_meta" : 17,
+      "app_msgs" : 26963396,
+      "app_observation_runtime_v1" : 0,
+      "app_observations_v1" : 2,
+      "app_outcomes" : 85897778,
+      "app_query_index" : 52222004,
+      "app_snapshot_builds_v1" : 0,
+      "app_snapshot_lifecycle_v1" : 0,
+      "app_snapshot_nodes_v1" : 0,
+      "app_snapshot_roots_v1" : 0,
+      "app_state_changes" : 10378897,
+      "default" : 0,
+      "jmt_metadata" : 0,
+      "jmt_nodes" : 0,
+      "jmt_roots" : 0,
+      "jmt_stale" : 0,
+      "jmt_values" : 0,
+      "mpf_nodes" : -12298876
+    }
+  }, {
+    "height" : 10201,
+    "payments" : 1000000,
+    "seal" : {
+      "queuedBytes" : 0,
+      "segments" : 10,
+      "sealedHeights" : 10000,
+      "changeRawBytes" : 446388765,
+      "changeBytes" : 201787629,
+      "blockRowBytes" : 1103325
+    },
+    "families" : {
+      "app_blocks" : {
+        "liveSstBytes" : 315928605,
+        "entries" : 10201,
+        "rawKeyBytes" : 163216,
+        "rawValueBytes" : 571079251,
+        "dataBytes" : 315833202,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_envelope_dedupe_v1" : {
+        "liveSstBytes" : 6338433,
+        "entries" : 160206,
+        "rawKeyBytes" : 6809246,
+        "rawValueBytes" : 1040848,
+        "dataBytes" : 6311415,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_epoch_observations_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_records" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_fx_runtime" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_meta" : {
+        "liveSstBytes" : 1590,
+        "entries" : 15,
+        "rawKeyBytes" : 427,
+        "rawValueBytes" : 234,
+        "dataBytes" : 502,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_msgs" : {
+        "liveSstBytes" : 35887556,
+        "entries" : 1000000,
+        "rawKeyBytes" : 40000000,
+        "rawValueBytes" : 8000000,
+        "dataBytes" : 35850890,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_observation_runtime_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_observations_v1" : {
+        "liveSstBytes" : 1109,
+        "entries" : 1,
+        "rawKeyBytes" : 10,
+        "rawValueBytes" : 8,
+        "dataBytes" : 28,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_outcomes" : {
+        "liveSstBytes" : 114456700,
+        "entries" : 2010000,
+        "rawKeyBytes" : 77170000,
+        "rawValueBytes" : 183872526,
+        "dataBytes" : 114291340,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_query_index" : {
+        "liveSstBytes" : 69631828,
+        "entries" : 2000000,
+        "rawKeyBytes" : 97000000,
+        "rawValueBytes" : 64000000,
+        "dataBytes" : 69562396,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "app_snapshot_builds_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_lifecycle_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_nodes_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_snapshot_roots_v1" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "app_state_changes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "ZSTD_COMPRESSION"
+      },
+      "default" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_metadata" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_nodes" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_roots" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_stale" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "jmt_values" : {
+        "liveSstBytes" : 0,
+        "entries" : 0,
+        "rawKeyBytes" : 0,
+        "rawValueBytes" : 0,
+        "dataBytes" : 0,
+        "compression" : "SNAPPY_COMPRESSION"
+      },
+      "mpf_nodes" : {
+        "liveSstBytes" : 77610315,
+        "entries" : 456249,
+        "rawKeyBytes" : 18706209,
+        "rawValueBytes" : 80082101,
+        "dataBytes" : 77213404,
+        "compression" : "SNAPPY_COMPRESSION"
+      }
+    },
+    "grownBytes" : {
+      "app_blocks" : 315905279,
+      "app_envelope_dedupe_v1" : -5241035,
+      "app_epoch_observations_v1" : 0,
+      "app_fx_records" : 0,
+      "app_fx_runtime" : 0,
+      "app_meta" : 17,
+      "app_msgs" : 35887556,
+      "app_observation_runtime_v1" : 0,
+      "app_observations_v1" : 2,
+      "app_outcomes" : 114456700,
+      "app_query_index" : 69631828,
+      "app_snapshot_builds_v1" : 0,
+      "app_snapshot_lifecycle_v1" : 0,
+      "app_snapshot_nodes_v1" : 0,
+      "app_snapshot_roots_v1" : 0,
+      "app_state_changes" : 0,
+      "default" : 0,
+      "jmt_metadata" : 0,
+      "jmt_nodes" : 0,
+      "jmt_roots" : 0,
+      "jmt_stale" : 0,
+      "jmt_values" : 0,
+      "mpf_nodes" : -11530026
+    }
+  } ],
+  "states" : {
+    "full" : {
+      "perPayment" : {
+        "app_blocks" : 315.905279,
+        "app_envelope_dedupe_v1" : -5.241035,
+        "app_meta" : 1.7E-5,
+        "app_msgs" : 35.887556,
+        "app_observations_v1" : 2.0E-6,
+        "app_outcomes" : 114.4567,
+        "app_query_index" : 69.631828,
+        "mpf_nodes" : -11.530026
+      },
+      "rawKeyValuePerPayment" : {
+        "app_blocks" : 571.198672,
+        "app_envelope_dedupe_v1" : -6.8502,
+        "app_meta" : 2.9E-5,
+        "app_msgs" : 48.0,
+        "app_observations_v1" : 0.0,
+        "app_outcomes" : 261.042526,
+        "app_query_index" : 161.0,
+        "mpf_nodes" : -12.926858
+      },
+      "families" : {
+        "app_blocks" : {
+          "liveSstBytes" : 315928605,
+          "entries" : 10201,
+          "rawKeyBytes" : 163216,
+          "rawValueBytes" : 571079251,
+          "dataBytes" : 315833202,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_envelope_dedupe_v1" : {
+          "liveSstBytes" : 6338433,
+          "entries" : 160206,
+          "rawKeyBytes" : 6809246,
+          "rawValueBytes" : 1040848,
+          "dataBytes" : 6311415,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_epoch_observations_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_records" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_runtime" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_meta" : {
+          "liveSstBytes" : 1590,
+          "entries" : 15,
+          "rawKeyBytes" : 427,
+          "rawValueBytes" : 234,
+          "dataBytes" : 502,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_msgs" : {
+          "liveSstBytes" : 35887556,
+          "entries" : 1000000,
+          "rawKeyBytes" : 40000000,
+          "rawValueBytes" : 8000000,
+          "dataBytes" : 35850890,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_observation_runtime_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_observations_v1" : {
+          "liveSstBytes" : 1109,
+          "entries" : 1,
+          "rawKeyBytes" : 10,
+          "rawValueBytes" : 8,
+          "dataBytes" : 28,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_outcomes" : {
+          "liveSstBytes" : 114456700,
+          "entries" : 2010000,
+          "rawKeyBytes" : 77170000,
+          "rawValueBytes" : 183872526,
+          "dataBytes" : 114291340,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_query_index" : {
+          "liveSstBytes" : 69631828,
+          "entries" : 2000000,
+          "rawKeyBytes" : 97000000,
+          "rawValueBytes" : 64000000,
+          "dataBytes" : 69562396,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_snapshot_builds_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_lifecycle_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_nodes_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_roots_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_state_changes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "default" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_metadata" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_nodes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_roots" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_stale" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_values" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "mpf_nodes" : {
+          "liveSstBytes" : 77610315,
+          "entries" : 456249,
+          "rawKeyBytes" : 18706209,
+          "rawValueBytes" : 80082101,
+          "dataBytes" : 77213404,
+          "compression" : "SNAPPY_COMPRESSION"
+        }
+      }
+    },
+    "stubs" : {
+      "perPayment" : {
+        "app_blocks" : 37.83125,
+        "app_envelope_dedupe_v1" : -5.241035,
+        "app_meta" : 1.9E-5,
+        "app_msgs" : 35.887556,
+        "app_observations_v1" : 2.0E-6,
+        "app_outcomes" : 114.4567,
+        "app_query_index" : 69.631828,
+        "mpf_nodes" : -11.530026
+      },
+      "rawKeyValuePerPayment" : {
+        "app_blocks" : 120.199946,
+        "app_envelope_dedupe_v1" : -6.8502,
+        "app_meta" : 2.9E-5,
+        "app_msgs" : 48.0,
+        "app_observations_v1" : 0.0,
+        "app_outcomes" : 261.042526,
+        "app_query_index" : 161.0,
+        "mpf_nodes" : -12.926858
+      },
+      "families" : {
+        "app_blocks" : {
+          "liveSstBytes" : 37854576,
+          "entries" : 10201,
+          "rawKeyBytes" : 163216,
+          "rawValueBytes" : 120080525,
+          "dataBytes" : 37806198,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_envelope_dedupe_v1" : {
+          "liveSstBytes" : 6338433,
+          "entries" : 160206,
+          "rawKeyBytes" : 6809246,
+          "rawValueBytes" : 1040848,
+          "dataBytes" : 6311415,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_epoch_observations_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_records" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_runtime" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_meta" : {
+          "liveSstBytes" : 1592,
+          "entries" : 15,
+          "rawKeyBytes" : 427,
+          "rawValueBytes" : 234,
+          "dataBytes" : 504,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_msgs" : {
+          "liveSstBytes" : 35887556,
+          "entries" : 1000000,
+          "rawKeyBytes" : 40000000,
+          "rawValueBytes" : 8000000,
+          "dataBytes" : 35850890,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_observation_runtime_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_observations_v1" : {
+          "liveSstBytes" : 1109,
+          "entries" : 1,
+          "rawKeyBytes" : 10,
+          "rawValueBytes" : 8,
+          "dataBytes" : 28,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_outcomes" : {
+          "liveSstBytes" : 114456700,
+          "entries" : 2010000,
+          "rawKeyBytes" : 77170000,
+          "rawValueBytes" : 183872526,
+          "dataBytes" : 114291340,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_query_index" : {
+          "liveSstBytes" : 69631828,
+          "entries" : 2000000,
+          "rawKeyBytes" : 97000000,
+          "rawValueBytes" : 64000000,
+          "dataBytes" : 69562396,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_snapshot_builds_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_lifecycle_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_nodes_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_roots_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_state_changes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "default" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_metadata" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_nodes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_roots" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_stale" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_values" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "mpf_nodes" : {
+          "liveSstBytes" : 77610315,
+          "entries" : 456249,
+          "rawKeyBytes" : 18706209,
+          "rawValueBytes" : 80082101,
+          "dataBytes" : 77213404,
+          "compression" : "SNAPPY_COMPRESSION"
+        }
+      }
+    },
+    "headers" : {
+      "perPayment" : {
+        "app_blocks" : 1.104769,
+        "app_envelope_dedupe_v1" : -5.241035,
+        "app_meta" : 1.7E-5,
+        "app_observations_v1" : 2.0E-6,
+        "mpf_nodes" : -11.530026
+      },
+      "rawKeyValuePerPayment" : {
+        "app_blocks" : 2.189946,
+        "app_envelope_dedupe_v1" : -6.8502,
+        "app_meta" : 2.9E-5,
+        "app_observations_v1" : 0.0,
+        "mpf_nodes" : -12.926858
+      },
+      "families" : {
+        "app_blocks" : {
+          "liveSstBytes" : 1128095,
+          "entries" : 10201,
+          "rawKeyBytes" : 163216,
+          "rawValueBytes" : 2070525,
+          "dataBytes" : 1125709,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_envelope_dedupe_v1" : {
+          "liveSstBytes" : 6338433,
+          "entries" : 160206,
+          "rawKeyBytes" : 6809246,
+          "rawValueBytes" : 1040848,
+          "dataBytes" : 6311415,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_epoch_observations_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_records" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_fx_runtime" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_meta" : {
+          "liveSstBytes" : 1590,
+          "entries" : 15,
+          "rawKeyBytes" : 427,
+          "rawValueBytes" : 234,
+          "dataBytes" : 502,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_msgs" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_observation_runtime_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_observations_v1" : {
+          "liveSstBytes" : 1109,
+          "entries" : 1,
+          "rawKeyBytes" : 10,
+          "rawValueBytes" : 8,
+          "dataBytes" : 28,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_outcomes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_query_index" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "app_snapshot_builds_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_lifecycle_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_nodes_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_snapshot_roots_v1" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "app_state_changes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "ZSTD_COMPRESSION"
+        },
+        "default" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_metadata" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_nodes" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_roots" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_stale" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "jmt_values" : {
+          "liveSstBytes" : 0,
+          "entries" : 0,
+          "rawKeyBytes" : 0,
+          "rawValueBytes" : 0,
+          "dataBytes" : 0,
+          "compression" : "SNAPPY_COMPRESSION"
+        },
+        "mpf_nodes" : {
+          "liveSstBytes" : 77610315,
+          "entries" : 456249,
+          "rawKeyBytes" : 18706209,
+          "rawValueBytes" : 80082101,
+          "dataBytes" : 77213404,
+          "compression" : "SNAPPY_COMPRESSION"
+        }
+      }
+    }
+  },
+  "projection" : {
+    "components" : {
+      "appBlocksFull" : 315.905279,
+      "appBlocksStubs" : 37.83125,
+      "appBlocksHeaders" : 1.104769,
+      "outcomes" : 114.4567,
+      "indexes" : 105.519384,
+      "otherFamilies" : 1.9E-5,
+      "trie" : {
+        "slopeFromHeight" : 7701,
+        "slopeToHeight" : 10201,
+        "slopeBytes" : 768850,
+        "liveGrowthPerPaymentLastInterval" : 3.0754,
+        "liveGrowthPerPaymentWholeRun" : -11.530026
+      },
+      "stateChangesQueueAtEnd" : 0.0,
+      "dedupeAtEnd" : -5.241035,
+      "bodyPart" : 315.281314,
+      "writeRecords" : 201.787629,
+      "writeRecordsRaw" : 446.388765,
+      "blockRows" : 1.103325
+    },
+    "rocksdbFullBodies" : {
+      "bytesPerPayment" : 538.956782,
+      "tbPerYear" : 1.616870346
+    },
+    "rocksdbLever5Stubs" : {
+      "bytesPerPayment" : 260.88275300000004,
+      "tbPerYear" : 0.7826482590000001
+    },
+    "rocksdbHeaderOnly" : {
+      "bytesPerPayment" : 224.15627200000003,
+      "tbPerYear" : 0.6724688160000001
+    },
+    "everythingLocalNoLever5" : {
+      "bytesPerPayment" : 740.744411,
+      "tbPerYear" : 2.222233233
+    },
+    "everythingLocalLever5" : {
+      "bytesPerPayment" : 777.9516960000001,
+      "tbPerYear" : 2.3338550880000004
+    }
+  },
+  "finishedAt" : "2026-12-17T09:33:01.750010Z"
+}

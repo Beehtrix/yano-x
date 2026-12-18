@@ -43,14 +43,20 @@ final class AnchorPublicationConfig {
             }
         }
         for (String alias : aliases) {
-            stores.add(store(settings, alias));
+            stores.add(store(settings, alias, AnchorPublicationSettings.STORES));
         }
         return new AnchorPublicationSettings(coSigning, config.anchoringEnabled(), enabled, minRetrievable, stores,
                 mirror, publishTimeout, verifyTimeout,
                 protocolMagic > 0 ? OptionalLong.of(protocolMagic) : OptionalLong.empty());
     }
 
-    private static AnchorPublicationSettings.Store store(Map<String, String> settings, String alias) {
+    /**
+     * The target {@code alias} names: its type is the one under which {@code state-publication-stores.<type>.targets.
+     * <alias>.*} settings exist.
+     *
+     * @param listProperty the setting that names the alias, for messages
+     */
+    static AnchorPublicationSettings.Store store(Map<String, String> settings, String alias, String listProperty) {
         String type = null;
         String marker = ".targets." + alias + ".";
         for (String key : settings.keySet()) {
@@ -70,7 +76,7 @@ final class AnchorPublicationConfig {
             }
         }
         if (type == null) {
-            throw new IllegalArgumentException(property(AnchorPublicationSettings.STORES) + " names store '" + alias
+            throw new IllegalArgumentException(property(listProperty) + " names store '" + alias
                     + "', but no " + property(AnchorPublicationSettings.STORE_TARGETS + "<type>.targets." + alias
                     + ".*") + " settings exist");
         }

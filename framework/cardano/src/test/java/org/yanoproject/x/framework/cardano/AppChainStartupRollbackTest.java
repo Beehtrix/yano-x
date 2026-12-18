@@ -116,7 +116,7 @@ class AppChainStartupRollbackTest {
     }
 
     @Test
-    void failedStartReleasesLedgerSoSamePathCanReopenImmediately() {
+    void failedStartReleasesLedgerSoSamePathCanReopen() {
         Path ledgerBase = tempDir.resolve("ledger");
         AppChainSubsystem failed = subsystem(ledgerBase, Map.of(
                 "observers.deposits.type", "address-deposit",
@@ -130,6 +130,9 @@ class AppChainStartupRollbackTest {
                 .hasMessageContaining("L1 observers require l1.stability-depth > 0");
         assertThat(Files.isDirectory(ledgerBase.resolve(CHAIN_ID))).isTrue();
         assertThat(failed.health().status()).isEqualTo(SubsystemHealth.Status.DOWN);
+        // start() can throw while the engine thread is still exiting; the ledger closes once it has (awaitStopped,
+        // which the host's restart readiness also waits for).
+        assertThat(failed.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         // A leaked RocksDB handle would fail here with a LOCK acquisition error.
         AppChainSubsystem replacement = subsystem(ledgerBase, Map.of());

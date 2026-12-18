@@ -270,7 +270,20 @@ public final class EvidenceVerifier {
 
     private static boolean validFullMessage(AppMessage message, String chainId,
                                             Set<String> members) {
-        if (!validMessageStructure(message, chainId, members)
+        return validMessageStructure(message, chainId, members)
+                && validMessageContent(message, chainId);
+    }
+
+    /**
+     * The content checks of a full message, without membership: the envelope profile of {@code chainId}, an
+     * Ed25519 auth scheme (the only one admission takes), the message id recomputed from its fields, and the
+     * {@code authProof} verified over its signed bytes under its sender. ADR-076 D11 applies them to a message taken
+     * from an untrusted archive once it matched the trusted stub of its height, which fixes its sender.
+     */
+    public static boolean validMessageContent(AppMessage message, String chainId) {
+        if (message == null || message.getSender() == null || message.getSender().length != 32
+                || !validMessageStructure(message, chainId,
+                Set.of(HexUtil.encodeHexString(message.getSender()).toLowerCase(Locale.ROOT)))
                 || message.getAuthProof().length
                 != AppChainConfig.ED25519_SIGNATURE_BYTES
                 || !message.hasValidMessageId()) {

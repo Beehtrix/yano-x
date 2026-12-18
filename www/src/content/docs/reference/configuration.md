@@ -146,34 +146,54 @@ the next start.
 |---|---|---|
 | `yano.app-chain.storage.tier` | `archive` | `archive`, `prune-proofs` or `prune-history`. Any other value is refused at startup. |
 | `yano.app-chain.storage.archive-peers` | — | Comma-separated archive nodes for this chain, such as `http://archive-1:7070`. The node does not fetch from them; the list tells operators where the full history is. Without one, a `prune-history` node logs a warning at start and reports it in its status under `storage.warnings`. |
-| `yano.app-chain.state.proof-pruning.retain-heights` | `10000` | Heights, a positive integer. The trie-version window behind the tip in the `prune-proofs` and `prune-history` tiers. MPF state only. |
-| `yano.app-chain.state.proof-pruning.interval-seconds` | `3600` | Seconds, a positive integer. The delay between trie-version prune passes. |
+| `yano.app-chain.state.proof-pruning.retain-heights` | `2000` in `archive`, `10000` in the other tiers | Heights, a positive integer. The trie-version window behind the tip, in every tier. MPF state only. |
+| `yano.app-chain.state.proof-pruning.interval-seconds` | `3600` | Seconds, a positive integer. The delay between trie-version prune passes. After a start, the first pass runs this long after the last completed pass, and at least 60 seconds (or the interval, if shorter) after the start. |
+| `yano.app-chain.state.proof-pruning.mark-threads` | `2` | Workers, 1 to 16. How many workers read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. |
 | `yano.app-chain.retention.keep-blocks` | `10000` | Blocks. In `prune-history`, block bodies, message ids and outcome records are kept for this many blocks below the last anchored height. A negative value counts as `0`. The history pass runs every 30 seconds. |
+| `yano.app-chain.storage.history.queue-max-mb` | `16384` | MiB, a positive integer. In `archive`, the bound of the queue of state write records. A height whose record would take the queued bytes above it is not captured: it becomes a gap with a skip note in the status. |
+| `yano.app-chain.storage.history.min-free-mb` | `4096` | MiB, `0` or more. In `archive`, a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. |
+| `yano.app-chain.storage.history.max-record-mb` | `64` | MiB, 1 to 1,024. In `archive`, a block's write record larger than this is not captured. Lowering it below the size of records already sealed makes the folder refuse those heights (`DEGRADED`) until it is raised again. |
+| `yano.app-chain.storage.history.dir` | `<ledger path>-history` | The directory of the sealed state history archive. Segments are written under `segments/`, snapshots under `snapshots/`, and `appchain history verify` writes its markers under `markers/`. |
+| `yano.app-chain.storage.history.segment-heights` | `10000` | Heights, 1 to 100,000. In `archive`, the oldest queued range is sealed into a segment (canonical CBOR records in ZSTD chunks of at most 16 MiB) once it holds this many heights. The limit keeps a segment's manifest well under the 64 MiB a store reader accepts. |
+| `yano.app-chain.storage.history.segment-max-mb` | `512` | MiB, a positive integer. In `archive`, the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. |
+| `yano.app-chain.storage.history.segment-max-seconds` | `900` | Seconds, a positive integer. In `archive`, the oldest queued range is also sealed once its oldest height has been queued this many seconds. |
+| `yano.app-chain.storage.history.snapshot-every-heights` | `100000` | Heights, a positive integer. In `archive`, a snapshot of the whole state is folded from sealed segments at every multiple of this height. A historical query replays up to this many heights above its snapshot; with a large live state it may be lowered to shorten queries, at the cost of more folds. Each snapshot's manifest lists every per-block entry part below it, so the manifests a store keeps grow with the square of chain age: about 2.8 GB over ten years at one block a second at the default, about 560 GB at 5,000 (`adr/benchmarks/076-m8/T22-T23-T4.md`). A manifest grows by about 285 B per entry part (about 570 B per snapshot at the default, which writes two parts a fold, and about 285 B at 5,000), and must stay under the 64 MiB manifest read cap: snapshots since genesis × bytes per snapshot. |
+| `yano.app-chain.storage.history.snapshot-keep` | `2` | A positive integer. In `archive`, the newest this many snapshots not marked bad are kept, with the newest snapshot `appchain history verify` verified and the base it was folded from, and, when the segments do not reach back to height 1, the oldest good snapshot. Other snapshots folded on this node are deleted, including ones marked bad. A snapshot copied in from elsewhere is a sole copy: it follows `local-retention`. |
+| `yano.app-chain.storage.history.stores` | none | Comma-separated aliases of `state-publication-stores.<type>.targets.<alias>` targets. In `archive`, sealed segments and snapshots are uploaded to every one, each file verified before the upload is recorded. Only stores that list and read back their objects qualify: an `s3` target with `endpoint`, `bucket`, `access-key-file` and `secret-key-file`, or a `file` target with a `directory`. Any other (an `ipfs` target, a read-only `s3` target), or a `file` target whose directory holds the archive directory or lies inside it, stops the start with a message naming this setting. Each store is listed again every 10 minutes. |
+| `yano.app-chain.storage.history.local-retention` | `all` | `all`, a number of heights, or a duration (`30d`, `12h`, or ISO-8601 such as `P30D`). How long a segment, or a snapshot not folded here, stays on local disk once every store in `stores` holds it: older than this many heights below the tip, or committed longer ago than the duration. Immediately before the delete, every store's copy is read back and compared by size and SHA-256 with the local one; any difference keeps the local copy. `all` keeps everything locally. Without stores nothing of this kind is deleted, whatever the value. A segment newer than the newest verified snapshot, and the newest segment, stay in any case. |
+| `yano.app-chain.storage.history.upload-max-mbps` | none | Megabits per second, a positive integer. Caps the uploader's average rate (bytes sent plus bytes read back to verify); unset, no limit. |
+| `yano.app-chain.storage.history.public-url` | none | An `http` or `https` URL where `appchain history serve` answers for this chain. When set, `410 STATE_PRUNED` answers, and `410 PRUNED` answers of a node that stripped bodies into its archive, name it as `archiveUrl`. |
+| `yano.app-chain.storage.history.archive-bodies` | `false` | `true` or `false`; `archive` tier of an MPF chain only, otherwise the start stops. Seals each height's messages into a body part of its segment and strips old message bodies from the ledger (ids, outcome records, indexes and message stubs stay), only below the newest L1-confirmed anchor less `retention.keep-blocks`, every sink and the cutover hold, and only heights whose segments this node checked against its own blocks and every store in `stores` returned with matching checksums. At most 1,000 blocks or about 250 ms per retention tick. Without a store nothing is stripped and the archive is `DEGRADED`. After a strip the bodies exist only in the stores, the node serves no catch-up below its body cursor, and it does not start again as plain `archive` or `prune-proofs`. |
 
 What each tier keeps:
 
 | Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
 |---|---|---|---|---|
-| `archive` | all | all | all | all |
+| `archive` | window plus anchored versions | all | all | all |
 | `prune-proofs` | window plus anchored versions | all | all | all |
 | `prune-history` | window plus anchored versions | window | window | window |
 
-- `archive` is the default: a node keeps all history unless its operator opts
-  into pruning.
-- `prune-proofs` keeps every block, so it still serves catching-up peers from
-  genesis.
+- `archive` is the default. It keeps every block, so it serves catching-up
+  peers from genesis, and it records each committed block's state writes (its
+  write record) in a bounded queue for the state history archive (ADR-076).
+  Capture is skipped for a height, which the status reports as a gap, when the
+  queue or the disk is near its limit; it resumes once the queue is below half
+  its bound and free space is above `min-free-mb` plus 25 %.
+- `prune-proofs` also keeps every block and serves catching-up peers from
+  genesis, with a wider default trie window and no write records.
 - `prune-history` serves catch-up only above its history window. Name an
   archive in `storage.archive-peers`.
 - Every tier keeps the trie version of every anchored height from the latest
   L1-stable anchor on.
-- A `classic-jmt` chain keeps every trie version in every tier.
+- A `classic-jmt` chain keeps every trie version in every tier, and records
+  no write records; its status says so.
 - A chain without anchors prunes no block history; trie versions are still
   pruned.
 - L1 epoch observers require `archive`.
 
-The tier is checked against the store at startup. A node that pruned anything
-does not restart as `archive`. A node that stripped bodies or dropped message
-ids or outcome records does not restart as `prune-proofs`. `prune-history`
+The tier is checked against the store at startup. A node that stripped bodies
+or dropped message ids or outcome records does not restart as `archive` or
+`prune-proofs`; pruned trie versions alone do not block either. `prune-history`
 accepts any store. Pruned history is never restored in place: it comes back
 only from an archive.
 

@@ -414,8 +414,9 @@ Notes on these commands:
   lane is checked by formula (`laneId(asset) == vaultId`, or the dedicated vault's id). A claim already paid is
   refused by the L1 shard set.
 
-**Node retention.** A node prunes proofs by its storage tier (`storage.tier`, ADR-071 D9; `archive`, the default, keeps
-everything, and `prune-proofs` or `prune-history` opt into pruning). A node that prunes keeps:
+**Node retention.** A node prunes proofs by its storage tier (`storage.tier`, ADR-071 D9, ADR-076). Every tier keeps
+trie versions in a window behind the tip (by default 2,000 heights in `archive`, 10,000 in the other tiers). Beyond the
+window, a node keeps:
 - the trie version of every anchored height from the latest L1-stable anchor on, so proofs under the live anchor
   (relayed and user exits, the censored trigger) are served by every node;
 - once the ledger has recorded exit mode, every proof from the frozen height on. This is the asset-payments ledger's
@@ -423,7 +424,7 @@ everything, and `prune-proofs` or `prune-history` opt into pruning). A node that
   intent, so what is kept stays bounded.
 
 Proofs at heights that were never anchored and fell out of the window before exit mode was recorded are gone; users
-then need an archive node or a saved snapshot. In exit mode, the open vault's doctor warns when this node cannot serve
+then need a saved snapshot. In exit mode, the open vault's doctor warns when this node cannot serve
 the status leaf's proof at the frozen height.
 
 **CIP-113 vaults (ADR-061).** `ProgrammableUserExits` builds the same ways out for a vault whose custody is the

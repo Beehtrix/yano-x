@@ -23,7 +23,10 @@ import org.yanoproject.x.framework.api.appchain.publication.StoreTarget;
  *
  * <p>Writes are {@code PutObject} with {@code If-None-Match: *} and a SHA-256 checksum, so an object is never
  * replaced; a conflict whose stored bytes are the same counts as success. Reads are anonymous GETs on
- * {@code read-base-url} plus the key, exactly what an exit app or auditor without credentials does.</p>
+ * {@code read-base-url} plus the key, exactly what an exit app or auditor without credentials does. A target with
+ * credentials also lists its objects ({@code ListObjectsV2}, every page) and reads them back with a signed
+ * {@code GetObject}, which the state history archive needs (ADR-076 D7); its key needs {@code s3:ListBucket} and
+ * {@code s3:GetObject} as well as {@code s3:PutObject}.</p>
  */
 public final class S3PublicationStoreFactory implements StatePublicationStoreFactory {
     public static final String TYPE = "s3";

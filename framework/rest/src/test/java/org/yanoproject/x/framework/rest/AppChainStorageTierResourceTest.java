@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessagesProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
@@ -53,6 +54,42 @@ class AppChainStorageTierResourceTest {
         // A full or archive node keeps every id: a miss is a plain 404.
         AppChainGateway full = gateway(1);
         assertThat(new AppChainResource.ChainScopedResource(full).messageById(ID).getStatus()).isEqualTo(404);
+    }
+
+    /** ADR-076 D8: a node that advertises a history archive names it in STATE_PRUNED; one that does not, does not. */
+    @Test
+    void statePrunedNamesTheAdvertisedHistoryArchive() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.stateRetained(4)).thenReturn(false);
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+        assertThat(((Map<?, ?>) resource.stateProof("01", "4").getEntity()).containsKey("archiveUrl")).isFalse();
+
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.of("https://history.example.org/chain"));
+        Response pruned = resource.stateProof("01", "4");
+        assertThat(pruned.getStatus()).isEqualTo(410);
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+    }
+
+    /** An effect proof at a height whose trie version was pruned is 410 STATE_PRUNED, not a 500 inconsistency. */
+    @Test
+    void anEffectProofAtAPrunedTrieVersionIsStatePruned() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.stateRetained(4)).thenReturn(false);
+        when(gateway.stateRetained(9)).thenReturn(true);
+        when(gateway.effectProof(anyLong(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenThrow(new IllegalStateException("Historical state omits effect root"));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response pruned = resource.effectProof(4, 0);
+        assertThat(pruned.getStatus()).isEqualTo(410);
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("code")).isEqualTo("STATE_PRUNED");
+        assertThat(((Map<?, ?>) pruned.getEntity()).get("height")).isEqualTo(4L);
+
+        // A retained version that fails its cross-checks stays an integrity fault.
+        Response inconsistent = resource.effectProof(9, 0);
+        assertThat(inconsistent.getStatus()).isEqualTo(500);
+        assertThat(((Map<?, ?>) inconsistent.getEntity()).get("code")).isEqualTo("EFFECT_PROOF_INCONSISTENT");
     }
 
     @Test
@@ -135,7 +172,8 @@ class AppChainStorageTierResourceTest {
         when(gateway.historyRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.bodiesRetainedFrom()).thenReturn(1L, 7L);
         when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
-        when(gateway.block(3)).thenReturn(Optional.of(block(3)));
+        when(gateway.blockMessage(eq(3L), any())).thenReturn(Optional.of(
+                AppBlockCodec.lookupMessage(AppBlockCodec.serialize(block(3)), new byte[32])));
         when(gateway.messagesByTopic(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt())).thenReturn(List.of());
         when(gateway.messagesBySender(any(), anyLong(), org.mockito.ArgumentMatchers.anyInt()))
                 .thenReturn(List.of());
@@ -149,6 +187,47 @@ class AppChainStorageTierResourceTest {
 
         assertThat(response.getStatus()).as(route).isEqualTo(410);
         assertThat(((Map<?, ?>) response.getEntity()).get("code")).isEqualTo("PRUNED");
+    }
+
+    /**
+     * ADR-076 D11: a node that stripped bodies into its state history archive names the archive on 410 PRUNED, and its
+     * block route reports the stub fields of a stripped block's messages with {@code bodiesPruned}.
+     */
+    @Test
+    void aBodyStrippedIntoTheArchiveNamesTheArchive() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.bodiesRetainedFrom()).thenReturn(7L);
+        when(gateway.messageHeight(any())).thenReturn(Optional.of(3L));
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.of("https://history.example.org/chain"));
+        AppMessage stub = AppMessage.builder().version(AppMessage.ENVELOPE_VERSION).messageId(new byte[32])
+                .chainId("chain").topic("orders").sender(new byte[32]).senderSeq(4).expiresAt(99)
+                .body(new byte[0]).authScheme(0).authProof(new byte[0]).build();
+        AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "chain", 3, new byte[32], 0, new byte[0], 1L,
+                new byte[32], new byte[32], List.of(stub), new byte[32],
+                org.yanoproject.x.framework.api.appchain.FinalityCert.empty());
+        when(gateway.block(3L)).thenReturn(Optional.of(block));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Map<?, ?> gone = (Map<?, ?>) resource.messageById(ID).getEntity();
+        assertThat(gone.get("code")).isEqualTo("PRUNED");
+        assertThat(gone.get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> resource.stream(3, null,
+                        mock(jakarta.ws.rs.sse.Sse.class), mock(jakarta.ws.rs.sse.SseEventSink.class)))
+                .isInstanceOfSatisfying(jakarta.ws.rs.WebApplicationException.class, error -> assertThat(
+                        ((Map<?, ?>) error.getResponse().getEntity()).get("archiveUrl"))
+                        .isEqualTo("https://history.example.org/chain"));
+
+        Map<?, ?> stripped = (Map<?, ?>) resource.block(3).getEntity();
+        assertThat(stripped.get("bodiesPruned")).isEqualTo(true);
+        assertThat(stripped.containsKey("messagesPruned")).as("stubs, not dropped messages").isFalse();
+        assertThat(stripped.get("archiveUrl")).isEqualTo("https://history.example.org/chain");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> message = (Map<String, Object>) ((List<?>) stripped.get("messages")).get(0);
+        assertThat(message).containsEntry("chainId", "chain").containsEntry("expiresAt", 99L)
+                .containsEntry("authScheme", 0).containsEntry("senderSeq", 4L).containsEntry("bodyHex", "");
+
+        when(gateway.stateHistoryPublicUrl()).thenReturn(Optional.empty());
+        assertThat(((Map<?, ?>) resource.messageById(ID).getEntity()).containsKey("archiveUrl")).isFalse();
     }
 
     /** D9: a stream replay from below the history horizon is 410 PRUNED, the same rule as the pages. */
@@ -267,6 +346,12 @@ class AppChainStorageTierResourceTest {
         List<Map<String, Object>> blocks = (List<Map<String, Object>>) ((Map<?, ?>) response.getEntity())
                 .get("blocks");
         assertThat(blocks).extracting(block -> block.get("messageCount")).containsExactly(5, 0);
+        assertThat(blocks).extracting(block -> block.get("messagesPruned")).containsExactly(true, null);
+        Map<?, ?> dropped = (Map<?, ?>) new AppChainResource.ChainScopedResource(gateway).block(2).getEntity();
+        assertThat(dropped.get("messages")).asList().isEmpty();
+        assertThat(dropped.get("messagesPruned")).isEqualTo(true);
+        assertThat(((Map<?, ?>) new AppChainResource.ChainScopedResource(gateway).block(3).getEntity())
+                .containsKey("messagesPruned")).isFalse();
     }
 
     /** A typed proof at a height whose trie version this node pruned is 410 STATE_PRUNED, not a bad request. */
@@ -332,6 +417,35 @@ class AppChainStorageTierResourceTest {
                 .isEqualTo(400);
         assertThat(resource.replay(new AppChainResource.ChainScopedResource.ReplayRequest("/archive", -1L))
                 .getStatus()).isEqualTo(400);
+    }
+
+    /** ADR-076: the queue repair answers the dropped range, 409 when refused, 400 for a bad range or body. */
+    @Test
+    void dropUnreadableHistoryAnswersTheRangeOrWhyItWasRefused() {
+        AppChainGateway gateway = gateway(1);
+        when(gateway.dropUnreadableHistory(6, 6)).thenReturn(Map.of("from", 6L, "to", 6L, "reason",
+                "dropped-unreadable"));
+        when(gateway.dropUnreadableHistory(5, 6)).thenThrow(new IllegalStateException("height 5 reads"));
+        when(gateway.dropUnreadableHistory(6, 20)).thenThrow(new IllegalArgumentException("not all queued"));
+        var resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response dropped = resource.dropUnreadableHistory(Map.of("from", 6, "to", 6));
+        assertThat(dropped.getStatus()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = (Map<String, Object>) dropped.getEntity();
+        assertThat(body).containsEntry("chainId", "chain").containsEntry("from", 6L)
+                .containsEntry("reason", "dropped-unreadable");
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 5, "to", 6)))).isEqualTo(409);
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 6, "to", 20)))).isEqualTo(400);
+        assertThat(status(() -> resource.dropUnreadableHistory(Map.of("from", 6)))).isEqualTo(400);
+    }
+
+    private static int status(java.util.function.Supplier<Response> call) {
+        try {
+            return call.get().getStatus();
+        } catch (jakarta.ws.rs.WebApplicationException refused) {
+            return refused.getResponse().getStatus();
+        }
     }
 
     private static AppChainGateway gateway(long historyRetainedFrom) {

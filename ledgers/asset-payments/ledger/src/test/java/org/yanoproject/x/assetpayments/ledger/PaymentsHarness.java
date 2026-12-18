@@ -645,6 +645,8 @@ final class PaymentsHarness {
      */
     int executorThreads = Integer.getInteger("payments.executor.threads", 0);
     int executorMinRun = Integer.getInteger("payments.executor.min-run", 1);
+    /** The executor's worker pool; a test may run the workers on the applying thread to fix their order. */
+    java.util.concurrent.Executor executorPool = HarnessCandidate.POOL;
     /** The node's executor settings and counters for this harness (one per harness, like one node). */
     org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution executorNode;
     /** {@code shadow}: each block is applied under the executor, discarded, and applied again with it off. */
@@ -675,7 +677,7 @@ final class PaymentsHarness {
         }
         HarnessCandidate candidate = new HarnessCandidate(writer, () -> state, failRead, readFailure,
                 context.block().height());
-        var executor = executorNode.executor(candidate, machine.parallelExecution(), HarnessCandidate.POOL,
+        var executor = executorNode.executor(candidate, machine.parallelExecution(), executorPool,
                 executorThreads);
         OutcomeBuffer attempt = new OutcomeBuffer(context.block().height());
         AppBlockExecutionContext view = AppBlockExecutionContext.fromValidatedBlock(context.block())

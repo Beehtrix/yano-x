@@ -17,6 +17,7 @@ import org.yanoproject.x.framework.api.appchain.state.PreparedStateCommit;
 import org.yanoproject.x.framework.cardano.L1ObservationJournal;
 import org.yanoproject.x.framework.cardano.L1ObservationService;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
+import org.yanoproject.x.framework.runtime.appchain.AppLedgerTestFixtures;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -138,6 +139,32 @@ class L1ObservationJournalTest {
             assertThatThrownBy(() -> new L1ObservationJournal(ledger, 1_000_000))
                     .hasMessage("L1_CURSOR_RECOVERY_REQUIRES_COMMITTED_EVIDENCE");
             assertThat(ledger.epochSpoolGet(originalKey)).isEqualTo(legacy);
+        }
+    }
+
+    /**
+     * An L1-observation-cursor block (ADR-076 T13): the framework writes the observer's authenticated cursor into the
+     * block's state. Two nodes committing the same block record the same digest, and the record holds the cursor.
+     */
+    @Test
+    void anObservationCursorBlockRecordsTheSameDigestOnTwoNodes() {
+        byte[] cursorDomain = "yano-system-l1-cursor-v1\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        String digest = null;
+        for (String node : List.of("node-a", "node-b")) {
+            try (AppLedgerStore ledger = openStore(tempDir.resolve(node).toString(),
+                    LoggerFactory.getLogger(L1ObservationJournalTest.class), TestStateCommitments.MPF)) {
+                AppLedgerTestFixtures.enableStateHistory(ledger);
+                commitWithAuthenticatedCursor(ledger, new L1ObservationJournal(ledger, 1_000_000),
+                        observation(10, 0, 7));
+                assertThat(AppLedgerTestFixtures.stateChangeKeys(ledger, 1)).anySatisfy(key -> assertThat(
+                        Arrays.equals(key, 0, cursorDomain.length, cursorDomain, 0, cursorDomain.length)).isTrue());
+                String recorded = AppLedgerTestFixtures.stateChangeDigest(ledger, 1);
+                if (digest == null) {
+                    digest = recorded;
+                } else {
+                    assertThat(recorded).as(node).isEqualTo(digest);
+                }
+            }
         }
     }
 
