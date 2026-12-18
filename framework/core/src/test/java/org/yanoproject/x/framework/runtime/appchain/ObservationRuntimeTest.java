@@ -139,6 +139,91 @@ class ObservationRuntimeTest {
         }
     }
 
+    /**
+     * Reports are checked against the round's opening epoch: a member removed while a round is open still reports
+     * it, and a node that is no member (a follower) still ends the rounds its journal retains.
+     */
+    @Test
+    void aRemovedMemberReportsItsOpenRoundAndAFollowerEndsRetainedRounds(@TempDir Path directory) throws Exception {
+        AppMessageSigner signer = new AppMessageSigner(MEMBER_SEED);
+        AppMessageSigner attestor = new AppMessageSigner("71".repeat(32));
+        MemberGroup members = new MemberGroup(Set.of(signer.publicKeyHex()), 1);
+        ObservationDefinition definition = new ObservationDefinition(1, "delivery", 1,
+                filled(1), filled(2), filled(3), filled(4), ObservationReporterMode.ACTIVE_MEMBERS,
+                ObservationHashes.reporterSetDigest(List.of(signer.publicKey())), 0, 1, 1, false,
+                ObservationProviders.HTTPS_MERKLE, ObservationSourceConfiguration.merkleAttestedHttpsSourceDigest(
+                "https://example.com/receipts", "GET", "source", List.of(attestor.publicKey())), "identity-v1",
+                ObservationMerkleEvidence.VERIFIER_ID, ObservationSettings.EXACT_POLICY,
+                filled(6), filled(7), "one-source-v1", "source-version-v1", "inline-v1",
+                1, 1024, 1024, 1024, 1, 1);
+        ObservationProfileV1 profile = profile(definition);
+        AppChainConfig config = AppChainConfig.builder(CHAIN_ID).signingKeyHex(MEMBER_SEED)
+                .memberKeysHex(Set.of(signer.publicKeyHex())).proposerKeyHex(signer.publicKeyHex())
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .pluginSettings(Map.of(ObservationSettings.PROFILE_HEX, HexUtil.encodeHexString(profile.encode()),
+                        "observations.attestors.delivery", attestor.publicKeyHex(),
+                        "observations.providers.delivery.source-id", "source",
+                        "observations.providers.delivery.type", ObservationProviders.HTTPS_MERKLE,
+                        "observations.providers.delivery.url", "https://example.com/receipts")).build();
+        ObservationSettings settings = ObservationSettings.from(config, members);
+        EffectsSettings effects = EffectsSettings.from(config);
+        AppChainConsensusProfile consensus = effects.consensusProfile(config);
+        SystemInputKernel kernel = kernel(settings, effects, consensus);
+        AppStateMachine machine = machine();
+        byte[] subscription = ObservationHashes.subscriptionId(TestStateCommitments.MPF.genesisId(),
+                1, 0, definition.digest(), new byte[0]);
+        AtomicInteger attempts = new AtomicInteger();
+        ObservationProvider provider = request -> {
+            attempts.incrementAndGet();
+            byte[] value = new byte[]{1, 2, 3};
+            byte[] source = "source".getBytes(StandardCharsets.US_ASCII);
+            byte[] sibling = filled(10);
+            byte[] leaf = ObservationMerkleEvidence.leafHash(request.round().parametersDigest(), source, value);
+            byte[] root = ObservationMerkleEvidence.branchHash(leaf, sibling);
+            ObservationAttestation unsigned = new ObservationAttestation(1, definition.digest(), subscription, 0,
+                    attestor.publicKey(), source, root, new byte[]{1}, 0, 2, new byte[64]);
+            ObservationAttestation signed = new ObservationAttestation(1, definition.digest(), subscription, 0,
+                    attestor.publicKey(), source, root, new byte[]{1}, 0, 2, attestor.sign(unsigned.signingDigest()));
+            ObservationMerkleEvidence proof = new ObservationMerkleEvidence(1, signed, value, 0, List.of(sibling));
+            return new ObservationCandidate(source, value, proof.encode(), new byte[]{1}, 0, 2);
+        };
+        AppMessageSigner follower = new AppMessageSigner("72".repeat(32));
+        try (AppLedgerStore ledger = ledger(directory.resolve("member"));
+             AppLedgerStore followerLedger = ledger(directory.resolve("follower"))) {
+            for (AppLedgerStore each : List.of(ledger, followerLedger)) {
+                apply(each, kernel, machine, 1, List.of());
+                apply(each, kernel, machine, 2, List.of());
+            }
+            ObservationRound round = ledger.observationReader().openRounds(1).getFirst();
+            // Removed from the next height on: still a member of the round's opening epoch.
+            MemberGroup removed = new MemberGroup(Set.of(signer.publicKeyHex()), 1);
+            removed.appendEpoch(ledger.tipHeight() + 1, Set.of(new AppMessageSigner("73".repeat(32))
+                    .publicKeyHex()), 1);
+            assertThat(removed.containsAt(signer.publicKeyHex(), round.openingHeight())).isTrue();
+            List<byte[]> reports = new CopyOnWriteArrayList<>();
+            ObservationCertificate certificate;
+            try (ObservationRuntime runtime = runtime(settings, provider, ledger, signer, removed, consensus,
+                    reports)) {
+                runtime.tick();
+                await(() -> runtime.readyCertificates(1).size() == 1 && !reports.isEmpty(), Duration.ofSeconds(5));
+                certificate = runtime.readyCertificates(1).getFirst();
+            }
+            assertThat(attempts).hasPositiveValue();
+
+            // The follower keeps the member's report for the open round, then ends the round once it finalizes.
+            try (ObservationRuntime runtime = runtime(settings, provider, followerLedger, follower, members, consensus,
+                    new CopyOnWriteArrayList<>())) {
+                runtime.onReport(reports.getFirst());
+                await(() -> runtime.status().get("journalEntries") > 0, Duration.ofSeconds(5));
+                apply(followerLedger, kernel, machine, 3,
+                        List.of(message(ObservationTopics.RESULT, certificate.encode(), 1)));
+                runtime.tick();
+                assertThat(runtime.status().get("journalEntries")).isZero();
+                assertThat(runtime.status().get("acquisitionAttempts")).isZero();
+            }
+        }
+    }
+
     @Test
     void merkleHintsCannotOpenRoundsAndPeriodicAcquisitionSurvivesMissingHints(@TempDir Path directory)
             throws Exception {

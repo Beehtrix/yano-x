@@ -387,7 +387,6 @@ final class ObservationRuntime implements AutoCloseable {
 
     void tick() {
         if (closed.get()) return;
-        if (!activeMember()) return;
         List<ObservationRound> rounds = new ArrayList<>(reader.openRounds(profile.maxOpenRounds() + 1));
         if (rounds.size() > profile.maxOpenRounds()) {
             throw new IllegalStateException("Observation open-round index exceeds profile bound");
@@ -437,16 +436,10 @@ final class ObservationRuntime implements AutoCloseable {
         diffusionLimiter.drain();
     }
 
-    /**
-     * Only a member active at the next height acquires, reports or diffuses: a follower or a scheduled joiner signs
-     * nothing its peers would accept.
-     */
-    private boolean activeMember() {
-        return members.containsAt(signer.publicKeyHex(), committedHeight.getAsLong() + 1);
-    }
-
     private boolean tryAcquire(ObservationSubscription subscription, ObservationRound round, long height) {
-        if (!activeMember()) return true;
+        // Reports are checked against the round's opening epoch: only a member of that epoch acquires and signs one
+        // (a member removed while the round is open still reports it; a follower never does).
+        if (!members.containsAt(signer.publicKeyHex(), round.openingHeight())) return true;
         if (round.reporterMode() != ObservationReporterMode.ACTIVE_MEMBERS || round.resultExpiryHeight() != 0
                 || height > round.absoluteMaxRoundHeight() || !stillCollecting(round)) return true;
         boolean alreadyReported = journal.reports(round.subscriptionId(), round.roundNumber(),

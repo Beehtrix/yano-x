@@ -3486,6 +3486,9 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void respondWithKnownFinality(AppMessage envelope,
                                           CertifiedConsensusCodec.Timeout timeout) {
+        if (!group.containsAt(signer.publicKeyHex(), timeout.height())) {
+            return; // only a member at that height can answer for its finality
+        }
         AppBlock block = ledger.block(timeout.height()).orElse(null);
         if (block == null || !block.cert().supportedScheme()) {
             return;

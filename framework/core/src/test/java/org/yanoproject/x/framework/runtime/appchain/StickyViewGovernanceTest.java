@@ -87,6 +87,8 @@ class StickyViewGovernanceTest extends StickyViewClusterSupport {
                     && sends.stream().anyMatch(sent -> sent.tipAtSend() + 1 >= activation
                     && ConsensusCodec.TOPIC_COMMIT.equals(sent.envelope().getTopic()));
         });
+        // A guard, not proof: no timeout was due before activation in this scenario, so this holds without the
+        // broadcastTimeout membership check too.
         assertThat(joinerSends(joiner)).as("no timeout before its epoch").noneMatch(sent ->
                 sent.tipAtSend() + 1 < activation && ConsensusCodec.TOPIC_TIMEOUT.equals(sent.envelope().getTopic()));
     }
