@@ -504,23 +504,38 @@ class AppChainMetricsTest {
     }
 
     @Test
-    void anchorInsufficientFundsCounterNeverFallsBack() throws Exception {
+    void anchorInsufficientFundsCounterKeepsTheLastValueOnlyAcrossAFailedRead() throws Exception {
         AtomicReference<Map<String, Object>> status = new AtomicReference<>(Map.of(
                 "anchor", Map.of("funding", "STALLED", "insufficientFundsFailures", 5L)));
         withMetrics(gateway("chain-counted", Map::of, status::get), registry -> {
-            assertEquals(5d, registry.get("yano.appchain.anchor.insufficient.funds")
-                    .tag("chain", "chain-counted").functionCounter().count());
-            status.set(Map.of()); // a failed or empty status read after the snapshot expires
-            try {
-                Thread.sleep(1_100);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-            assertEquals(5d, registry.get("yano.appchain.anchor.insufficient.funds")
-                    .tag("chain", "chain-counted").functionCounter().count());
+            java.util.function.DoubleSupplier counter = () -> registry.get("yano.appchain.anchor.insufficient.funds")
+                    .tag("chain", "chain-counted").functionCounter().count();
+            assertEquals(5d, counter.getAsDouble());
+
+            status.set(Map.of()); // a failed or empty status read: the last value stays
+            expireSnapshot();
+            assertEquals(5d, counter.getAsDouble());
             assertTrue(Double.isNaN(registry.get("yano.appchain.anchor.funding.state")
                     .tag("chain", "chain-counted").gauge().value()));
+
+            // An in-process restart counts from 0 again: exported as is, a counter reset for Prometheus.
+            status.set(Map.of("anchor", Map.of("funding", "OK", "insufficientFundsFailures", 0L)));
+            expireSnapshot();
+            assertEquals(0d, counter.getAsDouble());
+
+            status.set(Map.of("anchor", Map.of("funding", "STALLED", "insufficientFundsFailures", 2L)));
+            expireSnapshot();
+            assertEquals(2d, counter.getAsDouble());
         });
+    }
+
+    /** Waits out the status snapshot's 1 s cache, so the next meter read sees the new status. */
+    private static void expireSnapshot() {
+        try {
+            Thread.sleep(1_100);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static void withMetrics(AppChainGateway gateway, java.util.function.Consumer<SimpleMeterRegistry> check) {

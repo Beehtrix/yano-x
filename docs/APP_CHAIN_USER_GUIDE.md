@@ -539,11 +539,13 @@ anchors (the collateral). The runway the node reports already keeps it back.
 | `insufficientFundsFailures` | anchor builds that failed for funds since the node started |
 
 The node reads the balance only when it builds an anchor, from its own
-Cardano UTxO view; it adds no Cardano queries. Fee and cadence need one and
+Cardano UTxO view: it uses the node's local Cardano view and makes no
+external request. Fee and cadence need one and
 two anchors after a start, so right after a restart the runway fields are
 absent and `funding` is `OK` until then. The balance is read again only at
-the next anchor build, so after a top-up `LOW` clears at that build, which on
-an idle chain can take up to `anchor.max-interval-minutes`. The same values are Prometheus
+the next anchor build, so after a top-up `LOW` clears at that build. A
+metadata chain builds an anchor only while blocks are pending, so on an idle
+metadata chain that waits for the next block. The same values are Prometheus
 metrics (§14.4). Each change of `funding` is logged once: a WARN when it
 becomes `LOW` (`Anchor wallet ... runway is low: about N h ...`) or
 `STALLED` (`Anchor STALLED (insufficient funds): anchor wallet ... cannot pay

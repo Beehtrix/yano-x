@@ -987,9 +987,8 @@ public class AppChainMetrics {
 
         /** Three fixed series retain their last total across missing or failed status reads. */
         private final Map<String, Double> admissionTotals = new ConcurrentHashMap<>();
-        /** Largest anchor insufficient-funds total seen (same rule as the admission totals). */
-        private final java.util.concurrent.atomic.AtomicReference<Double> anchorInsufficientFunds =
-                new java.util.concurrent.atomic.AtomicReference<>(0d);
+        /** The chain's last read anchor insufficient-funds total, kept across a failed status read. */
+        private volatile double anchorInsufficientFunds;
         /** Peers whose queue gauges are registered (ADR-060). */
         private final java.util.Set<String> peerGauges = ConcurrentHashMap.newKeySet();
 
@@ -1051,11 +1050,17 @@ public class AppChainMetrics {
             return "STALLED".equals(funding) ? 2d : "LOW".equals(funding) ? 1d : 0d;
         }
 
-        /** The insufficient-funds count never falls back on a failed status read: the largest total seen. */
+        /**
+         * The insufficient-funds total as the anchor status reports it; the last value read when the status has
+         * none (a failed read). A restarted service reports from 0 again, which Prometheus treats as a counter reset.
+         */
         double anchorInsufficientFundsTotal() {
-            double current = nested("anchor", "insufficientFundsFailures");
-            double seen = Double.isFinite(current) ? Math.max(0d, current) : 0d;
-            return anchorInsufficientFunds.accumulateAndGet(seen, Math::max);
+            Object anchor = get().get("anchor");
+            if (anchor instanceof Map<?, ?> map && map.get("insufficientFundsFailures") instanceof Number n
+                    && Double.isFinite(n.doubleValue())) {
+                anchorInsufficientFunds = Math.max(0d, n.doubleValue());
+            }
+            return anchorInsufficientFunds;
         }
 
         double nestedBoolean(String outer, String key) {
