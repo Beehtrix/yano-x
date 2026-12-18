@@ -38,6 +38,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -511,25 +512,33 @@ class AppChainEngineIdleTimerTest {
 
     @Test
     void deadLeaderWithOnlyReplacingObservationTicksIsReplacedWithinAboutTwoTimeouts() throws Exception {
-        startWithObservationTicks(ROUND_TIMEOUT_MS);
-        long firstTick = System.currentTimeMillis();
-        long deadline = firstTick + 4 * ROUND_TIMEOUT_MS;
-        long anchor = 1;
-        while (System.currentTimeMillis() < deadline && timeoutTargetViews.isEmpty()) {
+        // The pool ages messages by the test's clock, so the hints replace each other every half timeout of it however
+        // late this thread runs. The engine's own work clock is real time; it is waited out first.
+        AtomicLong poolNanos = new AtomicLong();
+        startWithObservationTicks(ROUND_TIMEOUT_MS, new AppMsgPool(100, 4, poolNanos::get));
+        long halfTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(ROUND_TIMEOUT_MS / 2);
+        long sentAtPoolMillis = -1;
+        for (long anchor = 1; anchor <= 8 && sentAtPoolMillis < 0; anchor++) {
+            poolNanos.set((anchor - 1) * halfTimeoutNanos);
             // Healthy members keep emitting newer hints; each replaces its sender's previous one.
             for (AppMessageSigner member : List.of(viewOneLeader, self)) {
                 assertThat(pool.add(signed(member, ObservationTopics.TICK,
                         new ObservationTick(1, ObservationAnchorType.VERIFIED_L1_SLOT, anchor).encode(), anchor)))
                         .isEqualTo(AppMsgPool.AddResult.ADDED);
             }
-            anchor++;
-            for (int tick = 0; tick < ROUND_TIMEOUT_MS / 2 / 25; tick++) {
-                engine.proposeTick();
-                Thread.sleep(25);
+            tickOnce();
+            if (anchor == 1) {
+                Thread.sleep(ROUND_TIMEOUT_MS + 100); // past the engine's real-time clock for the work it now sees
+                tickOnce();
+            }
+            if (!timeoutTargetViews.isEmpty()) {
+                sentAtPoolMillis = TimeUnit.NANOSECONDS.toMillis(poolNanos.get());
             }
         }
         assertThat(timeoutTargetViews).containsOnly(1L);
-        assertThat(timeoutSentAt.getFirst() - firstTick).isLessThan(2 * ROUND_TIMEOUT_MS);
+        // The first hint inherited its arrival to every replacement: the vote goes out at the first tick at which it is
+        // one round timeout old (the third hint), well within two timeouts. Without the inheritance it never goes out.
+        assertThat(sentAtPoolMillis).isEqualTo(ROUND_TIMEOUT_MS);
     }
 
     // ------------------------------------------------------------------
@@ -595,6 +604,10 @@ class AppChainEngineIdleTimerTest {
 
     /** A member of a chain whose observation profile carries slot ticks (logical time v2). */
     private void startWithObservationTicks(long roundTimeoutMs) {
+        startWithObservationTicks(roundTimeoutMs, new AppMsgPool(100, 4));
+    }
+
+    private void startWithObservationTicks(long roundTimeoutMs, AppMsgPool messages) {
         AppMessageSigner attestor = signer(45);
         ObservationDefinition definition = new ObservationDefinition(1, "delivery", 1, seed(1), seed(2),
                 seed(3), seed(4), ObservationReporterMode.ACTIVE_MEMBERS,
@@ -604,7 +617,7 @@ class AppChainEngineIdleTimerTest {
                 seed(6), seed(7), "one-source-v1", "source-version-v1", "digest-v1", 1, 1024, 1024, 1024, 3, 1);
         ObservationProfileV1 profile = new ObservationProfileV1(1, true, 1, 2, 1, 2, 2, 1, 1,
                 List.of(definition), 100, 10, 100, 10, 100, 3, 1, 4096, 1024, 8192, 10, 16_384, 2, 20, 3);
-        start(10, roundTimeoutMs, new AppMsgPool(100, 4), Map.of(
+        start(10, roundTimeoutMs, messages, Map.of(
                 "observations.profile-cbor-hex", HexUtil.encodeHexString(profile.encode()),
                 "observations.attestors.delivery", attestor.publicKeyHex(),
                 "observations.providers.delivery.source-id", "source"));
@@ -643,6 +656,12 @@ class AppChainEngineIdleTimerTest {
             Thread.sleep(25);
         }
         Thread.sleep(50); // let the engine loop drain the queued ticks
+    }
+
+    /** One tick, returning once the engine thread has run it. */
+    private void tickOnce() {
+        engine.proposeTick();
+        engine.heldNextHeightProposalIds(); // read on the engine thread, so after the tick
     }
 
     private void tickFor(long millis) throws InterruptedException {
