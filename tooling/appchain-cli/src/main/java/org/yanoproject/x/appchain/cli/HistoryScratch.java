@@ -20,11 +20,14 @@ import java.util.regex.Pattern;
  * process holds an exclusive lock on {@code <pid>-<n>.lock} while it runs; the operating system releases the lock when
  * the process ends, however it ends. A JVM shutdown hook deletes exactly the directory this process made. A run
  * deletes the directories in {@code yano-history-scratch} whose lock no process holds (a run that was killed), whatever
- * their process id. Nothing outside {@code yano-history-scratch} is touched.
+ * their process id. A sweep and the making of a directory run under a lock on {@code .sweep}, so they never interleave
+ * across processes. Nothing outside {@code yano-history-scratch} is touched.
  */
 final class HistoryScratch {
     static final String DIRECTORY = "yano-history-scratch";
     static final String LOCK = ".lock";
+    /** Held while a process sweeps and makes its directory; never swept itself (it matches no directory name). */
+    static final String GUARD = ".sweep";
     private static final Pattern NAME = Pattern.compile("\\d+-\\d+");
     /** This process's directory and its held lock, by its {@code yano-history-scratch}. */
     private static final Map<Path, Own> OWN = new ConcurrentHashMap<>();
@@ -67,23 +70,30 @@ final class HistoryScratch {
         if (!Files.isDirectory(scratch, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException(scratch + " is not a directory");
         }
-        sweep(scratch);
-        // The lock is taken before the directory exists and released after it is gone, so a directory without a held
-        // lock is never one in use.
-        Path lockFile = Files.createTempFile(scratch, ProcessHandle.current().pid() + "-", LOCK);
-        FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE);
-        try {
-            if (channel.tryLock() == null) {
-                throw new IOException(lockFile + " is locked by another process");
+        // Sweeping and making a directory exclude each other across processes: a sweep never probes a lock file that
+        // is made but not locked yet, nor deletes one that is about to be locked.
+        try (FileChannel guard = FileChannel.open(scratch.resolve(GUARD), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+             FileLock ignored = guard.lock()) {
+            sweep(scratch);
+            // The lock is taken before the directory exists and released after it is gone, so a directory without a
+            // held lock is never one in use.
+            Path lockFile = Files.createTempFile(scratch, ProcessHandle.current().pid() + "-", LOCK);
+            FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE);
+            try {
+                if (channel.tryLock() == null) {
+                    throw new IOException(lockFile + " is locked by another process");
+                }
+                String name = lockFile.getFileName().toString();
+                Path directory = Files.createDirectory(
+                        scratch.resolve(name.substring(0, name.length() - LOCK.length())));
+                OWN.put(scratch, new Own(directory, lockFile, channel));
+                return directory;
+            } catch (IOException | RuntimeException failure) {
+                channel.close();
+                Files.deleteIfExists(lockFile);
+                throw failure;
             }
-            String name = lockFile.getFileName().toString();
-            Path directory = Files.createDirectory(scratch.resolve(name.substring(0, name.length() - LOCK.length())));
-            OWN.put(scratch, new Own(directory, lockFile, channel));
-            return directory;
-        } catch (IOException | RuntimeException failure) {
-            channel.close();
-            Files.deleteIfExists(lockFile);
-            throw failure;
         }
     }
 

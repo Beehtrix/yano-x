@@ -298,9 +298,9 @@ class HistoryCommandTest {
         Path own = HistoryScratch.prepare(work);
 
         assertThat(names(scratch)).containsExactlyInAnyOrder(own.getFileName().toString(),
-                own.getFileName() + HistoryScratch.LOCK);
+                own.getFileName() + HistoryScratch.LOCK, HistoryScratch.GUARD);
         HistoryScratch.deleteOwnForTesting();
-        assertThat(names(scratch)).isEmpty();
+        assertThat(names(scratch)).containsExactly(HistoryScratch.GUARD);
     }
 
     /**
@@ -331,6 +331,55 @@ class HistoryCommandTest {
         }
     }
 
+    /**
+     * Sweeping and making a directory wait for another process that is doing so: while one holds the lock on
+     * {@code .sweep}, a prepare neither probes nor makes anything.
+     */
+    @Test
+    void prepareWaitsForAnotherProcessThatIsSweeping() throws Exception {
+        Path work = Files.createDirectories(directory.resolve("guarded"));
+        Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
+        Path left = Files.createDirectories(scratch.resolve(goneProcessId() + "-1"));
+        Path holder = Files.writeString(directory.resolve("Hold.java"), """
+                import java.nio.channels.FileChannel;
+                import java.nio.file.*;
+                public class Hold {
+                    public static void main(String[] args) throws Exception {
+                        try (FileChannel channel = FileChannel.open(Path.of(args[0]), StandardOpenOption.CREATE,
+                                StandardOpenOption.WRITE); var lock = channel.lock()) {
+                            System.out.println("locked");
+                            System.out.flush();
+                            System.in.read();
+                        }
+                    }
+                }
+                """);
+        String javaCommand = ProcessHandle.current().info().command().orElseThrow();
+        Process other = new ProcessBuilder(javaCommand, holder.toString(), scratch.resolve(HistoryScratch.GUARD).toString())
+                .redirectErrorStream(true).start();
+        try {
+            assertThat(new java.io.BufferedReader(new java.io.InputStreamReader(other.getInputStream(),
+                    StandardCharsets.UTF_8)).readLine()).isEqualTo("locked");
+            var prepared = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return HistoryScratch.prepare(work);
+                } catch (java.io.IOException failure) {
+                    throw new java.io.UncheckedIOException(failure);
+                }
+            });
+            Thread.sleep(500);
+            assertThat(prepared).as("waits for the other process").isNotDone();
+            assertThat(left).as("not swept while the other process holds the guard").isDirectory();
+            other.getOutputStream().close(); // the other process releases the guard and exits
+            Path own = prepared.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(own).isDirectory();
+            assertThat(left).doesNotExist();
+        } finally {
+            other.destroy();
+            HistoryScratch.deleteOwnForTesting();
+        }
+    }
+
     /** A lock file held as a running process holds its own. */
     private static FileChannel locked(Path lockFile) throws Exception {
         FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -344,7 +393,8 @@ class HistoryCommandTest {
         try (var entries = Files.walk(scratch)) {
             return entries.allMatch(path -> path.equals(scratch) || path.getParent().equals(scratch)
                     && path.getFileName().toString().startsWith(ProcessHandle.current().pid() + "-")
-                    && (Files.isDirectory(path) || path.getFileName().toString().endsWith(HistoryScratch.LOCK)));
+                    && (Files.isDirectory(path) || path.getFileName().toString().endsWith(HistoryScratch.LOCK))
+                    || path.equals(scratch.resolve(HistoryScratch.GUARD)));
         }
     }
 
