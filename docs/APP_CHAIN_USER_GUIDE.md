@@ -1855,7 +1855,7 @@ at it. A query holds one chunk in memory at a time; scratch space
 goes to a directory of the tool's own under `--work` (default the system
 temporary directory), deleted on exit, also when the tool is stopped. A
 directory left by a killed run is deleted by the next run on the same host;
-keep `--work` on a local disk.
+keep `--work` on a local disk, not shared between hosts or containers.
 
 **Filling a gap: a replay archive node and `import`.** A gap (capture
 suspended when the queue or the disk was full, heights below the archive's
@@ -1870,7 +1870,9 @@ The node never rewrites its own archive to fill one. Instead:
    it never proposes, votes or submits. Start it from an empty store
    (it replays from genesis) or from a ledger snapshot (§14.3) taken at or
    below the gap's first height − 1, never from an archive snapshot, which
-   lacks the ledger metadata a replay needs. Point its `peers` at nodes that
+   lacks the ledger metadata a replay needs. On a chain with static membership
+   whose members were rotated, replay from an empty store is not supported
+   yet: start it from a ledger snapshot. Point its `peers` at nodes that
    keep every block above that height (`archive` or `prune-proofs`). It
    catches up through certified catch-up and the normal commit path, so it
    captures and seals the same records your node would have.
@@ -3235,8 +3237,11 @@ the setup guide; the items below describe the underlying node.
 - **`/status` is your dashboard**: `role`, `tipHeight`, `stateRoot`,
   `poolSize` (pending messages), per-peer connectivity, `anchor` progress,
   sink cursors.
-- **Node won't start**: "public key ... not in the configured member list" —
-  fix `members`/`signing-key`; "Unknown app-chain state machine" — wrong
+- **Node runs but never votes**: status shows `"role": "follower"` and
+  `"memberActiveForNextBlock": false`, and the log warns "this node's key ...
+  is not in the genesis member list". The node's key is not a member, so it only
+  follows the chain: fix `members` or `signing-key`.
+- **Node won't start**: "Unknown app-chain state machine" — wrong
   `state-machine` id or plugin jar not in the plugins directory.
 - **Chain-less REST returns 400**: the node hosts more than one chain — use
   `/app-chain/chains/{chainId}/...` (section 8).
