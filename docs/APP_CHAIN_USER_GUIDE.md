@@ -1975,9 +1975,12 @@ example 2-of-3):
    that is not below `t` (2-of-3 → 3-of-4):
    `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>","threshold":3}`.
    Leave `threshold` out when `t` still works for `n + 1` (2-of-2 → 2-of-3).
-2. **Switch X's signer**: update that node's `yano.app-chain.signing-key` to
-   the new seed and restart it. It now signs with X′, which every node
-   already accepts, and the old key falls silent.
+2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
+   the new seed, add X′ to its `yano.app-chain.members` list, and restart
+   it. A static node refuses to start when its own key is not in its
+   configured list; once started, the persisted epochs override that list.
+   It now signs with X′, which every node already accepts, and the old key
+   falls silent.
 3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):
    `POST /app-chain/admin/members/remove {"publicKey":"<X pub>","threshold":2}`.
 
@@ -2013,7 +2016,9 @@ the chain.
 Do not change membership by editing the configured `members` list of an existing
 chain: a node checks that its tip block carries the membership of its height, so
 a restart after such an edit is refused as a corrupt or tampered ledger. Use the
-static runbook above or governed mode instead.
+static runbook above or governed mode instead. The one exception is the signer
+switch above: adding X′ to a node's list after the admin add has been applied on
+that node, which only lets the node start with X′ as its key.
 
 ### 14.3 Snapshots & member onboarding
 
