@@ -139,7 +139,7 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
-| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
+| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"...", "threshold": N}`; `threshold` is optional and static mode only, applied in the same epoch. A change whose result cannot certify blocks is a `400` with code `MEMBERSHIP_QUORUM_INVALID`; adding an existing member with a different threshold is a `400` with code `MEMBERSHIP_ALREADY_MEMBER`. |
 | `POST /admin/members/reset` | Privileged | Drop the persisted member override and return to the configured list. |
 | `POST /admin/threshold` | Privileged | Set the finality threshold. Body `{"threshold": N}`. |
 | `POST /observations/reports`, `POST /observations/wake` | Privileged | Observation reports and wake-ups. |

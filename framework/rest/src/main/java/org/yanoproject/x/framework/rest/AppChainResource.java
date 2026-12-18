@@ -1573,7 +1573,11 @@ public class AppChainResource {
 
         // --- Key rotation (ADR 006 E4.5): staged, operator-coordinated ---
 
-        public record MemberRequest(String publicKey) {
+        /** {@code threshold}: static mode only, applied in the same epoch; absent or 0 keeps the current one. */
+        public record MemberRequest(String publicKey, Integer threshold) {
+            int thresholdOrKeep() {
+                return threshold == null ? 0 : threshold;
+            }
         }
 
         public record ThresholdRequest(int threshold) {
@@ -1595,7 +1599,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.addMember(request.publicKey());
+                gateway.addMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1611,7 +1615,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.removeMember(request.publicKey());
+                gateway.removeMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1626,6 +1630,8 @@ public class AppChainResource {
             try {
                 gateway.resetMembers();
                 return listMembers();
+            } catch (MembershipChangeRejectedException e) {
+                return membershipRejected(e);
             } catch (IllegalStateException | IllegalArgumentException e) {
                 return badRequest(e.getMessage());
             }
