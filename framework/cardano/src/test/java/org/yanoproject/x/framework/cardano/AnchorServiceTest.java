@@ -17,6 +17,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 
 import java.io.ByteArrayOutputStream;
@@ -343,7 +344,7 @@ class AnchorServiceTest {
         assertThat(AnchorService.stableAnchoredHeight(ledger, 299)).isEqualTo(3);
         assertThat(AnchorService.stableAnchoredHeight(ledger, 300)).isEqualTo(10);
 
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, new byte[]{1, 2, 3});
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, new byte[]{1, 2, 3});
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isZero(); // unreadable: fail closed
     }
 
@@ -400,13 +401,13 @@ class AnchorServiceTest {
 
     @Test
     void rollbackOlderThanBoundedHistoryConservativelyResetsToGenesis() {
-        List<AnchorService.Confirmation> retained = new ArrayList<>();
-        for (int i = 0; i < AnchorService.ConfirmationHistory.MAX_ENTRIES; i++) {
+        List<AnchorConfirmations.Confirmation> retained = new ArrayList<>();
+        for (int i = 0; i < AnchorConfirmations.MAX_ENTRIES; i++) {
             long height = i + 1L;
-            retained.add(new AnchorService.Confirmation(
+            retained.add(new AnchorConfirmations.Confirmation(
                     height, height, "tx-" + height, 100L + i, new byte[32], l1Hash(100L + i)));
         }
-        AnchorService.Confirmation latest = retained.getLast();
+        AnchorConfirmations.Confirmation latest = retained.getLast();
         ledger.metaPutAll(
                 java.util.Map.of(
                         "anchor_last_height", latest.toHeight(),
@@ -415,8 +416,8 @@ class AnchorServiceTest {
                 java.util.Map.of(
                         "anchor_last_block_hash", latest.blockHash(),
                         "anchor_last_tx", latest.txHash().getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        "anchor_confirmation_history_v1",
-                        AnchorService.ConfirmationHistory.encode(retained)));
+                        AnchorConfirmations.META_KEY,
+                        AnchorConfirmations.encode(retained)));
         AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
 
         service.onL1Rollback(50);
@@ -426,8 +427,8 @@ class AnchorServiceTest {
         assertThat(ledger.metaLong("anchor_last_from_height", -1)).isZero();
         assertThat(ledger.metaString("anchor_last_tx")).isEmpty();
         assertThat(ledger.metaBytes("anchor_last_block_hash")).isEmpty();
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                ledger.metaBytes("anchor_confirmation_history_v1"))).isEmpty();
+        assertThat(AnchorConfirmations.decode(
+                ledger.metaBytes(AnchorConfirmations.META_KEY))).isEmpty();
     }
 
     /** ADR-038 D4a: the L1 fact is durable, so a restart (pending anchor lost) still completes it once. */
@@ -590,13 +591,13 @@ class AnchorServiceTest {
         assertThat(service.forceAnchorNow()).isTrue();
         assertThat(service.onL1Block(300, l1Hash(300), List.of("txhash-3"))).isEqualTo(L1PhaseResult.DURABLE);
         assertThat(service.status()).containsEntry("confirmationObservedAtL1Slot", 300L);
-        byte[] history = ledger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+        byte[] history = ledger.metaBytes(AnchorConfirmations.META_KEY);
 
         BiPredicate<Long, byte[]> onlyFirst = (slot, hash) -> slot == 100 && Arrays.equals(hash, l1Hash(100));
         Consumer<WriteBatch> historyStager = AnchorService.reconcileHistory(ledger, onlyFirst);
         Consumer<WriteBatch> factStager = service.reconcile(onlyFirst);
 
-        assertThat(ledger.metaBytes(AnchorService.META_ANCHOR_HISTORY)).as("read-only").isEqualTo(history);
+        assertThat(ledger.metaBytes(AnchorConfirmations.META_KEY)).as("read-only").isEqualTo(history);
         assertThat(service.status()).containsEntry("confirmationObservedAtL1Slot", 300L);
         ledger.writeAtomically(historyStager.andThen(factStager));
         assertThat(service.confirmationHistory()).extracting(entry -> entry.l1BlockHash() != null)
@@ -604,6 +605,22 @@ class AnchorServiceTest {
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isEqualTo(3);
         assertThat(service.status()).doesNotContainKey("confirmationObservedAtL1Slot");
         assertThat(service.lastAnchoredHeight()).as("only the frontier changes").isEqualTo(8);
+        // anchor/commitment?height= (ADR-076 D8) reports the canonical confirmation only, never the orphaned one.
+        assertThat(AnchorService.confirmedAt(ledger, 3)).hasValueSatisfying(entry ->
+                assertThat(entry.txHash()).isEqualTo("txhash-1"));
+        assertThat(AnchorService.confirmedAt(ledger, 8)).isEmpty();
+        assertThat(AnchorService.confirmedAt(ledger, 5)).isEmpty();
+        // The newest anchor reported (anchor/commitment, --anchor latest) is the newest canonical one: 3, not 8.
+        assertThat(AnchorService.newestConfirmed(ledger)).hasValueSatisfying(entry ->
+                assertThat(entry.toHeight()).isEqualTo(3));
+    }
+
+    /** An unreadable confirmation journal confirms no anchor, by height or as the newest. */
+    @Test
+    void anUnreadableJournalConfirmsNoAnchor() {
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, new byte[]{1, 2, 3, 4, 5});
+        assertThat(AnchorService.confirmedAt(ledger, 3)).isEmpty();
+        assertThat(AnchorService.newestConfirmed(ledger)).isEmpty();
     }
 
     /** ADR-038 D8a: v1 journals decode as legacy entries, which never count toward the F7 frontier. */
@@ -621,21 +638,21 @@ class AnchorServiceTest {
             out.write(tx);
             out.write(new byte[32]);
         }
-        List<AnchorService.Confirmation> legacy = AnchorService.ConfirmationHistory.decode(bytes.toByteArray());
+        List<AnchorConfirmations.Confirmation> legacy = AnchorConfirmations.decode(bytes.toByteArray());
         assertThat(legacy).singleElement().satisfies(entry -> {
             assertThat(entry.toHeight()).isEqualTo(3);
             assertThat(entry.l1BlockHash()).isNull();
         });
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, bytes.toByteArray());
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, bytes.toByteArray());
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isZero();
 
-        List<AnchorService.Confirmation> mixed = new ArrayList<>(legacy);
-        mixed.add(new AnchorService.Confirmation(4, 8, "new-tx", 200, new byte[32], l1Hash(200)));
-        byte[] reencoded = AnchorService.ConfirmationHistory.encode(mixed);
-        assertThat(AnchorService.ConfirmationHistory.decode(reencoded))
+        List<AnchorConfirmations.Confirmation> mixed = new ArrayList<>(legacy);
+        mixed.add(new AnchorConfirmations.Confirmation(4, 8, "new-tx", 200, new byte[32], l1Hash(200)));
+        byte[] reencoded = AnchorConfirmations.encode(mixed);
+        assertThat(AnchorConfirmations.decode(reencoded))
                 .extracting(entry -> entry.l1BlockHash() != null)
                 .containsExactly(false, true);
-        ledger.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_HISTORY, reencoded));
+        ledger.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY, reencoded));
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isEqualTo(8);
         assertThat(AnchorService.stableAnchoredHeight(ledger, 150)).isZero();
     }

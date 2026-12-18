@@ -287,6 +287,38 @@ class StorageTierSettingsTest {
         }
     }
 
+    /** ADR-076 D11: archive-bodies on the archive tier of an MPF chain only; its start checks. */
+    @Test
+    void theBodyArchiveIsAnArchiveTierSettingWithItsOwnStartChecks() {
+        StorageTierSettings bodies = StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StorageTierSettings.TIER, "archive", StateHistorySettings.ARCHIVE_BODIES, "true")));
+        assertThat(bodies.archivesBodies()).isTrue();
+        assertThat(bodies.needsArchivePeer()).isTrue();
+        assertThat(tier("archive").archivesBodies()).isFalse();
+        assertThat(tier("archive").needsArchivePeer()).isFalse();
+        // A checkpoint of a stripping node (its body cursor) starts it; a pruned history does not.
+        bodies.requireStoreHolds("c", 40, 0);
+        assertThatThrownBy(() -> bodies.requireStoreHolds("c", 40, 40)).isInstanceOf(IllegalStateException.class);
+        // Turned off after a strip: plain archive refuses, naming the setting.
+        assertThatThrownBy(() -> tier("archive").requireStoreHolds("c", 40, 0))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES + "=true");
+        assertThatThrownBy(() -> tier("prune-proofs").requireStoreHolds("c", 40, 0))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining(StateHistorySettings.ARCHIVE_BODIES);
+
+        for (String wrong : new String[]{"prune-proofs", "prune-history"}) {
+            assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                    Map.of(StorageTierSettings.TIER, wrong, StateHistorySettings.ARCHIVE_BODIES, "true"))))
+                    .as(wrong).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES);
+        }
+        assertThatThrownBy(() -> StorageTierSettings.from(config(StateCommitmentProfiles.MPF,
+                Map.of(StateHistorySettings.ARCHIVE_BODIES, "yes"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(StateHistorySettings.ARCHIVE_BODIES);
+    }
+
     @Test
     void theMachineRetentionFloorClampsAPrune() {
         assertThat(StorageTierSettings.clampToRetentionFloor(90, OptionalLong.empty())).isEqualTo(90);

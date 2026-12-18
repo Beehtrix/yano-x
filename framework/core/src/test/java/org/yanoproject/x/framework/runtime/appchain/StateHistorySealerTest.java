@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * ADR-076 D4, D6: sealing queued write records into segments of CBOR records in ZSTD chunks (T5 round trip, byte and
@@ -84,6 +85,38 @@ class StateHistorySealerTest {
         assertThat(status).containsEntry("state", "OK").containsEntry("newestSealedHeight", 25L)
                 .containsEntry("sealLagHeights", 0L).containsEntry("segments", 3).containsEntry("gapCount", 0)
                 .containsEntry("seals", 3L).containsEntry("lagging", false);
+    }
+
+    /**
+     * A manifest's chunk entries hold their SHA-256 digests as 32 raw bytes (every cached view keeps one per chunk);
+     * the manifest's hex reads back unchanged, entries compare by value, and a digest that is not 32 bytes of hex is
+     * refused when the manifest is read.
+     */
+    @Test
+    void chunkEntriesHoldRawDigestsAndTheManifestHexRoundTrips() throws Exception {
+        StateHistoryTestChain chain = chain(StateHistorySettings.DEFAULTS.withSealing(5, 1L << 30, 900));
+        chain.commitPayments(5, 10, new Random(8));
+        StateHistorySealer sealer = chain.sealer();
+        sealer.runOnce();
+        Path segment = sealer.segmentDirectories().values().iterator().next();
+        StateHistorySegment.Manifest manifest = StateHistorySegment.readManifest(
+                StateHistorySegment.parseName(segment).orElseThrow());
+        StateHistorySegment.FileEntry file = manifest.files().get(0);
+        assertThat(java.util.Arrays.stream(StateHistorySegment.FileEntry.class.getRecordComponents())
+                .filter(component -> component.getName().toLowerCase(java.util.Locale.ROOT).contains("sha")
+                        || component.getName().toLowerCase(java.util.Locale.ROOT).contains("digest"))
+                .map(java.lang.reflect.RecordComponent::getType)).containsOnly(byte[].class);
+        assertThat(file.sha256()).isEqualTo(StateHistorySegment.sha256Hex(segment.resolve(file.name())));
+        assertThat(file.rawSha256()).hasSize(64).matches("[0-9a-f]+");
+        String manifestText = Files.readString(segment.resolve(StateHistorySegment.MANIFEST));
+        assertThat(manifestText).contains("\"sha256\":\"" + file.sha256() + "\"")
+                .contains("\"rawSha256\":\"" + file.rawSha256() + "\"");
+        StateHistorySegment.FileEntry copy = new StateHistorySegment.FileEntry(file.name(), file.first(),
+                file.last(), file.records(), file.rawBytes(), file.rawSha256(), file.bytes(), file.sha256());
+        assertThat(copy).isEqualTo(file).hasSameHashCodeAs(file);
+        assertThatThrownBy(() -> new StateHistorySegment.FileEntry(file.name(), file.first(), file.last(),
+                file.records(), file.rawBytes(), "ab", file.bytes(), file.sha256()))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

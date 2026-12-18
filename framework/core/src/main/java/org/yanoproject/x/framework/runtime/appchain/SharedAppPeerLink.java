@@ -217,8 +217,10 @@ final class SharedAppPeerLink implements AppPeerLink {
             return false;
         }
         if (transport.isUp(endpointKey)) {
-            return transport.requestCatchUp(endpointKey, chainId, fromHeight, toHeight,
-                    catchUpHandler());
+            // Replies name this link's peer, as the fallback client's do, so the runtime can tell whose reply it is.
+            AppPeerClient.CatchUpHandler handler = catchUpHandler();
+            return transport.requestCatchUp(endpointKey, chainId, fromHeight, toHeight, handler == null ? null
+                    : (endpoint, blocks, serverTipHeight) -> handler.onBlocks(peerId, blocks, serverTipHeight));
         }
         AppPeerLink current = fallback;
         return current != null && current.requestCatchUp(chainId, fromHeight, toHeight);

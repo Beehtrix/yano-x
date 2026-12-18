@@ -140,34 +140,29 @@ final class StateChangeRecordCodec {
         return out.part;
     }
 
-    /** Decodes a record from its parts, in part order. */
+    /**
+     * Decodes a record from its parts, in part order, reading across part boundaries: the parts are not first copied
+     * into one buffer, so a record's decode holds its parts and its entries, not a third full copy.
+     */
     static List<Entry> decode(List<byte[]> parts) {
-        int total = 0;
-        for (byte[] part : parts) {
-            total = Math.addExact(total, part.length);
-        }
-        ByteBuffer in = ByteBuffer.allocate(total);
-        parts.forEach(in::put);
-        in.flip();
-        if (in.remaining() < HEADER_BYTES || in.get() != VERSION) {
+        PartReader in = new PartReader(parts);
+        if (in.remaining() < HEADER_BYTES || in.u8() != VERSION) {
             throw new IllegalArgumentException("not a version " + VERSION + " write record");
         }
-        long count = Integer.toUnsignedLong(in.getInt());
+        long count = in.u32();
         List<Entry> entries = new ArrayList<>((int) Math.min(count, 1 << 16));
         for (long index = 0; index < count; index++) {
-            byte[] key = new byte[in.getInt()];
-            in.get(key);
-            byte tag = in.get();
+            byte[] key = in.bytes(in.u32());
+            int tag = in.u8();
             byte[] value = null;
             if (tag == TAG_PUT) {
-                value = new byte[in.getInt()];
-                in.get(value);
+                value = in.bytes(in.u32());
             } else if (tag != TAG_DELETE) {
                 throw new IllegalArgumentException("unknown write record tag " + tag);
             }
             entries.add(new Entry(key, value));
         }
-        if (in.hasRemaining()) {
+        if (in.remaining() > 0) {
             throw new IllegalArgumentException("trailing bytes after a write record");
         }
         return entries;
@@ -245,6 +240,71 @@ final class StateChangeRecordCodec {
             if (position > 0 || part == 0) {
                 sink.accept(part++, buffer, position);
                 position = 0;
+            }
+        }
+    }
+
+    /** Reads a record's parts in order as one sequence of bytes, without joining them. */
+    private static final class PartReader {
+        private final List<byte[]> parts;
+        private int part;
+        private int offset;
+        private long remaining;
+
+        private PartReader(List<byte[]> parts) {
+            this.parts = parts;
+            for (byte[] bytes : parts) {
+                remaining += bytes.length;
+            }
+        }
+
+        long remaining() {
+            return remaining;
+        }
+
+        int u8() {
+            need(1);
+            byte[] current = current();
+            remaining--;
+            return current[offset++] & 0xFF;
+        }
+
+        long u32() {
+            long value = 0;
+            for (int index = 0; index < 4; index++) {
+                value = value << 8 | u8();
+            }
+            return value;
+        }
+
+        byte[] bytes(long length) {
+            need(length);
+            byte[] out = new byte[(int) length];
+            int filled = 0;
+            while (filled < out.length) {
+                byte[] current = current();
+                int count = Math.min(current.length - offset, out.length - filled);
+                System.arraycopy(current, offset, out, filled, count);
+                offset += count;
+                filled += count;
+            }
+            remaining -= length;
+            return out;
+        }
+
+        private byte[] current() {
+            byte[] current = parts.get(part);
+            while (offset == current.length) {
+                current = parts.get(++part);
+                offset = 0;
+            }
+            return current;
+        }
+
+        private void need(long length) {
+            if (length > remaining || length > Integer.MAX_VALUE - 8) {
+                throw new IllegalArgumentException("write record truncated: " + length + " bytes needed, "
+                        + remaining + " left");
             }
         }
     }

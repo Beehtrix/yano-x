@@ -131,7 +131,19 @@ nesting).
   `storage.history.snapshot-keep` (default 2) plus the newest verified snapshot and its base, and the archive's
   oldest snapshot when it does not start at height 1. A snapshot holds every live key once (about the size of the
   live state, compressed), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
-  a fold waits for `min-free-mb` free there. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
+  a fold waits for `min-free-mb` free there. The per-block entries (one per height, never changed) are not part of
+  each snapshot: every fold appends only its own interval's entries to `entries/` as shared parts that later
+  snapshots reference by path and SHA-256, and the folder never deletes them, so `entries/` grows with the chain's
+  height (about 108 bytes a height compressed, 3.4 GB a year at one block a second) and every store holds one copy
+  of it. A referenced part that is
+  missing or has the wrong size holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it
+  from local segments or `appchain history import` restores it. A part damaged without a change of size is not
+  rewritten by the node: `verify` names it and refuses the snapshots referencing it without marking them bad, and
+  `appchain history import` restores it. If a part is lost after the local segments for its heights were deleted and
+  before any snapshot referencing it reached a store, the fold holds on `entryPartMissing` until those segments are
+  copied back into `segments/`; `appchain history import` cannot help here, because the store holds those heights'
+  segments (so the node reports no gap) and no copy of the part. An archive directory or store prefix holding a snapshot written before entry parts
+  (manifest version 1) is refused by name: start from fresh ones. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
   commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
   shortens historical queries at the cost of more folds.
 - Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` on a schedule, for
@@ -143,7 +155,9 @@ nesting).
   historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
   `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process, reading
   one chunk at a time, with its scratch RocksDB on `--work`; a cold query materializes its base snapshot on disk
-  (about the live state's size), later ones reuse it.
+  (about the live state's size), later ones reuse it. The scratch space is deleted on exit, also when the tool is
+  stopped, and a run deletes what a killed run left; keep `--work` on a local disk, not shared between hosts or
+  containers.
 - `storage.history.stores` names `state-publication-stores` targets to upload the archive to, for example
   `stores=archive` with `state-publication-stores.s3.targets.archive.endpoint`, `.bucket`, `.access-key-file` and
   `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the
@@ -151,7 +165,9 @@ nesting).
   `directory`; an `ipfs` or read-only `s3` target stops the start with a message naming
   `storage.history.stores`, and so does a `file` target whose directory holds the archive directory or lies inside
   it. A `file` target's directory is made by the first upload, so a volume missing at start shows as an upload
-  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status).
+  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status):
+  `segments/`, `snapshots/` and `entries/`, each entry part sent to each store once, before the snapshot manifests
+  that reference it, and again only when the store's listing no longer shows it at its size.
   An uploader thread sends one object at a time, files first and the manifest last, verifies each file (the
   store's SHA-256, or a read-back) and only then writes `markers/uploaded/<alias>/`. A store that fails is retried
   with backoff up to 5 minutes; the status shows `DEGRADED` with `uploadFailure`, while commits, sealing and
@@ -176,8 +192,45 @@ nesting).
   cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
   `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
   `prove` with the store options and without `--archive` to read from the store alone.
+- `storage.history.archive-bodies=true` (optional, `archive` tier of an MPF chain, with at least one store) seals each
+  height's messages into the archive and strips old bodies from RocksDB, keeping ids, outcome records, indexes and
+  message stubs: the node's RocksDB grows by about 0.78 TB a year at 250 million payments a month instead of keeping
+  every body, and each store grows by about 1.58 TB a year (bodies about 0.95 TB, write records about 0.63 TB). A
+  height is stripped only when it is below the newest L1-confirmed anchor less `retention.keep-blocks`, every sink and
+  the cutover hold, and at or below `archivedThrough`: every segment from the body cursor up has a body part this node
+  checked against its own blocks in this run and every store returned with matching checksums. The retention tick
+  strips at most 1,000 blocks or about 250 ms at a time. After a strip, the bodies below the cursor exist only in the
+  stores: protect them as backups. The node then answers those messages with `410 PRUNED` (with `archiveUrl`) and
+  serves no catch-up below the cursor, so name full-body peers (plain `archive` or `prune-proofs`) in
+  `storage.archive-peers` for nodes that replay from genesis; read-back from the archive is planned. Without a store
+  the archive is `DEGRADED` and nothing is stripped; watch `stripHeldBy` and
+  `yano_appchain_storage_history_bodies_strip_held`. A stripped node does not start as plain `archive` or
+  `prune-proofs`; its ledger checkpoint starts `prune-history`, or `archive` with the setting, which strips only after
+  the donor's segments are in its archive (shared store prefix or `appchain history import`). `appchain history
+  block --height <h>` returns archived messages checked against your node's stubs. See the user guide (§13, body
+  archive).
+- A gap (capture suspended, heights below the archive's start, a range lost locally and in every store) keeps the
+  archive `DEGRADED` until it is filled from a **replay archive node**: a separate, non-member node with its own key
+  and node directory, configured for the chain in tier `archive`, started from an empty store or from a ledger
+  snapshot at or below the gap's first height − 1 (never from an archive snapshot), with `peers` that keep every
+  block above that height. It catches up through certified catch-up and seals the same records. Once its
+  `newestSealedHeight` is past the gap, run `yano.sh appchain history import --archive <dir> --from <replay node's
+  archive dir> --chain <id> --trust <your node>` (or the store options instead of `--from`). It copies the segments
+  and snapshots that overlap the gaps your node reports, with the entry parts those snapshots reference, after
+  checking every height they hold against your node's roots, and installs nothing if any check fails; with or without
+  a gap it also restores in place an entry part your snapshots reference that is missing or damaged; the gap closes at the node's next archive check, without a restart.
+  A crash while the objects are renamed in leaves a smaller, valid import, and rerunning `import` completes it.
+  After importing heights below the archive's start, `storage.history.start` and the reported coverage still
+  describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay
+  node. See the user guide (§13, filling a gap).
 - If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
-  status shows `FAILED` with the reason. Restore the ledger from a snapshot; a command that drops a corrupt queued range and reports it as a gap is planned.
+  status shows `FAILED` with the reason. Drop those heights with `POST
+  /api/v1/app-chain/chains/<id>/admin/history/drop-unreadable` and body `{"from": <h>, "to": <h>}` (privileged). It
+  refuses unless every height of the range is queued and its record cannot be read, so a readable record is never
+  dropped. The heights become a gap with the skip note `dropped-unreadable`, the archive stays `DEGRADED`, and sealing
+  goes on; fill the gap with `appchain history import` as above. This repairs records only. If RocksDB reports
+  corruption in its own files (for example a block checksum mismatch), the database itself is damaged and may refuse
+  writes: restore the ledger from a backup or a snapshot.
 - A prune pass reads every retained trie node once. `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how
   many workers read in parallel: more workers finish the pass sooner and raise the disk's random-read IOPS while it
   runs, which blocks and proofs share. Raise it on disks with IOPS to spare.

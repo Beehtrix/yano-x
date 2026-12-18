@@ -1,0 +1,241 @@
+package org.yanoproject.x.framework.runtime.appchain;
+
+import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.function.UnaryOperator;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * ADR-076 D11, T20: {@code verify} and {@code block} check a body part against the trusted node's messages of each
+ * height (an exact stub match), then by id and signature. Every tampering is refused with its height, also after the
+ * node stripped the bodies (its stubs are enough), and {@code block} works from a bucket alone.
+ */
+@Timeout(180)
+class StateHistoryBodyCheckTest {
+    private static final String CHAIN = "state-history";
+    private static final String NAMESPACE = "ab".repeat(32);
+
+    @TempDir
+    Path directory;
+
+    private final List<AutoCloseable> closing = new ArrayList<>();
+
+    @AfterEach
+    void close() throws Exception {
+        for (int index = closing.size() - 1; index >= 0; index--) {
+            closing.get(index).close();
+        }
+    }
+
+    @Test
+    void blockReturnsTheArchivedMessagesCheckedAgainstTheStubs() throws Exception {
+        StateHistoryTestChain chain = chain("block");
+        chain.store.pruneBodiesBelow(5); // the node keeps stubs only: they are enough
+        StateHistoryRebuilder rebuilder = rebuilder(chain, StateHistorySource.local(
+                StateHistoryFolderTest.archive(chain)));
+
+        StateHistoryRebuilder.BlockAnswer answer = rebuilder.block(3);
+        assertThat(answer.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+        assertThat(answer.messages()).hasSize(3);
+        AppMessage stub = chain.store.block(3).orElseThrow().messages().get(1);
+        StateHistoryRebuilder.ArchivedMessage message = answer.messages().get(1);
+        assertThat(message.stub().messageId()).isEqualTo(stub.getMessageId());
+        assertThat(message.body()).hasSize(40);
+        assertThat(message.authProof()).hasSize(64);
+        assertThat(rebuilder.block(11).status()).isEqualTo(StateHistoryRebuilder.Status.PENDING);
+        assertThat(rebuilder.block(99).status()).isEqualTo(StateHistoryRebuilder.Status.NOT_ARCHIVED);
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 10, progress -> { });
+        assertThat(report.failure()).isNull();
+        assertThat(report.bodyHeightsChecked()).isEqualTo(10);
+    }
+
+    /** T20: each tampering of a body part is refused by {@code block} and {@code verify}, naming the height. */
+    @Test
+    void everyTamperingIsRefusedWithItsHeight() throws Exception {
+        List<UnaryOperator<List<byte[]>>> tamperings = List.of(
+                messages -> replace(messages, 1, m -> copy(m).body(new byte[40]).build()),
+                messages -> new ArrayList<>(messages.subList(0, 2)),
+                messages -> {
+                    List<byte[]> duplicated = new ArrayList<>(messages);
+                    duplicated.add(messages.get(2));
+                    return duplicated;
+                },
+                messages -> List.of(messages.get(1), messages.get(0), messages.get(2)),
+                messages -> replace(messages, 0, m -> copy(m).topic("other").build()),
+                messages -> replace(messages, 0, m -> copy(m).expiresAt(m.getExpiresAt() + 1).build()),
+                messages -> replace(messages, 2, m -> {
+                    byte[] proof = m.getAuthProof().clone();
+                    proof[0] ^= 1;
+                    return copy(m).authProof(proof).build();
+                }),
+                messages -> replace(messages, 1, m -> copy(m).authScheme(m.getAuthScheme() + 1).build()));
+        int index = 0;
+        for (UnaryOperator<List<byte[]>> tampering : tamperings) {
+            StateHistoryTestChain chain = chain("tamper-" + index++);
+            Path archive = StateHistoryFolderTest.archive(chain);
+            Path segment = segmentHolding(archive, 7);
+            TreeMap<Long, List<byte[]>> bodies = StateHistoryTestChain.bodyRecords(segment);
+            bodies.put(7L, tampering.apply(bodies.get(7L)));
+            StateHistoryTestChain.rewriteBodies(segment, bodies);
+            StateHistoryRebuilder rebuilder = rebuilder(chain, StateHistorySource.local(archive));
+
+            assertThatThrownBy(() -> rebuilder.block(7)).isInstanceOf(StateHistoryRefusal.class)
+                    .hasMessageContaining("height 7")
+                    .satisfies(refused -> assertThat(((StateHistoryRefusal) refused).height()).isEqualTo(7));
+            assertThat(rebuilder.block(3).status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+            StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 10, progress -> { });
+            assertThat(report.failedHeight()).as("tampering %d", index - 1).isEqualTo(7);
+            assertThat(report.failure()).contains("height 7");
+            assertThat(report.segmentsVerified()).noneMatch(name -> name.startsWith("6-"));
+        }
+    }
+
+    /** A height whose archived messages add up to more than a block holds is refused there, before its messages. */
+    @Test
+    void aHeightWithMoreMessageBytesThanABlockIsRefused() throws Exception {
+        StateHistoryTestChain chain = chain("oversized");
+        Path archive = StateHistoryFolderTest.archive(chain);
+        Path segment = segmentHolding(archive, 7);
+        TreeMap<Long, List<byte[]>> bodies = StateHistoryTestChain.bodyRecords(segment);
+        AppMessage first = StateHistoryChunks.decodeMessage(bodies.get(7L).get(0));
+        List<byte[]> oversized = new ArrayList<>();
+        for (int message = 0; message < 17; message++) {
+            oversized.add(StateHistoryChunks.encodeMessage(copy(first).body(new byte[1_000_000]).build()));
+        }
+        bodies.put(7L, oversized);
+        StateHistoryTestChain.rewriteBodies(segment, bodies);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, StateHistorySource.local(archive));
+
+        assertThatThrownBy(() -> rebuilder.block(7)).isInstanceOf(StateHistoryRefusal.class)
+                .hasMessageContaining("bytes of messages for height 7")
+                .satisfies(refused -> assertThat(((StateHistoryRefusal) refused).height()).isEqualTo(7));
+    }
+
+    /** T20: {@code block} from a bucket only, with no local archive. */
+    @Test
+    void blockWorksFromABucketAlone() throws Exception {
+        StateHistoryTestChain chain = chain("bucket");
+        MemoryHistoryStore store = new MemoryHistoryStore();
+        StateHistorySettings settings = chain.settings;
+        closing.add(chain.store.stateHistoryFolder(settings, CHAIN, chain.clock::get, () -> Long.MAX_VALUE,
+                StateHistoryFolder.Faults.NONE));
+        StateHistoryUploader uploader = chain.store.stateHistoryUploader(settings, CHAIN,
+                new StateHistoryStores(List.of(new StateHistoryStores.Target("a", "memory", store)), NAMESPACE),
+                chain.clock::get, StateHistoryUploader.Faults.NONE);
+        closing.add(uploader);
+        uploader.runOnce();
+
+        StoreStateHistorySource bucket = new StoreStateHistorySource(store, NAMESPACE,
+                Files.createDirectories(directory.resolve("fetched")), 1L << 30);
+        StateHistoryRebuilder rebuilder = rebuilder(chain, bucket);
+        StateHistoryRebuilder.BlockAnswer answer = rebuilder.block(8);
+        assertThat(answer.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
+        assertThat(answer.messages()).extracting(message -> java.util.HexFormat.of().formatHex(
+                message.stub().messageId())).containsExactlyElementsOf(chain.store.block(8).orElseThrow().messages()
+                .stream().map(AppMessage::getMessageIdHex).toList());
+    }
+
+    /** A trust source without stubs cannot check bodies: unavailable, never a pass. */
+    @Test
+    void aTrustSourceWithoutStubsIsUnavailable() throws Exception {
+        StateHistoryTestChain chain = chain("no-stubs");
+        StateHistoryRebuilder rebuilder = rebuilder(chain, StateHistorySource.local(
+                StateHistoryFolderTest.archive(chain)), StateHistoryRebuilderTest.trust(chain));
+        assertThatThrownBy(() -> rebuilder.block(2)).isInstanceOf(StateHistoryRebuilder.TrustUnavailable.class);
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------
+
+    private StateHistoryTestChain chain(String name) throws Exception {
+        StateHistoryTestChain chain = StateHistoryTestChain.withTrieRoots(directory.resolve(name),
+                StateHistoryBodyArchiveTest.SETTINGS);
+        closing.add(chain);
+        long seq = 0;
+        for (int height = 1; height <= 12; height++) {
+            chain.commit(StateHistoryTestChain.payments(height, 2, new java.util.Random(height)),
+                    StateHistoryTestChain.signedMessages(CHAIN, "payments", seq + 1, 3, 40));
+            seq += 3;
+        }
+        StateHistorySealer sealer = chain.sealer();
+        closing.add(sealer);
+        sealer.runOnce(); // 1-5, 6-10
+        return chain;
+    }
+
+    private StateHistoryRebuilder rebuilder(StateHistoryTestChain chain, StateHistorySource source)
+            throws IOException {
+        return rebuilder(chain, source, trust(chain));
+    }
+
+    private StateHistoryRebuilder rebuilder(StateHistoryTestChain chain, StateHistorySource source,
+                                            StateHistoryRebuilder.Trust trust) throws IOException {
+        StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(source, CHAIN,
+                java.util.HexFormat.of().formatHex(chain.store.stateCommitmentIdentity().genesisId()),
+                chain.store.stateCommitmentIdentity().profile().id(), trust,
+                Files.createDirectories(directory.resolve("work-" + System.nanoTime())), 2,
+                StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+        closing.add(rebuilder);
+        return rebuilder;
+    }
+
+    /** The test chain's roots, and its messages as stubs (what a stripped node's block route reports). */
+    static StateHistoryRebuilder.Trust trust(StateHistoryTestChain chain) {
+        StateHistoryRebuilder.Trust roots = StateHistoryRebuilderTest.trust(chain);
+        return new StateHistoryRebuilder.Trust() {
+            @Override
+            public Optional<byte[]> stateRoot(long height) throws IOException {
+                return roots.stateRoot(height);
+            }
+
+            @Override
+            public long tipHeight() throws IOException {
+                return roots.tipHeight();
+            }
+
+            @Override
+            public Optional<List<StateHistoryRebuilder.MessageStub>> messages(long height) {
+                return chain.store.block(height).map(block -> block.messages().stream()
+                        .map(StateHistoryRebuilder.MessageStub::of).toList());
+            }
+
+            @Override
+            public String describe() {
+                return "test chain";
+            }
+        };
+    }
+
+    private static Path segmentHolding(Path archive, long height) throws IOException {
+        try (var listed = Files.list(archive.resolve(StateHistorySegment.SEGMENTS))) {
+            return listed.filter(path -> StateHistorySegment.parseName(path.getFileName().toString())
+                    .map(range -> range[0] <= height && range[1] >= height).orElse(false)).findFirst().orElseThrow();
+        }
+    }
+
+    private static AppMessage.AppMessageBuilder copy(AppMessage m) {
+        return AppMessage.builder().version(m.getVersion()).messageId(m.getMessageId()).chainId(m.getChainId())
+                .topic(m.getTopic()).sender(m.getSender()).senderSeq(m.getSenderSeq()).expiresAt(m.getExpiresAt())
+                .body(m.getBody()).authScheme(m.getAuthScheme()).authProof(m.getAuthProof());
+    }
+
+    private static List<byte[]> replace(List<byte[]> messages, int ordinal, UnaryOperator<AppMessage> change) {
+        List<byte[]> changed = new ArrayList<>(messages);
+        changed.set(ordinal, StateHistoryChunks.encodeMessage(change.apply(
+                StateHistoryChunks.decodeMessage(messages.get(ordinal)))));
+        return changed;
+    }
+}

@@ -1110,10 +1110,10 @@ public final class AppChainCutover {
             }
         }
         AppLedgerStore.CheckpointTip tip = AppLedgerStore.readCheckpointTip(partial.toString(),
-                List.of(MEMBER_EPOCHS, "anchor_last_tx", "anchor_last_height"));
+                List.of(MEMBER_EPOCHS, AnchorConfirmations.META_KEY));
         SnapshotManifest.write(partial, chainId, tip.height(), tip.blockHash(), tip.stateRoot(),
-                tip.metaBytes(MEMBER_EPOCHS), tip.metaString("anchor_last_tx"),
-                tip.metaLong("anchor_last_height", 0L), tip.columnFamilies(), identity, signer);
+                tip.metaBytes(MEMBER_EPOCHS), tip.metaBytes(AnchorConfirmations.META_KEY),
+                tip.columnFamilies(), identity, signer);
         try {
             Files.move(partial, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException failure) {
@@ -1140,13 +1140,9 @@ public final class AppChainCutover {
             long tip = store.tipHeight();
             byte[] tipBlock = tip == 0 ? null : store.blockBytes(tip);
             AppBlock block = tipBlock == null ? null : AppBlockCodec.deserialize(tipBlock);
-            byte[] anchorHeight = store.meta("anchor_last_height");
-            byte[] anchorTx = store.meta("anchor_last_tx");
             SnapshotManifest.verifyPostOpen(verified.manifest(), tip,
                     block == null ? null : AppBlockCodec.blockHash(block), block == null ? null : block.chainId(),
-                    store.meta("state_root"), store.meta(MEMBER_EPOCHS),
-                    anchorTx == null ? null : new String(anchorTx, StandardCharsets.UTF_8),
-                    anchorHeight == null ? 0L : ByteBuffer.wrap(anchorHeight).getLong(),
+                    store.meta("state_root"), store.meta(MEMBER_EPOCHS), store.meta(AnchorConfirmations.META_KEY),
                     store.stateCommitmentIdentity());
             return tip;
         }

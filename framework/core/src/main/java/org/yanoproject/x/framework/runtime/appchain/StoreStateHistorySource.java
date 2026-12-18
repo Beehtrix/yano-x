@@ -21,7 +21,8 @@ import java.util.Set;
 
 /**
  * An archive read from an object store (ADR-076 D7, D8): the objects under {@code v1/<namespace>/history/}, as the
- * uploader writes them. Each {@link #names} call lists that kind's keys in full (every page); sizes come from the
+ * uploader writes them, and the shared entry parts under {@code …/history/entries/}. Each {@link #names} call lists
+ * that kind's keys in full (every page), and {@link #listEntries} the entry parts; sizes come from the
  * listing, manifests and files from the store's authenticated read. A file is fetched into {@code fetchDirectory} when
  * first asked for and kept there, least recently used first out, while the fetched files stay within
  * {@code cacheBytes} (the file just fetched always stays). Everything read is untrusted, as from a local directory:
@@ -41,6 +42,8 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
     private final long cacheBytes;
     /** By kind: object name to its files' listed sizes. */
     private final Map<Kind, Map<String, Map<String, Long>>> listings = new HashMap<>();
+    /** Entry part name to its listed size; {@code null} until listed. */
+    private Map<String, Long> entries;
     private final Set<String> markers = new HashSet<>();
     private final LinkedHashMap<Path, Long> fetched = new LinkedHashMap<>(16, 0.75f, true);
     private long fetchedBytes;
@@ -66,7 +69,7 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
 
     /** A local archive directory first, this store for what it lacks; markers are kept in the directory. */
     public static StateHistorySource layered(Path localDirectory, StoreStateHistorySource store) {
-        return new Layered(new LocalStateHistorySource(localDirectory), store);
+        return new LayeredStateHistorySource(new LocalStateHistorySource(localDirectory), store);
     }
 
     /** The key of one file of an object. */
@@ -88,6 +91,10 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
                     .put(rest.substring(slash + 1), listed.size());
         }
         listings.put(kind, objects);
+        if (kind == Kind.SNAPSHOT) {
+            // A new reading of the snapshots lists the entry parts they reference afresh, when first asked for.
+            entries = null;
+        }
         return new ArrayList<>(objects.keySet());
     }
 
@@ -97,6 +104,46 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
                 .orElseThrow(() -> new NoSuchFileException(key(kind, name, StateHistorySegment.MANIFEST)))) {
             return in.readAllBytes();
         }
+    }
+
+    /** The key of an entry part: {@code …/history/entries/<name>}. */
+    String entryKey(String name) {
+        return prefix + ENTRIES + "/" + checkedName(name);
+    }
+
+    /** Lists the entry parts in full (every page): name to size. */
+    public synchronized Map<String, Long> listEntries() throws IOException {
+        String entriesPrefix = prefix + ENTRIES + "/";
+        Map<String, Long> listed = new HashMap<>();
+        for (StatePublicationStore.Listed object : store.list(entriesPrefix)) {
+            String name = object.key().substring(entriesPrefix.length());
+            if (StateHistorySnapshot.isEntryPartName(name)) {
+                listed.put(name, object.size());
+            }
+        }
+        entries = listed;
+        return Map.copyOf(listed);
+    }
+
+    @Override
+    public synchronized long entrySize(String name) throws IOException {
+        if (entries == null) {
+            listEntries();
+        }
+        Long size = entries.get(name);
+        return size == null ? -1 : size;
+    }
+
+    @Override
+    public synchronized Path entryFile(String name) throws IOException {
+        if (fetchDirectory == null) {
+            throw new UnsupportedOperationException("this store source fetches no files");
+        }
+        long size = entrySize(name);
+        if (size < 0) {
+            throw new NoSuchFileException(entryKey(name));
+        }
+        return fetch(entryKey(name), fetchDirectory.resolve(ENTRIES).resolve(checkedName(name)), size);
     }
 
     @Override
@@ -118,7 +165,13 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
         if (size < 0) {
             throw new NoSuchFileException(key(kind, name, file));
         }
-        Path target = fetchDirectory.resolve(kind.directory()).resolve(checkedName(name)).resolve(checkedName(file));
+        return fetch(key(kind, name, file),
+                fetchDirectory.resolve(kind.directory()).resolve(checkedName(name)).resolve(checkedName(file)), size);
+    }
+
+    /** Fetches {@code key} of the listed {@code size} into {@code target}, or reuses the copy fetched before. */
+    private Path fetch(String key, Path target, long size) throws IOException {
+        String file = target.getFileName().toString();
         if (fetched.containsKey(target) && Files.isRegularFile(target) && Files.size(target) == size) {
             fetched.get(target);
             return target;
@@ -126,12 +179,11 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
         forget(target);
         Files.createDirectories(target.getParent());
         Path temporary = target.resolveSibling(".tmp-" + file + "-" + System.nanoTime());
-        try (InputStream in = store.get(key(kind, name, file), size)
-                .orElseThrow(() -> new NoSuchFileException(key(kind, name, file)));
+        try (InputStream in = store.get(key, size).orElseThrow(() -> new NoSuchFileException(key));
              OutputStream out = Files.newOutputStream(temporary)) {
             long copied = in.transferTo(out);
             if (copied != size) {
-                throw new IOException(key(kind, name, file) + " has " + copied + " bytes, not the listed " + size);
+                throw new IOException(key + " has " + copied + " bytes, not the listed " + size);
             }
         } catch (IOException | RuntimeException failure) {
             Files.deleteIfExists(temporary);
@@ -192,50 +244,5 @@ public final class StoreStateHistorySource implements StateHistorySource, AutoCl
     @Override
     public void close() {
         store.close();
-    }
-
-    /** A local directory first, a store for objects and files it lacks; markers in the directory. */
-    private record Layered(LocalStateHistorySource local, StoreStateHistorySource remote)
-            implements StateHistorySource {
-        @Override
-        public List<String> names(Kind kind) throws IOException {
-            Set<String> names = new java.util.LinkedHashSet<>(local.names(kind));
-            names.addAll(remote.names(kind));
-            return new ArrayList<>(names);
-        }
-
-        @Override
-        public byte[] manifest(Kind kind, String name) throws IOException {
-            if (local.size(kind, name, StateHistorySegment.MANIFEST) >= 0) {
-                return local.manifest(kind, name);
-            }
-            return remote.manifest(kind, name);
-        }
-
-        @Override
-        public long size(Kind kind, String name, String file) throws IOException {
-            long size = local.size(kind, name, file);
-            return size >= 0 ? size : remote.size(kind, name, file);
-        }
-
-        @Override
-        public Path file(Kind kind, String name, String file) throws IOException {
-            return local.size(kind, name, file) >= 0 ? local.file(kind, name, file) : remote.file(kind, name, file);
-        }
-
-        @Override
-        public boolean marked(String marker, Kind kind, String name) {
-            return local.marked(marker, kind, name);
-        }
-
-        @Override
-        public void mark(String marker, Kind kind, String name, byte[] content) throws IOException {
-            local.mark(marker, kind, name, content);
-        }
-
-        @Override
-        public void unmark(String marker, Kind kind, String name) throws IOException {
-            local.unmark(marker, kind, name);
-        }
     }
 }

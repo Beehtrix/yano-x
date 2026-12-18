@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.yanoproject.x.framework.runtime.appchain.StateHistoryImport;
 import org.yanoproject.x.framework.runtime.appchain.StateHistoryRebuilder;
 import org.yanoproject.x.framework.runtime.appchain.StateHistoryRefusal;
 import org.yanoproject.x.framework.runtime.appchain.StateHistorySource;
@@ -17,7 +18,9 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -29,25 +32,41 @@ import java.util.regex.Pattern;
 /**
  * {@code yano.sh appchain history}: historical state from a state history archive (ADR-076 D8), in a process of its
  * own. Every answer is rebuilt from the archive and checked against the state root the trusted node serves for its
- * height; the archive's own roots are hints only. Nothing here writes to a node.
+ * height; the archive's own roots are hints only. Nothing here writes to a node or its ledger; {@code import} (D9)
+ * only adds checked segments and snapshots to the node's archive directory.
  */
 final class HistoryCommand {
     static final String USAGE = """
-            yano.sh appchain history <prove|state|verify|serve> (--archive <dir> | <store>) --chain <id> --trust <node-url>
-                                     [options]
-              prove  --height <h> (--key <hex> | --key-text <text>)
-                                       the value and MPF proof of a key at a height, checked against the trusted root
+            yano.sh appchain history <prove|state|verify|block|serve|import> (--archive <dir> | <store>) --chain <id>
+                                     --trust <node-url> [options]
+              prove  --height <h> (--key <hex> | --key-text <text>) [--anchor <height> | --anchor latest]
+                                       the value and MPF proof of a key at a height, checked against the trusted root,
+                                       with the ADR-071 Q-A package: a trusted root at a height A >= h (the certified
+                                       header of the node's tip, or an L1 anchor the node confirmed) and the proof of
+                                       entry(h+1) under it, whose parentStateRoot is the state root of h
               state  --height <h> (--key <hex> | --key-text <text>)
                                        the value only, with the same check
               verify [--from <h>] [--to <h>]
-                                       check every height and every snapshot in range against the trusted roots;
-                                       writes markers/verified for what passed and markers/bad for bad snapshots
+                                       check every height and every snapshot in range against the trusted roots, and
+                                       the archived messages of segments with a body part against the trusted
+                                       blocks; writes markers/verified for what passed and markers/bad for bad
+                                       snapshots
+              block  --height <h>      block h's messages from the archive's body part (storage.history.archive-bodies),
+                                       accepted only if they match the trusted node's messages of h exactly and each id
+                                       and signature checks
               serve  [--bind 127.0.0.1] [--port 7690]
                                        answer GET /api/v1/app-chain/chains/<id>/state/proof/<keyHex>?height=<h>
+                                       [&anchor=<height>|latest] with prove's Q-A package,
+                                       and GET /api/v1/app-chain/chains/<id>/blocks/<h>
                                        (put a proxy or rate limit in front of a public one)
+              import --archive <node's archive dir> (--from <dir> | <store>)
+                                       fill the trusted node's gaps from a replay archive node's archive: copies its
+                                       segments and snapshots that overlap them, after checking every height they
+                                       hold against the trusted roots; installs nothing if any check fails
             Needs the Yano X JVM distribution: run it as ./yano.sh appchain history ...
             The archive: a local directory (--archive), an object store the node uploads to, or both (the directory
-            first, the store for what it lacks; markers are kept in the directory):
+            first, the store for what it lacks; markers are kept in the directory). For import, --archive is the
+            node's archive directory, written, and the store is the one imported from:
               --store-dir <dir>        a file store's directory
               --store <type>           a store of this type (s3, file), with its fields as the node's
               --store-setting <f>=<v>  state-publication-stores.<type>.targets.<alias>.<f> settings, repeated, such as
@@ -62,14 +81,17 @@ final class HistoryCommand {
               --bases <n>              materialized snapshots kept for reuse (default 2)
               --max-record-mb <n>      the node's storage.history.max-record-mb: a height holding more is refused
                                        (default 64)
-              --work <dir>             where a scratch directory of its own is made and deleted on exit
-                                       (default: the system temporary directory)""";
+              --work <dir>             where scratch space is made, in yano-history-scratch/, and deleted on
+                                       exit; what a killed run left is deleted by the next run. A local disk,
+                                       not shared between hosts or containers (default: the system temporary
+                                       directory)""";
 
     static final int DEFAULT_PORT = 7690;
     /** Rebuilds at once in {@code serve}; further requests are answered 503 with Retry-After. */
     static final int SERVE_THREADS = 4;
     private static final String PROOF_PATH = "/api/v1/app-chain/chains/";
     private static final Pattern PROOF = Pattern.compile("/api/v1/app-chain/chains/([^/]+)/state/proof/([0-9a-fA-F]+)");
+    private static final Pattern BLOCK = Pattern.compile("/api/v1/app-chain/chains/([^/]+)/blocks/([0-9]+)");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HexFormat HEX = HexFormat.of();
 
@@ -84,7 +106,7 @@ final class HistoryCommand {
     int run(String[] arguments) throws IOException {
         Args args = new Args(arguments, Set.of("archive", "chain", "trust", "api-key", "height", "key", "key-text",
                 "from", "to", "bind", "port", "bases", "work", "max-record-mb", "store", "store-dir",
-                "store-setting", "namespace", "cache-mb"), Set.of());
+                "store-setting", "namespace", "cache-mb", "anchor"), Set.of());
         args.maxPositionals(1, USAGE);
         String action = args.positional(0);
         if (action == null) {
@@ -94,7 +116,9 @@ final class HistoryCommand {
         return switch (action) {
             case "prove", "state" -> query(args, "prove".equals(action));
             case "verify" -> verify(args);
+            case "block" -> block(args);
             case "serve" -> serve(args);
+            case "import" -> importArchive(args);
             default -> throw CliException.usage("'" + action + "' is not a history command. Usage: " + USAGE);
         };
     }
@@ -120,9 +144,13 @@ final class HistoryCommand {
     private int query(Args args, boolean withProof) throws IOException {
         long height = positiveLong(args, "height");
         byte[] key = key(args);
+        String anchor = args.value("anchor");
+        if (anchor != null && !withProof) {
+            throw CliException.usage("--anchor goes with prove");
+        }
         try (Session session = Session.open(args)) {
             StateHistoryRebuilder.Answer answer = answer(session, height, key);
-            Map<String, Object> view = view(session, answer);
+            Map<String, Object> view = withProof ? proved(session, answer, anchor) : view(session, answer);
             if (!withProof) {
                 view.remove("proofWireHex");
                 view.remove("proofEncodingId");
@@ -130,6 +158,19 @@ final class HistoryCommand {
             terminal.out().println(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(view));
             return 0;
         }
+    }
+
+    /**
+     * {@code prove}'s answer, as {@code serve} also returns it: the state proof with the ADR-071 Q-A package, the
+     * trusted root at A >= H and the proof of entry(H+1) under it.
+     */
+    static Map<String, Object> proved(Session session, StateHistoryRebuilder.Answer answer, String anchor)
+            throws IOException {
+        Map<String, Object> view = view(session, answer);
+        Object timings = view.remove("timings");
+        view.putAll(HistoryProofPackage.build(session, answer, anchor));
+        view.put("timings", timings);
+        return view;
     }
 
     private static StateHistoryRebuilder.Answer answer(Session session, long height, byte[] key) throws IOException {
@@ -211,9 +252,16 @@ final class HistoryCommand {
             terminal.say("Checked heights " + report.from() + ".." + report.to() + " against "
                     + session.trust.describe() + ": " + report.heightsVerified() + " heights verified");
             terminal.say("Segments verified: " + report.segmentsVerified().size() + "; snapshots verified: "
-                    + report.snapshotsVerified().size());
+                    + report.snapshotsVerified().size() + "; heights whose archived messages were checked: "
+                    + report.bodyHeightsChecked());
             for (String bad : report.snapshotsBad()) {
                 terminal.warn("Snapshot " + bad + " does not rebuild its trusted root; marked bad");
+            }
+            for (String refused : report.snapshotsRefused()) {
+                // A damaged or missing file (a shared entry part): restore it, nothing is marked bad.
+                terminal.warn("Snapshot " + refused + "; its verified marker is removed. Restore the file with "
+                        + "appchain history import --from <store | dir> (the node rewrites from its segments only a "
+                        + "missing part or one of the wrong size), then verify again");
             }
             if (report.failedHeight() >= 0) {
                 throw CliException.failure("Refused at height " + report.failedHeight() + ": " + report.failure());
@@ -226,12 +274,191 @@ final class HistoryCommand {
                         + " of the requested " + from + ".." + to + "; the heights above are not sealed or not "
                         + "served by the trusted node yet");
             }
-            if (!report.snapshotsBad().isEmpty()) {
+            if (!report.snapshotsBad().isEmpty() || !report.snapshotsRefused().isEmpty()) {
                 return CliException.FAILURE;
             }
             terminal.ok("The archive matches the trusted roots");
             return 0;
         }
+    }
+
+    // ---- block (D11) --------------------------------------------------------------------------------------------
+
+    /** Block h's archived messages, checked against the trusted node's messages of h, then by id and signature. */
+    private int block(Args args) throws IOException {
+        long height = positiveLong(args, "height");
+        try (Session session = Session.open(args)) {
+            StateHistoryRebuilder.BlockAnswer answer;
+            try {
+                answer = session.rebuilder.block(height);
+            } catch (StateHistoryRefusal refused) {
+                throw CliException.failure("Refused: " + refused.getMessage());
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                throw trustUnavailable(unavailable);
+            }
+            switch (answer.status()) {
+                case PENDING -> throw CliException.notReady(answer.detail() + ". Try again after the next seal.");
+                case NOT_ARCHIVED -> throw CliException.failure("Not in the archive: " + answer.detail());
+                case ANSWERED -> terminal.out().println(JSON.writerWithDefaultPrettyPrinter()
+                        .writeValueAsString(blockView(session, answer)));
+            }
+            return 0;
+        }
+    }
+
+    static Map<String, Object> blockView(Session session, StateHistoryRebuilder.BlockAnswer answer) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        view.put("chainId", session.chainId);
+        view.put("height", answer.height());
+        List<Map<String, Object>> messages = new ArrayList<>();
+        int ordinal = 0;
+        for (StateHistoryRebuilder.ArchivedMessage message : answer.messages()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("ordinal", ordinal++);
+            entry.put("messageId", HEX.formatHex(message.stub().messageId()));
+            entry.put("chainId", message.stub().chainId());
+            entry.put("topic", message.stub().topic());
+            entry.put("sender", HEX.formatHex(message.stub().sender()));
+            entry.put("senderSeq", message.stub().senderSeq());
+            entry.put("expiresAt", message.stub().expiresAt());
+            entry.put("authScheme", message.stub().authScheme());
+            entry.put("bodyHex", HEX.formatHex(message.body()));
+            entry.put("authProofHex", HEX.formatHex(message.authProof()));
+            entry.put("envelopeHex", HEX.formatHex(message.envelope()));
+            messages.add(entry);
+        }
+        view.put("messages", messages);
+        view.put("segment", answer.segment());
+        view.put("verifiedAgainst", session.trust.describe());
+        return view;
+    }
+
+    // ---- import (D9) --------------------------------------------------------------------------------------------
+
+    /**
+     * Copies the segments and snapshots of another archive (a replay archive node's directory or store) that overlap
+     * the trusted node's gaps into the node's archive directory, after checking every height they hold against the
+     * trusted roots. Writes nothing else: the node's coverage counts what is present.
+     */
+    private int importArchive(Args args) throws IOException {
+        String archiveOption = required(args, "archive");
+        Path archive = Path.of(archiveOption);
+        if (!Files.isDirectory(archive)) {
+            throw CliException.usage("--archive " + archive + " is not a directory: give the node's archive "
+                    + "directory (storage.history.dir in its status)");
+        }
+        Path fromDirectory = args.value("from") == null ? null : Path.of(args.value("from"));
+        if ((fromDirectory == null) == !HistoryStore.named(args)) {
+            throw CliException.usage("Give the archive to import from: --from <dir>, or a store (--store-dir, or "
+                    + "--store with --store-setting). Usage: " + USAGE);
+        }
+        if (fromDirectory != null) {
+            if (!Files.isDirectory(fromDirectory)) {
+                throw CliException.usage("--from " + fromDirectory + " is not a directory");
+            }
+            if (Files.isSameFile(fromDirectory, archive)) {
+                throw CliException.usage("--from and --archive are the same directory");
+            }
+        }
+        int bases = bases(args);
+        long maxRecordBytes = maxRecordBytes(args);
+        Path work = work(args);
+        Trusted trusted = Trusted.open(args);
+        JsonNode history = trusted.client().require("/api/v1/app-chain/chains/" + trusted.chainId() + "/status")
+                .path("storage").path("history");
+        if (history.isMissingNode() || "OFF".equals(history.path("state").asText())) {
+            throw CliException.failure("The trusted node keeps no state history archive"
+                    + (history.has("reason") ? ": " + history.path("reason").asText() : ""));
+        }
+        List<long[]> gaps = gaps(history);
+        // With or without a gap: entry parts the archive's snapshots reference that are missing or damaged are
+        // restored from the source (ADR-076 D9, r16a).
+        terminal.say(gaps.isEmpty() ? "The trusted node reports no gap in its archive; checking its entry parts"
+                : "Gaps to fill: " + ranges(gaps));
+        StoreStateHistorySource store = null;
+        Path fetched = null;
+        StateHistoryImport.Report report;
+        try {
+            StateHistorySource from;
+            if (fromDirectory != null) {
+                from = StateHistorySource.local(fromDirectory);
+            } else {
+                fetched = HistoryScratch.fetchDirectory(work);
+                store = HistoryStore.open(args, trusted.chainId(), trusted.client(), fetched);
+                from = store;
+            }
+            report = StateHistoryImport.run(new StateHistoryImport.Request(archive, from, trusted.chainId(),
+                    trusted.genesisId(), trusted.profile(), trusted.trust(), gaps, work, bases, maxRecordBytes),
+                    err::println);
+        } catch (StateHistoryRefusal refused) {
+            throw CliException.failure("Refused at height " + refused.height() + ": " + refused.getMessage()
+                    + ". Nothing was imported.");
+        } catch (StateHistoryImport.Refused refused) {
+            // Raised during the renames it can follow objects already installed (each checked): say what to do.
+            String message = refused.getMessage();
+            throw CliException.failure("Refused: " + message
+                    + (message.contains("run import again") ? "" : ". Run import again."));
+        } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+            throw trustUnavailable(unavailable);
+        } finally {
+            if (store != null) {
+                store.close();
+            }
+            HistoryScratch.deleteQuietly(fetched);
+        }
+        report.problems().forEach(problem -> err.println("Ignored: " + problem));
+        report.aboveTip().forEach(name -> terminal.warn("Not imported: " + name + " reaches above the trusted "
+                + "tip; import again once the node has committed past it"));
+        terminal.say("Imported " + report.segments().size() + " segment(s) and " + report.snapshots().size()
+                + " snapshot(s), " + report.heightsChecked() + " heights checked against "
+                + trusted.trust().describe() + (report.alreadyPresent().isEmpty() ? ""
+                : "; " + report.alreadyPresent().size() + " already present"));
+        report.segments().forEach(name -> terminal.say("  segments/" + name));
+        report.snapshots().forEach(name -> terminal.say("  snapshots/" + name));
+        report.entryPartsImported().forEach(name -> terminal.say("  entries/" + name));
+        report.entryPartsRestored().forEach(path -> terminal.say("Restored " + path));
+        report.entryPartsUnrestored().forEach(problem -> terminal.warn("Not restored: " + problem));
+        if (history.path("gapsTruncated").asBoolean(false)) {
+            terminal.warn("The node lists only its first gaps; run import again for the rest");
+        }
+        if (!report.uncovered().isEmpty()) {
+            throw CliException.failure("Still a gap: " + ranges(report.uncovered()) + ". The source holds no "
+                    + "segment for these heights yet; wait until the replay archive node has sealed past them and "
+                    + "import again");
+        }
+        if (!report.entryPartsUnrestored().isEmpty()) {
+            throw CliException.failure(report.entryPartsUnrestored().size() + " entry part(s) are still missing or "
+                    + "damaged; import them from a source that holds them");
+        }
+        if (gaps.isEmpty()) {
+            terminal.ok(report.entryPartsRestored().isEmpty() ? "Nothing to import or restore"
+                    : "The entry parts are restored; run appchain history verify to mark the snapshots verified again");
+            return 0;
+        }
+        terminal.ok("The gaps are covered; the node reports them closed at its next archive check. Run "
+                + "appchain history verify to mark the imported segments verified");
+        return 0;
+    }
+
+    /** The trusted node's gaps ({@code storage.history.gaps}) and the heights below its archive start. */
+    private static List<long[]> gaps(JsonNode history) {
+        List<long[]> gaps = new ArrayList<>();
+        long start = history.path("start").asLong(1);
+        if (start > 1) {
+            gaps.add(new long[]{1, start - 1});
+        }
+        for (JsonNode gap : history.path("gaps")) {
+            gaps.add(new long[]{gap.path("from").asLong(), gap.path("to").asLong()});
+        }
+        return gaps;
+    }
+
+    private static String ranges(List<long[]> ranges) {
+        List<String> parts = new ArrayList<>();
+        for (long[] range : ranges) {
+            parts.add(range[0] == range[1] ? Long.toString(range[0]) : range[0] + ".." + range[1]);
+        }
+        return String.join(", ", parts);
     }
 
     // ---- serve --------------------------------------------------------------------------------------------------
@@ -312,6 +539,26 @@ final class HistoryCommand {
                     reply(exchange, 200, Map.of("status", "UP", "chainId", session.chainId));
                     return;
                 }
+                Matcher block = BLOCK.matcher(path);
+                if (block.matches()) {
+                    if (!session.chainId.equals(block.group(1))) {
+                        reply(exchange, 404, Map.of("code", "UNKNOWN_CHAIN", "error", "This archive serves "
+                                + session.chainId));
+                        return;
+                    }
+                    long height;
+                    try {
+                        height = Long.parseLong(block.group(2));
+                    } catch (NumberFormatException invalid) {
+                        height = 0;
+                    }
+                    if (height < 1) {
+                        reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", "A positive height is required"));
+                        return;
+                    }
+                    answerBlock(exchange, height);
+                    return;
+                }
                 Matcher matcher = PROOF.matcher(path);
                 if (!matcher.matches()) {
                     reply(exchange, 404, Map.of("code", "NOT_FOUND", "error", "Not a history route"));
@@ -326,17 +573,18 @@ final class HistoryCommand {
                     reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", "Invalid key hex"));
                     return;
                 }
-                Optional<Long> height = queryHeight(exchange.getRequestURI().getRawQuery());
+                String query = exchange.getRequestURI().getRawQuery();
+                Optional<Long> height = queryHeight(query);
                 if (height.isEmpty()) {
                     reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error",
                             "A positive height query parameter is required"));
                     return;
                 }
-                answer(exchange, height.get(), HEX.parseHex(matcher.group(2)));
+                answer(exchange, height.get(), HEX.parseHex(matcher.group(2)), queryValue(query, "anchor"));
             }
         }
 
-        private void answer(HttpExchange exchange, long height, byte[] key) throws IOException {
+        private void answer(HttpExchange exchange, long height, byte[] key, String anchor) throws IOException {
             // One rebuild at a time: its memory is one query's. Others are told to come back.
             if (!rebuilding.tryAcquire()) {
                 exchange.getResponseHeaders().add("Retry-After", "5");
@@ -344,8 +592,50 @@ final class HistoryCommand {
                 return;
             }
             StateHistoryRebuilder.Answer answer;
+            Map<String, Object> proved = null;
             try {
                 answer = session.rebuilder.state(height, key);
+                if (answer.status() == StateHistoryRebuilder.Status.ANSWERED) {
+                    // The package may rebuild a second height (an anchor outside the node's window): same permit.
+                    proved = proved(session, answer, anchor);
+                }
+            } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unavailable.getMessage()));
+                return;
+            } catch (StateHistoryRefusal refused) {
+                reply(exchange, 409, Map.of("code", "REFUSED", "height", refused.height(), "error",
+                        refused.getMessage()));
+                return;
+            } catch (CliException stopped) {
+                replyStopped(exchange, height, stopped);
+                return;
+            } catch (IOException | RuntimeException failure) {
+                reply(exchange, 500, Map.of("code", "REBUILD_FAILED", "error", String.valueOf(failure.getMessage())));
+                return;
+            } finally {
+                rebuilding.release();
+            }
+            switch (answer.status()) {
+                case ANSWERED -> reply(exchange, 200, proved);
+                case PENDING -> {
+                    exchange.getResponseHeaders().add("Retry-After", "60");
+                    reply(exchange, 503, Map.of("code", "PENDING", "height", height, "error", answer.detail()));
+                }
+                case NOT_ARCHIVED -> reply(exchange, 404, Map.of("code", "NOT_ARCHIVED", "height", height,
+                        "error", answer.detail()));
+            }
+        }
+
+        /** D11: one block's archived messages, checked as {@code appchain history block} checks them. */
+        private void answerBlock(HttpExchange exchange, long height) throws IOException {
+            if (!rebuilding.tryAcquire()) {
+                exchange.getResponseHeaders().add("Retry-After", "5");
+                reply(exchange, 503, Map.of("code", "BUSY", "error", "A read is in progress; retry shortly"));
+                return;
+            }
+            StateHistoryRebuilder.BlockAnswer answer;
+            try {
+                answer = session.rebuilder.block(height);
             } catch (StateHistoryRebuilder.TrustUnavailable unavailable) {
                 reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unavailable.getMessage()));
                 return;
@@ -357,13 +647,13 @@ final class HistoryCommand {
                 reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", unreachable.getMessage()));
                 return;
             } catch (IOException | RuntimeException failure) {
-                reply(exchange, 500, Map.of("code", "REBUILD_FAILED", "error", String.valueOf(failure.getMessage())));
+                reply(exchange, 500, Map.of("code", "READ_FAILED", "error", String.valueOf(failure.getMessage())));
                 return;
             } finally {
                 rebuilding.release();
             }
             switch (answer.status()) {
-                case ANSWERED -> reply(exchange, 200, view(session, answer));
+                case ANSWERED -> reply(exchange, 200, blockView(session, answer));
                 case PENDING -> {
                     exchange.getResponseHeaders().add("Retry-After", "60");
                     reply(exchange, 503, Map.of("code", "PENDING", "height", height, "error", answer.detail()));
@@ -373,23 +663,48 @@ final class HistoryCommand {
             }
         }
 
+        /**
+         * A package that cannot be built, as {@code prove} reports it: a bad {@code anchor} is 400, no anchor 404, a
+         * refusal 409, anything else (the trusted node unreachable or moved on) 502.
+         */
+        private static void replyStopped(HttpExchange exchange, long height, CliException stopped)
+                throws IOException {
+            String message = stopped.getMessage();
+            if (stopped.exitCode() == CliException.USAGE) {
+                reply(exchange, 400, Map.of("code", "BAD_REQUEST", "error", message));
+            } else if (message.startsWith("No anchor")) {
+                reply(exchange, 404, Map.of("code", "NO_ANCHOR", "height", height, "error", message));
+            } else if (message.startsWith("Refused") || message.startsWith("The anchor")) {
+                reply(exchange, 409, Map.of("code", "REFUSED", "height", height, "error", message));
+            } else {
+                reply(exchange, 502, Map.of("code", "TRUST_UNAVAILABLE", "error", message));
+            }
+        }
+
         private static Optional<Long> queryHeight(String query) {
-            if (query == null) {
+            String value = queryValue(query, "height");
+            if (value == null) {
                 return Optional.empty();
+            }
+            try {
+                long height = Long.parseLong(value);
+                return height >= 1 ? Optional.of(height) : Optional.empty();
+            } catch (NumberFormatException invalid) {
+                return Optional.empty();
+            }
+        }
+
+        private static String queryValue(String query, String name) {
+            if (query == null) {
+                return null;
             }
             for (String pair : query.split("&")) {
                 int equals = pair.indexOf('=');
-                if (equals > 0 && "height".equals(pair.substring(0, equals))) {
-                    try {
-                        long height = Long.parseLong(URLDecoder.decode(pair.substring(equals + 1),
-                                StandardCharsets.UTF_8));
-                        return height >= 1 ? Optional.of(height) : Optional.empty();
-                    } catch (NumberFormatException invalid) {
-                        return Optional.empty();
-                    }
+                if (equals > 0 && name.equals(pair.substring(0, equals))) {
+                    return URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8);
                 }
             }
-            return Optional.empty();
+            return null;
         }
 
         private static void reply(HttpExchange exchange, int status, Object body) throws IOException {
@@ -439,17 +754,20 @@ final class HistoryCommand {
     /** The trusted node, the archive and the rebuilder over them. */
     static final class Session implements AutoCloseable {
         final String chainId;
+        final NodeClient client;
         final NodeTrust trust;
+        final String profile;
         final String proofEncodingId;
         final StateHistoryRebuilder rebuilder;
         private final AutoCloseable store;
         private final Path fetched;
 
-        private Session(String chainId, NodeTrust trust, String proofEncodingId, StateHistoryRebuilder rebuilder,
-                        AutoCloseable store, Path fetched) {
-            this.chainId = chainId;
-            this.trust = trust;
-            this.proofEncodingId = proofEncodingId;
+        private Session(Trusted trusted, StateHistoryRebuilder rebuilder, AutoCloseable store, Path fetched) {
+            this.chainId = trusted.chainId();
+            this.client = trusted.client();
+            this.trust = trusted.trust();
+            this.profile = trusted.profile();
+            this.proofEncodingId = trusted.proofEncodingId();
             this.rebuilder = rebuilder;
             this.store = store;
             this.fetched = fetched;
@@ -464,33 +782,22 @@ final class HistoryCommand {
             if (archive != null && !Files.isDirectory(archive)) {
                 throw CliException.usage("--archive " + archive + " is not a directory");
             }
-            String chainId = required(args, "chain");
-            NodeClient client = new NodeClient(required(args, "trust"), args.value("api-key"));
-            NodeTrust trust = new NodeTrust(client, chainId);
-            JsonNode identity = trust.identity();
-            String genesis = identity.path("genesisId").asText("");
-            String profile = identity.path("profile").asText("");
-            if (genesis.isEmpty() || profile.isEmpty()) {
-                throw CliException.failure("The trusted node does not report a state commitment identity for "
-                        + chainId);
-            }
-            int bases = args.value("bases") == null ? 2 : (int) positiveLong(args, "bases");
-            long maxRecordBytes = args.value("max-record-mb") == null
-                    ? StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES
-                    : positiveLong(args, "max-record-mb") * 1024 * 1024;
-            // The rebuilder makes, and deletes, a directory of its own under this one.
-            Path work = args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir"))
-                    : Path.of(args.value("work"));
+            int bases = bases(args);
+            long maxRecordBytes = maxRecordBytes(args);
+            Path work = work(args);
+            Trusted trusted = Trusted.open(args);
+            String chainId = trusted.chainId();
+            NodeClient client = trusted.client();
+            NodeTrust trust = trusted.trust();
             StateHistorySource source;
             StoreStateHistorySource store = null;
             Path fetched = null;
             if (HistoryStore.named(args)) {
-                Files.createDirectories(work);
-                fetched = Files.createTempDirectory(work, "yano-history-fetch-");
+                fetched = HistoryScratch.fetchDirectory(work);
                 try {
                     store = HistoryStore.open(args, chainId, client, fetched);
                 } catch (RuntimeException failure) {
-                    deleteQuietly(fetched);
+                    HistoryScratch.deleteQuietly(fetched);
                     throw failure;
                 }
                 source = archive == null ? store : StoreStateHistorySource.layered(archive, store);
@@ -499,17 +806,16 @@ final class HistoryCommand {
             }
             StateHistoryRebuilder rebuilder;
             try {
-                rebuilder = new StateHistoryRebuilder(source, chainId, genesis, profile, trust, work, bases,
-                        maxRecordBytes);
+                rebuilder = new StateHistoryRebuilder(source, chainId, trusted.genesisId(), trusted.profile(), trust,
+                        work, bases, maxRecordBytes);
             } catch (IOException | RuntimeException failure) {
                 if (store != null) {
                     store.close();
                 }
-                deleteQuietly(fetched);
+                HistoryScratch.deleteQuietly(fetched);
                 throw failure;
             }
-            return new Session(chainId, trust, identity.path("proofEncodingId").asText(null), rebuilder, store,
-                    fetched);
+            return new Session(trusted, rebuilder, store, fetched);
         }
 
         @Override
@@ -526,24 +832,49 @@ final class HistoryCommand {
                     // Nothing of the store is kept.
                 }
             }
-            deleteQuietly(fetched);
+            HistoryScratch.deleteQuietly(fetched);
         }
+    }
 
-        private static void deleteQuietly(Path directory) {
-            if (directory == null) {
-                return;
+    /** The trusted node and the chain identity it reports. */
+    record Trusted(String chainId, NodeClient client, NodeTrust trust, String genesisId, String profile,
+                   String proofEncodingId) {
+        static Trusted open(Args args) {
+            String chainId = required(args, "chain");
+            NodeClient client = new NodeClient(required(args, "trust"), args.value("api-key"));
+            NodeTrust trust = new NodeTrust(client, chainId);
+            JsonNode identity = trust.identity();
+            String genesis = identity.path("genesisId").asText("");
+            String profile = identity.path("profile").asText("");
+            if (genesis.isEmpty() || profile.isEmpty()) {
+                throw CliException.failure("The trusted node does not report a state commitment identity for "
+                        + chainId);
             }
-            try (var walk = Files.walk(directory)) {
-                for (Path path : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
-                    Files.deleteIfExists(path);
-                }
-            } catch (IOException ignored) {
-                // Scratch space of this process only.
-            }
+            return new Trusted(chainId, client, trust, genesis, profile,
+                    identity.path("proofEncodingId").asText(null));
         }
     }
 
     // ---- arguments ----------------------------------------------------------------------------------------------
+
+    private static int bases(Args args) {
+        return args.value("bases") == null ? 2 : (int) positiveLong(args, "bases");
+    }
+
+    private static long maxRecordBytes(Args args) {
+        return args.value("max-record-mb") == null ? StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES
+                : positiveLong(args, "max-record-mb") * 1024 * 1024;
+    }
+
+    /**
+     * This process's scratch directory under {@code <--work>/yano-history-scratch}, where the rebuilder and the store
+     * cache make and delete their own; deleted on exit, and those of processes that are gone deleted now
+     * ({@link HistoryScratch}).
+     */
+    private static Path work(Args args) throws IOException {
+        return HistoryScratch.prepare(args.value("work") == null ? Path.of(System.getProperty("java.io.tmpdir"))
+                : Path.of(args.value("work")));
+    }
 
     private static String required(Args args, String name) {
         String value = args.value(name);

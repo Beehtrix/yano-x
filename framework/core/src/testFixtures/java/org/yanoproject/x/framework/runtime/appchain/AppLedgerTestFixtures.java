@@ -82,10 +82,9 @@ public final class AppLedgerTestFixtures {
     }
 
     public static void verifySnapshotPostOpen(JsonNode manifest, long height, byte[] hash, String chainId,
-            byte[] root, byte[] memberEpochs, String lastAnchorTx, long lastAnchorToHeight,
-            StateCommitmentIdentity identity) {
+            byte[] root, byte[] memberEpochs, byte[] anchorConfirmations, StateCommitmentIdentity identity) {
         SnapshotManifest.verifyPostOpen(manifest, height, hash, chainId, root, memberEpochs,
-                lastAnchorTx, lastAnchorToHeight, identity);
+                anchorConfirmations, identity);
     }
 
     public static AppMessage decodeConsensusEnvelope(byte[] bytes) { return ConsensusCodec.decodeEnvelope(bytes); }

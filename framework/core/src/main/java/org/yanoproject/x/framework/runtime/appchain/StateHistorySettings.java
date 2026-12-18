@@ -30,11 +30,13 @@ import java.util.regex.Pattern;
  * @param publicUrl            where an {@code appchain history serve} for this chain answers, advertised with
  *                             {@code STATE_PRUNED} (D8, Q8); empty when none
  * @param upload               the stores the archive is uploaded to and when local copies may go (D7)
+ * @param archiveBodies        the optional body archive (D11): each segment also holds its heights' messages, and
+ *                             the retention tick strips bodies the archive holds in a checked copy
  */
 record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
                             long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds,
                             long snapshotEveryHeights, int snapshotKeep,
-                            Optional<String> publicUrl, Upload upload) {
+                            Optional<String> publicUrl, Upload upload, boolean archiveBodies) {
     static final String QUEUE_MAX_MB = "storage.history.queue-max-mb";
     static final String MIN_FREE_MB = "storage.history.min-free-mb";
     static final String MAX_RECORD_MB = "storage.history.max-record-mb";
@@ -48,6 +50,7 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     static final String STORES = "storage.history.stores";
     static final String LOCAL_RETENTION = "storage.history.local-retention";
     static final String UPLOAD_MAX_MBPS = "storage.history.upload-max-mbps";
+    static final String ARCHIVE_BODIES = "storage.history.archive-bodies";
     static final long DEFAULT_QUEUE_MAX_MB = 16_384;
     static final long DEFAULT_MIN_FREE_MB = 4_096;
     static final long DEFAULT_MAX_RECORD_MB = 64;
@@ -212,7 +215,7 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecordBytes, Optional<String> dir,
                          long segmentHeights, long segmentMaxBytes, long segmentMaxSeconds) {
         this(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights, segmentMaxBytes, segmentMaxSeconds,
-                DEFAULT_SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_KEEP, Optional.empty(), Upload.NONE);
+                DEFAULT_SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_KEEP, Optional.empty(), Upload.NONE, false);
     }
 
     /** The queue bounds and directory with the default sealing settings. */
@@ -233,25 +236,39 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
                 parse(settings, SNAPSHOT_EVERY_HEIGHTS, DEFAULT_SNAPSHOT_EVERY_HEIGHTS, 1),
                 Math.toIntExact(Math.min(Integer.MAX_VALUE, parse(settings, SNAPSHOT_KEEP, DEFAULT_SNAPSHOT_KEEP, 1))),
                 Optional.ofNullable(settings.get(PUBLIC_URL)),
-                Upload.from(settings));
+                Upload.from(settings),
+                parseBoolean(settings, ARCHIVE_BODIES));
     }
 
     /** These settings with other sealing thresholds (tests). */
     StateHistorySettings withSealing(long heights, long maxBytes, long maxSeconds) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, heights, maxBytes, maxSeconds,
-                snapshotEveryHeights, snapshotKeep, publicUrl, upload);
+                snapshotEveryHeights, snapshotKeep, publicUrl, upload, archiveBodies);
     }
 
     /** These settings with other snapshot settings (tests). */
     StateHistorySettings withSnapshots(long everyHeights, int keep) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
-                segmentMaxBytes, segmentMaxSeconds, everyHeights, keep, publicUrl, upload);
+                segmentMaxBytes, segmentMaxSeconds, everyHeights, keep, publicUrl, upload, archiveBodies);
     }
 
     /** These settings with other upload settings (tests). */
     StateHistorySettings withUpload(Upload other) {
         return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
-                segmentMaxBytes, segmentMaxSeconds, snapshotEveryHeights, snapshotKeep, publicUrl, other);
+                segmentMaxBytes, segmentMaxSeconds, snapshotEveryHeights, snapshotKeep, publicUrl, other, archiveBodies);
+    }
+
+    /** These settings with the body archive (D11) on or off (tests). */
+    StateHistorySettings withArchiveBodies(boolean on) {
+        return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
+                segmentMaxBytes, segmentMaxSeconds, snapshotEveryHeights, snapshotKeep, publicUrl, upload, on);
+    }
+
+    /** These settings with a public URL (tests). */
+    StateHistorySettings withPublicUrl(String url) {
+        return new StateHistorySettings(queueMaxBytes, minFreeBytes, maxRecordBytes, dir, segmentHeights,
+                segmentMaxBytes, segmentMaxSeconds, snapshotEveryHeights, snapshotKeep, Optional.ofNullable(url),
+                upload, archiveBodies);
     }
 
     private static void requireHttpUrl(String url) {
@@ -269,6 +286,18 @@ record StateHistorySettings(long queueMaxBytes, long minFreeBytes, long maxRecor
     /** The archive directory: {@code dir}, or {@code <ledgerPath>-history} beside the ledger. */
     Path directory(String ledgerPath) {
         return dir.map(Path::of).orElseGet(() -> Path.of(ledgerPath + "-history"));
+    }
+
+    private static boolean parseBoolean(Map<String, String> settings, String key) {
+        String configured = settings.get(key);
+        if (configured == null || configured.isBlank()) {
+            return false;
+        }
+        String value = configured.trim().toLowerCase(Locale.ROOT);
+        if (!value.equals("true") && !value.equals("false")) {
+            throw new IllegalArgumentException(key + " must be true or false");
+        }
+        return value.equals("true");
     }
 
     private static long parse(Map<String, String> settings, String key, long defaultValue, long minimum) {

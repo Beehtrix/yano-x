@@ -61,7 +61,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
 | `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the start of this node's trie-version window. Anchored versions it keeps below that still have proofs. |
-| `GET /anchor/commitment` | Read | The anchor commitment for this chain. |
+| `GET /anchor/commitment` | Read | The newest L1-confirmed anchor of this chain: `anchoredHeight`, `stateRoot`, `blockHash`, `transactionHash`, `l1Slot` and its provenance. `?height=<h>` answers the retained one at exactly that height (the node keeps its last 256 confirmed anchors); `404` `CONFIRMED_ANCHOR_UNAVAILABLE` when there is none. |
 
 ### Messages
 
@@ -137,6 +137,7 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/pause`, `POST /admin/resume` | Privileged | Pause or resume local submissions. |
 | `POST /admin/drain-pool` | Privileged | Drop all pending, unfinalized messages. |
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
+| `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record is missing a part or cannot be decoded. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. RocksDB file corruption is not repaired this way: restore the ledger. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
 | `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
@@ -249,6 +250,22 @@ holds its id; it then answers with its position:
 | `GET /outcomes/{source}/{lookupKeyHex}/proof` | The record is older than the history window, or a lookup by key alone missed on a node that dropped history. |
 | `GET /stream?fromHeight=` | `fromHeight` is given and below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. An open stream that a prune overtakes is closed; reconnect from there. |
 
+An `archive` node with `storage.history.archive-bodies` strips bodies into its
+state history archive. Its `PRUNED` answers for a stripped body (the message
+routes and `GET /stream`) add `archiveUrl` when it sets
+`storage.history.public-url`; `appchain history serve` there answers
+`GET /blocks/{height}` with the height's archived messages, each checked
+against the node's stubs and then by id and signature. `GET /blocks/{height}`
+on the node reports, for every message, `messageId`, `topic`, `sender`,
+`senderSeq`, `bodyHex`, `version`, `chainId`, `expiresAt` and `authScheme`;
+below the body cursor `bodyHex` is empty and the block carries
+`"bodiesPruned": true` (with `archiveUrl` when set). A `prune-history` node
+drops a block's messages below `historyRetainedFrom`: there
+`GET /blocks/{height}` answers an empty message list with
+`"messagesPruned": true`, and `GET /blocks` marks the summary the same way (its
+`messageCount` then comes from the block's permanent entry). An empty list
+with `messagesPruned` says nothing about what the block held.
+
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
@@ -265,7 +282,7 @@ oldest 100 gap ranges, each `from`, `to` and the `skipNotes` that explain it,
 with `gapsTruncated: true` when there are more), `lastError` when there is
 one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
 `free-space-sample-stale`, `record-too-large`, `encoding-failed`,
-`no-write-record` or `internal`.
+`no-write-record`, `internal` or `dropped-unreadable`.
 
 Uploads to object stores (`storage.history.stores`) and local deletion add:
 `storeNamespace` (the chain's namespace in a store; its objects are under
@@ -285,6 +302,13 @@ holds and `local-retention` lets go, kept only because no snapshot at or above
 them is verified yet. When these
 grow, run `appchain history verify`. A height whose only copy is in a store
 counts as covered; a part removed from a store, with no local copy, is a gap.
+With `storage.history.archive-bodies` it adds `archiveBodies`, `bodyCursor`,
+`archivedThrough` and `archivedThroughAtMs`, `bodiesArchivedFrom` (with
+`bodiesNotArchived` when bodies below it were stripped before any body part held
+them), `bodySegmentsChecked`, `bodySegmentsStoreChecked`,
+`bodySegmentsFetched`, `bodySegmentsRefused`, `bodyLastError`, `stripHeld` and
+`stripHeldBy` (what holds the strip), and `bodyArchiveDegraded` when no store
+is configured (the archive is then `DEGRADED`).
 
 ## Submission semantics
 
