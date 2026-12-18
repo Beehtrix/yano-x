@@ -2074,7 +2074,10 @@ The node never rewrites its own archive to fill one. Instead:
    yet: start it from a ledger snapshot. Point its `peers` at nodes that
    keep every block above that height (`archive` or `prune-proofs`). It
    catches up through certified catch-up and the normal commit path, so it
-   captures and seals the same records your node would have.
+   captures and seals the same records your node would have. If your node
+   sets `storage.history.archive-bodies`, set it on the replay node too:
+   `import` takes no segment without a body part into a node that archives
+   bodies, since its body archive could never pass those heights.
 2. Wait until its `storage.history.newestSealedHeight` is past the gap's last
    height.
 3. On the archive node's host, import from its archive directory, or from the
@@ -2089,7 +2092,10 @@ The node never rewrites its own archive to fill one. Instead:
 
 `import` reads the gaps from your node's status (and the heights below its
 archive start), and selects the source's segments that overlap them and its
-snapshots inside them, of this chain, at or below the node's tip. It copies
+snapshots inside them, of this chain, at or below the node's tip. When the
+node reports `"archiveBodies": true`, it leaves out every segment without a
+body part and names each (`Not imported: … has no body part`); if that leaves
+a gap, it exits 1. It copies
 each into a staging directory inside the archive (`.import-…`, which nothing
 else reads), checks every file against its manifest by size and SHA-256,
 rebuilds the state below each segment from the archive, replays the segment

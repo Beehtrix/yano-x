@@ -228,14 +228,38 @@ class StateHistoryImportTest {
         assertThat(report.uncovered()).containsExactly(gaps.getFirst());
     }
 
+    /**
+     * ADR-076 D11: a node that archives bodies takes no segment without a body part (the replay node here seals none),
+     * since its body archive could never pass those heights; the gap stays and nothing is installed.
+     */
+    @Test
+    void aNodeThatArchivesBodiesTakesNoSegmentWithoutABodyPart() throws Exception {
+        List<long[]> gaps = node.queue.gaps(HEIGHTS);
+        List<String> before = segmentNames(node);
+
+        StateHistoryImport.Report report = StateHistoryImport.run(request(gaps, true), message -> { });
+
+        assertThat(report.segments()).isEmpty();
+        assertThat(report.withoutBodies()).isNotEmpty().allSatisfy(name -> {
+            long[] range = StateHistorySegment.parseName(name).orElseThrow();
+            assertThat(range[0] <= gaps.getFirst()[1] && range[1] >= gaps.getFirst()[0]).isTrue();
+        });
+        assertThat(report.uncovered()).containsExactly(gaps.getFirst());
+        assertThat(segmentNames(node)).isEqualTo(before);
+        assertThat(stagingDirectories()).isEmpty();
+        // The same source imports on a node without the body archive.
+        assertThat(StateHistoryImport.run(request(gaps, false), message -> { }).segments())
+                .containsExactlyInAnyOrderElementsOf(report.withoutBodies());
+    }
+
     /** A segment the source holds above the trusted tip is not imported: its roots cannot be checked yet. */
     @Test
     void segmentsAboveTheTrustedTipAreLeftOut() throws Exception {
         List<long[]> gaps = List.of(new long[]{1, HEIGHTS});
         StateHistoryImport.Report report = StateHistoryImport.run(new StateHistoryImport.Request(archive(node),
                 StateHistorySource.local(archive(replay)), StateHistoryArchiveFixture.CHAIN_ID, genesis(), profile(),
-                trust(HEIGHTS - 3), gaps, directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES),
-                message -> { });
+                trust(HEIGHTS - 3), gaps, directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES,
+                false), message -> { });
         assertThat(report.aboveTip()).hasSize(1);
         assertThat(report.segments()).noneMatch(name -> StateHistorySegment.parseName(name).orElseThrow()[1]
                 > HEIGHTS - 3);
@@ -477,9 +501,13 @@ class StateHistoryImportTest {
     // ---- helpers ------------------------------------------------------------------------------------------------
 
     private StateHistoryImport.Request request(List<long[]> gaps) {
+        return request(gaps, false);
+    }
+
+    private StateHistoryImport.Request request(List<long[]> gaps, boolean archiveBodies) {
         return new StateHistoryImport.Request(archive(node), StateHistorySource.local(archive(replay)),
                 StateHistoryArchiveFixture.CHAIN_ID, genesis(), profile(), trust(), gaps, directory.resolve("work"),
-                2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES);
+                2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES, archiveBodies);
     }
 
     private StateHistoryRebuilder rebuilder(StateHistorySource source, StateHistoryRebuilder.Trust trust)
