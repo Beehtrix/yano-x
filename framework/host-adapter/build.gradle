@@ -5,6 +5,11 @@ dependencies {
     implementation project(':framework:config')
     api rootProject.ext.yanoModule('yano-host-api')
     testImplementation rootProject.ext.yanoModule('yano-plugin-catalog')
+    // ADR-076 D7: a history store opened through the plugin facade, uploading a real archive.
+    testImplementation testFixtures(project(':framework:core'))
+    testImplementation project(':connectors:publication-file')
+    testRuntimeOnly(libs.cardano.client.mpf.rocksdb) { exclude group: 'com.bloxbean.cardano', module: 'cardano-client-plutus' }
+    testRuntimeOnly libs.rocksdb
 }
 
 tasks.named('processResources') {

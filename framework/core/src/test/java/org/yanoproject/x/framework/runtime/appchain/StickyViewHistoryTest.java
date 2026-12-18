@@ -39,8 +39,9 @@ class StickyViewHistoryTest extends StickyViewClusterSupport {
         cluster.startLoad(40);
         awaitTip(2);
         long failed = failFixedProposer();
-        awaitTip(Math.max(failed, 8) + 2);
         long handBack = (failed / 4 + 1) * 4;
+        // Up to four heights above the failure: a later failure (under load) must not leave it uncommitted.
+        awaitTip(Math.max(handBack, 8) + 2);
         assertThat(block(handBack).view()).isEqualTo(1);
         assertThat(cluster.memberOf(block(handBack).proposer())).isEqualTo(B);
 
@@ -59,12 +60,14 @@ class StickyViewHistoryTest extends StickyViewClusterSupport {
     @Test
     void aCertifiedReproposalOriginIsAcceptedWhateverTheLeaderRuleNames() throws Exception {
         run(cluster(4, 3));
-        cluster.fillNext(5);
+        // One message per block: with min-interval 0 a larger batch can split across two blocks and take height 3.
+        cluster.fillNext(1);
         awaitTip(1);
-        cluster.fillNext(5);
+        cluster.fillNext(1);
         awaitTip(2);
         await("the pools drain", 30_000, () -> Arrays.stream(cluster.pools).allMatch(pool -> pool.size() == 0));
         long height = 3;
+        assertThat(tip()).isEqualTo(height - 1);
         cluster.dropRule = (from, to, envelope) -> cluster.heightOf(envelope) == height
                 && (cluster.isFreshProposal(envelope) || ConsensusCodec.TOPIC_TIMEOUT.equals(envelope.getTopic()));
         cluster.fillNext(5);

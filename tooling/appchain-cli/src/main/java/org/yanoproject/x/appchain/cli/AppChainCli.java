@@ -18,7 +18,7 @@ import java.util.Set;
  */
 public final class AppChainCli {
     static final Set<String> VERBS = Set.of("new", "request", "seal", "inspect", "join", "start", "stop",
-            "status", "approve", "anchor", "try", "invite", "ui", "topics", "gateway");
+            "status", "approve", "anchor", "try", "invite", "ui", "topics", "gateway", "history");
     static final Set<String> TOOLS = Set.of("recipes", "capabilities", "bindings", "state", "role", "plugin",
             "metadata", "config", "authenticated-map", "eutxo");
     /** Commands of the one-author project lifecycle (ADR-056 D9) and what replaces them. */
@@ -61,6 +61,11 @@ public final class AppChainCli {
             Namespace owners and application developers:
               topics plan|sign|submit   manage a namespace's owners, writers and payload schema
               topics resolve|delegate   check a topic's policy; issue a session-key credential
+
+            Archive operators:
+              history prove|state|verify|block|serve|import
+                                        historical state and archived blocks from a state history archive, checked
+                                        against your own node (history --help)
 
             Upgrading an existing chain (every member stopped):
               cutover report|plan|mark  the stop-all cutover to this release (cutover --help)
@@ -167,6 +172,7 @@ public final class AppChainCli {
                 case "invite" -> new InviteCommand(terminal, located.get(), err).run(rest);
                 case "ui" -> new UiCommand(terminal, optional.get(), err).run(rest);
                 case "topics" -> new TopicsCommand(terminal, err).run(rest);
+                case "history" -> new HistoryCommand(terminal, err).run(rest);
                 default -> throw CliException.usage("'" + verb + "' is not available in this build yet");
             };
         } catch (CliException failure) {
@@ -197,6 +203,7 @@ public final class AppChainCli {
             case "invite" -> InviteCommand.USAGE;
             case "ui" -> UiCommand.USAGE;
             case "topics" -> TopicsCommand.APPROVE_USAGE;
+            case "history" -> HistoryCommand.USAGE;
             default -> "yano.sh appchain " + verb;
         };
     }

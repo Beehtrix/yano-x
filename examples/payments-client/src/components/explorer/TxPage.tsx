@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { FileCode2, ReceiptText, Rows3 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { ApiError, type Info, type ReceiptView, type VaultView } from '../../lib/api';
 import { formatUnits } from '../../lib/amounts';
 import { addressToBech32 } from '../../lib/bech32';
@@ -12,7 +12,7 @@ import {
 import { fromHex } from '../../lib/hex';
 import { credentialFromAddress } from '../../lib/intents';
 import { money } from '../../lib/txrow';
-import { blockHref } from '../../route';
+import { blockHref, txHref } from '../../route';
 import { usePayments } from '../../state';
 import { Badge, Copy, EmptyState, ErrorBox, Facts, Mono, Skeleton } from '../../ui';
 import { ProofCheck, Stepper } from '../common';
@@ -329,10 +329,19 @@ export function TxPage({ messageId }: { messageId: string }) {
     staleTime: Infinity,
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 2,
   });
+  // A re-sequenced message answers under its finalized copy, naming the id asked for: open the copy's page.
+  const copyHref = message.data && message.data.messageId !== messageId && message.data.resequencedFrom === messageId
+    ? txHref(message.data.messageId) : undefined;
+  useEffect(() => {
+    // Replace, not push: the old id's page holds nothing of its own, so Back skips it.
+    if (copyHref) window.location.replace(`#${copyHref.replace(/^#/, '')}`);
+  }, [copyHref]);
+  if (copyHref) return <Skeleton className="h-64 w-full" />;
   if (message.isLoading) return <Skeleton className="h-64 w-full" />;
   if (message.isError) {
     return message.error instanceof ApiError && message.error.status === 404
-      ? <EmptyState icon={<Rows3 size={18} />} title="No finalized message with this id">
+      ? <EmptyState icon={<Rows3 size={18} />} title={message.error.body.status === 'RESEQUENCED'
+          ? 'Re-sequenced, not final yet; try again' : 'No finalized message with this id'}>
         <span className="break-all font-mono">{messageId}</span></EmptyState>
       : <ErrorBox>Cannot read the message: {(message.error as Error).message}</ErrorBox>;
   }

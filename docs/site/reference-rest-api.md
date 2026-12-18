@@ -61,7 +61,7 @@ All paths below are relative to `/api/v1/app-chain/chains/{chainId}`.
 | `GET /blocks?from=&limit=` | Read | Block summaries, ascending, with `messageCount` and `certSignatures`. Defaults to a window ending at the tip. |
 | `GET /state/identity` | Read | The genesis-selected commitment profile and the current root. |
 | `GET /state/oldest-provable` | Read | `oldestProvableHeight`: the start of this node's trie-version window. Anchored versions it keeps below that still have proofs. |
-| `GET /anchor/commitment` | Read | The anchor commitment for this chain. |
+| `GET /anchor/commitment` | Read | The newest L1-confirmed anchor of this chain: `anchoredHeight`, `stateRoot`, `blockHash`, `transactionHash`, `l1Slot` and its provenance. `?height=<h>` answers the retained one at exactly that height (the node keeps its last 256 confirmed anchors); `404` `CONFIRMED_ANCHOR_UNAVAILABLE` when there is none. |
 
 ### Messages
 
@@ -137,9 +137,10 @@ Owners, registrars and claimants submit their signed commands with
 | `POST /admin/pause`, `POST /admin/resume` | Privileged | Pause or resume local submissions. |
 | `POST /admin/drain-pool` | Privileged | Drop all pending, unfinalized messages. |
 | `POST /admin/force-anchor` | Privileged | Anchor the current tip now. |
+| `POST /admin/history/drop-unreadable` | Privileged | Drop queued state history heights whose write record is missing a part or cannot be decoded. Body `{"from": H, "to": H}`; `409` if any of them reads, `400` if not all are queued. They become a gap with a `dropped-unreadable` skip note until `appchain history import` fills it. RocksDB file corruption is not repaired this way: restore the ledger. |
 | `POST /admin/anchor/bootstrap` | Privileged | One-time script-anchor bootstrap. |
 | `GET /admin/members` | Privileged | Effective member set and threshold. |
-| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"..."}`. |
+| `POST /admin/members/add`, `.../remove` | Privileged | Stage a member key in or out. Body `{"publicKey":"...", "threshold": N}`; `threshold` is optional and static mode only, applied in the same epoch. A change whose result cannot certify blocks is a `400` with code `MEMBERSHIP_QUORUM_INVALID`; adding an existing member with a different threshold is a `400` with code `MEMBERSHIP_ALREADY_MEMBER`. |
 | `POST /admin/members/reset` | Privileged | Drop the persisted member override and return to the configured list. |
 | `POST /admin/threshold` | Privileged | Set the finality threshold. Body `{"threshold": N}`. |
 | `POST /observations/reports`, `POST /observations/wake` | Privileged | Observation reports and wake-ups. |
@@ -153,6 +154,10 @@ re-executes and verifies every block. The node ends with the same roots,
 per-block entries and outcome records as the archive. It is privileged: only a
 full API key may call it. With exactly one chain configured,
 `POST /api/v1/app-chain/replay` also works.
+
+On a static-membership chain, a replay cannot cross a membership change made
+through the admin API that the node's store does not already hold: restore a
+snapshot taken after the latest change first (user guide §14.2).
 
 ```json
 {"source": "<archive ledger directory>", "toHeight": 0}
@@ -195,10 +200,11 @@ privileged.
 
 ## Pruned history
 
-A node in a pruning [storage tier](/reference/configuration/#storage-tiers)
-answers `410 Gone` with a typed body for what it no longer holds. An `archive`
-node answers all of these routes. A page read that a prune overtakes answers
-the same `410`, never a partial page or an empty body.
+In every [storage tier](/reference/configuration/#storage-tiers) a node answers
+`410 Gone` with a typed body for what it no longer holds: every tier prunes
+trie versions outside its window (`STATE_PRUNED`), and `prune-history` also
+drops block history (`PRUNED`). A page read that a prune overtakes answers the
+same `410`, never a partial page or an empty body.
 `GET /blocks/{height}` still answers `200` below the history window, with the
 header and an empty `messages` list.
 
@@ -206,8 +212,17 @@ header and an empty `messages` list.
 that is not an anchored version it keeps.
 
 ```json
-{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "..."}
+{"code": "STATE_PRUNED", "height": 120, "oldestProvableHeight": 9001, "error": "...",
+ "archiveUrl": "https://history.example.org"}
 ```
+
+`archiveUrl` is present when the node sets `storage.history.public-url`: an
+`appchain history serve` for this chain answers
+`GET /state/proof/{keyHex}?height=` there with the state proof fields (`key`,
+`committedHeight`, `presence`, `valueHex`, `stateRoot`, `proofWireHex`), each
+rebuilt and checked against the node's root for the height. It does not return
+the height's certified header (block and finality certificate); take that from
+a node.
 
 | Route | When |
 |---|---|
@@ -224,10 +239,11 @@ the history window the node names only where history starts:
 ```
 
 For a short time a message can have its body stripped while the node still
-holds its id; it then answers with its position:
+holds its id; it then answers with its position and `currentMessageId`, the id
+it is finalized under (the re-sequenced copy's id when an old id was asked):
 
 ```json
-{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
+{"code": "PRUNED", "currentMessageId": "…", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
 ```
 
 | Route | When |
@@ -239,10 +255,65 @@ holds its id; it then answers with its position:
 | `GET /outcomes/{source}/{lookupKeyHex}/proof` | The record is older than the history window, or a lookup by key alone missed on a node that dropped history. |
 | `GET /stream?fromHeight=` | `fromHeight` is given and below `bodiesRetainedFrom`. The answer is JSON with `bodiesRetainedFrom` and `historyRetainedFrom`; stream from `bodiesRetainedFrom`. An open stream that a prune overtakes is closed; reconnect from there. |
 
+An `archive` node with `storage.history.archive-bodies` strips bodies into its
+state history archive. Its `PRUNED` answers for a stripped body (the message
+routes and `GET /stream`) add `archiveUrl` when it sets
+`storage.history.public-url`; `appchain history serve` there answers
+`GET /blocks/{height}` with the height's archived messages, each checked
+against the node's stubs and then by id and signature. `GET /blocks/{height}`
+on the node reports, for every message, `messageId`, `topic`, `sender`,
+`senderSeq`, `bodyHex`, `version`, `chainId`, `expiresAt` and `authScheme`;
+below the body cursor `bodyHex` is empty and the block carries
+`"bodiesPruned": true` (with `archiveUrl` when set). A `prune-history` node
+drops a block's messages below `historyRetainedFrom`: there
+`GET /blocks/{height}` answers an empty message list with
+`"messagesPruned": true`, and `GET /blocks` marks the summary the same way (its
+`messageCount` then comes from the block's permanent entry). An empty list
+with `messagesPruned` says nothing about what the block held.
+
 `GET /status` reports the tier and its windows under `storage`: `tier`,
 `trieVersions`, `retainHeights`, `keepBlocks`, `archivePeers`,
 `oldestProvableHeight`, `pinnedHeights`, `bodiesPrunedThrough`,
-`historyPrunedThrough` and `warnings`.
+`historyPrunedThrough`, `warnings` and `history`. `storage.history` describes
+the state history archive (ADR-076): `state` (`OK`; `LAGGING` when the oldest
+queued range is past twice a sealing threshold; `DEGRADED` on a gap or while
+capture is suspended; `FAILED` when a start check or the last seal failed, with
+`failure`; or `OFF` with a `reason` outside the `archive` tier or on a
+`classic-jmt` chain), `start`, `queueBytes`, `queueMaxBytes`, `queueHeights`,
+`captureSuspended` (with `suspendedReason`), `newestSealedHeight`,
+`sealLagHeights`, `oldestQueuedAgeMs`, `segments`, `seals`, `lastSealMillis`,
+`lastSealBytes`, `lastSealHeights`, `gapCount`, `gapHeights`, `gaps` (the
+oldest 100 gap ranges, each `from`, `to` and the `skipNotes` that explain it,
+with `gapsTruncated: true` when there are more), `lastError` when there is
+one, and `dir`. A skip note's `reason` is `queue-full`, `low-free-space`,
+`free-space-sample-stale`, `record-too-large`, `encoding-failed`,
+`no-write-record`, `internal` or `dropped-unreadable`.
+
+Uploads to object stores (`storage.history.stores`) and local deletion add:
+`storeNamespace` (the chain's namespace in a store; its objects are under
+`v1/<storeNamespace>/history/`), `stores` (empty without stores; else one entry
+per store with `alias`, `type`, `state` `OK`, `FAILING` or `NOT_LISTED`,
+`segments` and `snapshots` it holds, `listedAtMs`, `uploads`, `uploadedBytes`
+and `lastError`), `storeKeyPrefix`, `uploadBacklogObjects` and
+`uploadBacklogBytes` (not yet uploaded, counted once per store), `uploads`,
+`uploadedBytes`, `lastUploadMillis`, `uploadMaxBytesPerSecond`,
+`uploadFailure` (the archive is then `DEGRADED`), `localRetention`,
+`uploadLocalMismatches` (local objects that do not match their manifests,
+skipped), `deletedSegments`, `deletedSegmentBytes`, `heldByStoreCheck` and
+`storeCheckFailure` (objects kept because a store's copy did not read back
+equal just before the delete; the archive is then `DEGRADED`), and
+`awaitingVerifySegments` with `awaitingVerifyBytes`: segments every store
+holds and `local-retention` lets go, kept only because no snapshot at or above
+them is verified yet. When these
+grow, run `appchain history verify`. A height whose only copy is in a store
+counts as covered; a part removed from a store, with no local copy, is a gap.
+With `storage.history.archive-bodies` it adds `archiveBodies`, `bodyCursor`,
+`archivedThrough` and `archivedThroughAtMs`, `bodiesArchivedFrom` (with
+`bodiesNotArchived` when bodies below it were stripped before any body part held
+them), `bodySegmentsChecked`, `bodySegmentsStoreChecked`,
+`bodySegmentsFetched`, `bodySegmentsRefused`, `bodyLastError`, `stripHeld` and
+`stripHeldBy` (what holds the strip), and `bodyArchiveDegraded` when no store
+is configured (the archive is then `DEGRADED`).
 
 ## Submission semantics
 
@@ -287,9 +358,18 @@ only. If gossip drops it and a later message from this node is finalized first,
 the node re-sequences it: it signs the same topic, body and expiry again under
 a new seq. Its message id then changes, and `GET /messages/{id}` on this node
 points to the new id; the proof routes answer `404` with `status` and
-`currentMessageId`, so fetch the proof under `currentMessageId`. The alias is
-per node, in memory, and gone at the message's expiry or a restart, so a plain
-`404` for an id that was answered `202` does not prove it was not included. Ids
+`currentMessageId`, so fetch the proof under `currentMessageId`. `RESEQUENCED`
+only names the current id; it is not a claim that the message is still
+pending. Read the result under `currentMessageId`; the answer there (final,
+`404` after expiry = not included under that id, or `410` `PRUNED`) is the
+answer for the message. `GET /messages/{id}` is the one resolver of an old id:
+every other route keyed by a message id (proofs, `evidence/{id}`,
+`topics/receipts/{id}`, and the ledgers' own receipt routes) is keyed by the
+current id, and the framework routes answer an old id with the same `404`
+`status` and `currentMessageId`. The alias is
+per node, in memory, kept past the message's expiry (bounded, oldest out
+first) and gone on a restart, so a plain `404` for an id that was answered
+`202` does not prove it was not included. Ids
 inside the body, such as a payment's intent id, never change; a non-idempotent
 application must carry its own idempotency key in the body, or set
 `message.resequence.max-attempts: 0` for stable ids. A message admission now

@@ -148,6 +148,13 @@ public interface AppChainGateway {
     java.util.Optional<AppBlock> block(long height);
 
     /**
+     * The message under {@code messageId} in the finalized block at {@code height}, read without decoding the
+     * block's other messages (a lookup by id); empty when no block is stored at that height.
+     */
+    java.util.Optional<org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec.MessageLookup> blockMessage(
+            long height, byte[] messageId);
+
+    /**
      * Export a destination-independent commitment to an already finalized local block.
      * Empty when the block or genesis identity is unavailable. This envelope does not
      * itself prove finality: external verifiers still need the certificate/evidence and
@@ -265,6 +272,14 @@ public interface AppChainGateway {
      */
     default long historyRetainedFrom() {
         return 1;
+    }
+
+    /**
+     * Where an {@code appchain history serve} for this chain answers (ADR-076 D8, Q8: the node-local
+     * {@code storage.history.public-url}); a history route adds it to {@code STATE_PRUNED}. Empty when none is set.
+     */
+    default java.util.Optional<String> stateHistoryPublicUrl() {
+        return java.util.Optional.empty();
     }
 
     /**
@@ -621,6 +636,20 @@ public interface AppChainGateway {
     }
 
     /**
+     * The state history archive's queue repair (ADR-076 D3, D6, admin action): drops the queued heights
+     * {@code from..to}, each of whose write record cannot be read, so the sealer seals the rest. They become a gap
+     * with a {@code dropped-unreadable} skip note, which {@code storage.history} reports as {@code DEGRADED} until
+     * {@code appchain history import} fills it.
+     * @return the dropped range and the skip note's reason
+     * @throws UnsupportedOperationException if this node keeps no state history archive
+     * @throws IllegalArgumentException      if the range is invalid or not all queued
+     * @throws IllegalStateException         if a height of the range reads (nothing is dropped)
+     */
+    default java.util.Map<String, Object> dropUnreadableHistory(long from, long to) {
+        throw new UnsupportedOperationException("This node keeps no state history archive");
+    }
+
+    /**
      * Bootstrap the script anchor (ADR app-layer/008.4, admin action): mint
      * the one-shot state-thread NFT and lock the initial datum at the anchor
      * validator. Only valid on the anchor leader with {@code anchor.mode:
@@ -648,13 +677,19 @@ public interface AppChainGateway {
     /** The effective finality threshold (config or rotated override). */
     int effectiveThreshold();
 
-    /** Stage 1: accept a new member key (idempotent). */
-    void addMember(String publicKeyHex);
+    /**
+     * Accept a new member key (idempotent). In static mode a {@code threshold} above 0 is applied in the same
+     * epoch; {@code 0} keeps the current threshold, and governed mode accepts only {@code 0}.
+     */
+    void addMember(String publicKeyHex, int threshold);
 
-    /** Stage 3: retire a key. Rejects removing the proposer or dropping below threshold. */
-    void removeMember(String publicKeyHex);
+    /**
+     * Retire a key, with an optional new threshold as for {@link #addMember}. Rejects removing the proposer or a
+     * result that cannot certify blocks.
+     */
+    void removeMember(String publicKeyHex, int threshold);
 
-    /** Stage 2: adjust the finality threshold within [1, members]. */
+    /** Adjust the finality threshold; the result must be able to certify blocks. */
     void setThreshold(int threshold);
 
     /**

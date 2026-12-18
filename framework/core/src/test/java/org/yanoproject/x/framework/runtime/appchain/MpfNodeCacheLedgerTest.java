@@ -33,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The node cache inside the MPF backend: roots, reads and proofs are the same with it on, off and nearly full, across
- * blocks, pruning and a restart; and each lifecycle rule (candidate overlay, durable-only admission, prune clear,
+ * blocks, pruning and a restart; and each lifecycle rule (candidate overlay, durable-only admission, prune drop,
  * integrity from disk) holds.
  */
 class MpfNodeCacheLedgerTest {
@@ -94,7 +94,7 @@ class MpfNodeCacheLedgerTest {
             MpfNodeCache.Stats full = ledgers[0].mpfNodeCache().orElseThrow().stats();
             MpfNodeCache.Stats tiny = ledgers[2].mpfNodeCache().orElseThrow().stats();
             assertThat(full.hits()).isPositive();
-            assertThat(full.clears()).as("the prune at 60 and 90 cleared the cache").isEqualTo(2);
+            assertThat(full.clears()).as("the prunes at 60 and 90 drop only the nodes they deleted").isZero();
             assertThat(tiny.evictions()).isPositive();
             assertThat(tiny.bytes()).isLessThanOrEqualTo(TINY);
             assertThat(ledgers[1].mpfNodeCache().orElseThrow().stats().entries()).isZero();
@@ -147,7 +147,7 @@ class MpfNodeCacheLedgerTest {
     }
 
     @Test
-    void aPruneClearsTheCache(@TempDir Path directory) {
+    void aPruneDropsExactlyTheDeletedNodesFromTheCache(@TempDir Path directory) {
         try (AppLedgerStore ledger = open(directory, MpfNodeCache.DEFAULT_MAX_BYTES)) {
             List<byte[]> roots = new ArrayList<>();
             for (int height = 1; height <= 8; height++) {
@@ -162,7 +162,8 @@ class MpfNodeCacheLedgerTest {
             assertThat(ledger.mpfNodeStore().get(roots.get(1))).as("the old root was swept").isNull();
             assertThat(cache.contains(roots.get(1))).as("and no cached copy outlives it").isFalse();
             assertThat(cache.get(roots.get(1))).isNull();
-            assertThat(cache.stats().clears()).isEqualTo(1);
+            assertThat(cache.contains(roots.get(7))).as("a retained root stays cached").isTrue();
+            assertThat(cache.stats().clears()).isZero();
             // A pruned height is refused by the watermark, before any trie read.
             assertThat(ledger.stateBackend().get(2, bytes("key-2"))).isEmpty();
             assertThat(ledger.stateBackend().prove(2, bytes("key-2"))).isEmpty();

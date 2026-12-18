@@ -97,8 +97,9 @@ watermark are supported by the client, but configuration rejects it when
 
 MPF reachability pruning follows the node's storage tier (ADR-071 D9, `storage.tier`; see the
 [user guide](../APP_CHAIN_USER_GUIDE.md) §13). It is node-local and does not change the commitment
-identity. `archive` (the default) keeps every version; an operator opts into pruning with the `prune-proofs`
-tier, which prunes trie versions only, or `prune-history`, which also prunes block history:
+identity. Every tier prunes trie versions outside its window: `archive` (the default, a 2,000-height window) keeps
+every block and records each block's state writes for the state history archive (ADR-076), `prune-proofs` (a
+10,000-height window) keeps every block, and `prune-history` also prunes block history:
 
 ```yaml
 storage:
@@ -110,8 +111,10 @@ state:
 ```
 
 The node retains every root in the configured contiguous height horizon, advances
-`oldestProvableHeight` before destructive work, verifies each retained root after the sweep, and
-compacts the MPF column family. A failure disables further pruning for that runtime generation and
+`oldestProvableHeight` before destructive work, and verifies each retained root after the sweep. The
+pass runs in the background: blocks, reads and proofs do not wait for it. Disk space comes back as
+RocksDB's automatic compaction processes the deletes, so the MPF column family shrinks after the pass
+completes, not at its end. A failure disables further pruning for that runtime generation and
 is reported under `stateCommitment.proofPruning`; consensus continues. Cardano History is
 append-only, so a recent retained root still proves facts from older epochs even when the node no
 longer generates a proof against an older anchor height. Already-issued proofs remain verifiable.

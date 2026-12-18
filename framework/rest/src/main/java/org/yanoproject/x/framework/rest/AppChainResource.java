@@ -257,8 +257,8 @@ public class AppChainResource {
     @GET
     @Operation(hidden = true)
     @Path("anchor/commitment")
-    public Response latestAnchorCommitment() {
-        return singleChain().latestAnchorCommitment();
+    public Response anchorCommitment(@QueryParam("height") String height) {
+        return singleChain().anchorCommitment(height);
     }
 
     @GET
@@ -967,9 +967,25 @@ public class AppChainResource {
                             entry.put("sender", HexUtil.encodeHexString(m.getSender()));
                             entry.put("senderSeq", m.getSenderSeq());
                             entry.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            // The stub fields a stripped block keeps (ADR-076 D11): appchain history block
+                            // checks archived messages against them.
+                            entry.put("version", m.getVersion());
+                            entry.put("chainId", m.getChainId());
+                            entry.put("expiresAt", m.getExpiresAt());
+                            entry.put("authScheme", m.getAuthScheme());
                             msgs.add(entry);
                         }
                         result.put("messages", msgs);
+                        if (b.height() < gateway.historyRetainedFrom()) {
+                            // ADR-071 D9: this node dropped the block's messages; an empty list here says nothing
+                            // about what the block held.
+                            result.put("messagesPruned", true);
+                        }
+                        if (b.height() < gateway.bodiesRetainedFrom()) {
+                            // ADR-071 D9, ADR-076 D11: the messages are stubs; their bodies were stripped here.
+                            result.put("bodiesPruned", true);
+                            withArchiveUrl(result);
+                        }
                         return Response.ok(result).build();
                     })
                     .orElse(Response.status(Response.Status.NOT_FOUND)
@@ -1003,6 +1019,10 @@ public class AppChainResource {
                     summary.put("timestamp", b.timestamp());
                     summary.put("stateRoot", HexUtil.encodeHexString(b.stateRoot()));
                     summary.put("messageCount", messageCount(b));
+                    if (b.height() < gateway.historyRetainedFrom()) {
+                        // ADR-071 D9: this node dropped the block's messages; their count is from its entry.
+                        summary.put("messagesPruned", true);
+                    }
                     summary.put("certSignatures", b.cert().signatures().size());
                     page.add(summary);
                 });
@@ -1014,7 +1034,7 @@ public class AppChainResource {
         /**
          * Lookup one finalized message by id: position + full content. An id this node accepted but re-sequenced
          * (ADR app-layer/008.1.1, I1.2b) answers with the finalized message under its new id and
-         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while that is pending;
+         * {@code resequencedFrom}, or 404 with {@code status} and {@code currentMessageId} while none is final here;
          * an accepted id dropped as stale answers 410 {@code DROPPED_STALE}.
          */
         @GET
@@ -1094,20 +1114,37 @@ public class AppChainResource {
          * bodies). The id and position stay known; the content comes from an archive node.
          */
         private Response bodyPruned(String normalizedId, long height) {
-            return Response.status(Response.Status.GONE).entity(Map.of("code", "PRUNED",
-                    "height", height, "bodiesRetainedFrom", gateway.bodiesRetainedFrom(),
-                    "historyRetainedFrom", gateway.historyRetainedFrom(),
-                    "error", "Message " + normalizedId + " is finalized at height " + height
-                            + ", whose message bodies were pruned on this node; an archive node serves them")).build();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", "PRUNED");
+            body.put("currentMessageId", normalizedId);
+            body.put("height", height);
+            body.put("bodiesRetainedFrom", gateway.bodiesRetainedFrom());
+            body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+            body.put("error", "Message " + normalizedId + " is finalized at height " + height
+                    + ", whose message bodies were pruned on this node; an archive node serves them");
+            // ADR-076 D11: an archive node that stripped the body into its state history archive names where
+            // appchain history serve answers for it.
+            withArchiveUrl(body);
+            return Response.status(Response.Status.GONE).entity(body).build();
         }
 
         /** ADR-071 D9: state at a height outside this node's trie-version window and not an anchored version it keeps. */
         private Response statePruned(long height) {
-            return Response.status(Response.Status.GONE)
-                    .entity(Map.of("code", "STATE_PRUNED", "height", height,
-                            "oldestProvableHeight", safeOldestProvableHeight(gateway),
-                            "error", "State at height " + height + " was pruned on this node"))
-                    .build();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("code", "STATE_PRUNED");
+            body.put("height", height);
+            body.put("oldestProvableHeight", safeOldestProvableHeight(gateway));
+            body.put("error", "State at height " + height + " was pruned on this node");
+            withArchiveUrl(body);
+            return Response.status(Response.Status.GONE).entity(body).build();
+        }
+
+        /**
+         * ADR-076 D8: {@code archiveUrl}, where an {@code appchain history serve} for this chain answers historical
+         * state, when the node advertises one ({@code storage.history.public-url}).
+         */
+        private void withArchiveUrl(Map<String, Object> body) {
+            gateway.stateHistoryPublicUrl().ifPresent(url -> body.put("archiveUrl", url));
         }
 
         /**
@@ -1118,12 +1155,15 @@ public class AppChainResource {
         private Optional<Response> streamPruned(long fromHeight) {
             long retainedFrom = gateway.bodiesRetainedFrom();
             if (retainedFrom > 1 && fromHeight < retainedFrom) {
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("code", "PRUNED");
+                body.put("bodiesRetainedFrom", retainedFrom);
+                body.put("historyRetainedFrom", gateway.historyRetainedFrom());
+                body.put("error", "Messages before height " + retainedFrom
+                        + " were pruned on this node; stream from height " + retainedFrom + " on");
+                withArchiveUrl(body);
                 return Optional.of(Response.status(Response.Status.GONE).type(MediaType.APPLICATION_JSON_TYPE)
-                        .entity(Map.of("code", "PRUNED", "bodiesRetainedFrom", retainedFrom,
-                                "historyRetainedFrom", gateway.historyRetainedFrom(),
-                                "error", "Messages before height " + retainedFrom
-                                        + " were pruned on this node; stream from height " + retainedFrom + " on"))
-                        .build());
+                        .entity(body).build());
             }
             return Optional.empty();
         }
@@ -1171,30 +1211,28 @@ public class AppChainResource {
             return gateway.messageHeight(messageId)
                     .flatMap(height -> height < gateway.bodiesRetainedFrom()
                             ? Optional.of(bodyPruned(normalizedId, height))
-                            : gateway.block(height).map(b -> {
+                            // Only this message is decoded, not the whole block (a lookup by id).
+                            : gateway.blockMessage(height, messageId).map(b -> {
                         // A prune during the read may have stripped the block (ADR-071 D9): read the horizon again
                         // rather than answer an empty body or an inconsistent index.
                         if (height < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, height);
                         }
-                        int index = 0;
-                        for (var m : b.messages()) {
-                            if (m.getMessageIdHex().equalsIgnoreCase(normalizedId)) {
-                                Map<String, Object> result = new LinkedHashMap<>();
-                                if (resequencedFrom != null) {
-                                    result.put("resequencedFrom", resequencedFrom);
-                                }
-                                result.put("messageId", m.getMessageIdHex());
-                                result.put("chainId", b.chainId());
-                                result.put("height", height);
-                                result.put("index", index);
-                                result.put("topic", m.getTopic());
-                                result.put("sender", HexUtil.encodeHexString(m.getSender()));
-                                result.put("senderSeq", m.getSenderSeq());
-                                result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
-                                return Response.ok(result).build();
+                        if (b.held()) {
+                            var m = b.message();
+                            Map<String, Object> result = new LinkedHashMap<>();
+                            if (resequencedFrom != null) {
+                                result.put("resequencedFrom", resequencedFrom);
                             }
-                            index++;
+                            result.put("messageId", m.getMessageIdHex());
+                            result.put("chainId", b.chainId());
+                            result.put("height", height);
+                            result.put("index", b.index());
+                            result.put("topic", m.getTopic());
+                            result.put("sender", HexUtil.encodeHexString(m.getSender()));
+                            result.put("senderSeq", m.getSenderSeq());
+                            result.put("bodyHex", HexUtil.encodeHexString(m.getBody()));
+                            return Response.ok(result).build();
                         }
                         return Response.status(Response.Status.NOT_FOUND)
                                 .entity(Map.of("error", "Message index inconsistent for " + normalizedId)).build();
@@ -1260,6 +1298,10 @@ public class AppChainResource {
             try {
                 lookup = gateway.effectProof(height, ordinal);
             } catch (IllegalStateException e) {
+                if (height >= 1 && height <= gateway.tipHeight() && !gateway.stateRetained(height)) {
+                    // ADR-071 D9: the proof needs the trie version of its height, which this node pruned.
+                    return statePruned(height);
+                }
                 return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
                         .entity(Map.of("code", "EFFECT_PROOF_INCONSISTENT",
                                 "error", e.getMessage())).build();
@@ -1371,9 +1413,12 @@ public class AppChainResource {
                             "rootHeight", root, "error", "The requested root precedes the record")).build();
                 }
                 case STATE_PRUNED -> {
-                    return Response.status(Response.Status.GONE).entity(Map.of("code", "STATE_PRUNED",
-                            "rootHeight", root, "error", "State proofs at that root were pruned on this node"))
-                            .build();
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("code", "STATE_PRUNED");
+                    body.put("rootHeight", root);
+                    body.put("error", "State proofs at that root were pruned on this node");
+                    withArchiveUrl(body);
+                    return Response.status(Response.Status.GONE).entity(body).build();
                 }
                 case PRUNED -> {
                     return historyPruned("Outcome records before height " + gateway.historyRetainedFrom()
@@ -1560,7 +1605,11 @@ public class AppChainResource {
 
         // --- Key rotation (ADR 006 E4.5): staged, operator-coordinated ---
 
-        public record MemberRequest(String publicKey) {
+        /** {@code threshold}: static mode only, applied in the same epoch; absent or 0 keeps the current one. */
+        public record MemberRequest(String publicKey, Integer threshold) {
+            int thresholdOrKeep() {
+                return threshold == null ? 0 : threshold;
+            }
         }
 
         public record ThresholdRequest(int threshold) {
@@ -1582,7 +1631,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.addMember(request.publicKey());
+                gateway.addMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1598,7 +1647,7 @@ public class AppChainResource {
                 return badRequest("'publicKey' is required");
             }
             try {
-                gateway.removeMember(request.publicKey());
+                gateway.removeMember(request.publicKey(), request.thresholdOrKeep());
                 return listMembers();
             } catch (MembershipChangeRejectedException e) {
                 return membershipRejected(e);
@@ -1613,6 +1662,8 @@ public class AppChainResource {
             try {
                 gateway.resetMembers();
                 return listMembers();
+            } catch (MembershipChangeRejectedException e) {
+                return membershipRejected(e);
             } catch (IllegalStateException | IllegalArgumentException e) {
                 return badRequest(e.getMessage());
             }
@@ -1716,6 +1767,31 @@ public class AppChainResource {
                 boolean wasActive = gateway.clearPublicationOverride();
                 return Response.ok(Map.of("chainId", gateway.chainId(), "overrideWasActive", wasActive)).build();
             } catch (UnsupportedOperationException e) {
+                throw jsonError(Response.Status.CONFLICT, e.getMessage());
+            }
+        }
+
+        /**
+         * ADR-076: drops queued state history heights whose write record cannot be read, {@code {from, to}}; 409 if
+         * any of them reads or this node keeps no archive, 400 for a range that is not all queued. The heights become
+         * a gap ({@code DEGRADED}) for {@code appchain history import} to fill.
+         */
+        @POST
+        @Path("admin/history/drop-unreadable")
+        public Response dropUnreadableHistory(Map<String, Object> request) {
+            Object from = request == null ? null : request.get("from");
+            Object to = request == null ? null : request.get("to");
+            if (!(from instanceof Number first) || !(to instanceof Number last)) {
+                throw jsonError(Response.Status.BAD_REQUEST, "body must be {\"from\": <height>, \"to\": <height>}");
+            }
+            try {
+                Map<String, Object> result = new java.util.LinkedHashMap<>();
+                result.put("chainId", gateway.chainId());
+                result.putAll(gateway.dropUnreadableHistory(first.longValue(), last.longValue()));
+                return Response.ok(result).build();
+            } catch (IllegalArgumentException e) {
+                throw jsonError(Response.Status.BAD_REQUEST, e.getMessage());
+            } catch (UnsupportedOperationException | IllegalStateException e) {
                 throw jsonError(Response.Status.CONFLICT, e.getMessage());
             }
         }
@@ -1843,6 +1919,11 @@ public class AppChainResource {
                             .build())
                     .orElseGet(() -> {
                         String normalizedId = HexUtil.encodeHexString(messageId);
+                        PendingMessageStatus pending = gateway.pendingMessageStatus(messageId).orElse(null);
+                        if (pending != null) {
+                            // Re-sequenced or not yet final here (ADR 008.1.1): status and currentMessageId.
+                            return notFinalized(normalizedId, pending, false);
+                        }
                         Optional<Long> held = gateway.messageHeight(messageId);
                         if (held.isPresent() && held.get() < gateway.bodiesRetainedFrom()) {
                             return bodyPruned(normalizedId, held.get());
@@ -2072,15 +2153,26 @@ public class AppChainResource {
                     .orElse(null));
         }
 
-        /** The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. */
+        /**
+         * The receipt of a registry or governance command, kept until {@code max-command-ms} after inclusion. Keyed by
+         * the id the command was finalized under: for an id this node re-sequenced (ADR 008.1.1) a miss answers 404
+         * with {@code status} and {@code currentMessageId}.
+         */
         @GET
         @Path("topics/receipts/{messageId}")
         public Response topicReceipt(@PathParam("messageId") String messageId) {
             if (messageId == null || !messageId.matches("[0-9a-fA-F]{64}")) {
                 return badRequest("message id must be 32 bytes of hex");
             }
-            return topicRead(state -> state.receipt(messageId.toLowerCase(Locale.ROOT))
-                    .<Object>map(receipt -> receipt).orElse(null));
+            String normalizedId = messageId.toLowerCase(Locale.ROOT);
+            Response found = topicRead(state -> state.receipt(normalizedId).<Object>map(receipt -> receipt)
+                    .orElse(null));
+            if (found.getStatus() != Response.Status.NOT_FOUND.getStatusCode()) {
+                return found;
+            }
+            return gateway.pendingMessageStatus(HexUtil.decodeHexString(normalizedId))
+                    .map(pending -> notFinalized(normalizedId, pending, false))
+                    .orElse(found);
         }
 
         /**
@@ -2681,33 +2773,62 @@ public class AppChainResource {
             return Response.ok(result).build();
         }
 
+        /**
+         * The newest L1-confirmed anchor, or with {@code height} the retained one at exactly that height (ADR-076 D8:
+         * {@code appchain history prove --anchor}).
+         */
         @GET
         @Path("anchor/commitment")
-        public Response latestAnchorCommitment() {
+        public Response anchorCommitment(@QueryParam("height") String height) {
+            if (height == null) {
+                return latestAnchorCommitment();
+            }
+            long anchored;
+            try {
+                anchored = Long.parseLong(height);
+            } catch (NumberFormatException invalid) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            if (anchored <= 0) {
+                return badRequest("Anchor height must be a positive number");
+            }
+            return gateway.anchorCommitment(anchored)
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
+                    .orElse(Response.status(Response.Status.NOT_FOUND)
+                            .entity(Map.of(
+                                    "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
+                                    "height", anchored,
+                                    "error", "No retained L1-confirmed anchor at height " + anchored))
+                            .build());
+        }
+
+        Response latestAnchorCommitment() {
             return gateway.latestAnchorCommitment()
-                    .map(commitment -> {
-                        Map<String, Object> result = new LinkedHashMap<>();
-                        result.put("chainId", commitment.chainId());
-                        result.put("mode", commitment.mode());
-                        result.put("anchoredHeight", commitment.anchoredHeight());
-                        result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
-                        result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
-                        result.put("transactionHash", commitment.transactionHash());
-                        result.put("l1Slot", commitment.l1Slot());
-                        optionalStateIdentity(gateway).ifPresent(identity -> result.put(
-                                "stateCommitment", commitmentView(identity,
-                                        commitment.anchoredHeight(), commitment.stateRoot(),
-                                        safeOldestProvableHeight(gateway))));
-                        result.put("provenance", "L1-confirmed by this node");
-                        result.put("trustWarning", "Verify the Cardano transaction and anchor "
-                                + "payload/datum independently before trusting this root");
-                        return Response.ok(result).build();
-                    })
+                    .map(commitment -> Response.ok(anchorCommitmentView(commitment)).build())
                     .orElse(Response.status(Response.Status.NOT_FOUND)
                             .entity(Map.of(
                                     "code", "CONFIRMED_ANCHOR_UNAVAILABLE",
                                     "error", "No L1-confirmed anchor is available for this chain"))
                             .build());
+        }
+
+        private Map<String, Object> anchorCommitmentView(AppAnchorCommitment commitment) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("chainId", commitment.chainId());
+            result.put("mode", commitment.mode());
+            result.put("anchoredHeight", commitment.anchoredHeight());
+            result.put("stateRoot", HexUtil.encodeHexString(commitment.stateRoot()));
+            result.put("blockHash", HexUtil.encodeHexString(commitment.blockHash()));
+            result.put("transactionHash", commitment.transactionHash());
+            result.put("l1Slot", commitment.l1Slot());
+            optionalStateIdentity(gateway).ifPresent(identity -> result.put(
+                    "stateCommitment", commitmentView(identity,
+                            commitment.anchoredHeight(), commitment.stateRoot(),
+                            safeOldestProvableHeight(gateway))));
+            result.put("provenance", "L1-confirmed by this node");
+            result.put("trustWarning", "Verify the Cardano transaction and anchor "
+                    + "payload/datum independently before trusting this root");
+            return result;
         }
 
         static Map<String, Object> commitmentView(

@@ -9,6 +9,7 @@ import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.address.AddressProvider;
 import com.bloxbean.cardano.client.address.Credential;
 import com.bloxbean.cardano.client.api.TransactionProcessor;
+import com.bloxbean.cardano.client.api.exception.InsufficientBalanceException;
 import com.bloxbean.cardano.client.api.model.Amount;
 import com.bloxbean.cardano.client.api.model.EvaluationResult;
 import com.bloxbean.cardano.client.api.model.ProtocolParams;
@@ -49,6 +50,7 @@ import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
 import org.yanoproject.x.framework.publication.PublicationPointerV1;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
@@ -178,7 +180,7 @@ final class ScriptAnchorService {
     private static final String META_ANCHOR_TX = "anchor_last_tx";
     private static final String META_ANCHOR_SLOT = "anchor_last_slot";
     private static final String META_ANCHOR_FROM = "anchor_last_from_height";
-    private static final String META_ANCHOR_HISTORY = "anchor_confirmation_history_v1";
+    private static final String META_ANCHOR_HISTORY = AnchorConfirmations.META_KEY;
     // Script-anchor identity meta (008.4)
     private static final String META_SCRIPT_POLICY_ID = "anchor_script_policy_id";
     private static final String META_SCRIPT_HASH = "anchor_script_hash";
@@ -199,6 +201,8 @@ final class ScriptAnchorService {
     private static final String META_SCRIPT_OBSERVED_BOOTSTRAP = "anchor_script_observed_bootstrap_v1";
     /** ADR-059 D8g §1 (r28): the L1 time ({@code updatedAtMs}) of the last confirmed height advance, for root age. */
     private static final String META_LAST_ROOT_ADVANCE_MS = "anchor_last_root_advance_l1_ms";
+    /** ADR-071 I14: the targets this member co-signed and still keeps (see {@link CosignedTargets}). */
+    static final String META_COSIGNED_TARGETS = "anchor_script_cosigned_targets_v1";
     private static final int MAX_ADOPTION_TXS = 8;
 
     private final String chainId;
@@ -221,6 +225,10 @@ final class ScriptAnchorService {
     private final Network network;
     private final SecretKey walletKey;
     private final Address walletAddress;
+    /** The leader's wallet balance, fee and runway signals; null on a member that pays no fees. */
+    private final AnchorWalletRunway runway;
+    /** Kept back from the runway: QuickTx's default collateral (DEFAULT_COLLATERAL_AMT, 5 ADA) each advance needs. */
+    static final long SCRIPT_RUNWAY_RESERVE_LOVELACE = 5_000_000;
     private final Logger log;
 
     /** Node-tracked protocol params (CCL model); null values → Conway defaults. */
@@ -233,8 +241,11 @@ final class ScriptAnchorService {
     private final Object anchorLock = new Object();
     private volatile PendingBootstrap pendingBootstrap;
     private volatile PendingCosign pendingCosign;
-    /** The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them. */
-    private final CosignedTargets cosignedTargets = new CosignedTargets();
+    /**
+     * The targets of the advances this member co-signed (ADR-071 I14), pinned until an L1-stable anchor passes them.
+     * Recorded in ledger meta, so a restart keeps them.
+     */
+    private final CosignedTargets cosignedTargets;
     private volatile PendingSubmit pendingSubmit;
     /** Confirmations are written only while this holds (ADR-038 D8b rule 9: not while reconciling). */
     private volatile BooleanSupplier completionGate = () -> true;
@@ -320,6 +331,10 @@ final class ScriptAnchorService {
         // I74 (ADR-072): coin selection never picks the pinned seed; only the pinned bootstrap spends it.
         this.cclUtxoSupplier = new NodeUtxoSupplier(utxoStateSupplier, this::notPinnedSeed);
         this.log = log;
+        this.cosignedTargets = ledger == null ? new CosignedTargets() : new CosignedTargets(
+                AnchorService.decodeHeights(ledger.metaBytes(META_COSIGNED_TARGETS)),
+                heights -> ledger.metaPutAll(Map.of(),
+                        Map.of(META_COSIGNED_TARGETS, AnchorService.encodeHeights(heights))));
         if (leader) {
             byte[] seed = HexUtil.decodeHexString(anchorConfig.signingKeyHex().trim());
             if (seed.length != 32)
@@ -333,9 +348,11 @@ final class ScriptAnchorService {
                 throw new IllegalArgumentException("Invalid anchor signing key", e);
             }
             log.info("App-chain script-anchor wallet address: {}", walletAddress.getAddress());
+            this.runway = new AnchorWalletRunway(walletAddress.getAddress(), SCRIPT_RUNWAY_RESERVE_LOVELACE, log);
         } else {
             this.walletKey = null;
             this.walletAddress = null;
+            this.runway = null;
         }
     }
 
@@ -379,6 +396,14 @@ final class ScriptAnchorService {
 
     void setRoundClock(LongSupplier clock) {
         this.roundClock = Objects.requireNonNull(clock, "clock");
+    }
+
+    /**
+     * The latest L1-stable anchored height ({@code 0} while unknown): it bounds the anchored heights recorded when
+     * they leave the confirmation journal (ADR-071 I14). {@link #wirePublication} wires the same value.
+     */
+    void wireStableAnchoredHeight(LongSupplier stableAnchoredHeight) {
+        this.stableAnchoredHeight = Objects.requireNonNull(stableAnchoredHeight, "stableAnchoredHeight");
     }
 
     /**
@@ -1098,9 +1123,25 @@ final class ScriptAnchorService {
                 log.warn("Script-anchor: {}", lastError);
                 return;
             }
-            BuiltAdvance built = buildAdvanceTx(signers);
+            BuiltAdvance built;
+            try {
+                built = buildAdvanceTx(signers);
+            } catch (Exception buildFailure) {
+                if (!insufficientFunds(buildFailure)) {
+                    throw buildFailure;
+                }
+                // Nothing reached L1 and no round started: the due round is tried again on every tick until a
+                // top-up arrives, with no restart.
+                lastError = AnchorService.insufficientFundsError(walletAddress.getAddress());
+                runway.insufficientFunds();
+                return;
+            }
             if (built == null)
                 return; // nothing to anchor / anchor UTxO not visible yet
+            runway.funded();
+            if (AnchorService.insufficientFundsError(walletAddress.getAddress()).equals(lastError)) {
+                lastError = null; // funded again: the stall is over even if this round goes no further
+            }
             // Owner self-check (ADR-059 D8h §1, I28): the leader applies the members' body
             // rules to its own body before signing it.
             BodyRefusal refusal = bodyHazard(built.tx().getBody(), built.anchorUtxo(),
@@ -1123,6 +1164,13 @@ final class ScriptAnchorService {
                 return;
             }
 
+            // ADR-071 I14: the leader's own target is registered before it signs, as a member's is.
+            if (!holdTargetForSigning(built.next().height(), built.next().height() == built.prev().height())) {
+                lastError = "Script-anchor target " + built.next().height()
+                        + " has no stored state version on this node — round not started";
+                log.info("Script-anchor: {}", lastError);
+                return;
+            }
             AnchorPublicationGate bindGate = publication;
             if (bindGate != null && built.next().height() != built.prev().height()) {
                 // P4-1: an attestation counts only if the transaction carrying field 7 is the one that confirms.
@@ -1216,6 +1264,7 @@ final class ScriptAnchorService {
             pendingCosign = null;
             pendingSubmit = new PendingSubmit(cosign.fromHeight(), cosign.toHeight(), txHash,
                     roundClock.getAsLong());
+            runway.submitted(pendingSubmit.submittedAt(), tx.getBody().getFee().longValue());
             retryNotBeforeMs = 0L;
             lastError = null;
             lastCosignRefusal = null;
@@ -1577,6 +1626,8 @@ final class ScriptAnchorService {
         List<Amount> continuing = new ArrayList<>();
         continuing.add(Amount.lovelace(anchorUtxo.lovelace()));
         continuing.add(Amount.asset(threadUnit, BigInteger.ONE));
+        // The wallet pays this round's fee and collateral: its spendable balance, from the selection's own view.
+        runway.observeBalance(usableWalletUtxos().stream().mapToLong(u -> u.lovelace().longValue()).sum());
 
         ScriptTx scriptTx = new ScriptTx()
                 .collectFrom(NodeUtxoSupplier.toCcl(anchorUtxo), BigIntPlutusData.of(0))
@@ -1746,12 +1797,35 @@ final class ScriptAnchorService {
                 }
             }
         }
-        // ADR-071 I14: the target this member signed stays pinned while a transaction for it can still confirm.
-        cosignedTargets.add(target.height());
+        // ADR-071 I14: the target this member signs stays pinned while a transaction for it can still confirm.
+        if (!holdTargetForSigning(target.height(), heartbeat)) {
+            log.info("Script-anchor: state version at height {} is not stored on this node — not signing",
+                    target.height());
+            return;
+        }
         byte[] witnessSig = memberSigner.sign(bodyHash);
         diffuser.accept(TOPIC_SIG, encodeSignature(bodyHash, witnessSig));
         log.info("Script-anchor: verified advance body {} — witness sent (member {})",
                 HexUtil.encodeHexString(bodyHash), selfHex.substring(0, 8));
+    }
+
+    /**
+     * ADR-071 I14: registers {@code height} as a co-signed target, then confirms, under the state lock, that its trie
+     * version is still stored. Registration comes first: a prune pass that reads its pins later keeps the version, and
+     * one already under way is visible to the check.
+     */
+    boolean holdCosignedTarget(long height) {
+        cosignedTargets.add(height);
+        return ledger.stateRetainedNow(height);
+    }
+
+    /**
+     * Whether this node signs an advance to {@code height}: the target is always registered
+     * ({@link #holdCosignedTarget}); an advance to a new height is signed only while its version is stored, and a
+     * heartbeat, which anchors no new height, is signed either way.
+     */
+    boolean holdTargetForSigning(long height, boolean heartbeat) {
+        return holdCosignedTarget(height) || heartbeat;
     }
 
     /**
@@ -2364,10 +2438,10 @@ final class ScriptAnchorService {
                 return;
             }
             long fromHeight = observed.datumHeight() > 0 ? 1L : 0L;
-            AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+            AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                     fromHeight, observed.datumHeight(), observed.txHash(), observed.l1Slot(),
                     anchoredBlockHash, observed.l1BlockHash());
-            List<AnchorService.Confirmation> history = historyWith(confirmation);
+            List<AnchorConfirmations.Confirmation> history = historyWith(confirmation);
             Map<String, Long> longs = new LinkedHashMap<>();
             longs.put(META_SCRIPT_BOOTSTRAP_SLOT, observed.l1Slot());
             longs.put(META_SCRIPT_IDENTITY_ADOPTED, 0L);
@@ -2386,7 +2460,7 @@ final class ScriptAnchorService {
             bytes.put(META_SCRIPT_CANDIDATE_BASE_TX, new byte[0]);
             bytes.put(META_ANCHOR_BLOCK_HASH, anchoredBlockHash);
             bytes.put(META_ANCHOR_TX, observed.txHash().getBytes(StandardCharsets.UTF_8));
-            bytes.put(META_ANCHOR_HISTORY, AnchorService.ConfirmationHistory.encode(history));
+            bytes.put(META_ANCHOR_HISTORY, AnchorConfirmations.encode(history));
             bytes.put(META_SCRIPT_OBSERVED_BOOTSTRAP, new byte[0]);
             ledger.metaPutAll(longs, bytes);
 
@@ -2423,7 +2497,7 @@ final class ScriptAnchorService {
             if (!observed.sameAs(loadObservedSubmit())) {
                 return null;
             }
-            AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+            AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                     observed.fromHeight(), observed.toHeight(), observed.txHash(), observed.l1Slot(),
                     anchoredBlockHash, observed.l1BlockHash());
             // An anchor v2 heartbeat re-anchors the already anchored height: it is journaled
@@ -2520,13 +2594,13 @@ final class ScriptAnchorService {
         return AppBlockCodec.blockHash(anchoredBlock);
     }
 
-    private void persistConfirmation(AnchorService.Confirmation confirmation,
-                                     List<AnchorService.Confirmation> history) {
+    private void persistConfirmation(AnchorConfirmations.Confirmation confirmation,
+                                     List<AnchorConfirmations.Confirmation> history) {
         persistConfirmation(confirmation, history, Map.of(), Map.of());
     }
 
-    private void persistConfirmation(AnchorService.Confirmation confirmation,
-                                     List<AnchorService.Confirmation> history,
+    private void persistConfirmation(AnchorConfirmations.Confirmation confirmation,
+                                     List<AnchorConfirmations.Confirmation> history,
                                      Map<String, Long> extraLongs,
                                      Map<String, byte[]> extraBytes) {
         Map<String, byte[]> byteValues = new LinkedHashMap<>();
@@ -2534,7 +2608,7 @@ final class ScriptAnchorService {
         byteValues.put(META_ANCHOR_TX,
                 confirmation.txHash().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         byteValues.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(history));
+                AnchorConfirmations.encode(history));
         byteValues.putAll(extraBytes);
         Map<String, Long> longValues = new LinkedHashMap<>();
         longValues.put(META_LAST_ANCHORED, confirmation.toHeight());
@@ -2700,10 +2774,10 @@ final class ScriptAnchorService {
                 }
                 long fromHeight = advances && persistedHeight > 0L
                         ? persistedHeight + 1L : (observedHeight > 0L ? 1L : 0L);
-                AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+                AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                         fromHeight, observedHeight, observedTx, inclusionSlot,
                         expectedBlockHash, inclusionHash.clone());
-                List<AnchorService.Confirmation> history = advances
+                List<AnchorConfirmations.Confirmation> history = advances
                         ? historyWith(confirmation)
                         : canonicalHistoryThrough(confirmation);
                 boolean promotesCandidate = !authoritativeIdentity;
@@ -2775,7 +2849,7 @@ final class ScriptAnchorService {
     private AnchorService.ConfirmedAnchor recordObservedHeartbeat(Utxo anchorUtxo, long height,
                                                                   String txHash, long inclusionSlot,
                                                                   byte[] blockHash, byte[] inclusionHash) {
-        AnchorService.Confirmation confirmation = new AnchorService.Confirmation(
+        AnchorConfirmations.Confirmation confirmation = new AnchorConfirmations.Confirmation(
                 height, height, txHash, inclusionSlot, blockHash, inclusionHash.clone());
         PendingSubmit submit = pendingSubmit;
         boolean completesLocalSubmit = leader && submit != null
@@ -2838,11 +2912,11 @@ final class ScriptAnchorService {
         bytes.put(META_SCRIPT_ADOPTION_TX, new byte[0]);
     }
 
-    private List<AnchorService.Confirmation> canonicalHistoryThrough(
-            AnchorService.Confirmation current) {
-        List<AnchorService.Confirmation> history = loadHistory();
+    private List<AnchorConfirmations.Confirmation> canonicalHistoryThrough(
+            AnchorConfirmations.Confirmation current) {
+        List<AnchorConfirmations.Confirmation> history = loadHistory();
         for (int i = 0; i < history.size(); i++) {
-            AnchorService.Confirmation item = history.get(i);
+            AnchorConfirmations.Confirmation item = history.get(i);
             if (item.toHeight() == current.toHeight()
                     && item.l1Slot() == current.l1Slot()
                     && item.txHash().equals(current.txHash())) {
@@ -2968,7 +3042,7 @@ final class ScriptAnchorService {
      */
     Consumer<WriteBatch> reconcile(BiPredicate<Long, byte[]> canonicalAtSlot) {
         synchronized (anchorLock) {
-            List<AnchorService.Confirmation> history = loadHistory();
+            List<AnchorConfirmations.Confirmation> history = loadHistory();
             String bootstrapTx = ledger.metaString(META_SCRIPT_BOOTSTRAP_TX);
             boolean deadIdentity = history.stream().anyMatch(confirmation -> confirmation.txHash().equals(bootstrapTx)
                     && confirmation.l1BlockHash() != null
@@ -3051,7 +3125,8 @@ final class ScriptAnchorService {
         bytes.put(META_ANCHOR_BLOCK_HASH, new byte[0]);
         bytes.put(META_ANCHOR_TX, new byte[0]);
         bytes.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(List.of()));
+                AnchorConfirmations.encode(List.of()));
+        bytes.put(AnchorService.META_ANCHOR_EARLIER_HEIGHTS, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_BOOTSTRAP, new byte[0]);
         bytes.put(META_SCRIPT_OBSERVED_SUBMIT, new byte[0]);
     }
@@ -3062,13 +3137,13 @@ final class ScriptAnchorService {
             return false;
         }
         String rolledBackTx = ledger.metaString(META_ANCHOR_TX);
-        List<AnchorService.Confirmation> retained = new ArrayList<>();
-        for (AnchorService.Confirmation confirmation : loadHistory()) {
+        List<AnchorConfirmations.Confirmation> retained = new ArrayList<>();
+        for (AnchorConfirmations.Confirmation confirmation : loadHistory()) {
             if (confirmation.l1Slot() <= rollbackToSlot) {
                 retained.add(confirmation);
             }
         }
-        AnchorService.Confirmation survivor = retained.isEmpty() ? null : retained.getLast();
+        AnchorConfirmations.Confirmation survivor = retained.isEmpty() ? null : retained.getLast();
         Map<String, Long> longs = new LinkedHashMap<>();
         Map<String, byte[]> bytes = new LinkedHashMap<>();
         longs.put(META_LAST_ANCHORED, survivor != null ? survivor.toHeight() : 0L);
@@ -3079,7 +3154,7 @@ final class ScriptAnchorService {
         bytes.put(META_ANCHOR_TX, (survivor != null ? survivor.txHash() : "")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         bytes.put(META_ANCHOR_HISTORY,
-                AnchorService.ConfirmationHistory.encode(retained));
+                AnchorConfirmations.encode(retained));
         ledger.metaPutAll(longs, bytes);
         lastAnchorTxHash = survivor != null ? survivor.txHash() : null;
         lastAnchoredL1Slot = survivor != null ? survivor.l1Slot() : 0L;
@@ -3089,26 +3164,17 @@ final class ScriptAnchorService {
         return true;
     }
 
-    private List<AnchorService.Confirmation> historyWith(AnchorService.Confirmation next) {
-        List<AnchorService.Confirmation> history = new ArrayList<>(loadHistory());
-        history.removeIf(item -> item.l1Slot() == next.l1Slot()
-                && item.txHash().equals(next.txHash()));
-        history.add(next);
-        if (history.size() > AnchorService.ConfirmationHistory.MAX_ENTRIES) {
-            history = new ArrayList<>(history.subList(
-                    history.size() - AnchorService.ConfirmationHistory.MAX_ENTRIES,
-                    history.size()));
-        }
-        return history;
+    private List<AnchorConfirmations.Confirmation> historyWith(AnchorConfirmations.Confirmation next) {
+        return AnchorService.appendToHistory(ledger, loadHistory(), next, stableAnchoredHeight.getAsLong());
     }
 
-    private List<AnchorService.Confirmation> loadHistory() {
+    private List<AnchorConfirmations.Confirmation> loadHistory() {
         byte[] encoded = ledger.metaBytes(META_ANCHOR_HISTORY);
         if (encoded == null || encoded.length == 0) {
             return List.of();
         }
         try {
-            return AnchorService.ConfirmationHistory.decode(encoded);
+            return AnchorConfirmations.decode(encoded);
         } catch (Throwable failure) {
             recordFailure("confirmation history", failure);
             return List.of();
@@ -3118,11 +3184,32 @@ final class ScriptAnchorService {
     /**
      * The targets this member co-signed (ADR-071 I14). Overlapping rounds each keep theirs: a leader may start a new
      * round while an earlier transaction still awaits inclusion. A target at or above the L1-stable anchor stays;
-     * at most {@link #MAX} are kept, the lowest dropped first.
+     * at most {@link #MAX} are kept, the lowest dropped first. Every addition hands the set to {@code store} before it
+     * returns, so it survives a restart; a target the L1-stable anchor passed leaves the stored set with the next.
      */
     static final class CosignedTargets {
         static final int MAX = 16;
         private final java.util.TreeSet<Long> targets = new java.util.TreeSet<>();
+        private final Consumer<long[]> store;
+        /** The set as last handed to {@code store}. */
+        private long[] stored;
+
+        CosignedTargets() {
+            this(new long[0], heights -> { });
+        }
+
+        CosignedTargets(long[] stored, Consumer<long[]> store) {
+            this.store = Objects.requireNonNull(store, "store");
+            for (long height : stored) {
+                if (height > 0) {
+                    targets.add(height);
+                }
+            }
+            while (targets.size() > MAX) {
+                targets.pollFirst();
+            }
+            this.stored = snapshot();
+        }
 
         synchronized void add(long height) {
             if (height <= 0) {
@@ -3133,6 +3220,15 @@ final class ScriptAnchorService {
             while (targets.size() > MAX) {
                 targets.pollFirst();
             }
+            long[] current = snapshot();
+            if (!Arrays.equals(current, stored)) {
+                store.accept(current);
+                stored = current;
+            }
+        }
+
+        private long[] snapshot() {
+            return targets.stream().mapToLong(Long::longValue).toArray();
         }
 
         synchronized List<Long> heights(long stableAnchoredHeight) {
@@ -3144,7 +3240,7 @@ final class ScriptAnchorService {
     /**
      * The app heights of this node's script anchor in flight (ADR-071 I14): a co-signing round, a submitted
      * transaction, a submit observed on L1 and not yet recorded in the confirmation journal, or a target this member
-     * co-signed for another node's round (held in memory only). Proof pruning keeps
+     * co-signed for another node's round (recorded in ledger meta). Proof pruning keeps
      * their trie versions, so an anchor never loses its version before it confirms.
      */
     long[] inFlightTargetHeights(long stableAnchoredHeight) {
@@ -3179,6 +3275,9 @@ final class ScriptAnchorService {
             status.put("walletAddress", walletAddress.getAddress());
         }
         status.putAll(identityStatus());
+        if (runway != null) {
+            status.putAll(runway.status());
+        }
         AnchorProfileSettings currentProfile = profile;
         if (currentProfile.v2()) {
             status.put("anchorVersion", 2);
@@ -3480,6 +3579,20 @@ final class ScriptAnchorService {
             throw new PinnedBootstrapRefusal("pinned-seed-missing", PINNED_SEED_MISSING);
         }
         return match;
+    }
+
+    /**
+     * Whether a build failed because the anchor wallet cannot pay: coin selection found too little for the fee
+     * (and change) in the wallet. Bounded walk of the cause chain.
+     */
+    static boolean insufficientFunds(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++, current = current.getCause()) {
+            if (current instanceof InsufficientBalanceException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<Utxo> usableWalletUtxos() {

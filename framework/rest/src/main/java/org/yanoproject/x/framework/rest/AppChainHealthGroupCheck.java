@@ -16,7 +16,8 @@ import java.util.Map;
  * {@code /q/health/group/appchain}. Deliberately NOT part of readiness —
  * readiness stays "subsystem running" (a two-node bootstrap would deadlock on
  * peer connectivity). This group reports degradation an operator should alert
- * on: stall, anchor errors, sink delivery errors, paused submissions.
+ * on: stall, anchor errors, anchor wallet funding ({@code LOW} runway or
+ * {@code STALLED} for funds), sink delivery errors, paused submissions.
  */
 @HealthGroup("appchain")
 @ApplicationScoped
@@ -40,6 +41,15 @@ public class AppChainHealthGroupCheck implements HealthCheck {
                 boolean stalled = Boolean.TRUE.equals(status.get("stalled"));
                 boolean paused = Boolean.TRUE.equals(status.get("submissionsPaused"));
                 boolean anchorError = hasNestedText(status.get("anchor"), "lastError");
+                // Anchor wallet funding (LOW runway or STALLED for funds); only the two fixed values are echoed.
+                String anchorFunding = status.get("anchor") instanceof Map<?, ?> anchor
+                        ? switch (String.valueOf(anchor.get("funding"))) {
+                            case "LOW" -> "LOW";
+                            case "STALLED" -> "STALLED";
+                            default -> null;
+                        }
+                        : null;
+                boolean anchorFundingDegraded = anchorFunding != null;
                 boolean sinkError = hasSinkError(status.get("sinks"));
                 boolean scheduledProfileMissing = scheduledProfileMissing(
                         status.get("stateMachineStatus"));
@@ -55,6 +65,10 @@ public class AppChainHealthGroupCheck implements HealthCheck {
                 if (anchorError) {
                     up = false;
                     builder.withData(chain + ".anchorError", true);
+                }
+                if (anchorFundingDegraded) {
+                    up = false;
+                    builder.withData(chain + ".anchorFunding", anchorFunding);
                 }
                 if (sinkError) {
                     up = false;
