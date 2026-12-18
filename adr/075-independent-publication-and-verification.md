@@ -1,6 +1,6 @@
 # ADR-075 — Independent publication and continuous verification of payment exits
 
-- **Status** — Proposed, 2026-12-15; revised in r2 and r3 (2026-12-18, see the revision history). All new settings and
+- **Status** — Proposed, 2026-12-15; revised in r2, r3 and r4 (2026-12-18, see the revision history). All new settings and
   checks below are design proposals.
 - **Risk** — high. It adds a condition to the anchor signing path of the deployments that select it, adds one sealed
   payment setting that joins the settings digest of every payments chain, and makes exit mode available to anyone
@@ -19,7 +19,7 @@
   sentence "The independent store is not needed at signing time …") and the override section of
   [`docs/appchain/ANCHOR_LEADER_HANDOVER.md`](../docs/appchain/ANCHOR_LEADER_HANDOVER.md).
   Also adds one `AppStateMachine` method (D1) and an `operator-id` field on the shared store target definition (D2),
-  and makes the leader always write the change set's CID in the pointer (D2).
+  and makes the leader always write the change set's CID in the pointer, which every member requires (D2).
 
 ## Problem and scope
 
@@ -59,14 +59,15 @@ anchor.publication.min-retrievable=2
 ```
 
 - **Default 0 keeps today's behaviour**: ADR-059 D8g §7 applies unchanged, including the override, apart from the
-  always-written CID (D2).
+  always-written, always-checked CID (D2).
 - **I ≥ 1 selects the strict rules** of D2–D4. It is valid only with `mode=published`, and I ≤ 8. Any other
   combination is refused at seal and at node start. I ≤ 8 is a sanity bound on a sealed integer, not a derived limit.
   Raising it later changes no existing chain's digest.
 - Under I ≥ 1, each signer uses **T**, its local `anchor.publication.min-retrievable`, which must be at least
   `max(2, I)`, or the node refuses to start. Under I ≥ 1, T counts distinct operators, not targets (D2). Independent
   operators are a subset of the counted operators. One member organization and one independent operator satisfy both
-  minima when T = 2 and I = 1.
+  minima when T = 2 and I = 1. Because the setting's unit changes, the node's publication status and its startup log
+  state which unit applies: targets (I = 0) or operators (I ≥ 1).
 
 For example, raising only the local `anchor.publication.min-retrievable` to three requires that
 signer to read copies held by three operators. It leaves the sealed independent minimum unchanged. A client can
@@ -75,10 +76,14 @@ rely only on the shared minimum under the honest-signer assumption.
 **Digest.** The field always joins the payment settings digest, its default included, as the data-availability mode
 and checkpoint interval already do (`AssetPaymentsSettings.digest()`, `DataAvailability.digestFields()`, ADR-059
 r28). Every payments chain's settings digest therefore changes once. The domain record and every pinned
-settings-digest vector (for example `R28BaselineTest`) are regenerated; no script hash changes. The settings digest
-goes into the genesis domain record and the capability manifest. The script parameters come from the configured
-genesis id, which `seal` computes over the sealed settings text (ADR-072 D1), so the default, which is not written
-there, leaves every derived hash as it was. A deployment that seals an explicit I ≥ 1 has different sealed settings
+settings-digest vector are regenerated; no script hash changes. The pinned vector is
+`AssetPaymentsNoOpenVaultCompatibilityTest` (the digest and the six state roots of its scenario, which change because
+the genesis domain record carries the digest). `R28BaselineTest` is not regenerated: it already compares the domain
+record apart from its settings digest, which it expects to differ from the pre-r28 baseline. The settings digest goes
+into the genesis domain record and the capability manifest. `GatewayDerivation` derives the script parameters from the
+chain's effective genesis id: `EffectiveStateIdentity.of` takes the configured genesis id, which `seal` computes over
+the sealed settings text (ADR-072 D1), and folds in the per-block entry format. The default, which is not written in
+the sealed settings, therefore leaves every derived hash as it was. A deployment that seals an explicit I ≥ 1 has different sealed settings
 and therefore its own genesis id and script hashes, as with any other sealed setting. As with ADR-071 D12, the change
 applies in place to new chains only. Existing preview deployments are redeployed, and there is no dual-digest or
 legacy path. A node
@@ -113,11 +118,15 @@ of the organizations controlling the stores.
 - a mainnet co-signer in `published` refuses to start without an independent target.
 
 **What changes for every `published` chain:**
-- **The CID is always written.** Today the leader writes the pointer's field 3, the change set's CID, only when it
-  has an IPFS target itself (`pointerForRound`, `worker.anyIpfs()`). An `ipfs` copy can be found only by that CID, and
-  `RebuildClient.fetch` reads by CID only from the pointer. So a member's own `ipfs` copy can be unlocatable from L1.
-  The leader always writes field 3. Every export already has its in-house CID (`ObjectDigest.cid`), and members
-  already refuse a pointer CID other than their own, so this costs one field of metadata and changes no member rule.
+- **The CID is always written and always checked.** Today the leader fills the pointer's field 3, the change set's
+  CID, only when it has an IPFS target itself (`pointerForRound`, `worker.anyIpfs()`); otherwise the field is an empty
+  array. An `ipfs` copy can be found only by that CID, and `RebuildClient.fetch` reads by CID only from the pointer. So
+  a member's own `ipfs` copy can be unlocatable from L1. The leader always writes the CID. Every export already has its
+  in-house CID (`ObjectDigest.cid`). Members today check only the CIDs supplied (`evaluate`), so an empty array passes.
+  Every member of a `published` chain now requires field 3 to be exactly its own CID, whether or not any IPFS copy
+  exists, and refuses anything else as `PUBLICATION_MISMATCH`. Every anchored change set is then discoverable by CID.
+  This is a member rule change: a leader without it is refused, so all members upgrade together (preview chains are
+  redeployed, as for the digest).
 
 **What changes under I ≥ 1:**
 - **`operator-id`.** A new field on the shared target definition,
@@ -147,8 +156,9 @@ of the organizations controlling the stores.
 
 **Sizing.** Tolerating the outage of one operator needs one counted operator more than T. Tolerating the outage of
 one independent operator needs at least **I + 1** independent operators. For T = 2 and I = 1, use one member target
-and two external targets run by two different independent operators. Two member targets and one external target, or
-two external targets under one operator, meet the minima only while that operator is reachable.
+and two external targets run by two different independent operators. Two member targets of one member and one
+external target meet the minima only while that external operator is reachable. Two external targets under one
+operator never meet T = 2 by themselves; startup refuses that layout (D6).
 
 ## D3. Apply both checks to every non-heartbeat advance
 
@@ -167,15 +177,22 @@ before signing, and for every co-signer, including retries, catch-up, resume and
    `size(O) >= T && size(E) >= I` and all other signing checks pass. Otherwise stay pending,
    report which minimum failed and retry with the existing backoff (30 s doubling to 5 min). Preserve the pinned
    target and the existing step-size, timing and abandonment rules.
-4. Evidence comes from one verification attempt: the set of target ids that served the bytes. It is keyed as today
-   by spent anchor, target root and content hash, and stays usable when the leader asks again. Successes from
-   different attempts are never unioned. Restart, a target or operator-mapping change, or a rolled-back spent anchor
-   clears it.
+4. Evidence comes from one verification attempt: the set of target ids that served the bytes, with their operator ids
+   under the mapping in force. It is keyed as today by spent anchor, target root and content hash, and stays usable
+   when the leader asks again, for at most `verify-timeout-ms` after the attempt completed; older evidence starts a
+   fresh attempt. Successes from different attempts are never unioned. Restart, a target or operator-mapping change,
+   or a rolled-back spent anchor clears it.
 5. Detected corruption or loss of a counted copy invalidates it. The worker already re-reads stored objects
    (`readsBack`, during backfill and periodic revalidation) and records each failure per object and target. Under
    I ≥ 1 it also reports the failure to the gate, which removes that target from the cached evidence for that content
    hash. If what remains no longer meets T and I, `evaluate` answers PENDING and starts a fresh attempt instead of
    reusing the cached success. The fresh attempt's result replaces the evidence; it is never unioned with it.
+
+**What the check guarantees.** Every copy counted for a signature was read and verified within the evidence's
+lifetime, at most `verify-timeout-ms` (600 s by default) before the member signs. It does not show that the copy still
+exists at the moment of signing. `runMember` caches the evidence before the member signs, and the change set's backfill
+obligation is registered only when it signs (`worker.record`). A copy lost in that interval is therefore not
+prevented; backfill re-checks the stores after signing and repairs or flags it.
 
 **Timing.** A co-sign round ends after 30 s (`ScriptAnchorService.COSIGN_ROUND_TIMEOUT_MS`). One verification
 attempt may take up to `anchor.publication.verify-timeout-ms`, 600 s by default
@@ -306,11 +323,14 @@ must not leave a permanent green status.
 | An override request under I ≥ 1 | Per Q2. With the lean (option A), refused, also when persisted from before a restart |
 | An independent `ipfs` target whose gateway fetches the object from a member's pin | Under I ≥ 1 it counts toward neither minimum (Q4 option A) |
 | The leader has no `ipfs` target and a member writes its own `ipfs` copy | The pointer carries the CID anyway, and `RebuildClient` finds the copy from L1 data |
+| A pointer whose field 3 is empty or names another CID | Every member refuses it as `PUBLICATION_MISMATCH` |
+| The leader asks again after the cached evidence is older than `verify-timeout-ms` | The member starts a fresh attempt and signs only if it meets the minima |
+| Status and startup log with I = 0 and with I ≥ 1 | Each states the unit of `min-retrievable`: targets or operators |
 | A checkpoint is missing a part on an independent target, but previous history survives | The cutoff stays put. Earlier reconstruction succeeds and the checkpoint alarm remains |
 | Different independent stores hold successive deltas | The report gives union recovery separately from individual failures |
 | A required delta disappears everywhere outside the members | The clean rebuild fails even if member APIs work. Repair, verify and record recovery time |
 | Heartbeats continue during a store outage, with an unanchored advance pending on the gate and a forced request (or an anchored pause) approaching its deadline | Root age grows, the deadline alert fires before the deadline, and the verifier never reports the tip as covered |
-| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No root advance. Trigger (b) becomes available. Enter exit mode at the last anchored root. Exits succeed from the member organization's store counted under T, with member APIs offline; with that store also gone, only saved proofs work. Separately, restore the operator before anyone enters exit mode: the request is recorded and the window closes. Repeat with I + 1 operators and one down: advances continue and the request is recorded |
+| Every independent operator unreachable (I = 1, one operator) for longer than `forcedDeadlineMs`, with a forced request pending and heartbeats continuing | No new root advance once the cached evidence has expired. Trigger (b) becomes available. Enter exit mode at the last anchored root, with the absence proof built from the member organization's store counted under T. Exits succeed from that store with member APIs offline. With that store also gone, entry is possible only through trigger (a) once heartbeats stop, and payouts only with saved proofs. Separately, restore the operator before anyone enters exit mode: the request is recorded and the window closes. Repeat with I + 1 operators and one down: advances continue and the request is recorded |
 | L1 rollback or freeze during verification | Discard orphaned evidence and rebuild the canonical or frozen target |
 | Every member API is offline | Rebuild from independent stores and L1, generate an eligible exit, verify the L1 payout and reconcile. Repeat with one external provider down |
 
@@ -321,8 +341,8 @@ Implement and review in three increments under #227.
    CID, and that app-ledger replay is
    identical across different local store layouts.
 2. Add the operator-aware cutoff, backfill and retention tests, the verifier's `verify` mode with its report, and
-   status reporting. Reuse the file demo with I = 0. Exercise I ≥ 1 with S3-compatible and pinned IPFS providers,
-   including outage, restoration and handover.
+   status reporting. Reuse the file demo with I = 0. Exercise I ≥ 1 with S3-compatible providers as counted targets
+   and a pinned IPFS provider as an uncounted extra, including outage, restoration and handover.
 3. Repeat the recovery matrix with independent operators on an authorized test network. Record
    publication and withdrawal latency, storage cost, bytes replayed, recovery time and payout evidence.
    Update the publication guide, handover runbook and client trust labels (ADR-074 D7) before enabling I ≥ 1.
@@ -331,7 +351,8 @@ Implement and review in three increments under #227.
 respond would make each one a veto. A warning alone permits the original failure. The two minima
 allow redundancy while making the cost explicit.
 
-The stall can end in exit mode. If fewer than I independent operators are reachable, no root advances. A forced
+The stall can end in exit mode. If fewer than I independent operators are reachable, no new root advance is signed
+once the cached evidence has expired (at most `verify-timeout-ms` after the last successful attempt). A forced
 request then cannot be recorded before `forcedDeadlineMs` (72 h by default), and an anchored pause cannot be cleared
 before `maxPauseMs` (7 d by default). The eligibility windows of ADR-074 D5 then open. Trigger (b) needs a pending
 request, its deadline passed, an anchor update after the deadline (heartbeats provide it) and the record still absent
@@ -341,10 +362,14 @@ someone has already entered exit mode, which is terminal. The outage alone there
 anyone; it does not cause it. With no forced request or pause pending, withdrawals stop while heartbeats continue,
 and any user can post a forced request to open the window.
 
-An exit in that state is not guaranteed by this ADR. It needs, at the last anchored root, either a retrievable copy
-of the history (a member organization's store counted under T, a member API, or the independent operator's store once
-it returns) or the user's saved proofs. Counting T by operator makes it true at signing time that at least T
-organizations held each change set. It does not make them keep it. Under the lean of Q2 an exit-mode outcome is
+Neither entering exit mode nor exiting is guaranteed by this ADR. Entering through trigger (b) needs an MPF absence
+proof of the request's record under the current anchored root (`censoredValid`), and through trigger (c) an inclusion
+proof of the status leaf (`pausedValid`). A user's saved balance proofs provide neither. Only trigger (a), once
+heartbeats stop and the anchor goes stale, needs no state proof. Paying out then needs proofs at the frozen root.
+Both need either a retrievable copy of the history at that root (a member organization's store counted under T, a
+member API, or the independent operator's store once it returns) or, for the payout alone, the user's saved proofs.
+Counting T by operator makes it true that at least T organizations held each change set within the evidence lifetime
+before signing (D3). It does not make them keep it. Under the lean of Q2 an exit-mode outcome is
 accepted, and the remedy is sizing: tolerating one independent operator's outage needs at least I + 1 independent
 operators (D2).
 
@@ -433,3 +458,18 @@ L1-verifiable protocol.
     with their own.
   - F-P3-8 → Problem example uses an independent bucket; startup feasibility counts the I operators among
     non-`ipfs` independent targets, and under I ≥ 1 `ipfs` counts toward neither minimum (Q4 reworded).
+- **r4** (2026-12-18; responds to the review of `a6abdaeff`: Fable approved with three optional P3s; Codex raised
+  three P2 and two P3, numbered C17–C21 in the order given):
+  - C17 (P2) → D3 step 4 bounds the evidence lifetime to `verify-timeout-ms`; new "What the check guarantees"
+    paragraph (verified within that lifetime, backfill obligation registered at signing); Trade-off says no new
+    advance is signed once evidence expires; D6 row for stale evidence.
+  - C18 (P2) → Trade-off: entering exit mode through (b) or (c) also needs a state proof under the current root,
+    which saved balance proofs do not give; only (a) needs none. D6 drill row updated.
+  - C19 (P2) → D2: every member of a `published` chain requires field 3 to be exactly its own CID (empty refused),
+    whether or not an IPFS copy exists; a member rule change, upgraded together. D6 row added.
+  - C20 (P3) → D2 sizing: two targets under one operator never meet T = 2.
+  - C21 (P3) → D1 Digest: the pinned vector is `AssetPaymentsNoOpenVaultCompatibilityTest` (digest and six roots);
+    `R28BaselineTest` is not regenerated; `GatewayDerivation` uses the effective genesis id
+    (`EffectiveStateIdentity.of`).
+  - Fable P3 → D1: status and startup log state the unit of `min-retrievable`; D3 step 4 names the operator ids
+    under the mapping in force; D6 increment 2 names S3 providers as counted and IPFS as an uncounted extra.
