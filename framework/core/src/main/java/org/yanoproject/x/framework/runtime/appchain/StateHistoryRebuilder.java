@@ -109,8 +109,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
 
     /** Where a rebuild spent its time (ADR-076 T4), in milliseconds, and how much it moved. */
     public record Timings(long materializeMs, long checkpointMs, long foldMs, long applyMs, long proveMs,
-                          long baseEntries, long deltaRows, long deltaKeys, long deltaDeletes,
-                          long deletesSkipped) {
+                          long baseEntries, long deltaRows, long deltaKeys) {
     }
 
     /**
@@ -157,8 +156,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
     private final StateHistoryArchiveView.Manifests manifests = new StateHistoryArchiveView.Manifests();
     private final AtomicLong sequence = new AtomicLong();
     private final Object basesLock = new Object();
-    /** D8 (r16): a net-delta delete of a key the base lacks is dropped; off only to measure it (T4, T22). */
-    private volatile boolean skipAbsentDeletes = true;
 
     /**
      * @param chainId          the chain whose archive this is
@@ -185,10 +182,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 + "-" + System.nanoTime()));
     }
 
-    /** Turns D8's skip of deletes of keys absent from the base on or off (T4 and T22 measure both). */
-    void skipAbsentDeletesForTesting(boolean skip) {
-        this.skipAbsentDeletes = skip;
-    }
 
     /** Manifests parsed so far (tests). */
     long manifestParses() {
@@ -423,7 +416,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             long checkpointMs = (System.nanoTime() - checkpointStarted) / 1_000_000;
             try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
                 long foldStarted = System.nanoTime();
-                TrieWriter writer = new TrieWriter(store, base.root, skipAbsentDeletes);
+                TrieWriter writer = new TrieWriter(store, base.root);
                 long deltaRows;
                 long deltaKeys;
                 long applyNanos;
@@ -450,7 +443,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 long proveMs = (System.nanoTime() - proveStarted) / 1_000_000;
                 return new Answer(Status.ANSWERED, height, root, key.clone(), value, proof, base.height,
                         new Timings(materializeMs, checkpointMs, foldMs, applyNanos / 1_000_000, proveMs,
-                                base.entries, deltaRows, deltaKeys, writer.deletes(), writer.deletesSkipped()), null);
+                                base.entries, deltaRows, deltaKeys), null);
             }
         } catch (StateHistoryRefusal | IOException | RuntimeException failure) {
             throw failure;
@@ -920,7 +913,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 base.store.checkpoint(checkpoint);
             }
             try (StateHistoryScratch store = StateHistoryScratch.open(checkpoint, true)) {
-                TrieWriter writer = new TrieWriter(store, base.root, skipAbsentDeletes);
+                TrieWriter writer = new TrieWriter(store, base.root);
                 try (StateHistoryDelta delta = StateHistoryDelta.build(view, acquired.get().candidate().pieces(),
                         maxHeightBytes, workDir.resolve("delta-" + id), () -> Thread.currentThread().isInterrupted())) {
                     delta.forEach(writer::add);
@@ -1086,48 +1079,24 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         StateHistorySegment.deleteTree(workDir);
     }
 
-    /**
-     * Applies mutations to a trie over a scratch store in fixed-size batches, each written as one RocksDB batch.
-     *
-     * <p>With {@code skipAbsentDeletes} (D8, r16), used to apply a net delta above a base, a delete is first looked up
-     * in the trie and dropped when the key is absent. A net delta holds one entry per key, so when a key is looked up
-     * the trie still holds the base's value for it (no pending mutation touches it); a key the base lacks is absent at
-     * the height with or without the delete, and the MPF root depends only on the final key/value set, so the root and
-     * every proof are unchanged (H3, H4). The saving is the trie writes of deleting an absent key, which re-persists
-     * every node on its path; the lookup only reads.</p>
-     */
+    /** Applies mutations to a trie over a scratch store in fixed-size batches, each written as one RocksDB batch. */
     static final class TrieWriter {
         private final StateHistoryScratch store;
         private final RocksDbNodeStore nodes;
         private final MpfTrie trie;
-        private final boolean skipAbsentDeletes;
         private final List<MpfTrie.Mutation> pending = new ArrayList<>(APPLY_BATCH);
         private long pendingBytes;
         private int flushes;
-        private long deletes;
-        private long deletesSkipped;
 
         TrieWriter(StateHistoryScratch store, byte[] root) {
-            this(store, root, false);
-        }
-
-        TrieWriter(StateHistoryScratch store, byte[] root, boolean skipAbsentDeletes) {
             this.store = store;
             this.nodes = new RocksDbNodeStore(store.db(), store.db().getDefaultColumnFamily());
             this.trie = StateHistoryRebuilder.trie(nodes, root);
-            this.skipAbsentDeletes = skipAbsentDeletes;
         }
 
         void add(byte[] key, byte[] value) throws Exception {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("stopping");
-            }
-            if (value == null) {
-                deletes++;
-                if (skipAbsentDeletes && trie.get(key) == null) {
-                    deletesSkipped++;
-                    return;
-                }
             }
             pending.add(value == null ? MpfTrie.Mutation.delete(key) : MpfTrie.Mutation.put(key, value));
             pendingBytes += key.length + (value == null ? 0 : value.length);
@@ -1155,16 +1124,6 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         /** Batches applied so far (tests). */
         int flushes() {
             return flushes;
-        }
-
-        /** Deletes given to {@link #add}. */
-        long deletes() {
-            return deletes;
-        }
-
-        /** Deletes dropped because the key was absent (D8). */
-        long deletesSkipped() {
-            return deletesSkipped;
         }
 
         byte[] finish() throws Exception {

@@ -805,37 +805,6 @@ class StateHistoryRebuilderTest {
                 .hasMessageContaining("where height 1 is next");
     }
 
-    /**
-     * T22, D8 (r16): applying the net delta with and without the skip of deletes of keys absent from the base gives
-     * the same root and byte-identical proofs; the payments shape deletes markers the base never held.
-     */
-    @Test
-    void skippingAbsentDeletesKeepsRootsAndProofs() throws Exception {
-        StateHistoryTestChain chain = chain("skip");
-        chain.commitPayments(30, 4, new Random(65));
-        chain.sealer().runOnce();
-        fold(chain, 2);
-        List<byte[]> keys = new ArrayList<>();
-        chain.records.values().forEach(entries -> entries.forEach(entry -> keys.add(entry.key())));
-        Random random = new Random(66);
-        for (int query = 0; query < 12; query++) {
-            long height = 21 + random.nextInt(9);
-            byte[] key = keys.get(random.nextInt(keys.size()));
-            StateHistoryRebuilder skipping = rebuilder(chain, 1);
-            StateHistoryRebuilder.Answer skipped = skipping.state(height, key);
-            StateHistoryRebuilder plain = rebuilder(chain, 1);
-            plain.skipAbsentDeletesForTesting(false);
-            StateHistoryRebuilder.Answer applied = plain.state(height, key);
-            assertThat(skipped.status()).isEqualTo(StateHistoryRebuilder.Status.ANSWERED);
-            assertThat(skipped.stateRoot()).isEqualTo(applied.stateRoot()).isEqualTo(chain.root(height));
-            assertThat(skipped.proofWire()).isEqualTo(applied.proofWire())
-                    .isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
-            assertThat(skipped.timings().deletesSkipped()).isPositive()
-                    .isLessThanOrEqualTo(skipped.timings().deltaDeletes());
-            assertThat(applied.timings().deletesSkipped()).isZero();
-        }
-    }
-
     /** T6, r16a: verify refuses a write record that fails the single-put check, at its height. */
     @Test
     void verifyRefusesARecordFailingTheSinglePutCheck() throws Exception {

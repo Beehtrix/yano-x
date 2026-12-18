@@ -154,6 +154,7 @@ tasks.register('adr076RebuildBenchmark', Test) {
     systemProperty 'adr076.materializeAt', providers.gradleProperty('adr076MaterializeAt').getOrElse('')
     systemProperty 'adr076.dir', providers.gradleProperty('adr076Dir').getOrElse(
             layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
+    systemProperty 'adr076.archive', providers.gradleProperty('adr076Archive').getOrElse('')
     systemProperty 'adr076.ledgerDir', providers.gradleProperty('adr076LedgerDir').getOrElse(
             layout.buildDirectory.dir('adr076-benchmark').get().asFile.path)
     testLogging { showStandardStreams = true }

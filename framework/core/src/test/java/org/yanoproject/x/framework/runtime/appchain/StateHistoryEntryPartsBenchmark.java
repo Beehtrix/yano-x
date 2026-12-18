@@ -41,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   time to materialize the newest snapshot (accounts plus every per-block entry) at the heights in
  *   {@code adr076.materializeAt} (T4, per-snapshot verify).</li>
  *   <li>{@link #queryDeltasAboveTheBase}: a chain with real MPF roots, the same block shape; queries at +1, +1,000,
- *   +10,000 and +99,999 heights above the base snapshot, with and without D8's skip of absent deletes.</li>
+ *   +10,000 and +99,999 heights above the base snapshot.</li>
+ *   <li>{@link #materializeAtChainAges}: materializes snapshots of an archive the first method left, uncontended.</li>
  * </ul>
  */
 @Tag("adr076-benchmark")
@@ -227,28 +228,53 @@ class StateHistoryEntryPartsBenchmark {
             System.out.printf("T4 fold of %,d from the empty state %,d ms%n", every, millis(started));
             chain.store.stopStateHistoryFolderForTesting();
             Path archive = settings.directory(chain.ledgerPath.toString());
-            for (boolean skip : new boolean[]{true, false}) {
-                try (StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(StateHistorySource.local(archive),
-                        "state-history", java.util.HexFormat.of().formatHex(
-                        chain.store.stateCommitmentIdentity().genesisId()),
-                        chain.store.stateCommitmentIdentity().profile().id(), StateHistoryRebuilderTest.trust(chain),
-                        directory.resolve("work-" + skip), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES)) {
-                    rebuilder.skipAbsentDeletesForTesting(skip);
-                    for (long above : new long[]{1, 1_000, 10_000, every - 1}) {
-                        long height = every + above;
-                        byte[] key = account(random.nextInt(accounts));
-                        started = System.nanoTime();
-                        StateHistoryRebuilder.Answer answer = rebuilder.state(height, key);
-                        long totalMs = millis(started);
-                        assertThat(answer.stateRoot()).isEqualTo(chain.root(height));
-                        assertThat(answer.proofWire())
-                                .isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
-                        System.out.printf("T4 query skip=%s at +%,d (base %,d): total %,d ms, per-block entry puts "
-                                        + "%,d, %s%n", skip, above, answer.baseHeight(), totalMs, above,
-                                answer.timings());
-                    }
+            try (StateHistoryRebuilder rebuilder = new StateHistoryRebuilder(StateHistorySource.local(archive),
+                    "state-history", java.util.HexFormat.of().formatHex(
+                    chain.store.stateCommitmentIdentity().genesisId()),
+                    chain.store.stateCommitmentIdentity().profile().id(), StateHistoryRebuilderTest.trust(chain),
+                    directory.resolve("work"), 2, StateHistoryRebuilder.DEFAULT_MAX_HEIGHT_BYTES)) {
+                for (long above : new long[]{1, 1_000, 10_000, every - 1}) {
+                    long height = every + above;
+                    byte[] key = account(random.nextInt(accounts));
+                    started = System.nanoTime();
+                    StateHistoryRebuilder.Answer answer = rebuilder.state(height, key);
+                    long totalMs = millis(started);
+                    assertThat(answer.stateRoot()).isEqualTo(chain.root(height));
+                    assertThat(answer.proofWire()).isEqualTo(chain.trieAt(height).getProofWire(key).orElseThrow());
+                    System.out.printf("T4 query at +%,d (base %,d): total %,d ms, per-block entry puts %,d, %s%n",
+                            above, answer.baseHeight(), totalMs, above, answer.timings());
                 }
             }
+        }
+    }
+
+    /**
+     * T4 per-snapshot verify at chain ages, uncontended: materializes the snapshots at the heights in
+     * {@code adr076.materializeAt} of the archive (or bucket prefix, which has the same layout) in {@code adr076.archive},
+     * as {@link #snapshotGrowthAndBucketCost} left it.
+     */
+    @Test
+    void materializeAtChainAges() throws Exception {
+        Path archive = Path.of(System.getProperty("adr076.archive"));
+        for (String height : System.getProperty("adr076.materializeAt", "").split(",")) {
+            if (height.isBlank()) {
+                continue;
+            }
+            StateHistoryArchiveView view = StateHistoryArchiveView.scan(new LocalStateHistorySource(archive),
+                    chainOf(archive));
+            StateHistoryArchiveView.Snapshot snapshot = view.snapshots().stream()
+                    .filter(candidate -> candidate.height() == Long.parseLong(height)).findFirst().orElseThrow();
+            materialize(view, snapshot);
+        }
+    }
+
+    /** The chain identity the archive's first snapshot manifest names. */
+    private static StateHistorySegment.ChainIdentity chainOf(Path archive) throws IOException {
+        try (Stream<Path> listed = Files.list(archive.resolve(StateHistorySnapshot.SNAPSHOTS))) {
+            Path first = listed.filter(path -> StateHistorySnapshot.parseName(path.getFileName().toString())
+                    .isPresent()).findFirst().orElseThrow();
+            return StateHistorySnapshot.readManifest(first.getFileName().toString(),
+                    Files.readAllBytes(first.resolve(StateHistorySnapshot.MANIFEST))).chain();
         }
     }
 
@@ -260,9 +286,12 @@ class StateHistoryEntryPartsBenchmark {
                 new StateHistorySegment.ChainIdentity("state-history", java.util.HexFormat.of().formatHex(
                         chain.store.stateCommitmentIdentity().genesisId()),
                         chain.store.stateCommitmentIdentity().profile().id()));
-        StateHistoryArchiveView.Snapshot found = view.snapshots().stream()
+        materialize(view, view.snapshots().stream()
                 .filter(candidate -> candidate.name().equals(snapshot.getFileName().toString())).findFirst()
-                .orElseThrow();
+                .orElseThrow());
+    }
+
+    private void materialize(StateHistoryArchiveView view, StateHistoryArchiveView.Snapshot found) throws Exception {
         long[] entries = {0};
         long started = System.nanoTime();
         try (StateHistoryScratch scratch = StateHistoryScratch.create(directory.resolve("materialize-"
