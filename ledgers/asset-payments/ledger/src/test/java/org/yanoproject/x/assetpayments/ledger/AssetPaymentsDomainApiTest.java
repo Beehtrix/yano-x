@@ -108,6 +108,8 @@ class AssetPaymentsDomainApiTest {
 
     /** When set, the node's outcome lookup reports an integrity fault. */
     boolean integrityFault;
+    /** Roots whose trie versions this node no longer holds: an outcome lookup under one answers STATE_PRUNED. */
+    final java.util.Set<Long> prunedRoots = new java.util.HashSet<>();
     /** The chain's latest L1-confirmed anchor the query service reports, or null. */
     org.yanoproject.x.framework.api.appchain.AppAnchorCommitment anchor;
     /** This node's publication settings the query service reports, or null. */
@@ -151,6 +153,10 @@ class AssetPaymentsDomainApiTest {
                     String chainId, String source, byte[] lookupKey, java.util.OptionalLong recordHeight,
                     java.util.OptionalInt ordinal, java.util.OptionalLong rootHeight) {
                 if (integrityFault) throw new IllegalStateException("an outcome leaf lacks its unpruned rows");
+                if (rootHeight.isPresent() && prunedRoots.contains(rootHeight.getAsLong())) {
+                    return org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.of(
+                            org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.Status.STATE_PRUNED);
+                }
                 return ledger.outcomeProof(source, lookupKey, recordHeight, ordinal, rootHeight);
             }
 
@@ -1655,6 +1661,24 @@ class AssetPaymentsDomainApiTest {
                 filled(32, 0x11), filled(32, 0x12), "cd".repeat(32), 4_243);
         assertThat(get(AssetPaymentsDomainApi.RECEIPT, "receipts/x", Map.of("intent_id", first.hex()))
                 .path("root").path("kind").asText()).isEqualTo("committed");
+    }
+
+    /**
+     * A receipt is still served when the latest anchor's root version is not held on this node: it is proved under
+     * the committed root and labelled so, instead of answering 410 STATE_PRUNED for every receipt.
+     */
+    @Test
+    void receiptUnderAnAnchorWhoseRootIsNotHeldFallsBackToTheCommittedRoot() throws Exception {
+        ledger.block(T0, register(alice));
+        ledger.block(T0 + 1_000);
+        Hash32 first = intentIdOfLatestRegistration();
+        anchor = new org.yanoproject.x.framework.api.appchain.AppAnchorCommitment(CHAIN, "script", 1,
+                filled(32, 0x3c), filled(32, 0x12), "ab".repeat(32), 4_242);
+        prunedRoots.add(1L);
+        JsonNode receipt = get(AssetPaymentsDomainApi.RECEIPT, "receipts/x", Map.of("intent_id", first.hex()));
+        assertThat(receipt.path("found").asBoolean()).isTrue();
+        assertThat(receipt.path("root").path("kind").asText()).isEqualTo("committed");
+        assertThat(receipt.path("proof").path("stateHeight").asLong()).isEqualTo(2);
     }
 
     /** Fable N-1: a proof under another root than the chosen anchor's is an integrity failure, never "anchored". */

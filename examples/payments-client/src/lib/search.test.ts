@@ -59,6 +59,11 @@ describe('resolving a search', () => {
     expect(await resolveSearch(api, parseSearch('ab'.repeat(32), 0), CTX)).toEqual({ page: 'tx', messageId: 'ab'.repeat(32) });
   });
 
+  it('opens the finalized copy of a re-sequenced message by its old id', async () => {
+    const api = fakeApi({ message: vi.fn(async () => ({ messageId: 'cd'.repeat(32), resequencedFrom: 'ab'.repeat(32) })) });
+    expect(await resolveSearch(api, parseSearch('ab'.repeat(32), 0), CTX)).toEqual({ page: 'tx', messageId: 'cd'.repeat(32) });
+  });
+
   it('finds an intent through its receipt height and the envelope hash computed here', async () => {
     const block = { height: 10, messages: [WITHDRAW_MESSAGE] } as unknown as Block;
     const api = fakeApi({ receipt: vi.fn(async () => ({ found: true, receipt: { height: 10 } })),

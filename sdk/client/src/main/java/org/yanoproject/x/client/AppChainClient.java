@@ -358,6 +358,39 @@ public final class AppChainClient {
         }
     }
 
+    /**
+     * The id a message accepted as {@code messageId} is carried under on this node, read through
+     * {@code GET messages/{id}}, the one resolver of re-sequenced ids (ADR 008.1.1 I1.2b): the finalized message's id,
+     * or the node's {@code currentMessageId} while none is final here. Every other message-id-keyed read (receipts,
+     * proofs) is keyed by that id. Empty when this node knows nothing of the id.
+     */
+    public Optional<String> currentMessageId(byte[] messageId) {
+        byte[] requested = Objects.requireNonNull(messageId, "messageId").clone();
+        if (requested.length != 32) {
+            throw new IllegalArgumentException("messageId must contain 32 bytes");
+        }
+        String url = chainPath("/messages/" + Hex.encode(requested));
+        try {
+            HttpResponse<String> response = httpClient.send(requestBuilder(url).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            int status = response.statusCode();
+            if (status != 200 && status != 404 && status != 410) {
+                throw new AppChainClientException("HTTP " + status + " from " + url + ": " + response.body());
+            }
+            JsonNode body = response.body().isBlank() ? objectMapper.createObjectNode()
+                    : objectMapper.readTree(response.body());
+            String current = body.path(status == 200 ? "messageId" : "currentMessageId").asText("");
+            return current.matches("[0-9a-f]{64}") ? Optional.of(current) : Optional.empty();
+        } catch (AppChainClientException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AppChainClientException("Interrupted calling " + url, e);
+        } catch (Exception e) {
+            throw new AppChainClientException("Request failed: " + url, e);
+        }
+    }
+
     /** Compact proof that one message id occupies an exact position in a finalized block. */
     public Optional<MessageInclusionProof> messageProof(byte[] messageId) {
         byte[] expected = Objects.requireNonNull(messageId, "messageId").clone();

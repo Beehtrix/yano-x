@@ -10,6 +10,7 @@ import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -302,10 +303,26 @@ public final class ShowcaseAuthMapClientDemo {
         return AuthenticatedMapContract.decodeGenesis(result.payload());
     }
 
+    /**
+     * Polls the command's receipt. Receipts are keyed by the id the message was finalized under: on the first miss the
+     * accepted id is resolved once through {@code GET messages/{id}}, since the node may have re-sequenced it under a
+     * new id (ADR 008.1.1 I1.2b), and the current id is polled from then on.
+     */
     private static void awaitApplied(StdlibAppChainClient stdlib, byte[] messageId)
             throws InterruptedException {
+        boolean resolved = false;
         for (int attempt = 0; attempt < 60; attempt++) {
             var receipt = stdlib.authenticatedMapReceipt(messageId);
+            if (receipt.isEmpty() && !resolved) {
+                resolved = true;
+                byte[] asked = messageId;
+                messageId = stdlib.client().currentMessageId(asked).map(HEX::parseHex).orElse(asked);
+                if (!Arrays.equals(messageId, asked)) {
+                    System.out.println("message re-sequenced: " + HEX.formatHex(asked) + " -> "
+                            + HEX.formatHex(messageId));
+                    receipt = stdlib.authenticatedMapReceipt(messageId);
+                }
+            }
             if (receipt.isPresent()) {
                 var value = receipt.get().value();
                 System.out.println("state machine "

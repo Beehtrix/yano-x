@@ -592,8 +592,9 @@ final class AssetPaymentsDomainApi implements DomainApi {
      *
      * <ul>
      *   <li>by default against the latest L1-anchored root, with the anchor reference ({@code root.kind=anchored});
-     *       when the chain has no anchor yet, or the receipt is newer than the latest anchor, against the committed
-     *       root of this response, labelled {@code committed, not anchored};</li>
+     *       when the chain has no anchor yet, the receipt is newer than the latest anchor, or this node no longer
+     *       holds the anchor's root version, against the committed root of this response, labelled
+     *       {@code committed, not anchored};</li>
      *   <li>no index row: {@code found=false}, {@code status=NOT_INDEXED}, which is not an authenticated absence
      *       (outcome roots cannot prove that a receipt never existed), and whether the intent's replay-window marker
      *       is still in state ({@code used}, ADR-071 D6), read at the same committed point; the sweep removes it
@@ -622,8 +623,10 @@ final class AssetPaymentsDomainApi implements DomainApi {
                 .filter(found -> found.anchoredHeight() >= 1 && found.anchoredHeight() <= committed);
         OutcomeProofLookup lookup = lookup(chain, source, intentId, recordHeight, recordOrdinal,
                 anchor.map(AppAnchorCommitment::anchoredHeight).orElse(committed));
-        if (anchor.isPresent() && lookup.status() == OutcomeProofLookup.Status.NOT_IN_ROOT) {
-            // Newer than the latest anchor: prove it under this response's committed root instead.
+        if (anchor.isPresent() && (lookup.status() == OutcomeProofLookup.Status.NOT_IN_ROOT
+                || lookup.status() == OutcomeProofLookup.Status.STATE_PRUNED)) {
+            // Newer than the latest anchor, or the anchor's root version is not held on this node: prove it under
+            // this response's committed root instead, labelled so.
             anchor = Optional.empty();
             lookup = lookup(chain, source, intentId, recordHeight, recordOrdinal, committed);
         }

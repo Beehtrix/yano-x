@@ -83,6 +83,27 @@ class AppChainMessageStatusResourceTest {
         }
     }
 
+    /** Evidence and topic-command receipts are keyed by the current id; a miss names it, like the proof routes. */
+    @Test
+    void evidenceAndTopicReceiptOfAResequencedIdPointToTheCurrentId() {
+        AppChainResource.ChainScopedResource resource = resource(message(NEW), Optional.of(
+                new PendingMessageStatus(OLD, PendingMessageStatus.State.RESEQUENCED, NEW)));
+        for (Response response : List.of(resource.evidence(OLD), resource.topicReceipt(OLD))) {
+            try (response) {
+                assertEquals(404, response.getStatus());
+                Map<?, ?> body = (Map<?, ?>) response.getEntity();
+                assertEquals("RESEQUENCED", body.get("status"));
+                assertEquals(NEW, body.get("currentMessageId"));
+            }
+        }
+        AppChainResource.ChainScopedResource unknown = resource(null, Optional.empty());
+        for (Response response : List.of(unknown.evidence(OLD), unknown.topicReceipt(OLD))) {
+            try (response) {
+                assertEquals(404, response.getStatus());
+            }
+        }
+    }
+
     @Test
     void proofRoutesOfADroppedStaleIdStay404WithItsStatus() {
         AppChainResource.ChainScopedResource resource = resource(null, Optional.of(
@@ -129,7 +150,8 @@ class AppChainMessageStatusResourceTest {
                             ? Optional.of(7L) : Optional.empty();
                     case "block" -> Optional.of(block(finalized));
                     case "pendingMessageStatus" -> pending;
-                    case "messageInclusionProof", "messageProofPackage" -> Optional.empty();
+                    case "messageInclusionProof", "messageProofPackage", "evidence" -> Optional.empty();
+                    case "readTopics" -> null;
                     case "chainId" -> "status-chain";
                     case "historyRetainedFrom", "bodiesRetainedFrom" -> 1L;
                     default -> throw new AssertionError("Unexpected gateway operation: " + method.getName());
