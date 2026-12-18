@@ -117,11 +117,23 @@ dependencies {
 }
 
 // ADR-073: the long fixed-leader outage runs (minutes each) are tagged out of `test` and run on their own.
-// ADR-076 T4: the large-state rebuild benchmark likewise.
+// ADR-076 T4: the large-state rebuild benchmark likewise, and T20's wall-clock latency measurement.
 tasks.named('test') {
     useJUnitPlatform {
-        excludeTags 'adr073-outage', 'adr076-benchmark'
+        excludeTags 'adr073-outage', 'adr076-benchmark', 'adr076-t20'
     }
+}
+
+tasks.register('adr076T20Benchmark', Test) {
+    group = 'verification'
+    description = 'Runs the ADR-076 T20 measurement: strip ticks over a cold backlog beside block commits'
+    useJUnitPlatform {
+        includeTags 'adr076-t20'
+    }
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    testLogging { showStandardStreams = true }
+    outputs.upToDateWhen { false }
 }
 
 tasks.register('adr076RebuildBenchmark', Test) {

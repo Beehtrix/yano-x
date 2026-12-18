@@ -2,6 +2,7 @@ package org.yanoproject.x.framework.runtime.appchain;
 
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -586,9 +587,11 @@ class StateHistoryBodyArchiveTest {
     /**
      * T20's latency clause: with a cold backlog of large blocks, each strip tick on the runtime's single-thread
      * executor stops at 1,000 blocks or about 250 ms, and a proposal sharing that executor waits at most for one
-     * tick; the median proposal waits as long as without strips.
+     * tick; the median proposal waits, and commits, as long as without strips. A wall-clock measurement, so not part
+     * of {@code test}: run it with {@code ./gradlew :framework:core:adr076T20Benchmark}.
      */
     @Test
+    @Tag("adr076-t20")
     void aColdLargeBacklogKeepsEveryTickBoundedAndProposalsWaitAtMostOneTick() throws Exception {
         int backlog = 2_400;
         StateHistoryTestChain building = StateHistoryTestChain.open(directory.resolve("cold"),
@@ -606,7 +609,7 @@ class StateHistoryBodyArchiveTest {
         closing.add(executor::shutdownNow);
         long proposalPeriodMs = 100;
 
-        List<Long> baseline = proposals(chain, executor, proposalPeriodMs, 20, null);
+        List<long[]> baseline = proposals(chain, executor, proposalPeriodMs, 20, null);
 
         List<long[]> ticks = java.util.Collections.synchronizedList(new ArrayList<>());
         Runnable tick = () -> {
@@ -619,7 +622,7 @@ class StateHistoryBodyArchiveTest {
                     AppLedgerRuntime.BODY_STRIP_BUDGET_NANOS);
             ticks.add(new long[]{chain.store.pruneCursor() - before, System.nanoTime() - started});
         };
-        List<Long> stripping = proposals(chain, executor, proposalPeriodMs, Integer.MAX_VALUE,
+        List<long[]> stripping = proposals(chain, executor, proposalPeriodMs, Integer.MAX_VALUE,
                 () -> chain.store.pruneCursor() >= backlog, tick);
 
         assertThat(chain.store.pruneCursor()).isEqualTo(backlog);
@@ -629,38 +632,43 @@ class StateHistoryBodyArchiveTest {
             // About 250 ms: the budget is checked between blocks, so one cold block may run past it.
             assertThat(TimeUnit.NANOSECONDS.toMillis(one[1])).as("one tick, ms").isLessThan(500);
         }
-        // A proposal never waits longer than one tick, and the median one meets none.
+        // A proposal never waits longer than one tick, and the median one meets none. Commit time is gated by its
+        // median only: a single commit can stall on an fsync whatever the tick does.
         long slowestTick = ticks.stream().mapToLong(one -> one[1]).max().orElse(0);
-        assertThat(median(stripping)).as("median proposal wait, ns").isLessThanOrEqualTo(
-                2 * median(baseline) + TimeUnit.MILLISECONDS.toNanos(25));
-        assertThat(java.util.Collections.max(stripping)).as("longest proposal wait, ns").isLessThanOrEqualTo(
-                Math.max(java.util.Collections.max(baseline), slowestTick) + TimeUnit.MILLISECONDS.toNanos(200));
-        System.out.printf("T20 latency: %d ticks, slowest %d ms; proposal wait p50/max %d/%d ms without a strip,"
-                        + " %d/%d ms with it%n", ticks.size(), TimeUnit.NANOSECONDS.toMillis(slowestTick),
-                TimeUnit.NANOSECONDS.toMillis(median(baseline)),
-                TimeUnit.NANOSECONDS.toMillis(java.util.Collections.max(baseline)),
-                TimeUnit.NANOSECONDS.toMillis(median(stripping)),
-                TimeUnit.NANOSECONDS.toMillis(java.util.Collections.max(stripping)));
+        long margin = TimeUnit.MILLISECONDS.toNanos(25);
+        assertThat(median(stripping, 0)).as("median proposal wait, ns")
+                .isLessThanOrEqualTo(2 * median(baseline, 0) + margin);
+        assertThat(max(stripping, 0)).as("longest proposal wait, ns").isLessThanOrEqualTo(
+                Math.max(max(baseline, 0), slowestTick) + TimeUnit.MILLISECONDS.toNanos(200));
+        assertThat(median(stripping, 1)).as("median commit time, ns")
+                .isLessThanOrEqualTo(2 * median(baseline, 1) + margin);
+        System.out.printf("T20 latency: %d ticks, slowest %d ms; without a strip: wait p50/max %d/%d ms, commit"
+                        + " p50/max %d/%d ms; with strips: wait p50/max %d/%d ms, commit p50/max %d/%d ms%n",
+                ticks.size(), millis(slowestTick), millis(median(baseline, 0)), millis(max(baseline, 0)),
+                millis(median(baseline, 1)), millis(max(baseline, 1)), millis(median(stripping, 0)),
+                millis(max(stripping, 0)), millis(median(stripping, 1)), millis(max(stripping, 1)));
     }
 
     /**
      * Commits a small block {@code periodMs} after the previous one ended, on {@code executor}, as the runtime
      * schedules its proposal, and returns how long each waited past its due time to start: {@code count} of them, or,
      * with {@code tick} also run on the executor every 20 periods (the retention tick's 30 s against 1 s blocks,
-     * scaled), until {@code done}. A commit's own duration (a slow fsync) is not a wait; only what holds the
-     * executor is.
+     * scaled), until {@code done}. Each entry is {@code {wait, commit time}} in nanoseconds: a commit's own duration
+     * (a slow fsync) is not a wait; only what holds the executor is.
      */
-    private List<Long> proposals(StateHistoryTestChain chain, java.util.concurrent.ScheduledExecutorService executor,
+    private List<long[]> proposals(StateHistoryTestChain chain, java.util.concurrent.ScheduledExecutorService executor,
                                  long periodMs, int count, java.util.function.BooleanSupplier done, Runnable... tick)
             throws Exception {
-        List<Long> waits = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<long[]> waits = java.util.Collections.synchronizedList(new ArrayList<>());
         java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
         long period = TimeUnit.MILLISECONDS.toNanos(periodMs);
         long[] due = {System.nanoTime() + period};
         java.util.concurrent.ScheduledFuture<?> proposing = executor.scheduleWithFixedDelay(() -> {
-            waits.add(Math.max(0, System.nanoTime() - due[0]));
+            long started = System.nanoTime();
             chain.commit(Map.of(), StateHistoryTestChain.signedMessages(CHAIN, "payments", ++senderSeq, 1, 40));
-            due[0] = System.nanoTime() + period;
+            long ended = System.nanoTime();
+            waits.add(new long[]{Math.max(0, started - due[0]), ended - started});
+            due[0] = ended + period;
             if (waits.size() >= count || done != null && done.getAsBoolean()) {
                 finished.countDown();
             }
@@ -676,10 +684,17 @@ class StateHistoryBodyArchiveTest {
         return new ArrayList<>(waits);
     }
 
-    private static long median(List<Long> values) {
-        List<Long> sorted = new ArrayList<>(values);
-        java.util.Collections.sort(sorted);
-        return sorted.get(sorted.size() / 2);
+    private static long median(List<long[]> samples, int column) {
+        long[] sorted = samples.stream().mapToLong(sample -> sample[column]).sorted().toArray();
+        return sorted[sorted.length / 2];
+    }
+
+    private static long max(List<long[]> samples, int column) {
+        return samples.stream().mapToLong(sample -> sample[column]).max().orElse(0);
+    }
+
+    private static long millis(long nanos) {
+        return TimeUnit.NANOSECONDS.toMillis(nanos);
     }
 
     /** D11: without a store the archive is DEGRADED and nothing is strippable. */
