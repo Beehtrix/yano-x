@@ -1881,8 +1881,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * Consensus messages that arrived before the engine finished wiring
      * (peers connect to the server the moment it binds, while start() is
      * still opening the ledger) — drained into the engine at start. Without
-     * this, a proposal delivered during the race is LOST for the whole
-     * session: the transport never re-delivers an acked message id (008.2).
+     * this, a proposal delivered during the race is dropped, and nothing sends
+     * it again until the locked-proposal re-gossip a round timeout later, so the
+     * height would stall until then (008.2).
      */
     private static final int EARLY_CONSENSUS_LIMIT = 256;
     private final java.util.concurrent.ConcurrentLinkedQueue<AppMessage> earlyConsensus =
@@ -5972,6 +5973,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         exec.scheduleWithFixedDelay(() -> {
             pool.sweepExpired();
             sweepOwnPending(System.currentTimeMillis() / 1000);
+            generationUseOrNoop(this::reofferOwnPending);
             int capEvicted = seenMessageIds.sweep(System.currentTimeMillis() / 1000);
             if (capEvicted > 0) {
                 log.warn("App-chain '{}' seen-ids hard cap hit — evicted {} unexpired entries "
@@ -7337,6 +7339,29 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return Admission.REFUSED;
         } catch (RuntimeException unavailable) {
             return Admission.UNAVAILABLE;
+        }
+    }
+
+    /**
+     * Offer this node's own unfinalized messages to its peers again, the same envelopes under the same ids (I1.2b):
+     * each one still above the floor and pending for at least one full sweep interval, lowest seq first, bounded like
+     * a re-sequencing pass. A peer whose full pool dropped the first copy admits this one; a peer that holds it counts
+     * a duplicate. Nothing is signed again here, so one body never has two valid ids.
+     */
+    void reofferOwnPending() {
+        AppLedgerStore currentLedger = ledger;
+        if (currentLedger == null) {
+            return;
+        }
+        try {
+            long floor = currentLedger.senderSeq(signer.publicKey());
+            for (AppMessage message : ownPending.reofferable(floor, resequenceMaxPerCommit)) {
+                relay(message);
+            }
+        } catch (RuntimeException failure) {
+            // Best-effort: the next sweep offers them again. A scheduler task must not throw.
+            log.warn("App-chain '{}' re-offer pass failed (errorType={})", config.chainId(),
+                    failure.getClass().getName());
         }
     }
 
