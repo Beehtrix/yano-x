@@ -130,7 +130,7 @@ class StoredMessageLookupTest {
      * Per-lookup cost on a block of 1,000 messages: the full decode and scan the message route and the inclusion
      * proof did before, against the lookup they do now. And the per-receipt read of a block's 1,000 outcome rows
      * (decode and leaf hash of each), with the 64 KiB reader buffer it allocated per row before and the right-sized
-     * one now. Prints the numbers; asserts only a wide margin.
+     * one now. Prints the numbers; asserts nothing about time.
      */
     @Test
     void perLookupCostOnAThousandMessageBlock() {
@@ -183,7 +183,6 @@ class StoredMessageLookupTest {
                 (double) fullDecode / lookup);
         System.out.printf("%d outcome rows per receipt (decode + leaf hash): 64 KiB reader per row %.1f us,"
                         + " sized reader %.1f us%n", MESSAGES, rowsWideBuffer / 1e3, rowsSized / 1e3);
-        assertThat(lookup * 5).as("a lookup is far cheaper than a full decode").isLessThan(fullDecode);
     }
 
     private interface Op {

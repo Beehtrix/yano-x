@@ -3192,10 +3192,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return generationUseOr(Optional.empty(), () -> {
             AppLedgerStore currentLedger = ledger;
             if (currentLedger == null) return Optional.empty();
-            var inclusion = currentLedger.messageInclusionProof(id).orElse(null);
+            // One read of the block: the inclusion path and the message come from the same bytes, so a history
+            // prune between two reads cannot mix them.
+            Long height = currentLedger.messageHeight(id).orElse(null);
+            if (height == null) return Optional.empty();
+            var target = currentLedger.blockMessage(height, id).orElse(null);
+            if (target == null || !target.held()) return Optional.empty();
+            var inclusion = MessageInclusionProof.fromLookup(target, id).orElse(null);
             if (inclusion == null) return Optional.empty();
-            var target = currentLedger.blockMessage(inclusion.blockHeight(), id).orElse(null);
-            if (target == null) return Optional.empty();
             AppMessage supplied = target.message();
 
             var anchor = latestAnchorCommitmentWithinGeneration().orElse(null);
