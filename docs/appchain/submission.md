@@ -91,6 +91,10 @@ fetch the proof under `currentMessageId`. `RESEQUENCED` only names the current
 ID; it is not a claim that the message is still pending. Read the result under
 `currentMessageId`; the answer there (final, **404** after expiry = not included
 under that ID, or **410** `PRUNED`) is the answer for the message.
+`GET /messages/{id}` is the one resolver of an old ID: every other route keyed
+by a message ID (proofs, `evidence/{id}`, `topics/receipts/{id}`, and the
+ledgers' own receipt routes) is keyed by the current ID, and the framework
+routes answer an old ID with the same **404** `status` and `currentMessageId`.
 
 The alias is best effort: it lives on the node that answered 202, in memory,
 kept past the message's expiry (bounded, oldest out first) and gone on a

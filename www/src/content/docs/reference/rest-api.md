@@ -237,10 +237,11 @@ the history window the node names only where history starts:
 ```
 
 For a short time a message can have its body stripped while the node still
-holds its id; it then answers with its position:
+holds its id; it then answers with its position and `currentMessageId`, the id
+it is finalized under (the re-sequenced copy's id when an old id was asked):
 
 ```json
-{"code": "PRUNED", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
+{"code": "PRUNED", "currentMessageId": "…", "height": 120, "bodiesRetainedFrom": 9001, "historyRetainedFrom": 101, "error": "..."}
 ```
 
 | Route | When |
@@ -336,7 +337,11 @@ points to the new id; the proof routes answer `404` with `status` and
 only names the current id; it is not a claim that the message is still
 pending. Read the result under `currentMessageId`; the answer there (final,
 `404` after expiry = not included under that id, or `410` `PRUNED`) is the
-answer for the message. The alias is
+answer for the message. `GET /messages/{id}` is the one resolver of an old id:
+every other route keyed by a message id (proofs, `evidence/{id}`,
+`topics/receipts/{id}`, and the ledgers' own receipt routes) is keyed by the
+current id, and the framework routes answer an old id with the same `404`
+`status` and `currentMessageId`. The alias is
 per node, in memory, kept past the message's expiry (bounded, oldest out
 first) and gone on a restart, so a plain `404` for an id that was answered
 `202` does not prove it was not included. Ids

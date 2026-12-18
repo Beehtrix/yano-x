@@ -166,6 +166,38 @@ class OwnPendingMessagesTest {
         assertThat(pending.lookup(originals.getFirst().getMessageIdHex())).isNotNull();
     }
 
+    /**
+     * Re-offer: only messages already tracked at the previous call (pending a full tick), above the floor, lowest seq
+     * first and bounded; the first call only marks.
+     */
+    @Test
+    void reofferableAreTheMessagesPendingAFullTickAboveTheFloor() {
+        OwnPendingMessages pending = new OwnPendingMessages(16, 3);
+        assertThat(pending.reofferable(0, 10)).as("nothing tracked: nothing, no mark").isEmpty();
+        AppMessage first = message(10, "a", NOW + 60);
+        AppMessage second = message(11, "b", NOW + 60);
+        AppMessage third = message(12, "c", NOW + 60);
+        List.of(third, first, second).forEach(message -> pending.track(message, null));
+
+        assertThat(pending.reofferable(0, 10)).as("the first call only marks").isEmpty();
+        AppMessage later = message(13, "d", NOW + 60);
+        pending.track(later, null);
+
+        assertThat(pending.reofferable(0, 10)).as("tracked before the previous call, lowest seq first")
+                .containsExactly(first, second, third);
+        assertThat(pending.reofferable(10, 10)).as("at or below the floor excluded; the later one now included")
+                .containsExactly(second, third, later);
+        assertThat(pending.reofferable(10, 2)).as("bounded per call").containsExactly(second, third);
+        assertThat(pending.reofferable(13, 10)).as("all at or below the floor").isEmpty();
+
+        pending.finalized(List.of(first, second, third, later));
+        assertThat(pending.reofferable(0, 10)).as("settled: nothing").isEmpty();
+        AppMessage again = message(14, "e", NOW + 60);
+        pending.track(again, null);
+        assertThat(pending.reofferable(0, 10)).as("tracked after the last mark: not yet").isEmpty();
+        assertThat(pending.reofferable(0, 10)).containsExactly(again);
+    }
+
     private static AppMessage message(long seq, String body, long expiresAt) {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         byte[] sender = new byte[32];

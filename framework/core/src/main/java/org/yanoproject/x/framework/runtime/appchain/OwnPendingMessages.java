@@ -48,6 +48,8 @@ final class OwnPendingMessages {
     private final Map<String, Long> seqById = new HashMap<>();
     private final LinkedHashMap<String, String> aliases = new LinkedHashMap<>();
     private final Set<String> droppedStale = new LinkedHashSet<>();
+    /** The highest seq tracked at the previous {@link #reofferable} call: entries at or below it waited a full tick. */
+    private long reofferMark = Long.MIN_VALUE;
 
     /**
      * @param capacity    pending messages tracked at most; a full tracker refuses new local messages (never evicts)
@@ -98,6 +100,27 @@ final class OwnPendingMessages {
                 break;
             }
             result.add(pending);
+        }
+        return result;
+    }
+
+    /**
+     * Up to {@code limit} tracked messages above {@code floor} that were already tracked at the previous call (pending
+     * for at least one full tick), lowest seq first; then marks the highest seq tracked now for the next call. The
+     * first call returns nothing.
+     */
+    synchronized List<AppMessage> reofferable(long floor, int limit) {
+        List<AppMessage> result = new ArrayList<>();
+        if (floor < reofferMark) {
+            for (Pending pending : bySeq.subMap(floor, false, reofferMark, true).values()) {
+                if (result.size() >= limit) {
+                    break;
+                }
+                result.add(pending.message());
+            }
+        }
+        if (!bySeq.isEmpty()) {
+            reofferMark = bySeq.lastKey();
         }
         return result;
     }
