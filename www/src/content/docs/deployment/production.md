@@ -192,8 +192,8 @@ nesting).
 - A pass paces itself, with no setting: each of its threads rests as long as it worked, so it uses at most half of
   its unpaced share of the disk and takes about twice as long. Its deletes skip the write-ahead log, so a block's
   synced commit never writes them.
-- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute after
-  the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
+- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute (or
+  the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
   is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
   pass: the mark does not resume across restarts.
 - A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at

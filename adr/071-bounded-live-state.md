@@ -486,8 +486,9 @@ identity, like `state.proof-pruning.*`, `core/StateProofPruningSettings.java:23-
   unreachable from the retained roots, the watermark has already moved, and the next pass marks again and completes
   the sweep: there is no checkpoint and the mark does not resume, so a pass completes only if the node stays up for
   one whole pass. A completed pass records when it ended (node-local meta, in the same synced write as its completed
-  watermark); a start schedules its first pass one `interval-seconds` after that, at least 60 seconds after the start
-  and at most one interval, so restarts neither postpone pruning nor repeat a recent pass.
+  watermark); a start schedules its first pass one `interval-seconds` after that, at least `min(60 s,
+  interval-seconds)` after the start and at most one interval, so restarts neither postpone pruning nor repeat a
+  recent pass.
 - A pruned node rebuilds older state by replaying from a snapshot (`AppLedgerStore.createSnapshot`) with bodies
   from an archive. Replay is deterministic, so it reproduces the same roots and outcome records.
 - Body pruning (`AppLedgerStore.pruneBodiesBelow`, `:955`) already keeps ids, header fields and certificates; it is
