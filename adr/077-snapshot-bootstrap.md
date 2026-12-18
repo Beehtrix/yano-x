@@ -1,7 +1,8 @@
 # ADR-077 — One-command node bootstrap from a signed ledger snapshot
 
-- **Status:** Proposed (2026-12-18, r3). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
-  (`7d7682931`), r3 the Codex review of r2 (`b2ff0224f`) with Fable's rulings; see the revision history.
+- **Status:** Proposed (2026-12-18, r4). Design only; no implementation. r2 answers the Fable and Codex reviews of r1
+  (`7d7682931`), r3 the Codex review of r2 (`b2ff0224f`) with Fable's rulings, r4 Fable's approval nit and the Codex
+  review of r3 (`1e925ac5b`); see the revision history.
 - **Builds on:** ADR app-layer/006 E5.3 (ledger snapshot and restore), ADR app-layer/008.1 I1.7 (the signed snapshot
   manifest and the start-time tip check), ADR-068 D7 and §8 (cutover markers, snapshot resync), ADR-071 D9 (storage
   tiers; "a tier is never raised in place"), ADR-076 (PR #230 at `b5db7f1ef`: D1 tiers and archive start, D7 stores,
@@ -188,10 +189,9 @@ root and recompute it (D6), and bind the block bodies and other data outside the
   - **"signed by the node you named as trusted"**: `signerKey` equals the trusted node's member key. The trust the
     operator placed in that node then covers all the data in the snapshot.
   - **"signed by another member <key>"**: `(H, blockHash, stateRoot)` and the state are still bound to a quorum (D5
-    steps 2–3, D6), but the data outside the root (table below) rests on that one member, as it does today. A new
-    organisation joining a chain where it runs no node yet is always in this case. Naming another organisation's
-    node with `--trust` makes that node trusted for headers; it does not change what the operator knows about who
-    runs it.
+    steps 2–3, D6), but the data outside the root (table below) rests on that one member, as it does today. Naming
+    another organisation's node with `--trust` makes that node trusted for headers; it does not change what the
+    operator knows about who runs it.
   - A trusted node cannot vouch for another node's manifest: a checkpoint's files (SST numbering, compaction) differ
     from node to node, so no node can confirm another's file hashes or manifest digest.
 - **Donors and files.** A donor or a copy may be faulty: another organisation's node, a bucket, a bad disk. Against
@@ -257,13 +257,14 @@ for the chain id, configured members and threshold, storage tier, store path and
 
 1. Take the run lock (D8). Refuse unless the node is stopped and `<storage.path>/<chain-id>` is absent or empty, or
    holds an installed, unstarted store from an earlier run (D8).
-2. Fetch the manifest and signature; run the manifest checks (D5 step 1, without file hashes yet), the membership
-   rule on the signed schedule (D5 step 2, D2), the trust case (§3), the marker checks (D8) and the tier check (D7)
-   **before any file is transferred**;
+2. Fetch the manifest and signature; run the checks that need only the signed manifest, the joined configuration,
+   the trusted node and the sibling marker **before any file is transferred**: the manifest checks (D5 step 1,
+   without file hashes yet), the membership rule on the signed schedule (D5 step 2, D2), the trust case (§3), the
+   marker's configuration checks (D8) and the tier check (D7);
    show height, total size (signed, D2), file count, the trust case and the freshness warning (D9), and ask (or
    `--yes`).
 3. Transfer the files into the work directory, resumably (D4).
-4. Verify the staged copy (D5, D6) and the marker (D8).
+4. Verify the staged copy (D5, D6) and run the marker's store-dependent checks (D8), all before the rename (r4).
 5. Install: rename the work directory's `store/` into the store path, then write the member's cutover marker from the
    manifest's (D8).
 6. Release the donor's snapshot (D3) and print `Next: yano.sh appchain start`, or, with `--start`, start the node
@@ -345,12 +346,14 @@ same-organisation route needs); serving the live store's files directly (they ch
   (r3 layout):
   - `lock`: the run lock (D8);
   - `owner.json`: the ownership record (the chain id, the source, the donor's snapshot id when there is one, and the
-    pinned manifest's SHA-256), with the pinned manifest and signature beside it;
-  - `store/`: the payload, holding each completed file under its name and at most one partial file per transfer
-    stream as `<name>.part`.
-  Only `store/` is ever renamed (D8); the lock and the ownership record stay in the work directory, so an
-  interruption at any point leaves them with the payload. The command deletes a work directory only if its
-  ownership record names this chain.
+    pinned manifest's SHA-256);
+  - `store/`: the payload, holding the pinned `snapshot-manifest.json` and `snapshot-manifest.sig` (r4), each
+    completed file under its name, and at most one partial file per transfer stream as `<name>.part`.
+  Only `store/` is ever renamed (D8), so the manifest and signature arrive with the files: the first start finds them
+  (`verifyPreOpen` looks for the manifest in the store, `core/SnapshotManifest.java:145-146` at `b0972425e`) and a
+  rerun recognises an installed, unstarted restore. The lock and the ownership record stay in the work directory, so
+  an interruption at any point leaves them with the payload. The command deletes a payload only if the ownership
+  record names this chain.
 - **Path boundary (r2).** A manifest entry is accepted only if its name matches the RocksDB allowlist the offline
   snapshot already uses (`CURRENT`, `IDENTITY`, `MANIFEST-<digits>`, `OPTIONS-<digits>`, `<digits>.sst|log|blob`;
   `AppChainCutover.rocksDbFile`, `core/AppChainCutover.java:1064-1067`): no separator, no `.` or `..`, no restore
@@ -361,8 +364,9 @@ same-organisation route needs); serving the live store's files directly (they ch
   finished file whose hash differs is deleted and fetched once more; a second mismatch stops the command naming the
   file. Up to four files are fetched at once (a constant).
 - **Resume** is a rerun of the same command. It continues only if the source still serves the pinned manifest (same
-  signature bytes, and for a donor the recorded snapshot id); otherwise it says so and, with `--yes`, discards the
-  work directory and starts again from a new snapshot.
+  signature bytes, and for a donor the recorded snapshot id); otherwise it says so and, with `--yes`, replaces only
+  `store/` and `owner.json` and starts again from a new snapshot. The per-chain directory and its `lock` file stay, so
+  the lock the run holds is never unlinked under it (r4).
 - Nothing is installed until every file is complete and D5–D8's checks pass; a failure leaves the work directory for a
   rerun and never touches the store path.
 
@@ -388,16 +392,21 @@ The staged copy is accepted only when all of these hold:
      governed chain whose current epoch is the configured one; r1's "genesis epoch only" did not.)
    - **With a trusted node**: the trusted node's header at `H` (step 4) commits to the members and threshold at `H`
      through its consensus context digest (`AppChainEngine.consensusContextDigest`, `core/AppChainEngine.java:405-419`,
-     which uses only the epoch at that height). Any epoch with `fromHeight > H` is refused: no header yet commits to
-     it. The command says to take a newer snapshot or copy.
+     which uses only the epoch at that height). Before transfer the command recomputes that digest from the signed
+     schedule's epoch at `H` and the joined configuration and compares it with the trusted node's (r4). Any epoch
+     with `fromHeight > H` is refused: no header yet commits to it. The command says to take a newer snapshot or copy.
    - Otherwise the command refuses: "the membership at H differs from this node's configuration; name a node you
      trust with --trust".
 3. **Header chain (r2: contiguous).** The snapshot holds a header at every height `1..H`, and each links by
    `prevHash` to the one below, so every stored header is the certified tip's ancestor. (Every tier keeps every
    header, ADR-071 D9 floor.) Certificates below `H` are not checked; a node never needs them to start, and peers
    catching up from this node check each block's certificate themselves.
-4. **Trusted node.** The `--trust` node, or the donor when there is no `--trust`: its block at `H` has the same hash
-   and state root (its block routes, as `cli/NodeTrust.java` reads them on #237). If its tip is below `H` the command
+4. **Trusted node.** The `--trust` node, or the donor when there is no `--trust`: its block at `H` has the same hash,
+   state root and consensus context digest as the manifest and the snapshot's tip. These come from the existing
+   block route, `GET …/blocks?from=H&limit=1`, which `cli/NodeTrust.java` reads on #237. At `b0972425e` its summaries
+   carry `height`, `timestamp`, `stateRoot`, `messageCount` and `certSignatures` (`AppChainResource.java:1001-1006`
+   in `framework/rest`) but no block hash or context; M1 adds `blockHash` and `consensusContextDigest` to those
+   summaries (r4). No new route. If its tip is below `H` the command
    waits up to `--timeout`, then refuses. Its member key decides which fact §3 prints. With a donor and no `--trust`,
    this step and step 2's header check are confirmed by the donor itself (r3).
 5. **State.** The trie below `stateRoot(H)` recomputes (D6).
@@ -486,14 +495,19 @@ node (also hashes pruned versions, and cannot detect a missing node).
 - **Target.** The store path must be absent, an empty directory, or an installed, unstarted store from an earlier run
   (a manifest, no `.restore-in-progress`, no `.manifest-verified-v2`, no legacy marker). Anything else is refused,
   naming user guide §14.6 (resync) and §14.3 (move it aside first).
-- **Before the rename (r2, r3)**, the command builds the marker `adopt` would write (the prospective local marker,
-  from the manifest's `cutoverMarker` and the member's key) and runs on it, against the staged store and the joined
-  configuration, the same code the node's first start runs: `requireCutoverMarker`'s chain and configuration checks
-  (`block.max-bytes`, `max-message-bytes`; `core/AppLedgerRuntime.java:6222-6259`) and `verifyCutoverMarker`'s
-  target-block and post-target membership checks (`:6268-6290`). M1 moves those checks into one method that both the
-  start and the command call, so they are not restated. It also checks that no sibling marker exists, or that it is
-  exactly the prospective one (`alreadyWritten`, `core/AppChainCutover.java:1019-1036`). `verify-snapshot` runs the
-  same preflight (D10).
+- **Marker checks (r2, r3; split r4).** The command builds the marker `adopt` would write (the prospective local
+  marker, from the manifest's `cutoverMarker` and the member's key) and runs on it the same code the node's first start
+  runs. M1 moves those checks into one method that both the start and the command call, so they are not restated.
+  - **Before transfer (D1 step 2), from the signed manifest, the joined configuration and the sibling marker:**
+    `requireCutoverMarker`'s chain and configuration checks (`block.max-bytes`, `max-message-bytes`;
+    `core/AppLedgerRuntime.java:6222-6259`), and that no sibling marker exists or that it is exactly the prospective
+    one (`alreadyWritten`, `core/AppChainCutover.java:1019-1036`).
+  - **Before the rename (D1 step 4), against the staged store:** `verifyCutoverMarker`'s target-block and post-target
+    membership checks (`:6268-6290`), and `adopt`'s own rule that the store's tip is at or above the target height
+    (`H ≥ targetHeight` for a non-genesis marker, `core/AppChainCutover.java:985` at `b0972425e`). The start alone
+    would accept a store below the target, but `adopt` refuses it, so without this check the rename could succeed
+    and the marker write then fail (r4).
+  `verify-snapshot` runs both parts (D10).
 - Install is `rename(_work/bootstrap/<chain-id>/store → <chain-id>)` on one filesystem, then a directory fsync. Only
   the payload moves; the lock and the ownership record stay where they are (D4).
 - The member's marker is then written by `AppChainCutover.adopt` from the manifest's `cutoverMarker` and the member's
@@ -595,7 +609,7 @@ also compared with a node that executed every block (T14).
 | T13 | Scale: 1 M and 10 M accounts on the 250 M benchmark state; time of transfer, hashing and D6; heap stays flat. I9 | M2 |
 | T14 | End to end on the devnet cluster: bootstrap a third node from a member, `--start`, it catches up and votes; its state root at a later height equals the others'; the same with a `prune-history` donor and with a copy read over `https://` and `file:`. I6 | M2 |
 | T15 | Donor limits: a second creation while one runs answers `409 BUSY`; a third ready snapshot replaces the least recently read; a 24 h unread snapshot is removed; READ and scoped keys get 403 on every route; a file name not in the manifest gets 404. I7 | M2 |
-| T16 | Crash just before the rename (r3): the rerun finds the payload under its ownership record and lock, verifies it and installs it. Crash after the rename and before the marker: the rerun verifies the installed store again (count D6's node reads) and then adopts; a hand-copied unstarted store gets the same verification. Refused before the rename: a pre-existing different sibling marker, a marker whose target block is not in the store, a marker whose `block.max-bytes` or `max-message-bytes` differ from the joined configuration, and (at `H` = target) a post-target membership that differs (r3). I1, I6 | M1 |
+| T16 | Crash just before the rename (r3): the rerun finds the payload under its ownership record and lock, verifies it and installs it. Crash after the rename and before the marker: the rerun verifies the installed store again (count D6's node reads) and then adopts; a hand-copied unstarted store gets the same verification. Refused before the rename: a pre-existing different sibling marker, a marker whose target block is not in the store, a marker whose `block.max-bytes` or `max-message-bytes` differ from the joined configuration, and (at `H` = target) a post-target membership that differs (r3), and a non-genesis marker whose target height is above `H` (r4). After install the destination holds `snapshot-manifest.json` and `snapshot-manifest.sig`, and a restart with `--yes` after a replaced donor snapshot keeps the per-chain directory and the same `lock` inode (r4). I1, I6 | M1 |
 | T17 | Membership schedule (r2): with `--trust`, a snapshot whose signed schedule lists an epoch starting above `H` is refused before transfer; without `--trust`, a schedule whose epoch at `H` or later differs from the configuration is refused before transfer; a manifest `memberEpochs` that differs from the stored `member_epochs` is refused at `verifyPostOpen` (r3). I2 | M1 |
 | T18 | Path boundary (r2): manifest entries `../x`, `a/b.sst`, `.restore-in-progress`, `.manifest-verified`, `LOCK` and a symlinked `.part` are refused before any write; the donor route refuses names outside the manifest. I4 | M1, M2 |
 | T19 | Archive restore (r2): an `archive` donor with a non-empty history queue and a skip note through `H`; the joiner's first start seals nothing at or below `H`, reports its archive start as `H + 1`, and a skip of its own at `H + 1` starts a new note rather than extending the donor's (r3). I11 | M1 |
@@ -605,8 +619,8 @@ also compared with a node that executed every block (T14).
 
 | ID | Scope | Entry gates | Exit criteria |
 |---|---|---|---|
-| M1 | D2 (sizes, pruning fields, marker field, streamed hashing), D5, D6, D7 (incl. the archive reset), D8, D10; `bootstrap --from <local dir or file:>`; `--trust` | ADR accepted; ADR-076 M4 (#236) and #237 merged into the stack this builds on (anchor journal, `NodeTrust`, history queue) | T1–T9, T16–T20 pass; `cutover verify-snapshot` uses the same verifier; unit tests under `framework/core` and `tooling/appchain-cli` |
-| M2 | D3 donor routes and limits, D4 transfer and resume over a donor and over `https://`, D9, `--start` | M1 | T10–T15 pass; T13 recorded in `adr/benchmarks/077-m2/` |
+| M1 | D2 (sizes, pruning fields, marker field, streamed hashing), D5, D6, D7 (incl. the archive reset), D8, D10; `bootstrap --from <local dir or file:>`; `--trust` | ADR accepted; ADR-076 M4 (#236) and #237 merged into the stack this builds on (anchor journal, `NodeTrust`, history queue) | T1–T9, T16–T19 pass; T20's local assertions pass (trust-case printing, `--trust` over a local copy, the usage error, the run lock) (r4); `cutover verify-snapshot` uses the same verifier; unit tests under `framework/core` and `tooling/appchain-cli` |
+| M2 | D3 donor routes and limits, D4 transfer and resume over a donor and over `https://`, D9, `--start` | M1 | T10–T15 pass; T20's donor and `https://` assertions pass (`--donor` with `--trust`, no API key sent to a copy) (r4); T13 recorded in `adr/benchmarks/077-m2/` |
 | M3 | *(cut in r2: no publishing tool; copies are made with the operator's own tool, D3)* | — | — |
 | M4 | Docs: user guide §14.3 rewritten around the command (manual steps kept as what it does), the trust cases of §3, how to make a copy for another organisation, `www` operations page, QA `appchain-extensions` snapshot step, ADR index | M2 | The docs' commands run as written in the release QA |
 
@@ -723,3 +737,16 @@ All six were resolved in the r1 review (maintainer-delegated decision by Fable, 
   - 11 (Codex 8) → D1: `--start` waits while the process is alive until ready or exit; `--timeout` is only the
     trusted-node wait.
   - 12 (Codex 10) → D7, T19: the donor's `history/skipped/*` notes are cleared in the same reset batch.
+- **r4** (2026-12-18; Fable approved r3 at `1e925ac5b` with one nit; responds to it and to the Codex review of
+  `1e925ac5b`, all points accepted):
+  - Codex P1 → D4, D8, T16: `store/` holds the verified `snapshot-manifest.json` and `.sig` before the rename, so the
+    first start and a rerun find them.
+  - Codex P2 (lock) → D4, T16: `--yes` replaces only `store/` and `owner.json`; the per-chain directory and `lock`
+    stay.
+  - Codex P2 (adopt) → D8, D10, T16: the `H ≥ targetHeight` check of `adopt` runs before the rename in both commands.
+  - Codex P2 and Fable's nit → D1 steps 2 and 4, D8: pre-transfer marker checks are only those possible from the
+    signed manifest, the joined configuration and the sibling marker; store-dependent ones run before the rename.
+  - Codex P2 (trusted read) → D5 steps 2 and 4: M1 adds `blockHash` and `consensusContextDigest` to the existing
+    block-route summaries; D5 reads `H`'s hash and context there, including for the pre-transfer membership check.
+  - Codex P3 → §3: the "always in this case" sentence removed.
+  - Codex P3 → §9: T20's local assertions gate M1, its donor and `https://` assertions M2.
