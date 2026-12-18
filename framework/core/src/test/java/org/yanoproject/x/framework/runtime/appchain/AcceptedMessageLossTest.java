@@ -164,6 +164,11 @@ class AcceptedMessageLossTest {
             // The block is readable just before its message leaves the proposer's pool, whose four slots the burst
             // below must fill.
             awaitTrue("w left the proposer's pool", () -> proposer.runtime.pendingMessagesForTesting().isEmpty());
+            // No block commits (and frees a slot) until the full pool has dropped m1: the proposer's consensus traffic
+            // to the follower, whose votes every block needs, waits for that drop.
+            CountDownLatch m1Dropped = new CountDownLatch(1);
+            cluster.toFollower.holdUntil(
+                    m -> m.getTopic().startsWith(AppChainSystemTopics.CONSENSUS_DIFFUSION_PREFIX), m1Dropped);
             String idOne = follower.runtime.submit(TOPIC, bodyOne);
             for (int index = 0; index < 4; index++) {
                 proposer.runtime.submit(TOPIC, new byte[] {'p', (byte) index});
@@ -172,6 +177,7 @@ class AcceptedMessageLossTest {
             proposerFull.countDown();
             awaitTrue("the proposer's full pool dropped m1", () -> drops(proposer.runtime).getOrDefault(
                     "pool_full", 0L) >= 1);
+            m1Dropped.countDown();
             // Room means the burst has left the proposer's pool, not only that its block is readable: m2's one relayed
             // copy would be dropped too, and nothing from this sender would finalize to show m1 orphaned.
             awaitTrue("the burst finalized and the pool has room again", () -> proposer.runtime.tipHeight() > tip
