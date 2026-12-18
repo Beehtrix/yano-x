@@ -1551,16 +1551,40 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
 
     private void onCatchUpBlocksWithinGeneration(
             String peerId, List<byte[]> blocks, long serverTipHeight) {
+        // The request this reply answers: its completion clears only that one, not a newer request sent meanwhile or
+        // one to another peer.
+        long request = catchUpSelection.inFlight(peerId);
         bestPeerTip = Math.max(bestPeerTip, serverTipHeight);
         lastCatchUpReply = new CatchUpReply(peerId, blocks.size());
         if (blocks.isEmpty()) {
             emptyCatchUpReplies.incrementAndGet();
         }
         AppChainEngine currentEngine = engine;
-        if (currentEngine != null && !blocks.isEmpty()) {
-            log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
-                    blocks.size(), peerId, serverTipHeight);
-            currentEngine.onCertifiedBlocks(blocks);
+        if (currentEngine == null || blocks.isEmpty()) {
+            catchUpSelection.replied(request);
+            return;
+        }
+        log.info("Catch-up: received {} block(s) from {} (peer tip: {})",
+                blocks.size(), peerId, serverTipHeight);
+        // Pipelined: once the batch is applied, the next request may go; if it moved the tip and the peer is still
+        // ahead, ask for the next range at once instead of at the next tick. One request is in flight at a time.
+        currentEngine.replayCertifiedBlocks(blocks).whenComplete((batch, failure) -> {
+            catchUpSelection.replied(request);
+            if (failure == null && batch.applied() > 0 && serverTipHeight > currentEngine.tipHeight()) {
+                requestCatchUpNow();
+            }
+        });
+    }
+
+    private void requestCatchUpNow() {
+        ScheduledExecutorService exec = scheduler;
+        if (exec == null) {
+            return;
+        }
+        try {
+            exec.execute(this::catchUpTick);
+        } catch (java.util.concurrent.RejectedExecutionException stopping) {
+            // The runtime is stopping.
         }
     }
 
@@ -1576,17 +1600,51 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     private final CatchUpSelection catchUpSelection = new CatchUpSelection();
 
     /**
-     * Which peer the catch-up tick asks. One in-flight catch-up request at a time. When the last request did not
-     * move the tip (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer
-     * that cannot serve never holds catch-up up. Used from the catch-up tick only.
+     * Which peer the catch-up tick asks. One in-flight catch-up request at a time: none is sent until the last one
+     * was answered, or {@link #REPLY_WAIT_MS} passed without an answer. When the last request did not move the tip
+     * (its peer had nothing to serve, or is behind), start from the next peer, so one connected peer that cannot
+     * serve never holds catch-up up. Requests are made on the runtime's scheduler thread; replies arrive on a
+     * transport thread.
      */
     static final class CatchUpSelection {
+        /** How long an unanswered request holds the next one back. */
+        static final long REPLY_WAIT_MS = 10_000;
+        private final java.util.function.LongSupplier clock;
         private int startPeer;
         private long lastRequestTip = -1;
+        private long inFlightSince = -1;
+        /** The id of the last request sent; ids start at 1. */
+        private long lastRequest;
+        /** The peer the last request went to. */
+        private String lastRequestPeer;
+
+        CatchUpSelection() {
+            this(() -> System.nanoTime() / 1_000_000); // monotonic: a wall-clock step never holds a request back
+        }
+
+        CatchUpSelection(java.util.function.LongSupplier clock) {
+            this.clock = clock;
+        }
+
+        /** The id of the request in flight to {@code peerId}, or -1 when none is (a late reply from another peer). */
+        synchronized long inFlight(String peerId) {
+            return inFlightSince >= 0 && lastRequestPeer.equals(peerId) ? lastRequest : -1;
+        }
+
+        /**
+         * The reply to request {@code request} (from {@link #inFlight(String)} when it arrived) was handled: the next request
+         * may go, unless a newer one was sent meanwhile (the reply wait passed), which stays in flight.
+         */
+        synchronized void replied(long request) {
+            if (request == lastRequest) {
+                inFlightSince = -1;
+            }
+        }
 
         /** Ask one connected peer for the heights above {@code tip}; returns the peer asked, or null. */
-        AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
-            if (links.isEmpty()) {
+        synchronized AppPeerLink request(List<AppPeerLink> links, long tip, String chainId) {
+            long now = clock.getAsLong();
+            if (links.isEmpty() || inFlightSince >= 0 && now - inFlightSince < REPLY_WAIT_MS) {
                 return null;
             }
             if (tip == lastRequestTip) {
@@ -1598,6 +1656,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                 AppPeerLink peerClient = links.get(index);
                 if (peerClient.isConnected() && peerClient.requestCatchUp(chainId, tip + 1, tip + 50)) {
                     startPeer = index;
+                    inFlightSince = now;
+                    lastRequest++;
+                    lastRequestPeer = peerClient.peerId();
                     return peerClient;
                 }
             }

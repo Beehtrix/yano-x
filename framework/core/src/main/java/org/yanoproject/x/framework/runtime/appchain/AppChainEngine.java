@@ -3334,8 +3334,8 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     private void broadcastTimeout(long height, long targetView) {
-        if (targetView > currentView + maxFutureViewLead) {
-            return;
+        if (targetView > currentView + maxFutureViewLead || !group.containsAt(signer.publicKeyHex(), height)) {
+            return; // a scheduled joiner signs no timeout, nor counts one of its own, before its epoch starts
         }
         Map<String, CertifiedConsensusCodec.SignedTimeout> collected =
                 timeoutVotes.computeIfAbsent(targetView, ignored -> new LinkedHashMap<>());
@@ -3486,6 +3486,9 @@ public final class AppChainEngine implements AutoCloseable {
 
     private void respondWithKnownFinality(AppMessage envelope,
                                           CertifiedConsensusCodec.Timeout timeout) {
+        if (!group.containsAt(signer.publicKeyHex(), timeout.height())) {
+            return; // only a member at that height can answer for its finality
+        }
         AppBlock block = ledger.block(timeout.height()).orElse(null);
         if (block == null || !block.cert().supportedScheme()) {
             return;

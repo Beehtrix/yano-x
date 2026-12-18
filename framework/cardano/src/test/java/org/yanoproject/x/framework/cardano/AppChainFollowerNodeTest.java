@@ -128,15 +128,57 @@ class AppChainFollowerNodeTest {
         }
     }
 
+    /**
+     * Catch-up is pipelined: once a batch moves the tip and the peer is still ahead, the next range is asked for at
+     * once. Before, one batch of 50 heights came per 5 s tick (about 10 heights/s), so the 200 heights after the first
+     * batch took about 20 s; now they take the transfer and verification time (3.5 to 9.7 s measured, bound 15 s).
+     */
+    @Test
+    void catchUpAsksForTheNextRangeOnceABatchIsApplied() throws Exception {
+        String proposer = publicKey(KEY_A);
+        Set<String> members = Set.of(proposer, publicKey(KEY_B));
+        int portA = freePort();
+        int portB = freePort();
+        int portF = freePort();
+        AppChainSubsystem nodeA = start("a", KEY_A, members, proposer, portA, List.of(peer(portB)), 20);
+        AppChainSubsystem nodeB = start("b", KEY_B, members, proposer, portB, List.of(peer(portA)), 20);
+        await("members connected", () -> connected(nodeA) && connected(nodeB));
+        int heights = 250;
+        for (int height = 1; height <= heights; height++) {
+            nodeA.submit("ordered", ("entry-" + height).getBytes(StandardCharsets.UTF_8));
+        }
+        await("members finalized " + heights + " heights",
+                () -> nodeA.tipHeight() >= heights && nodeB.tipHeight() >= heights);
+
+        AppChainSubsystem follower = start("f", KEY_F, members, proposer, portF, List.of(peer(portA)), 20);
+        // Timed from the first batch applied, so the node's start and its first tick do not count.
+        await("follower applied its first batch", () -> follower.tipHeight() > 0);
+        long started = System.nanoTime();
+        long first = follower.tipHeight();
+        await("follower caught up", () -> follower.tipHeight() >= heights);
+        double seconds = (System.nanoTime() - started) / 1e9;
+        LOG.info("Catch-up of heights {}..{} took {} s ({} heights/s)", first + 1, heights,
+                String.format("%.1f", seconds), String.format("%.0f", (heights - first) / seconds));
+
+        assertThat(follower.stateRoot()).isEqualTo(nodeA.stateRoot());
+        // Unpipelined, the remaining 200 heights need four more 5 s ticks (20 s).
+        assertThat(seconds).as("pipelined batches, not one per tick").isLessThan(15.0);
+    }
+
     private AppChainSubsystem start(String name, byte[] signingKey, Set<String> members, String proposer, int port,
                                     List<AppChainConfig.AppPeer> peers) throws Exception {
+        return start(name, signingKey, members, proposer, port, peers, 300);
+    }
+
+    private AppChainSubsystem start(String name, byte[] signingKey, Set<String> members, String proposer, int port,
+                                    List<AppChainConfig.AppPeer> peers, long blockIntervalMs) throws Exception {
         AppChainConfig config = AppChainConfig.builder(CHAIN_ID)
                 .signingKeyHex(HexUtil.encodeHexString(signingKey))
                 .memberKeysHex(members)
                 .peers(peers)
                 .proposerKeyHex(proposer)
                 .threshold(2)
-                .blockIntervalMs(300)
+                .blockIntervalMs(blockIntervalMs)
                 .maxBlockMessages(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
