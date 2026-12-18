@@ -17,9 +17,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -243,9 +245,9 @@ class HistoryCommandTest {
     }
 
     /**
-     * A killed run leaves its scratch directory behind: the next run deletes those in yano-history-scratch of
-     * processes that are gone, and nothing else (a live process's, other names, links and what they point to, and
-     * anything directly under --work, such as an archive whose name looks like scratch).
+     * A killed run leaves its scratch directory behind: the next run deletes those in yano-history-scratch whose lock no
+     * process holds, and nothing else (a live process's, other names, links and what they point to, and anything
+     * directly under --work, such as an archive whose name looks like scratch).
      */
     @Test
     void aRunDeletesTheScratchLeftByAProcessThatIsGone() throws Exception {
@@ -255,6 +257,8 @@ class HistoryCommandTest {
         long alive = ProcessHandle.current().parent().orElseThrow().pid();
         Path dead = Files.createDirectories(scratch.resolve(gone + "-123/yano-history-" + gone + "-1/base-1"));
         Files.writeString(dead.resolve("000001.sst"), "materialized");
+        Files.createFile(scratch.resolve(gone + "-123" + HistoryScratch.LOCK));
+        Files.createFile(scratch.resolve(gone + "-127" + HistoryScratch.LOCK));
         Files.createDirectories(scratch.resolve(alive + "-124"));
         Files.createDirectories(scratch.resolve("notes-" + gone));
         Path outside = Files.createDirectories(directory.resolve("outside"));
@@ -264,19 +268,44 @@ class HistoryCommandTest {
         Path archived = Files.writeString(archive.resolve("segment"), "keep");
         Path deadLookalike = Files.createDirectories(work.resolve("yano-history-" + gone + "-126"));
 
-        assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
-                .as(err.toString()).isZero();
+        try (FileChannel live = locked(scratch.resolve(alive + "-124" + HistoryScratch.LOCK))) {
+            assertThat(run("prove", "--height", "12", "--key-text", "acct/3", "--work", work.toString()))
+                    .as(err.toString()).isZero();
+        }
 
-        assertThat(names(scratch)).contains(alive + "-124", "notes-" + gone, gone + "-125")
-                .doesNotContain(gone + "-123");
+        assertThat(names(scratch)).contains(alive + "-124", alive + "-124" + HistoryScratch.LOCK, "notes-" + gone,
+                gone + "-125").doesNotContain(gone + "-123", gone + "-123" + HistoryScratch.LOCK,
+                gone + "-127" + HistoryScratch.LOCK);
         assertThat(kept).hasContent("keep");
         assertThat(archived).hasContent("keep");
         assertThat(deadLookalike).isDirectory();
     }
 
     /**
+     * A restarted container runs as the same process id as the one that was killed (PID 1): the directory that one
+     * left carries this process's id, but its lock is free, so it is deleted.
+     */
+    @Test
+    void aRunDeletesTheScratchLeftByAKilledProcessWithItsProcessId() throws Exception {
+        Path work = Files.createDirectories(directory.resolve("restarted"));
+        long self = ProcessHandle.current().pid();
+        Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
+        Path left = Files.createDirectories(scratch.resolve(self + "-1/yano-history-" + self + "-2/base-1"));
+        Files.writeString(left.resolve("000001.sst"), "materialized");
+        Files.createFile(scratch.resolve(self + "-1" + HistoryScratch.LOCK));
+        Files.createDirectories(scratch.resolve(self + "-3"));
+
+        Path own = HistoryScratch.prepare(work);
+
+        assertThat(names(scratch)).containsExactlyInAnyOrder(own.getFileName().toString(),
+                own.getFileName() + HistoryScratch.LOCK);
+        HistoryScratch.deleteOwnForTesting();
+        assertThat(names(scratch)).isEmpty();
+    }
+
+    /**
      * On exit (the shutdown hook) a process deletes exactly the scratch directory it made: not another one with its
-     * process id (a container's or a reused id), and not one of another process.
+     * process id, and not one of another process.
      */
     @Test
     void exitDeletesOnlyTheDirectoryThisProcessMade() throws Exception {
@@ -285,18 +314,28 @@ class HistoryCommandTest {
         long other = ProcessHandle.current().parent().orElseThrow().pid();
         Path scratch = Files.createDirectories(work.resolve(HistoryScratch.DIRECTORY));
         Path otherProcess = Files.createDirectories(scratch.resolve(other + "-2"));
-        Path own = HistoryScratch.prepare(work);
-        Path samePid = Files.createDirectories(scratch.resolve(self + "-1"));
-        Files.writeString(Files.createDirectories(own.resolve("yano-history-" + self + "-3/base-1"))
-                .resolve("000001.sst"), "materialized");
-        Path fetched = HistoryScratch.fetchDirectory(own);
+        try (FileChannel live = locked(scratch.resolve(other + "-2" + HistoryScratch.LOCK))) {
+            Path own = HistoryScratch.prepare(work);
+            Path samePid = Files.createDirectories(scratch.resolve(self + "-1"));
+            Files.writeString(Files.createDirectories(own.resolve("yano-history-" + self + "-3/base-1"))
+                    .resolve("000001.sst"), "materialized");
+            Path fetched = HistoryScratch.fetchDirectory(own);
 
-        HistoryScratch.deleteOwnForTesting();
+            HistoryScratch.deleteOwnForTesting();
 
-        assertThat(own).doesNotExist();
-        assertThat(fetched).doesNotExist();
-        assertThat(samePid).isDirectory();
-        assertThat(otherProcess).isDirectory();
+            assertThat(own).doesNotExist();
+            assertThat(fetched).doesNotExist();
+            assertThat(Path.of(own + HistoryScratch.LOCK)).doesNotExist();
+            assertThat(samePid).isDirectory();
+            assertThat(otherProcess).isDirectory();
+        }
+    }
+
+    /** A lock file held as a running process holds its own. */
+    private static FileChannel locked(Path lockFile) throws Exception {
+        FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        assertThat(channel.tryLock()).isNotNull();
+        return channel;
     }
 
     /** Only this process's own (empty) scratch directory is left under {@code work}'s yano-history-scratch. */
@@ -304,8 +343,8 @@ class HistoryCommandTest {
         Path scratch = work.resolve(HistoryScratch.DIRECTORY);
         try (var entries = Files.walk(scratch)) {
             return entries.allMatch(path -> path.equals(scratch) || path.getParent().equals(scratch)
-                    && Files.isDirectory(path)
-                    && path.getFileName().toString().startsWith(ProcessHandle.current().pid() + "-"));
+                    && path.getFileName().toString().startsWith(ProcessHandle.current().pid() + "-")
+                    && (Files.isDirectory(path) || path.getFileName().toString().endsWith(HistoryScratch.LOCK)));
         }
     }
 
