@@ -25,7 +25,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
@@ -34,12 +37,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * A static-membership chain whose membership was changed through the admin API (user guide §14.2 static runbook)
- * keeps that membership history only in each member's ledger. A node that starts from an empty store cannot replay
- * the chain from genesis: the configured list is its only epoch, and each block's consensus context names the
- * membership in effect at its height. The added member joins from a member's snapshot instead (§14.3), which carries
- * the membership history, and then catches up and follows the chain.
+ * keeps that membership history only in each member's ledger. A node that starts from an empty store takes its
+ * configured list as its only epoch, and each block's consensus context names the membership in effect at its
+ * height, so catch-up replays the blocks before the change and stops at the change. An added member joins from a
+ * member's snapshot instead (§14.3), which carries the membership history, and then catches up and follows the chain.
  */
-@Timeout(180)
+@Timeout(240)
 class StaticMembershipJoinTest {
     private static final Logger LOG = LoggerFactory.getLogger(StaticMembershipJoinTest.class);
     private static final long MAGIC = 42;
@@ -47,112 +50,116 @@ class StaticMembershipJoinTest {
     private static final byte[] KEY_A = repeated(0x51);
     private static final byte[] KEY_B = repeated(0x52);
     private static final byte[] KEY_C = repeated(0x53);
+    private static final byte[] KEY_D = repeated(0x54);
 
     @TempDir
     Path directory;
 
     private final List<AppChainSubsystem> nodes = new ArrayList<>();
-    private final List<NodeServer> servers = new ArrayList<>();
+    private final Map<AppChainSubsystem, NodeServer> servers = new HashMap<>();
 
     @AfterEach
     void closeCluster() {
-        for (AppChainSubsystem node : nodes) {
-            try {
-                node.close();
-            } catch (Exception ignored) {
-                // Preserve the primary test failure.
-            }
-        }
-        for (NodeServer server : servers) {
-            try {
-                server.shutdown();
-            } catch (Exception ignored) {
-                // Preserve the primary test failure.
-            }
+        for (AppChainSubsystem node : List.copyOf(nodes)) {
+            stop(node);
         }
     }
 
     @Test
-    void addedMemberJoinsFromASnapshotNotFromGenesis() throws Exception {
+    void emptyStoreReplayStopsAtTheChangeAndASnapshotJoins() throws Exception {
         String pubA = publicKey(KEY_A);
         String pubB = publicKey(KEY_B);
         String pubC = publicKey(KEY_C);
-        Set<String> genesis = Set.of(pubA, pubB);
-        Set<String> current = Set.of(pubA, pubB, pubC);
+        String pubD = publicKey(KEY_D);
+        Set<String> genesis = Set.of(pubA, pubB, pubC);
+        Set<String> current = Set.of(pubA, pubB, pubC, pubD);
         int portA = freePort();
         int portB = freePort();
-        List<AppChainConfig.AppPeer> donors = List.of(peer(portA), peer(portB));
+        int portC = freePort();
+        int portD = freePort();
 
-        AppChainSubsystem nodeA = start("a", KEY_A, genesis, portA, List.of(peer(portB)));
-        AppChainSubsystem nodeB = start("b", KEY_B, genesis, portB, List.of(peer(portA)));
-        await("initial members connected", () -> connected(nodeA) && connected(nodeB));
-        finalizeEntries(nodeA, nodeB, 1, 3);
+        AppChainSubsystem nodeA = start("a", KEY_A, genesis, 2, portA, peers(portB, portC, portD));
+        AppChainSubsystem nodeB = start("b", KEY_B, genesis, 2, portB, peers(portA, portC, portD));
+        AppChainSubsystem nodeC = start("c", KEY_C, genesis, 2, portC, peers(portA, portB, portD));
+        await("members connected", () -> connected(nodeA) && connected(nodeB) && connected(nodeC));
+        finalizeEntries(List.of(nodeA, nodeB, nodeC), 1, 3);
 
-        // Static runbook step 1 on every member at the same tip: {A, B} @ 2 becomes {A, B, C} @ 2.
+        // The static change on every member at the same tip: add D, then raise the threshold at the same height,
+        // so {A, B, C} 2-of-3 becomes {A, B, C, D} 3-of-4 without the invalid 2-of-4 taking effect.
         long changedFrom = nodeA.tipHeight() + 1;
-        assertThat(nodeB.tipHeight()).isEqualTo(changedFrom - 1);
-        nodeA.addMember(pubC);
-        nodeB.addMember(pubC);
-        finalizeEntries(nodeA, nodeB, 4, 6);
+        for (AppChainSubsystem member : List.of(nodeA, nodeB, nodeC)) {
+            assertThat(member.tipHeight()).isEqualTo(changedFrom - 1);
+            member.addMember(pubD);
+            member.setThreshold(3);
+            assertThat(member.members()).containsExactlyInAnyOrderElementsOf(current);
+        }
+        finalizeEntries(List.of(nodeA, nodeB, nodeC), 4, 6);
         long tip = nodeA.tipHeight();
         assertThat(tip).isGreaterThanOrEqualTo(changedFrom + 2);
-
-        // From an empty store: a static member must be in its configured list, so C names the current one and
-        // takes it as its only epoch. The blocks before the change name {A, B}, so catch-up refuses height 1.
-        AppChainSubsystem fromGenesis = start("c-genesis", KEY_C, current, 0, donors);
-        await("joiner offered the certified blocks", () -> catchUpBlocksReceived(fromGenesis) > 0);
-        Thread.sleep(2_000);
-        assertThat(fromGenesis.tipHeight()).isZero();
-        fromGenesis.close();
-        nodes.remove(fromGenesis);
-
-        // From A's snapshot, restored as §14.3 describes: the store carries the membership history.
         Path snapshot = directory.resolve("snapshot");
         assertThat(nodeA.snapshot(snapshot.toString())).isEqualTo(tip);
-        finalizeEntries(nodeA, nodeB, 7, 8);
-        Path joinerBase = directory.resolve("c");
+
+        // C's store is wiped and C restarts with the configured genesis list: catch-up replays the blocks before the
+        // change and stops exactly at it.
+        stop(nodeC);
+        deleteTree(directory.resolve("c"));
+        AppChainSubsystem wipedC = start("c", KEY_C, genesis, 2, 0, peers(portA, portB));
+        await("wiped member replays to the change", () -> wipedC.tipHeight() >= changedFrom - 1);
+        assertThat(wipedC.block(changedFrom - 1).orElseThrow().stateRoot())
+                .isEqualTo(nodeA.block(changedFrom - 1).orElseThrow().stateRoot());
+
+        // D from an empty store: a static member must be in its configured list, so D names the current one and
+        // takes it as its only epoch; the blocks before the change name {A, B, C}, so catch-up refuses height 1.
+        AppChainSubsystem emptyD = start("d-empty", KEY_D, current, 3, 0, peers(portA, portB));
+        await("empty-store joiner offered the certified blocks", () -> catchUpBlocksReceived(emptyD) > 0);
+        Thread.sleep(2_000);
+        assertThat(emptyD.tipHeight()).isZero();
+        assertThat(wipedC.tipHeight()).isEqualTo(changedFrom - 1);
+        stop(emptyD);
+
+        // D from A's snapshot, restored as §14.3 describes: the store carries the membership history.
+        Path joinerBase = directory.resolve("d");
         copyDir(snapshot, joinerBase.resolve(CHAIN_ID));
         StringWriter err = new StringWriter();
         int code = AppChainCutover.run(new String[]{"adopt",
                         "--store", joinerBase.resolve(CHAIN_ID).toString(),
                         "--from-marker", directory.resolve("a").resolve(CHAIN_ID + ".cutover.json").toString(),
-                        "--member", pubC},
+                        "--member", pubD},
                 new PrintWriter(new StringWriter()), new PrintWriter(err));
         assertThat(code).as(err.toString()).isZero();
+        AppChainSubsystem nodeD = start("d", KEY_D, current, 3, portD, peers(portA, portB));
+        assertThat(nodeD.members()).containsExactlyInAnyOrderElementsOf(current);
+        assertThat(nodeD.tipHeight()).isEqualTo(tip);
+        assertThat(nodeD.stateRoot()).isEqualTo(nodeA.stateRoot());
 
-        AppChainSubsystem joiner = start("c", KEY_C, current, 0, donors);
-        assertThat(joiner.members()).containsExactlyInAnyOrderElementsOf(current);
-        long caughtUp = nodeA.tipHeight();
-        await("joiner caught up to " + caughtUp, () -> joiner.tipHeight() >= caughtUp);
-        assertThat(joiner.stateRoot()).isEqualTo(nodeA.stateRoot());
-
-        // And it follows the chain afterwards.
-        finalizeEntries(nodeA, nodeB, 9, 9);
-        long next = nodeA.tipHeight();
-        await("joiner follows to " + next, () -> joiner.tipHeight() >= next);
-        assertThat(joiner.stateRoot()).isEqualTo(nodeA.stateRoot());
+        // A, B and D certify the next block (3-of-4); the wiped C stays at the change.
+        finalizeEntries(List.of(nodeA, nodeB, nodeD), 7, 7);
+        assertThat(nodeD.tipHeight()).isEqualTo(nodeA.tipHeight());
+        assertThat(wipedC.tipHeight()).isEqualTo(changedFrom - 1);
     }
 
-    private static void finalizeEntries(AppChainSubsystem nodeA, AppChainSubsystem nodeB, int from, int to)
-            throws Exception {
+    private static void finalizeEntries(List<AppChainSubsystem> members, int from, int to) throws Exception {
+        AppChainSubsystem proposer = members.get(0);
         for (int entry = from; entry <= to; entry++) {
             byte[] id = HexUtil.decodeHexString(
-                    nodeA.submit("ordered", ("entry-" + entry).getBytes(StandardCharsets.UTF_8)));
-            await("entry " + entry + " finalized on both members",
-                    () -> nodeA.messageHeight(id).isPresent() && nodeB.messageHeight(id).isPresent());
+                    proposer.submit("ordered", ("entry-" + entry).getBytes(StandardCharsets.UTF_8)));
+            await("entry " + entry + " finalized on every member",
+                    () -> members.stream().allMatch(member -> member.messageHeight(id).isPresent()));
         }
-        assertThat(nodeB.stateRoot()).isEqualTo(nodeA.stateRoot());
+        for (AppChainSubsystem member : members) {
+            assertThat(member.stateRoot()).isEqualTo(proposer.stateRoot());
+        }
     }
 
     /** Starts a node whose proposer is A; with {@code port} 0 it only connects out. */
-    private AppChainSubsystem start(String name, byte[] signingKey, Set<String> members, int port,
+    private AppChainSubsystem start(String name, byte[] signingKey, Set<String> members, int threshold, int port,
                                     List<AppChainConfig.AppPeer> peers) throws Exception {
         AppChainConfig config = AppChainConfig.builder(CHAIN_ID)
                 .signingKeyHex(HexUtil.encodeHexString(signingKey))
                 .memberKeysHex(members)
                 .peers(peers)
                 .proposerKeyHex(publicKey(KEY_A))
-                .threshold(2)
+                .threshold(threshold)
                 .blockIntervalMs(300)
                 .maxBlockMessages(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
@@ -167,13 +174,42 @@ class StaticMembershipJoinTest {
         NodeServer server = new NodeServer(port,
                 N2NVersionTableConstant.v11AndAboveWithAppLayer(MAGIC, false, 0, false),
                 new EmptyChainState(), null, null, node.serverAgentFactories());
-        servers.add(server);
+        servers.put(node, server);
         Thread serverThread = new Thread(server::start, "static-join-server-" + name);
         serverThread.setDaemon(true);
         serverThread.start();
         Thread.sleep(500);
         node.start();
         return node;
+    }
+
+    private void stop(AppChainSubsystem node) {
+        nodes.remove(node);
+        try {
+            node.close();
+        } catch (Exception ignored) {
+            // Preserve the primary test failure.
+        }
+        NodeServer server = servers.remove(node);
+        if (server != null) {
+            try {
+                server.shutdown();
+            } catch (Exception ignored) {
+                // Preserve the primary test failure.
+            }
+        }
+    }
+
+    private static List<AppChainConfig.AppPeer> peers(int... ports) {
+        return Arrays.stream(ports).mapToObj(StaticMembershipJoinTest::peer).toList();
+    }
+
+    private static void deleteTree(Path root) throws Exception {
+        try (Stream<Path> paths = Files.walk(root)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
     }
 
     private static void copyDir(Path source, Path target) throws Exception {

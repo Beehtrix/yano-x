@@ -154,6 +154,10 @@ per-block entries and outcome records as the archive. It is privileged: only a
 full API key may call it. With exactly one chain configured,
 `POST /api/v1/app-chain/replay` also works.
 
+On a static-membership chain, a replay cannot cross a membership change made
+through the admin API that the node's store does not already hold: restore a
+snapshot taken after the latest change first (user guide §14.2).
+
 ```json
 {"source": "<archive ledger directory>", "toHeight": 0}
 ```
