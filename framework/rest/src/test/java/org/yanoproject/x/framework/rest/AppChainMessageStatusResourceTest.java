@@ -8,6 +8,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainGateway;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.PendingMessageStatus;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.evidence.EvidenceBundle;
 import org.yanoproject.x.framework.api.appchain.topics.TopicState;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
@@ -48,6 +49,29 @@ class AppChainMessageStatusResourceTest {
             assertEquals(OLD, body.get("resequencedFrom"));
             assertEquals(NEW, body.get("messageId"));
             assertEquals(7L, body.get("height"));
+        }
+    }
+
+    /**
+     * A finalized message is answered from its block without decoding the block's other messages (the gateway here
+     * refuses a whole-block read), with the same body: id, chain, height, index, topic, sender, sequence and body.
+     */
+    @Test
+    void aFinalizedMessageIsReadWithoutDecodingItsWholeBlock() {
+        AppMessage message = message(NEW);
+        try (Response response = resource(message, Optional.empty()).messageById(NEW)) {
+            assertEquals(200, response.getStatus());
+            Map<?, ?> body = (Map<?, ?>) response.getEntity();
+            assertEquals(List.of("messageId", "chainId", "height", "index", "topic", "sender", "senderSeq",
+                    "bodyHex"), List.copyOf(body.keySet()));
+            assertEquals(NEW, body.get("messageId"));
+            assertEquals("status-chain", body.get("chainId"));
+            assertEquals(7L, body.get("height"));
+            assertEquals(0, body.get("index"));
+            assertEquals("t", body.get("topic"));
+            assertEquals("00".repeat(32), body.get("sender"));
+            assertEquals(9L, body.get("senderSeq"));
+            assertEquals("01", body.get("bodyHex"));
         }
     }
 
@@ -161,7 +185,9 @@ class AppChainMessageStatusResourceTest {
                     case "messageHeight" -> finalized != null
                             && HexUtil.encodeHexString((byte[]) args[0]).equals(finalized.getMessageIdHex())
                             ? Optional.of(7L) : Optional.empty();
-                    case "block" -> Optional.of(block(finalized));
+                    // The message route reads one message; a whole-block read would be an unexpected operation.
+                    case "blockMessage" -> Optional.of(AppBlockCodec.lookupMessage(
+                            AppBlockCodec.serialize(block(finalized)), (byte[]) args[1]));
                     case "pendingMessageStatus" -> pending;
                     case "messageInclusionProof", "messageProofPackage" -> Optional.empty();
                     case "evidence" -> finalized != null

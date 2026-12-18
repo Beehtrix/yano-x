@@ -377,7 +377,7 @@ a single-chain convenience.
 | `POST /admin/drain-pool` | Drop all pending (unfinalized) messages (§14). |
 | `POST /admin/force-anchor` | Anchor the current tip now (§14). |
 | `GET /admin/members` | Effective member set + threshold (§14). |
-| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "..."}`. |
+| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "...", "threshold": N}`; `threshold` is optional, static mode only (§14.2). |
 | `POST /admin/members/reset` | Drop the persisted member override; back to the configured list (§14). |
 | `POST /admin/threshold` | Set the finality threshold (§14). Body: `{"threshold": N}`. |
 | `POST /admin/membership-handoff/cancel` | Approve cancelling the pending `membership.anchor-handoff` change (§5.3); 400 when none is pending. |
@@ -504,6 +504,89 @@ adopt it from sign requests, so the new leader resumes where the old one
 stopped. (Metadata mode is the same minus co-signing; its commitment is
 data-only, so the leader alone signs — the trust statement is accordingly
 weaker.)
+
+#### Sizing, monitoring and topping up the anchor wallet
+
+Anchors matter beyond verification: the anchor pins kept by proof pruning
+and the state-history stripping of ADR-076 follow the newest **confirmed**
+anchor. If the wallet runs dry, anchoring stops, those pins and the stripping
+stay at the last confirmed anchor, and the disk keeps growing (the proof
+window itself still follows the tip). Size the wallet for the chain's real
+cadence and alert well before it is empty.
+
+**Size it.** The wallet needs
+
+```
+fee per anchor × anchors per day × days of runway  + reserve
+```
+
+The reserve is what the wallet must still hold to build an anchor: about
+1 ADA for metadata anchors (the change output) and about 5 ADA for script
+anchors (the collateral). The runway the node reports already keeps it back.
+
+- *Fee per anchor*: about 0.17–0.2 ADA for metadata anchors and about 0.35 ADA
+  for script anchors (the table above). After a few anchors the node reports
+  its own figure as `avgAnchorFeeLovelace` in `/status` under `anchor`.
+- *Anchors per day*: an idle chain anchors once per
+  `anchor.max-interval-minutes` (24 a day at the default 60). A busy chain
+  anchors every `anchor.every-blocks` blocks, one anchor at a time, so as
+  often as Cardano confirms them, which can be every minute or two. Measure
+  it: `86400 / avgAnchorIntervalSeconds`.
+- Example: script anchors on a busy chain, one every 2 minutes, are 720 a
+  day × 0.35 ADA ≈ 252 ADA a day; a 7-day runway needs about 1,800 ADA. The
+  same chain when idle needs about 8.4 ADA a day.
+
+**Watch it.** On the anchor leader, the `anchor` block of `/status` reports:
+
+| Field | Meaning |
+|---|---|
+| `funding` | `OK`; `LOW` when the runway is under 24 hours; `STALLED` when the last anchor build failed because the wallet cannot pay |
+| `walletBalanceLovelace` | spendable balance (pure-ADA outputs of at least 1 ADA) at the last anchor build, less the fees paid since |
+| `avgAnchorFeeLovelace`, `avgAnchorIntervalSeconds` | average fee and spacing of the node's last 32 anchor transactions |
+| `runwayAnchors`, `runwayHours` | how many anchors, and how long, the balance pays for at that fee and cadence |
+| `insufficientFundsFailures` | anchor builds that failed for funds since the node started |
+
+The node reads the balance only when it builds an anchor, from its own
+Cardano UTxO view: it uses the node's local Cardano view and makes no
+external request. Fee and cadence need one and
+two anchors after a start, so right after a restart the runway fields are
+absent and `funding` is `OK` until then. The balance is read again only at
+the next anchor build, so after a top-up `LOW` clears at that build. A
+metadata chain builds an anchor only while blocks are pending, so on an idle
+metadata chain that waits for the next block. The same values are Prometheus
+metrics (§14.4). Each change of `funding` is logged once: a WARN when it
+becomes `LOW` (`Anchor wallet ... runway is low: about N h ...`) or
+`STALLED` (`Anchor STALLED (insufficient funds): anchor wallet ... cannot pay
+the next anchor fee`), and an INFO when it is `OK` again. While stalled,
+`lastError` reads `Anchor STALLED (insufficient funds): top up anchor wallet
+<address>; anchoring retries on its own`, and the `appchain` health group is
+DOWN.
+
+**Alert on it.** Set up at least:
+
+- `yano_appchain_anchor_funding_state >= 1` (runway under 24 h): top up within
+  the day.
+- `yano_appchain_anchor_funding_state == 2`, or any increase of
+  `yano_appchain_anchor_insufficient_funds_total`: anchoring has stopped; top
+  up now.
+- `yano_appchain_anchor_lag_blocks` climbing for longer than your anchor
+  interval: anchoring has stalled for any reason, funds included.
+- `GET /q/health/group/appchain` DOWN, with `<chain>.anchorFunding` naming
+  `LOW` or `STALLED`. This health group is for alerting only: never use it
+  as a liveness, readiness or load-balancer probe, or a low wallet takes the
+  node out of service.
+
+For a different warning margin than 24 hours, alert on
+`yano_appchain_anchor_runway_hours` directly (it is NaN, not 0, while the
+runway is not known yet).
+
+**Top it up.** Send pure ADA to the wallet address (`anchor.walletAddress`
+in script mode, `anchor.address` in metadata mode, also logged at startup).
+Prefer a few large outputs over many small ones: the node selects fee inputs
+from the wallet's first 50 outputs. No restart is needed. While stalled, the
+leader retries the due anchor on every anchor tick (every 10 seconds); the
+first build after the top-up succeeds, `funding` returns to `OK` and anchoring
+carries on without any action.
 
 ### 5.2 Metadata anchors
 
@@ -1050,7 +1133,7 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `storage.tier` | `archive` | Node-local storage tier (ADR-071 D9, ADR-076, §13): `archive` prunes trie versions below `state.proof-pruning.retain-heights`, keeps every block, so it serves catch-up from genesis, and records each committed block's state writes for the state history archive; `prune-proofs` prunes trie versions the same way and keeps every block, without write records; `prune-history` also drops block bodies, message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
 | `storage.archive-peers` | — | Comma-separated archive nodes for this chain. Without one, a `prune-history` node reports a status warning (`storage.warnings`) |
 | `state.proof-pruning.retain-heights` | `2000` in `archive`, `10000` in the other tiers | Trie-version window behind the tip, in every tier (MPF state only) |
-| `state.proof-pruning.interval-seconds` | `3600` | How often the trie-version prune runs |
+| `state.proof-pruning.interval-seconds` | `3600` | How often the trie-version prune runs; after a start, the first pass runs this long after the last completed one (at least 60 s, or the interval if shorter, after the start) |
 | `state.proof-pruning.mark-threads` | `2` | Node-local, 1 to 16: workers that read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share |
 | `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
 | `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
@@ -1893,7 +1976,8 @@ explicit position (`recordHeight`/`ordinal`) when a particular record matters.
 
 A `prune-history` node does not serve blocks below its history window to
 catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
-snapshot. Pruned trie versions never limit catch-up, since a catching-up peer
+snapshot (static chains after a membership change: snapshot only, §14.2).
+Pruned trie versions never limit catch-up, since a catching-up peer
 re-executes blocks. The chain status reports the tier, the windows and the
 pinned anchored heights under `storage`, with a warning when a `prune-history`
 node has no archive peer configured. On an `archive` node, `storage.history`
@@ -1912,6 +1996,9 @@ replay first checks that the archive's block where it resumes is this node's,
 waits for each batch to be applied, and checks the block at the target again at
 the end; a retry whose target the node already holds still compares it.
 `toHeight: 0` replays to the archive's tip; a `toHeight` above it is refused.
+On a static-membership chain, a replay cannot cross a membership change the
+node's store does not already hold: restore a snapshot taken after the latest
+change (§14.2).
 Combined with encrypted bodies (§12), destroying a topic key is
 **crypto-shredding**: content becomes unreadable everywhere while the anchored
 evidence trail survives.
@@ -1950,35 +2037,93 @@ deviation for ordinary governed-membership chains and is disabled when a
 governed composite profile requires authenticated membership continuity.
 
 **Static mode runbook (the property's default; `./yano.sh appchain new`
-defaults to `--membership governed`)** — staged and operator-coordinated: run the
-SAME steps on EVERY node, in this order. The rotated state persists and
-overrides config across restarts (`POST /admin/members/reset` drops the
-override and returns to the configured list).
+defaults to `--membership governed`)**: staged and operator-coordinated. The
+rotated state persists and overrides config across restarts
+(`POST /admin/members/reset` drops the override and returns to the configured
+list).
 
-1. **Add the new key everywhere** — on each node:
-   `POST /app-chain/admin/members/add {"publicKey":"<newPub>"}`.
-   Both old and new keys are now accepted; nothing breaks if nodes are
-   momentarily out of step, because the union is accepted during this stage.
-2. **Switch the rotating member's signer** — update that node's
-   `yano.app-chain.signing-key` to the new seed and restart it. It now signs
-   with the new key, which every node already accepts.
-3. **(Optional) re-threshold** — `POST /app-chain/admin/threshold
-   {"threshold":N}` on every node if the effective member count changed.
-4. **Retire the old key everywhere** —
-   `POST /app-chain/admin/members/remove {"publicKey":"<oldPub>"}` on each
-   node. Guard rails: the fixed proposer F can't be removed and the set can't
-   drop below the threshold. F and the sequencer mode are part of the consensus
-   profile and fixed for the chain's life: they cannot be changed or removed on
-   a live chain, and a new F means a new chain (§14.7).
+Each admin call starts a new membership epoch at the node's next height. Two
+rules keep every node's epochs identical and every epoch able to certify
+blocks:
+
+- **Same tip everywhere.** Stop submissions first: blocks are made only on
+  messages, so the tip then stays put. Run each step on every node, then
+  check that `GET /app-chain/admin/members` and the finalized height and tip
+  hash are the same on every member before the next step. A node updated at
+  a different tip holds an epoch the chain never used. It refuses the chain's
+  blocks from that height on and has to be restored from a snapshot (§14.6).
+- **Every epoch valid.** Each epoch must satisfy the quorum rule
+  `2t − n > f` and `t ≤ n − f` (consensus guide §6.5; `f` is
+  `consensus.max-byzantine-members`, default 0). An admin call whose result
+  breaks it is refused with `400 {"code": "MEMBERSHIP_QUORUM_INVALID", …}`,
+  which lists the thresholds the new size accepts. `members/add` and
+  `members/remove` take an optional `"threshold"` applied in the same epoch.
+
+Rotating member X's key to X′ on a `t`-of-`n` chain (with `f = 0`, for
+example 2-of-3):
+
+1. **Add X′ everywhere**, with the smallest threshold the new size accepts
+   that is not below `t` (2-of-3 → 3-of-4):
+   `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>","threshold":3}`.
+   Leave `threshold` out when `t` still works for `n + 1` (2-of-2 → 2-of-3).
+2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
+   the new seed, add X′ to its `yano.app-chain.members` list, set its
+   `yano.app-chain.threshold` to the threshold now in effect (`GET
+   /app-chain/admin/members`), and restart it. A static node refuses to start
+   when its own key is not in its configured list, and the configured list
+   and threshold are validated together at start; once started, the persisted
+   epochs override both.
+   It now signs with X′, which every node already accepts, and the old key
+   falls silent.
+3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):
+   `POST /app-chain/admin/members/remove {"publicKey":"<X pub>","threshold":2}`.
+
+Steps 1 and 3 are run on every node; step 2 only on X. Resume submissions
+between steps to finalize a block, then stop them again before the next step.
+Guard rails: the fixed proposer F can't be removed and the set can't drop below
+the threshold. F and the sequencer mode are part of the consensus profile and
+fixed for the chain's life: they cannot be changed or removed on a live chain,
+and a new F means a new chain (§14.7). A 1-of-1 chain's only member is F, so
+its key cannot be rotated; it grows to 2-of-2 in one call:
+`members/add {"publicKey":"<pub>","threshold":2}`.
 
 `GET /app-chain/admin/members` shows the effective set + threshold. Use static
 mode only when the deployment accepts this operator-coordinated procedure;
 new long-lived chains should prefer governed mode.
 
+**Upgrade note.** Earlier builds applied static changes without the quorum
+check, so a running node may hold an epoch that cannot certify blocks (for
+example 2-of-4). Before stopping any static node, for an upgrade or otherwise,
+check that `GET /app-chain/admin/members` shows a valid `t`-of-`n`. If it does
+not, fix it with `POST /app-chain/admin/threshold` while the node runs. A
+stopped node that holds an invalid epoch does not start, because startup builds
+the next height's consensus context from it; it has to be restored from a
+snapshot (§14.6).
+
+**Joining a static chain after a membership change: from a snapshot only.** A
+static change is kept in each member's own ledger. No block records it; each
+block's consensus context only commits to the membership in effect at its
+height. A node that starts from an empty store takes its configured list as
+the chain's only membership, so it cannot replay a static chain from genesis
+once its membership has changed. Catch-up stops at the first block whose
+membership differs from that list and keeps logging `Catch-up consensus
+context mismatch at height N`. Neither catch-up nor `POST /replay` (§13) can
+cross a static change that the store does not already hold. Start a new
+member, or rebuild a member's wiped store, from a member's snapshot instead
+(§14.3, §14.6). Take that snapshot after the donor has applied the latest
+static change: the snapshot carries the membership history up to then, and a
+node restored from an older one stalls at the next changed height. A governed
+chain has no such limit, because replay derives its membership history from
+the chain.
+
 Do not change membership by editing the configured `members` list of an existing
 chain: a node checks that its tip block carries the membership of its height, so
 a restart after such an edit is refused as a corrupt or tampered ledger. Use the
-static runbook above or governed mode instead.
+static runbook above or governed mode instead. The one exception is the signer
+switch above: adding X′ to a node's `members` list and setting its `threshold` to
+the one in effect, after the admin add has been applied on that node. This only
+lets the node start with X′ as its key; its persisted epochs still decide the
+membership.
 
 ### 14.3 Snapshots & member onboarding
 
@@ -2040,9 +2185,11 @@ The restored node catches up from the snapshot height over protocol 103.
 Snapshots are also the onboarding path past a `prune-history` horizon (§13).
 Peers in the `archive` and `prune-proofs` tiers keep every block and serve
 catch-up from genesis; a `prune-history` peer serves only blocks above its
-history window. The donor's storage tier does not carry over: the restored
-node starts in the tier it is configured with, which must not promise history
-the snapshot no longer holds (§13).
+history window. A static-membership chain whose membership has changed
+through the admin API can only be joined from a snapshot (§14.2). The donor's
+storage tier does not carry over: the restored node starts in the tier it is
+configured with, which must not promise history the snapshot no longer holds
+(§13).
 
 A store also needs its **cutover marker** beside it (§14.5): this release
 refuses to start an existing store without one. Copy the donor's
@@ -2151,8 +2298,20 @@ average), `stalled`, `drops` (by reason), `anchor.lagBlocks` and per-sink
 **Health**: `/q/health/ready` gates only on the subsystem running (peer
 connectivity is deliberately excluded — a two-node bootstrap would deadlock).
 For operational alerting use the **health group**
-`GET /q/health/group/appchain`: DOWN on stall, anchor error, sink delivery
-error, or paused submissions, with per-chain data fields.
+`GET /q/health/group/appchain`: DOWN on stall, anchor error, anchor wallet
+funding `LOW` or `STALLED` (`<chain>.anchorFunding`), sink delivery error, or
+paused submissions, with per-chain data fields. It is for alerting only;
+never back a liveness, readiness or load-balancer probe with it.
+
+**Anchor wallet** (anchor leader only; §5.1, "Sizing, monitoring and topping
+up the anchor wallet"): `yano_appchain_anchor_wallet_balance_lovelace`,
+`yano_appchain_anchor_fee_avg_lovelace` and `yano_appchain_anchor_runway_hours`
+(gauges, NaN while not known), `yano_appchain_anchor_funding_state` (0 `OK`,
+1 `LOW`: runway under 24 hours, 2 `STALLED`: insufficient funds; NaN on a
+node that does not anchor or when the status cannot be read) and
+`yano_appchain_anchor_insufficient_funds_total` (anchor builds that failed for
+funds). Alert on `funding_state >= 1` and on any increase of
+`insufficient_funds_total`.
 
 ---
 
@@ -3159,7 +3318,8 @@ the setup guide; the items below describe the underlying node.
   `/admin/resume` re-opens local submissions (section 14).
 - **Member behind / fresh member joining**: automatic — it catches up over
   protocol 103 from any connected peer, verifying certificates and state
-  roots block by block. For long histories, restore a snapshot first (§14.3).
+  roots block by block. For long histories, restore a snapshot first (§14.3)
+  (static chains after a membership change: snapshot only, §14.2).
 - **Proposer down**: submissions still replicate. A quorum-certified view
   change moves the round to the next member; in the fixed mode that member
   then stays the leader (§14.7). Restart is safe: vote locks are persisted and

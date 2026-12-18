@@ -303,6 +303,82 @@ class MpfConcurrentPruningTest {
         }
     }
 
+    /**
+     * A stop (an interrupt of the pass's thread, as the runtime's shutdown sends) ends a sweep within a step, without
+     * completing the pass. The next pass then leaves exactly the nodes one uninterrupted pass leaves.
+     */
+    @Test
+    void anInterruptStopsTheSweepAndTheNextPassCompletesIt(@TempDir Path directory) throws Exception {
+        java.util.Set<String> expected;
+        try (AppLedgerStore reference = ledger(directory.resolve("reference"))) {
+            fillManyVersions(reference);
+            assertThat(reference.pruneStateProofsBefore(15)).isPositive();
+            expected = storedNodes(reference.mpfNodeStore());
+        }
+        try (AppLedgerStore ledger = ledger(directory.resolve("stopped"))) {
+            fillManyVersions(ledger);
+            long stored = storedNodeCount(ledger.mpfNodeStore());
+            MpfAuthenticatedStateBackend backend = (MpfAuthenticatedStateBackend) ledger.stateBackend();
+            long[] interruptedAt = new long[1];
+            boolean[] reachedSweep = new boolean[1];
+            backend.pruneHook = phase -> {
+                if (phase.equals("sweep")) {
+                    // The runtime's shutdown interrupts the pass's thread; here it lands as the sweep starts.
+                    reachedSweep[0] = true;
+                    interruptedAt[0] = System.nanoTime();
+                    Thread.currentThread().interrupt();
+                }
+            };
+            try {
+                assertThatThrownBy(() -> ledger.pruneStateProofsBefore(15))
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining("stopped");
+                assertThat(Thread.interrupted()).as("the interrupt stays set for the caller").isTrue();
+            } finally {
+                Thread.interrupted();
+                backend.pruneHook = null;
+            }
+            assertThat(reachedSweep[0]).as("the pass reached the sweep").isTrue();
+            assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - interruptedAt[0])).isLessThan(5);
+            assertThat(ledger.mpfProofGcCompletedWatermark()).as("the pass did not complete").isLessThan(15);
+            assertThat(storedNodeCount(ledger.mpfNodeStore())).isGreaterThan(expected.size()).isLessThanOrEqualTo(
+                    stored);
+            assertProofs(ledger, 15, 20);
+
+            ledger.pruneStateProofsBefore(15);
+
+            assertThat(ledger.mpfProofGcCompletedWatermark()).isEqualTo(15);
+            assertThat(storedNodes(ledger.mpfNodeStore())).isEqualTo(expected);
+            assertProofs(ledger, 15, 20);
+            assertThat(ledger.stateBackend().verifyIntegrity().valid()).isTrue();
+            assertCacheMirrorsStore(ledger);
+        }
+    }
+
+    /** Twenty versions of a few thousand keys: enough garbage below height 15 for a sweep of many steps. */
+    private static void fillManyVersions(AppLedgerStore ledger) {
+        SplittableRandom random = new SplittableRandom(20261218);
+        for (int height = 1; height <= 20; height++) {
+            Map<String, String> writes = new LinkedHashMap<>();
+            writes.put("key-" + height, "value-" + height);
+            for (int write = 0; write < 2_000; write++) {
+                writes.put("account-" + random.nextInt(5_000), "balance-" + random.nextInt());
+            }
+            commit(ledger, height, writes);
+        }
+    }
+
+    private static java.util.Set<String> storedNodes(RocksDbNodeStore nodes) {
+        java.util.Set<String> stored = new java.util.HashSet<>();
+        try (org.rocksdb.ReadOptions options = nodes.keyPrefixer().createNamespaceScanReadOptions();
+             org.rocksdb.RocksIterator iterator = nodes.db().newIterator(nodes.nodesHandle(), options)) {
+            for (iterator.seek(nodes.keyPrefixer().namespaceStart()); iterator.isValid(); iterator.next()) {
+                if (!nodes.keyPrefixer().hasCorrectPrefix(iterator.key())) break;
+                stored.add(HexFormat.of().formatHex(iterator.key()));
+            }
+        }
+        return stored;
+    }
+
     private static long storedNodeCount(RocksDbNodeStore nodes) {
         long count = 0;
         try (org.rocksdb.ReadOptions options = nodes.keyPrefixer().createNamespaceScanReadOptions();

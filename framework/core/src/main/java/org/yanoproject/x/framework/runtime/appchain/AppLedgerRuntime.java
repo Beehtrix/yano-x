@@ -2599,6 +2599,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     @Override
+    public Optional<AppBlockCodec.MessageLookup> blockMessage(long height, byte[] messageId) {
+        Objects.requireNonNull(messageId, "messageId");
+        return generationUseOr(Optional.empty(), () -> {
+            AppLedgerStore currentLedger = ledger;
+            return currentLedger != null ? currentLedger.blockMessage(height, messageId) : Optional.empty();
+        });
+    }
+
+    @Override
     public byte[] stateRoot() {
         return generationUseOr(new byte[32], () -> {
             AppLedgerStore currentLedger = ledger;
@@ -3184,13 +3193,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         return generationUseOr(Optional.empty(), () -> {
             AppLedgerStore currentLedger = ledger;
             if (currentLedger == null) return Optional.empty();
-            var inclusion = currentLedger.messageInclusionProof(id).orElse(null);
+            // One read of the block: the inclusion path and the message come from the same bytes, so a history
+            // prune between two reads cannot mix them.
+            Long height = currentLedger.messageHeight(id).orElse(null);
+            if (height == null) return Optional.empty();
+            var target = currentLedger.blockMessage(height, id).orElse(null);
+            if (target == null || !target.held()) return Optional.empty();
+            var inclusion = MessageInclusionProof.fromLookup(target, id).orElse(null);
             if (inclusion == null) return Optional.empty();
-            AppBlock target = currentLedger.block(inclusion.blockHeight()).orElse(null);
-            if (target == null) return Optional.empty();
-            AppMessage supplied = target.messages().stream()
-                    .filter(message -> Arrays.equals(message.getMessageId(), id))
-                    .findFirst().orElse(null);
+            AppMessage supplied = target.message();
 
             var anchor = latestAnchorCommitmentWithinGeneration().orElse(null);
             long proofHeight = anchor != null && anchor.anchoredHeight() >= inclusion.blockHeight()
@@ -4282,10 +4293,10 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                     "This chain is at its cutover target height " + marker.targetHeight + "; finalize one block "
                             + "past the cutover target first");
         }
+        requireCertifiable(members.size(), threshold);
         if (!observationSettings.admitsMembership(members, threshold)) {
             throw new IllegalArgumentException("Membership violates observation quorum or report bounds");
         }
-        requireReserveFloor(members.size());
         group.appendEpoch(ledgerStore.tipHeight() + 1, members, threshold);
         ledgerStore.metaPutString(META_MEMBER_EPOCHS, group.encode());
     }
@@ -4328,7 +4339,8 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                             + "consensus.max-byzantine-members=" + faults + " (" + violation + "); thresholds "
                             + "that certify " + members + " member(s): "
                             + MemberGroup.certifiableThresholds(members, faults)
-                            + ". Change the threshold first and wait until it is active.");
+                            + (governedMode() ? ". Change the threshold first and wait until it is active."
+                                    : ". Pass the threshold with the member change, or change it first."));
         }
     }
 
@@ -4343,15 +4355,16 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
     }
 
     @Override
-    public void addMember(String publicKeyHex) {
+    public void addMember(String publicKeyHex, int threshold) {
         requireGenerationUse(() -> {
-            addMemberWithinGeneration(publicKeyHex);
+            addMemberWithinGeneration(publicKeyHex, threshold);
             return null;
         });
     }
 
-    private void addMemberWithinGeneration(String publicKeyHex) {
+    private void addMemberWithinGeneration(String publicKeyHex, int threshold) {
         if (governedMode()) {
+            requireNoGovernedThreshold(threshold);
             // Governed mode (008.3): this call SUBMITS a governance command —
             // the change activates once threshold-many members do the same
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
@@ -4369,25 +4382,31 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             AppLedgerStore ledgerStore = requireLedgerForRotation();
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
             Set<String> updated = new HashSet<>(group.members());
+            int newThreshold = staticThreshold(threshold);
             if (!updated.add(normalized)) {
-                return; // already a member — idempotent
+                if (newThreshold == group.threshold()) {
+                    return; // already a member — idempotent
+                }
+                throw new MembershipChangeRejectedException(MembershipChangeRejectedException.ALREADY_MEMBER,
+                        normalized + " is already a member; change the threshold with admin/threshold");
             }
-            applyEpoch(ledgerStore, updated, group.threshold());
+            applyEpoch(ledgerStore, updated, newThreshold);
             log.info("App-chain '{}' member ADDED: {} (epoch from height {}, {} member(s), threshold {})",
                     config.chainId(), normalized, ledgerStore.tipHeight() + 1, group.size(), group.threshold());
         }
     }
 
     @Override
-    public void removeMember(String publicKeyHex) {
+    public void removeMember(String publicKeyHex, int threshold) {
         requireGenerationUse(() -> {
-            removeMemberWithinGeneration(publicKeyHex);
+            removeMemberWithinGeneration(publicKeyHex, threshold);
             return null;
         });
     }
 
-    private void removeMemberWithinGeneration(String publicKeyHex) {
+    private void removeMemberWithinGeneration(String publicKeyHex, int threshold) {
         if (governedMode()) {
+            requireNoGovernedThreshold(threshold);
             String normalized = normalizeMemberKeys(Set.of(publicKeyHex)).iterator().next();
             for (MemberGroup.Epoch base : governedBaseEpochs()) {
                 if (base.members().contains(normalized)) {
@@ -4410,14 +4429,22 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             if (!updated.remove(normalized)) {
                 throw new IllegalArgumentException("Not a member: " + normalized);
             }
-            if (updated.size() < group.threshold()) {
-                throw new IllegalArgumentException("Removing " + normalized + " would leave "
-                        + updated.size() + " member(s), below threshold " + group.threshold()
-                        + " — lower the threshold first");
-            }
-            applyEpoch(ledgerStore, updated, group.threshold());
+            applyEpoch(ledgerStore, updated, staticThreshold(threshold));
             log.info("App-chain '{}' member RETIRED: {} (epoch from height {}, {} member(s), threshold {})",
                     config.chainId(), normalized, ledgerStore.tipHeight() + 1, group.size(), group.threshold());
+        }
+    }
+
+    /** A static member change's threshold: {@code 0} keeps the current one; applyEpoch checks the result. */
+    private int staticThreshold(int threshold) {
+        return threshold == 0 ? group.threshold() : threshold;
+    }
+
+    /** Governed membership changes the threshold by its own command: a member change carries none. */
+    private static void requireNoGovernedThreshold(int threshold) {
+        if (threshold != 0) {
+            throw new IllegalArgumentException("In governed mode a member change carries no threshold; "
+                    + "change it with admin/threshold");
         }
     }
 
@@ -5264,6 +5291,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             proofPruningLastCompletedAt = System.currentTimeMillis();
         } catch (Throwable failure) {
             LifecycleFailures.rethrowIfProcessFatal(failure);
+            if (Thread.currentThread().isInterrupted() || !running.get()) {
+                // A stop interrupts a running pass (mark or sweep) within a step, or a pass meets a chain that is not
+                // running. What it deleted is unreachable; the next start runs a pass soon, as this one did not
+                // complete (StorageTierSettings#firstPassDelaySeconds).
+                log.info("App-chain '{}' MPF proof pruning pass stopped: the chain is stopping or not running; "
+                        + "the next start runs a pass again ({}: {})", config.chainId(),
+                        failure.getClass().getSimpleName(), failure.getMessage());
+                return;
+            }
             proofPruningFailure = failure.getClass().getSimpleName() + ": "
                     + String.valueOf(failure.getMessage());
             proofPruningDegraded.set(true);
@@ -5962,13 +5998,18 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
                         return thread;
                     });
             this.proofPruningScheduler = pruneExec;
+            AppLedgerStore currentLedger = ledger;
+            long firstPassDelay = storageTier.firstPassDelaySeconds(
+                    currentLedger == null ? 0 : currentLedger.mpfProofGcCompletedAtMillis(),
+                    System.currentTimeMillis());
             pruneExec.scheduleWithFixedDelay(this::proofPruningTick,
-                    storageTier.intervalSeconds(),
+                    firstPassDelay,
                     storageTier.intervalSeconds(), TimeUnit.SECONDS);
             log.info("App-chain '{}' storage tier {}: trie versions pruned below a window of {} heights, keeping "
-                            + "anchored versions from the latest L1-stable anchor on (intervalSeconds={})",
+                            + "anchored versions from the latest L1-stable anchor on (intervalSeconds={}, "
+                            + "first pass in {} s)",
                     config.chainId(), storageTier.tier().wire(), storageTier.retainHeights(),
-                    storageTier.intervalSeconds());
+                    storageTier.intervalSeconds(), firstPassDelay);
         }
         exec.scheduleWithFixedDelay(() -> {
             pool.sweepExpired();

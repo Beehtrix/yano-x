@@ -275,6 +275,17 @@ abstract class ThreeMemberEngineHarness {
     }
 
     /**
+     * Tick {@code member} with nothing pooled and return once its engine thread has run that tick. A tick is queued,
+     * so a value pooled right after an unawaited one could be proposed by it; the next tick, meant to propose, would
+     * then find a round in flight and time it out once {@link #ROUND_TIMEOUT_MS} has passed.
+     */
+    protected void idleTick(int member) {
+        assertThat(pools[member].size()).as("nothing pooled at %d", member).isZero();
+        engines[member].proposeTick();
+        engines[member].heldNextHeightProposalIds(); // read on the engine thread, so after the tick
+    }
+
+    /**
      * Tick the leader {@code member} once and return the block it proposes. One tick suffices, and no further tick
      * is left queued that could time the new round out before the test delivers its votes.
      */
@@ -363,7 +374,7 @@ abstract class ThreeMemberEngineHarness {
 
     /** A proposes X; B and C prepare; A forms the prepared certificate from A and B and commits. */
     protected AppBlock proposeAndPrepare() throws Exception {
-        engines[A].proposeTick(); // nothing pooled yet: no block
+        idleTick(A);
         pools[A].add(message(signers.get(A), "x", 1));
         engines[A].proposeTick();
         await("A proposes", () -> topics(A).contains(ConsensusCodec.TOPIC_PROPOSE));
