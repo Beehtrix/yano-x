@@ -454,7 +454,9 @@ node-local option.
   `entryKey(H)`: `FinalizedBlockMessageRootIndex.KEY_PREFIX` followed by `u64be(H)` (ADR-071 D1, §1.5).
   - **Fold.** Before reusing `snapshot(S₁)`'s entry-part list, the fold checks that each listed part exists at its
     manifest size (r16a); otherwise it waits, as for a gap, and reports the part. Each height's write record is
-    checked as it is read (r16a): it holds exactly one write to a key with the reserved prefix, and that write is a
+    checked as it is read (r16a): it holds exactly one write to a key with the entry prefix
+    (`FinalizedBlockMessageRootIndex.KEY_PREFIX`; not all of `~yano/`, which also holds mutable framework keys such as
+    `~yano/obs/…`), and that write is a
     put of `blockKey(H)` for its own height H; anything else fails the fold (an error, nothing published), as ADR-071
     D1 never changes or deletes an entry. These puts are not merged into the state parts: they are written, in
     height order, as new entry parts for `S₁+1..S₂` only, and the new manifest lists `snapshot(S₁)`'s entry parts,
@@ -464,7 +466,7 @@ node-local option.
     its parts; a name present with other bytes is a damaged file and is replaced, as a damaged snapshot directory is
     (M5: `StateHistoryFolder.java:327-336`).
   - **Reading** (materialize, `verify`, import's check, `serve`). Each stream is checked before the merge (r16a): the
-    state parts hold no key with the reserved prefix; each entry part decodes to exactly `blockKey(H)` for every H of
+    state parts hold no key with the entry prefix (`FinalizedBlockMessageRootIndex.KEY_PREFIX`); each entry part decodes to exactly `blockKey(H)` for every H of
     its `from..to`, consecutively, with its manifest row count; and the listed entry parts cover `1..S` with no gap
     or overlap. The reader then merges both streams in key order and checks that keys are strictly ascending, as it
     does across parts today (M5: `StateHistoryArchiveView.java:518-521`). The trie, the root and the proofs are those
@@ -476,8 +478,10 @@ node-local option.
     the wrong size or fails its checksum makes `verify` refuse each snapshot that references it and name the part.
     `verify` lists every readable manifest for this, also one whose parts are missing (M5's scan leaves such a
     snapshot out of its list, `StateHistoryArchiveView.java:182-190`). The part is restored in place, by name and
-    SHA-256, from a store or by `import` (D9), or rewritten from the segments `from..to` and checked against the
-    manifest's SHA-256; every snapshot that references it is then whole again. `bad` stays for root mismatches only. A
+    SHA-256: the folder rewrites it from the local segments `from..to` when they are present and the result matches
+    the manifest's compressed SHA-256. If the segments are absent, or the rewrite does not match (another compressor
+    version), status names the part and the operator runs `appchain history import --from <store | dir>` (D9). Every
+    snapshot that references it is then whole again. `bad` stays for root mismatches only. A
     pinned base with a damaged part stays pinned, and its healthy parts are kept.
   - **Cost.** A fold writes the entries of its own interval (about 10.6 MB at 100,000 heights) instead of all of
     them. Snapshot payload bytes in a store become about (snapshots × account part) + 3.3 GB of entries a year; the
@@ -493,7 +497,8 @@ node-local option.
   materialize the snapshot, so their time grows with chain age like a cold proof's (§1.5): about 7 minutes per
   snapshot at 1 M accounts early on, hours per snapshot after some years. M8 measures both at two chain ages. **Trigger
   (r16a):** if M8's projected per-snapshot `verify` at year 5 exceeds half the snapshot interval (about 14 hours at
-  the default and one block a second), a revision follows. The candidate is an incremental verify (advance the
+  the default and one block a second), a revision follows. It is judged on M8's uncontended figure, not the contended
+  11–21 hours of §1.5, and firing it does not block M8's merge. The candidate is an incremental verify (advance the
   verified `S₁` trie by the write records `S₁+1..S₂` and compare with `stateRoot(S₂)`), with two open points: it does
   not read `S₂`'s own files, and it needs a persistent base that advances.
 - **Retention** (`storage.history.snapshot-keep`, default 2): see D7's deletion rule. Write records preserve "nothing
@@ -643,7 +648,8 @@ node-local option.
 - The replay node is a non-member follower (PR #243): it never proposes or votes.
 - On a static-membership chain whose membership was changed through the admin API, a node cannot replay across the
   change from an empty store; it joins from a member's ledger snapshot taken after the latest change (user guide
-  §14.2, PR #244). Governed chains are unaffected.
+  §14.2, PR #244). Governed chains are unaffected. So on such a chain a gap below the latest change can be recovered
+  only by `import` from another archive, not by replay; D1's two nodes that keep every block are the source.
 - `appchain history import --from <dir | store>` copies its segments and snapshots that overlap the gap, after
   checking every imported height's root against the trusted header root; the segments keep their own names and
   ranges (D4). The tool does not write the node's ledger: the imported segments are present, so the node's coverage
@@ -811,7 +817,7 @@ Rejected or deferred:
 | H4 | A proof produced by `appchain history` for height H is byte-identical to the proof a node holding trie version H produces. | D8 |
 | H5 | A sealed segment or snapshot is immutable once its directory has its final name, and an entry part once it has its name; an upload counts only when verified; a local file is deleted only under D7's deletion rule, which never removes the only copy, a needed base, or an entry part (local entry parts are never deleted). | D4, D5, D7 |
 | H6 | Archive work runs only on its own threads, holds no state or commit lock, is joined before the ledger closes, and its memory is bounded by one chunk per stream being read or written (16 MiB uncompressed, or one record larger than that, at most `max-record-mb`) plus its compressed form, and a fold's temporary RocksDB caches (about 48 MB native); the sealer and the folder keep only a small summary per segment in memory, never per-height digests. The archive loads no native library of its own. | D3, D4, D5, D6 |
-| H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments, which with D11 needs a full-body peer until read-back exists (M7). | D2, D5, D9, D11 |
+| H7 | Without gaps, the state at every height from the archive start is reconstructible from the archive alone; a gap is reconstructible by importing a replay archive node's segments, which with D11 needs a full-body peer until read-back exists (M7), except on a static-membership chain below its latest admin-API membership change, where only an import from another archive recovers it (D9). | D2, D5, D9, D11 |
 | H8 | A crash at any point leaves every committed height either in the queue or in a complete sealed segment; resuming produces the same records. | D3, D4 |
 | H9 | On the same release, two `archive` nodes of the same chain record the same digest for every height both hold, whether a block was finalized or applied by certified catch-up, serially or in parallel. (Digests include no-ops, so they compare only within a release; offline replay tools do not capture.) | D2, D3 |
 | H10 | The archive seals only when its manifests match this chain and this ledger's header roots. | D6 |
@@ -958,7 +964,7 @@ of **history** stay local cheaply as block data and write records.
 | T19 | Lever-5 size, the first step of M5: on benchmark payment data (≥1 M accounts, recurring accounts), `app_blocks` bytes per payment with full messages and with `stripBodies` stubs (D10's ZSTD, 16 KiB blocks), header-only for comparison, and the body part's bytes per payment in the segment format; projected RocksDB per year at 3 B payments against §7's lever-5 estimate and goal 6. Runs before any D11 code. | M5 |
 | T20 | Body archive (D11): no body stripped without a checked copy, each horizon condition withheld in turn (body part unequal to the node's blocks, one store not checked or missing an object, a size listing only, no body part, a gap, a sink, no anchor); a forged `verified` marker with a bad body part does not move the horizon; archived-through goes down when a store loses an object, and a stale value is ignored; crash between seal and strip and during a strip; store outage holds stripping; with a large backlog of cold large blocks each tick stops at 1,000 blocks or about 250 ms and proposal latency is unchanged; a partial strip followed by a restart resumes from the body cursor; a frame the node wrote itself damaged before its checksum was recorded is caught by the sealer's decode check, and one damaged after the seal by the node-side check, and nothing is stripped; a store losing a body object before the strip is caught by the fresh store check and holds stripping; a tampered body part (changed body, dropped, duplicated or reordered message, changed stub field or `authProof`, another auth scheme) is refused by `verify` and `block` with the height; `block` from a bucket only; read-back off (the only mode in M5): 410 `PRUNED` with `archiveUrl`, catch-up below the body cursor returns no blocks; a new node joins from a stripped node's checkpoint (refused as `prune-proofs` and plain `archive`), catches up, and strips only after the donor's segments are present and checked, including through a shared store prefix with no local body chunks (the segment is fetched whole first, and a store object damaged after the node-side check and before the strip loses nothing: the fetched local copy remains and D7 rule 1 refuses the delete); start refusals (wrong tier, setting turned off after a strip); no store configured: starts `DEGRADED`, strips nothing; nodes with and without the setting finalize together. H11 | M5 |
 | T21 | Read-back (M7): on a chain where every node strips bodies and no full-body peer exists, a node replays from genesis with bodies taken from the archive (local or a bucket) and records the same digest for every height as a full-body replay (H9); a tampered, missing or reordered archived body refuses that height and nothing is committed for it; read-back off by default and a node without it behaves as in M5. H7, H11 | M7 |
-| T22 | Snapshot growth (D5, r16): on a synthetic chain of at least 1 M heights over a fixed account set, folded snapshot after snapshot, the bytes a fold writes and a snapshot's own bytes (state parts plus its new entry parts) do not grow with old heights; every snapshot materializes to its `stateRoot(S)`; a write record with no entry-key write, two of them, a delete of one, or a put of another height's `blockKey` (also one repeating the same value) fails the fold; a referenced part missing before a fold holds the fold; local entry parts survive every retention pass; applying the net delta with and without D8's skip of absent deletes gives the same root and byte-identical proofs. H3, H4, H5 | M8 |
+| T22 | Snapshot growth (D5, r16): on a synthetic chain of at least 1 M heights over a fixed account set, folded snapshot after snapshot, the bytes a fold writes and a snapshot's own bytes (state parts plus its new entry parts) do not grow with old heights; every snapshot materializes to its `stateRoot(S)`; a write record with no write to a key with the entry prefix (`FinalizedBlockMessageRootIndex.KEY_PREFIX`), two of them, a mutable `~yano/` key outside that prefix in an entry part (refused), a delete of one, or a put of another height's `blockKey` (also one repeating the same value) fails the fold; a referenced part missing before a fold holds the fold; local entry parts survive every retention pass; applying the net delta with and without D8's skip of absent deletes gives the same root and byte-identical proofs. H3, H4, H5 | M8 |
 | T23 | Bucket cost (§7, r16): a long synthetic chain (at least 10 M heights at 1 M accounts, folded at the default interval and at 5,000) uploaded to a local MinIO; the payload bytes in the store match §7's r16 arithmetic (one account part per snapshot plus each height's entry once) and r15h's growth is gone; manifest bytes are measured separately and projected to ten years at both intervals, and the largest manifest is checked against the bucket reader's 64 MiB cap. | M8 |
 
 ## 9. Milestones
@@ -1349,3 +1355,7 @@ Every milestone runs `test`, `verifyArtifactInventory` and `verifyJvmOnlyBuild`;
   - D9 (coordinator, after the qualification): the replay node is a non-member follower (PR #243); on a
     static-membership chain after an admin-API membership change it joins from a member snapshot taken after the
     latest change, not from genesis (user guide §14.2, PR #244); governed chains are unaffected.
+  - Fable's P3 notes on r16a (approved): "the entry prefix" (`KEY_PREFIX`) replaces "reserved prefix" in D5 and T22;
+    the folder rewrites a damaged part from local segments, else status names it and the operator imports it; the
+    trigger is judged on M8's uncontended figure and does not block M8's merge; on a static-membership chain a gap
+    below the latest admin-API change is recovered only by import (D9, H7).
