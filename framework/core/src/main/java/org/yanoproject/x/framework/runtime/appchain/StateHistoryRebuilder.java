@@ -595,13 +595,19 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             boolean passed = range != null && range[0] <= segment.from() && range[1] >= segment.to()
                     && trusted != null;
             // Every segment in range has its files checked, also one the cover passed over (an overlapping segment
-            // reaches further) or used only in part: a damaged file never hides behind another segment.
-            if (!passed && (segment.to() < first || segment.from() > last)) {
+            // reaches further) or used only in part: a damaged file never hides behind another segment. The range
+            // ends below a failed height, as for the body parts.
+            long checkedTo = failed[0] >= 0 ? Math.min(last, failed[0] - 1) : last;
+            if (!passed && (segment.to() < first || segment.from() > checkedTo)) {
                 continue;
             }
             String stored = storedProblem(segment);
             if (!passed) {
-                if (stored != null) {
+                if (stored != null && stored.endsWith(MISSING)
+                        && !source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
+                    // Removed during the run (local retention, say): nothing is left to refuse.
+                    progress.accept("segment " + segment.name() + " was removed during the run; not checked");
+                } else if (stored != null) {
                     source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
                     segmentsRefused.add(segment.name() + ": " + stored);
                 }
@@ -1020,6 +1026,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         }
     }
 
+    /** The ending of a stored problem that is a missing file. */
+    private static final String MISSING = " is missing";
+
     /** The first file of {@code segment} that is missing, unreadable or differs from its manifest; null when none. */
     private String storedProblem(StateHistoryArchiveView.Segment segment) {
         for (StateHistorySegment.FileEntry file : segment.files()) {
@@ -1029,6 +1038,8 @@ public final class StateHistoryRebuilder implements AutoCloseable {
                 if (differs != null) {
                     return differs;
                 }
+            } catch (java.nio.file.NoSuchFileException missing) {
+                return file.name() + MISSING;
             } catch (IOException unreadable) {
                 return file.name() + " cannot be read: " + unreadable.getMessage();
             }
@@ -1048,7 +1059,7 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             path = source.file(kind, name, file);
             size = Files.size(path);
         } catch (java.nio.file.NoSuchFileException missing) {
-            return file + " is missing";
+            return file + MISSING;
         }
         if (size != bytes) {
             return file + " has " + size + " bytes, not the " + bytes + " its manifest lists";

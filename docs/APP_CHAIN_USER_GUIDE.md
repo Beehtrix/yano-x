@@ -1883,7 +1883,9 @@ segment covers. A segment whose file is missing, of another size, unreadable
 or different is named and the run exits 1; move it out of the archive and
 import it again if nothing else covers its heights. A segment only a store
 lists with a file missing or of another size is reported as ignored (its
-upload may still be in progress). It stops at the first height that fails.
+upload may still be in progress), and so is a segment removed while the run
+is in progress (local retention, for example). It stops at the first height
+that fails and checks no segment that starts at or above it.
 By default it replays from height 1, which takes longer as the chain
 grows: for scheduled runs pass `--from` one above the last height the last
 passing run checked (it prints `Checked heights <from>..<to>`), so each run

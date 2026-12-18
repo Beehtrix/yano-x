@@ -199,6 +199,130 @@ class StateHistoryBodyCheckTest {
         assertThat(rebuilder.verify(1, 10, progress -> { }).segmentsRefused()).isEmpty();
     }
 
+    /** A replay that fails early reads no file of a later segment before it reports. */
+    @Test
+    void anEarlyReplayFailureReadsNoFileOfALaterSegment() throws Exception {
+        StateHistoryTestChain chain = chain("early-failure");
+        Path archive = StateHistoryFolderTest.archive(chain);
+        String later = segmentHolding(archive, 6).getFileName().toString();
+        List<String> laterReads = new ArrayList<>();
+        Watched source = new Watched(StateHistorySource.local(archive), (name, file) -> {
+            if (name.equals(later)) {
+                laterReads.add(file);
+            }
+        });
+        StateHistoryRebuilder.Trust honest = trust(chain);
+        StateHistoryRebuilder.Trust wrongAtTwo = new StateHistoryRebuilder.Trust() {
+            @Override
+            public Optional<byte[]> stateRoot(long height) throws IOException {
+                return height == 2 ? Optional.of(new byte[32]) : honest.stateRoot(height);
+            }
+
+            @Override
+            public long tipHeight() throws IOException {
+                return honest.tipHeight();
+            }
+
+            @Override
+            public Optional<List<StateHistoryRebuilder.MessageStub>> messages(long height) throws IOException {
+                return honest.messages(height);
+            }
+
+            @Override
+            public String describe() {
+                return "wrong root at 2";
+            }
+        };
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(chain, source, wrongAtTwo).verify(1, 10, progress -> { });
+        assertThat(report.failedHeight()).isEqualTo(2);
+        assertThat(laterReads).isEmpty();
+    }
+
+    /**
+     * A shadowed segment removed between the scan and the file check (local retention on a live node) is reported as
+     * removed, not refused.
+     */
+    @Test
+    void aShadowedSegmentRemovedDuringTheRunIsNotRefused() throws Exception {
+        Overlap overlap = overlap("removed");
+        String name = overlap.bodySegment().getFileName().toString();
+        String changes = StateHistorySegment.readManifest(StateHistorySegment.parseName(overlap.bodySegment())
+                .orElseThrow()).files().stream().filter(StateHistorySegment.FileEntry::changes).findFirst()
+                .orElseThrow().name();
+        Watched source = new Watched(StateHistorySource.local(overlap.archive()), (segment, file) -> {
+            if (segment.equals(name) && file.equals(changes)) {
+                StateHistorySegment.deleteTree(overlap.bodySegment());
+            }
+        });
+        List<String> progress = new ArrayList<>();
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), source).verify(1, 15, progress::add);
+        assertThat(overlap.bodySegment()).doesNotExist();
+        assertThat(report.segmentsRefused()).isEmpty();
+        assertThat(report.passed()).isTrue();
+        assertThat(progress).anyMatch(line -> line.contains(name) && line.contains("removed during the run"));
+    }
+
+    /** A source that reports each file it is asked for, before it serves it. */
+    private record Watched(StateHistorySource delegate, FileHook onFile) implements StateHistorySource {
+        @Override
+        public List<String> names(Kind kind) throws IOException {
+            return delegate.names(kind);
+        }
+
+        @Override
+        public byte[] manifest(Kind kind, String name) throws IOException {
+            return delegate.manifest(kind, name);
+        }
+
+        @Override
+        public long size(Kind kind, String name, String file) throws IOException {
+            return delegate.size(kind, name, file);
+        }
+
+        @Override
+        public Path file(Kind kind, String name, String file) throws IOException {
+            onFile.accept(name, file);
+            return delegate.file(kind, name, file);
+        }
+
+        @Override
+        public long entrySize(String name) throws IOException {
+            return delegate.entrySize(name);
+        }
+
+        @Override
+        public Path entryFile(String name) throws IOException {
+            return delegate.entryFile(name);
+        }
+
+        @Override
+        public boolean marked(String marker, Kind kind, String name) {
+            return delegate.marked(marker, kind, name);
+        }
+
+        @Override
+        public void mark(String marker, Kind kind, String name, byte[] content) throws IOException {
+            delegate.mark(marker, kind, name, content);
+        }
+
+        @Override
+        public void unmark(String marker, Kind kind, String name) throws IOException {
+            delegate.unmark(marker, kind, name);
+        }
+
+        @Override
+        public boolean local(Kind kind, String name) {
+            return delegate.local(kind, name);
+        }
+    }
+
+    @FunctionalInterface
+    private interface FileHook {
+        void accept(String name, String file) throws IOException;
+    }
+
     /** A body segment 1-10 and, copied beside it, a state-only segment 1-15 of the same chain. */
     private record Overlap(StateHistoryTestChain chain, Path archive, Path bodySegment, Path chunkFile) {
     }
