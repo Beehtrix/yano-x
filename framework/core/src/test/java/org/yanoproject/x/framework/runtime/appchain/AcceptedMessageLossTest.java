@@ -736,6 +736,38 @@ class AcceptedMessageLossTest {
         }
     }
 
+    /**
+     * A node that is not an active member (retired, or its key never in the member set) neither sequences nor offers
+     * its own messages again: peers refuse its sender. Both passes drop each tracked message as stale, so its id
+     * answers DROPPED_STALE and the client resubmits through a member; nothing is relayed or signed again.
+     */
+    @Test
+    void aNodeOutsideTheMemberSetDropsItsOwnPendingMessagesAsStale() throws Exception {
+        try (Node node = follower("retired-own", 75, builder -> builder
+                .memberKeysHex(Set.of(publicKeyHex(seed(175)))).threshold(1))) {
+            assertThat(node.runtime.status()).containsEntry("role", "follower");
+            AppMessageSigner key = new AppMessageSigner(HexFormat.of().formatHex(seed(75)));
+            AppMessage orphan = signed(key, "retired-own", 1, new byte[] {'o'});
+            AppMessage pending = signed(key, "retired-own", 2, new byte[] {'p'});
+
+            node.runtime.ownPendingForTesting().track(orphan, null);
+            node.runtime.resequenceOwnOrphans();
+            node.runtime.ownPendingForTesting().track(pending, null);
+            node.runtime.reofferOwnPending();
+            node.runtime.reofferOwnPending();
+
+            for (AppMessage message : List.of(orphan, pending)) {
+                assertThat(node.runtime.pendingMessageStatus(hex(message.getMessageIdHex())))
+                        .hasValueSatisfying(status -> assertThat(status.state())
+                                .isEqualTo(PendingMessageStatus.State.DROPPED_STALE));
+            }
+            assertThat(node.runtime.ownPendingForTesting().pendingCount()).isZero();
+            assertThat(node.transport.relayed(m -> Arrays.equals(m.getSender(), key.publicKey()))).isEmpty();
+            assertThat(resequenced(node.runtime)).isZero();
+            assertThat(drops(node.runtime)).containsEntry("own_dropped_stale", 2L);
+        }
+    }
+
     /** I1.2b: an expired orphan is dropped, not sequenced again; with re-sequencing off it reports DROPPED_STALE. */
     @Test
     void expiredOrphanIsDroppedAndDisabledResequencingReportsDroppedStale() throws Exception {

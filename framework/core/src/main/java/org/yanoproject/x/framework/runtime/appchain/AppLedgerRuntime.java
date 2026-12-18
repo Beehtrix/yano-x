@@ -7510,12 +7510,15 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
      * already finalized under its id is never sequenced again, and one sequenced {@link #resequenceMaxAttempts} times
      * is dropped as stale.
      */
-    private void resequenceOwnOrphans() {
+    void resequenceOwnOrphans() {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null) {
             return;
         }
         try {
+            if (dropOwnPendingUnlessActiveMember(currentLedger)) {
+                return;
+            }
             long floor = currentLedger.senderSeq(signer.publicKey());
             long now = System.currentTimeMillis() / 1000;
             int actioned = 0; // entries skipped for unavailable admission do not count
@@ -7584,6 +7587,38 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
         }
     }
 
+    /**
+     * Peers refuse a sender that is not a member at the next height or in an epoch scheduled after it, so a node
+     * retired from the member set can no longer get its own messages finalized: each one it still tracks ends as
+     * dropped-stale (the client resubmits through a member), and nothing is sequenced or offered again. One finalized
+     * meanwhile is only forgotten.
+     *
+     * @return true when this node is not an active member and the pass stops
+     */
+    private boolean dropOwnPendingUnlessActiveMember(AppLedgerStore currentLedger) {
+        long nextHeight = currentLedger.tipHeight() + 1;
+        if (group.containsFrom(signer.publicKeyHex(), nextHeight)) {
+            return false;
+        }
+        int dropped = 0;
+        for (OwnPendingMessages.Pending tracked : ownPending.atOrBelow(Long.MAX_VALUE, Integer.MAX_VALUE)) {
+            AppMessage message = tracked.message();
+            if (currentLedger.finalizedId(message.getMessageId())) {
+                ownPending.forget(message.getMessageIdHex());
+                continue;
+            }
+            pool.remove(List.of(message));
+            ownPending.dropStale(message);
+            countDrop("own_dropped_stale");
+            dropped++;
+        }
+        if (dropped > 0) {
+            AppMessageLog.LOG.info("App-chain '{}': this node is not an active member at height {} — {} own pending "
+                    + "message(s) dropped as stale", config.chainId(), nextHeight, dropped);
+        }
+        return true;
+    }
+
     private enum Admission { ADMITTED, REFUSED, UNAVAILABLE }
 
     /**
@@ -7625,6 +7660,9 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             return;
         }
         try {
+            if (dropOwnPendingUnlessActiveMember(currentLedger)) {
+                return;
+            }
             long floor = currentLedger.senderSeq(signer.publicKey());
             for (AppMessage message : ownPending.reofferable(floor, resequenceMaxPerCommit)) {
                 relay(message);
