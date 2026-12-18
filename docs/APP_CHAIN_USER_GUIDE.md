@@ -1967,6 +1967,20 @@ override and returns to the configured list).
 mode only when the deployment accepts this operator-coordinated procedure;
 new long-lived chains should prefer governed mode.
 
+**Joining a static chain after a membership change: from a snapshot only.** A
+static change is kept in each member's own ledger. No block records it; each
+block's consensus context only commits to the membership in effect at its
+height. A node that starts from an empty store takes its configured list as
+the chain's only membership, so it cannot replay a static chain from genesis
+once its membership has changed. Catch-up stops at the first block whose
+membership differs from that list and keeps logging `Catch-up consensus
+context mismatch at height N`. The same holds for an archive replay into an
+empty store. Start a new member, or rebuild a member's wiped store, from a
+member's snapshot instead (§14.3, §14.6). The snapshot carries the membership
+history, and the node catches up from the snapshot's height. A governed chain
+has no such limit, because replay derives its membership history from the
+chain.
+
 Do not change membership by editing the configured `members` list of an existing
 chain: a node checks that its tip block carries the membership of its height, so
 a restart after such an edit is refused as a corrupt or tampered ledger. Use the
@@ -2032,7 +2046,8 @@ The restored node catches up from the snapshot height over protocol 103.
 Snapshots are also the onboarding path past a `prune-history` horizon (§13).
 Peers in the `archive` and `prune-proofs` tiers keep every block and serve
 catch-up from genesis; a `prune-history` peer serves only blocks above its
-history window. The donor's storage tier does not carry over: the restored
+history window. A static-membership chain whose membership has changed
+through the admin API can only be joined from a snapshot (§14.2). The donor's storage tier does not carry over: the restored
 node starts in the tier it is configured with, which must not promise history
 the snapshot no longer holds (§13).
 
