@@ -484,13 +484,17 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         List<String> snapshotsRefused = new ArrayList<>();
         List<String> segmentsRefused = new ArrayList<>();
         // A local segment is complete once it has its name. A store is written files first, manifest last: a segment
-        // whose manifest it lists is complete there too, and one without is an upload in progress (ignored).
-        for (StateHistoryArchiveView.LeftOutSegment segment : view.leftOutSegments()) {
-            if (segment.to() >= first && segment.from() <= to
-                    && (source.local(StateHistorySource.Kind.SEGMENT, segment.name()) || source.size(
-                            StateHistorySource.Kind.SEGMENT, segment.name(), StateHistorySegment.MANIFEST) >= 0)) {
-                source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
-                segmentsRefused.add(segment.name() + ": " + segment.reason());
+        // whose manifest it lists is complete there too, and one without is an upload in progress (ignored). A store
+        // listing in pages, or a local copy renamed away during a layered scan, can leave a whole segment out: only
+        // what a fresh scan still leaves out is refused.
+        List<StateHistoryArchiveView.LeftOutSegment> refusable = refusableLeftOut(view, first, to);
+        if (!refusable.isEmpty()) {
+            List<StateHistoryArchiveView.LeftOutSegment> fresh = refusableLeftOut(view(), first, to);
+            for (StateHistoryArchiveView.LeftOutSegment segment : fresh) {
+                if (refusable.stream().anyMatch(earlier -> earlier.name().equals(segment.name()))) {
+                    source.unmark(StateHistorySource.VERIFIED, StateHistorySource.Kind.SEGMENT, segment.name());
+                    segmentsRefused.add(segment.name() + ": " + segment.reason());
+                }
             }
         }
         if (last < first) {
@@ -608,8 +612,9 @@ public final class StateHistoryRebuilder implements AutoCloseable {
             String stored = storedProblem(segment);
             if (!passed) {
                 if (stored != null && stored.endsWith(MISSING)) {
-                    if (!manifestPresent(segment.name())) {
-                        // Removed during the run (local retention, say): nothing is left to refuse.
+                    if (!manifestPresent(segment.name())
+                            && !source.local(StateHistorySource.Kind.SEGMENT, segment.name())) {
+                        // Removed during the run (retention renames a whole directory away): nothing is left to refuse.
                         progress.accept("segment " + segment.name() + " was removed during the run; not checked");
                         continue;
                     }
@@ -1035,6 +1040,20 @@ public final class StateHistoryRebuilder implements AutoCloseable {
         } finally {
             base.store.close();
         }
+    }
+
+    /** The left-out segments of {@code view} in range that are local or whose manifest a store lists. */
+    private List<StateHistoryArchiveView.LeftOutSegment> refusableLeftOut(StateHistoryArchiveView view, long first,
+                                                                         long to) throws IOException {
+        List<StateHistoryArchiveView.LeftOutSegment> refusable = new ArrayList<>();
+        for (StateHistoryArchiveView.LeftOutSegment segment : view.leftOutSegments()) {
+            if (segment.to() >= first && segment.from() <= to
+                    && (source.local(StateHistorySource.Kind.SEGMENT, segment.name()) || source.size(
+                            StateHistorySource.Kind.SEGMENT, segment.name(), StateHistorySegment.MANIFEST) >= 0)) {
+                refusable.add(segment);
+            }
+        }
+        return refusable;
     }
 
     /** Whether the source still holds the manifest of segment {@code name}: a live read on every source. */

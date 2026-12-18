@@ -275,6 +275,69 @@ class StateHistoryBodyCheckTest {
         assertThat(report.passed()).isTrue();
     }
 
+    /** A local segment that loses a chunk and its manifest during the run, its directory kept, is refused. */
+    @Test
+    void aLocalSegmentThatLosesItsManifestButKeepsItsDirectoryIsRefused() throws Exception {
+        Overlap overlap = overlap("manifest-gone");
+        String name = overlap.bodySegment().getFileName().toString();
+        String changes = StateHistorySegment.readManifest(StateHistorySegment.parseName(overlap.bodySegment())
+                .orElseThrow()).files().stream().filter(StateHistorySegment.FileEntry::changes).findFirst()
+                .orElseThrow().name();
+        Watched source = new Watched(StateHistorySource.local(overlap.archive()), (segment, file) -> {
+            if (segment.equals(name) && file.equals(changes)) {
+                Files.deleteIfExists(overlap.bodySegment().resolve(changes));
+                Files.deleteIfExists(overlap.bodySegment().resolve(StateHistorySegment.MANIFEST));
+            }
+        });
+
+        StateHistoryRebuilder.VerifyReport report = rebuilder(overlap.chain(), source).verify(1, 15, progress -> { });
+        assertThat(overlap.bodySegment()).isDirectory();
+        assertThat(report.passed()).isFalse();
+        assertThat(report.segmentsRefused()).singleElement().asString().startsWith(name + ": " + changes);
+    }
+
+    /**
+     * A store listing with a segment's manifest but not one of its chunks (pages that straddle an upload) leaves the
+     * segment out. A fresh scan decides: complete there, it is not refused; still lacking the chunk, it is.
+     */
+    @Test
+    void aSegmentLeftOutByAStaleListingIsRefusedOnlyIfAFreshScanStillLeavesItOut() throws Exception {
+        for (int staleListings : new int[]{1, Integer.MAX_VALUE}) {
+            Overlap overlap = overlap("stale-" + (staleListings == 1 ? "once" : "always"));
+            String name = overlap.bodySegment().getFileName().toString();
+            String blocks = StateHistorySegment.readManifest(StateHistorySegment.parseName(overlap.bodySegment())
+                    .orElseThrow()).files().stream().map(StateHistorySegment.FileEntry::name)
+                    .filter(file -> StateHistoryChunks.isFile(StateHistorySegment.BLOCKS, file)).findFirst()
+                    .orElseThrow();
+            int[] stale = {0};
+            MemoryHistoryStore store = new MemoryHistoryStore() {
+                @Override
+                public List<Listed> list(String prefix) throws IOException {
+                    List<Listed> listed = super.list(prefix);
+                    if (!prefix.endsWith("/" + StateHistorySegment.SEGMENTS + "/") || stale[0] <= 0) {
+                        return listed;
+                    }
+                    stale[0]--;
+                    return listed.stream().filter(entry -> !entry.key().endsWith("/" + name + "/" + blocks))
+                            .toList();
+                }
+            };
+            StoreStateHistorySource bucket = bucket(store, overlap.archive(), "stale-" + staleListings);
+            StateHistoryRebuilder rebuilder = rebuilder(overlap.chain(), bucket);
+            stale[0] = staleListings;
+
+            StateHistoryRebuilder.VerifyReport report = rebuilder.verify(1, 15, progress -> { });
+            if (staleListings == 1) {
+                assertThat(report.segmentsRefused()).isEmpty();
+                assertThat(report.passed()).isTrue();
+            } else {
+                assertThat(report.passed()).isFalse();
+                assertThat(report.segmentsRefused()).singleElement().asString().startsWith(name + ": ")
+                        .contains("missing or of another size");
+            }
+        }
+    }
+
     /** A store source over a memory store holding every segment of {@code archive}, as an uploader puts them. */
     private StoreStateHistorySource bucket(MemoryHistoryStore store, Path archive, String name) throws IOException {
         StoreStateHistorySource bucket = new StoreStateHistorySource(store, NAMESPACE,
