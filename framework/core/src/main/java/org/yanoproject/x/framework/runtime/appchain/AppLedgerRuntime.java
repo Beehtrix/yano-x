@@ -796,20 +796,14 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             this.l1ReadinessMaxLagBlocks = parseLongSetting("l1.delivery.readiness-max-lag-blocks", 100);
 
             if (!group.contains(signer.publicKeyHex())) {
-                if (governedMode()) {
-                    // Governed bootstrap (008.3): a late-added member starts with
-                    // the chain's ORIGINAL genesis list (which predates it) and
-                    // becomes a member via the derived governance epochs
-                    log.warn("App-chain '{}': this node's key {} is not in the GENESIS member list — "
-                                    + "expecting chain-governed epochs to include it "
-                                    + "(catch-up will derive them)",
-                            config.chainId(), signer.publicKeyHex());
-                } else {
-                    throw new IllegalArgumentException(
-                            "This node's app-chain public key " + signer.publicKeyHex()
-                                    + " is not in the configured member list "
-                                    + "(yano.app-chain.members)");
-                }
+                // A node whose key is in no member epoch follows the chain by certified catch-up: it never
+                // proposes, votes or submits, and peers refuse its envelopes (a replay archive node, ADR-076 D9).
+                // Governed bootstrap (008.3): a late-added member starts with the chain's ORIGINAL genesis list
+                // (which predates it) and becomes a member via the derived governance epochs.
+                log.warn("App-chain '{}': this node's key {} is not in the genesis member list (yano.app-chain."
+                                + "members) — it follows the chain by certified catch-up and never proposes or "
+                                + "votes{}", config.chainId(), signer.publicKeyHex(),
+                        governedMode() ? " until chain-governed epochs include it" : "");
             }
             if (config.sequencingEnabled()) {
                 // Fail fast on an unknown/misconfigured sequencer mode (008.2)
@@ -4875,7 +4869,7 @@ public class AppLedgerRuntime implements Subsystem, AppChainGateway {
             Map<String, Object> sequencer = currentEngine != null
                     ? new LinkedHashMap<>(currentEngine.sequencerStatus()) : new LinkedHashMap<>();
             status.put("role", signer.publicKeyHex().equalsIgnoreCase(scheduledProposer(sequencer))
-                    ? "proposer" : "member");
+                    ? "proposer" : group.containsFrom(signer.publicKeyHex(), nextHeight) ? "member" : "follower");
             if (currentEngine != null) {
                 sequencer.put("splitVotesObserved", currentEngine.splitVotesObserved());
             }

@@ -457,6 +457,16 @@ public final class AppChainEngine implements AutoCloseable {
     }
 
     /**
+     * Whether this node's key is a member at the next height or in an epoch scheduled after it. A node in neither (a
+     * follower, such as a replay archive node, ADR-076 D9) never proposes, votes, times out or answers for finality:
+     * it follows the chain only by certified catch-up. A scheduled joiner keeps taking part, and its votes count only
+     * from its epoch's first height. Engine thread only.
+     */
+    private boolean memberNowOrScheduled() {
+        return group.containsFrom(signer.publicKeyHex(), ledger.tipHeight() + 1);
+    }
+
+    /**
      * ADR-068 D7/D11 gate on every vote this member could send: open once its tip has reached the cutover target
      * {@code T}, the block at {@code T} carries the agreed hash, and the reserve floor holds for the membership in
      * effect after the tip and for every scheduled epoch. Engine thread only.
@@ -1191,7 +1201,7 @@ public final class AppChainEngine implements AutoCloseable {
         }
         try {
             reconcileWithDurableTip();
-            if (!votingAllowed()) {
+            if (!memberNowOrScheduled() || !votingAllowed()) {
                 return;
             }
             restoreOwnTimeoutVoteOnce();
@@ -2128,6 +2138,9 @@ public final class AppChainEngine implements AutoCloseable {
         taskLabel = "consensus " + message.getTopic();
         try {
             reconcileWithDurableTip();
+            if (!memberNowOrScheduled()) {
+                return; // a follower takes no part in consensus: certified catch-up brings it every block
+            }
             if (!votingAllowed()) {
                 // ADR-068 D7: below the cutover target this member only answers for heights it has finalized.
                 if (ConsensusCodec.TOPIC_TIMEOUT.equals(message.getTopic())) {
