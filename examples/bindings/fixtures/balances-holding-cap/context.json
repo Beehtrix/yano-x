@@ -22,7 +22,12 @@
     "effectsDefaultGate" : "APP_FINAL",
     "effectsOutcomeCommitment" : "PER_EFFECT",
     "effectsStrictReservedPrefix" : true,
-    "effectResultSigners" : [ ]
+    "effectResultSigners" : [ ],
+    "blockMaxBackwardSkewMs" : 0,
+    "membershipHandoffGate" : "",
+    "maxTtlSeconds" : 3600,
+    "sequencerMode" : "fixed",
+    "fixedProposer" : "12c1a89644d1e06f5f6aab065ed3735e2b86a830aaab42116b0a3c6b953b4add"
   },
   "membership" : {
     "fromHeight" : 0,

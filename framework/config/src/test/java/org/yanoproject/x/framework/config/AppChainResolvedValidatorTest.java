@@ -83,6 +83,22 @@ class AppChainResolvedValidatorTest {
     }
 
     @Test
+    void aProposerCapAboveBlockMaxMessagesFailsLikeTheEngine() {
+        Map<String, EffectiveConfigValue> values = values(Map.of(
+                "yano.app-chain.enabled", "true",
+                "yano.app-chain.chain-id", "orders",
+                "yano.app-chain.signing-key", SIGNING_KEY,
+                "yano.app-chain.members", MEMBER,
+                "yano.app-chain.block.max-messages", "100",
+                "yano.app-chain.block.proposer-max-messages", "101"));
+
+        ResolvedValidationResult result = new AppChainResolvedValidator().validate(values);
+
+        assertThat(result.valid()).isFalse();
+        assertThat(result.diagnostics().toString()).contains("block.proposer-max-messages must be 1..100");
+    }
+
+    @Test
     void removedApprovalsPaymentConfigurationFailsThroughTheSharedRuntimeParser() {
         Map<String, EffectiveConfigValue> values = values(Map.of(
                 "yano.app-chain.enabled", "true",

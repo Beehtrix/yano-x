@@ -122,8 +122,7 @@ class AuthenticatedMapContractTest {
                 new byte[32], 0, 1)).isInstanceOf(IllegalArgumentException.class);
         assertThat(AuthenticatedMapContract.genesisMarkerKey()[1])
                 .isEqualTo((byte) AuthenticatedMapContract.NAMESPACE_KIND_FRAMEWORK);
-        assertThat(AuthenticatedMapContract.receiptKey(repeated(5))[1])
-                .isEqualTo((byte) AuthenticatedMapContract.NAMESPACE_KIND_FRAMEWORK);
+        assertThat(AuthenticatedMapContract.receiptOutcomeKey(repeated(5))).isEqualTo(repeated(5));
     }
 
     @Test
@@ -285,15 +284,6 @@ class AuthenticatedMapContractTest {
         byte[] receiptBytes = AuthenticatedMapContract.encodeReceipt(receipt);
         assertThat(AuthenticatedMapContract.encodeReceipt(
                 AuthenticatedMapContract.decodeReceipt(receiptBytes))).isEqualTo(receiptBytes);
-
-        AuthenticatedMapContract.ReceiptResult result =
-                new AuthenticatedMapContract.ReceiptResult(
-                        7, repeated(9), repeated(4),
-                        AuthenticatedMapContract.RECEIPT_PRESENT, receipt);
-        byte[] resultBytes = AuthenticatedMapContract.encodeReceiptResult(result);
-        assertThat(AuthenticatedMapContract.encodeReceiptResult(
-                AuthenticatedMapContract.decodeReceiptResult(resultBytes)))
-                .isEqualTo(resultBytes);
     }
 
     @Test

@@ -62,6 +62,45 @@ class AppChainProofResourceTest {
     }
 
     @Test
+    void statusCommitmentViewKeepsTheMpfNodeCacheCountersAndProofPruningStatus() {
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.MPF, filled(0x22, 32));
+        byte[] root = filled(0x41, 32);
+        Map<String, Object> nodeCache = Map.of("enabled", true, "maxBytes", 268_435_456L,
+                "bytes", 4_096L, "entries", 12L, "hits", 90L, "misses", 10L, "hitRate", 0.9d,
+                "evictions", 3L, "admitted", 15L, "clears", 0L);
+        Map<String, Object> proofPruning = Map.of("enabled", true, "degraded", false,
+                "deferred", "IllegalStateException: the anchor confirmation journal is unreadable");
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "status" -> Map.of("stateCommitment",
+                            Map.of("profile", "mpf-blake2b256-v1", "mpfNodeCache", nodeCache,
+                                    "proofPruning", proofPruning));
+                    case "stateCommitmentIdentity" -> Optional.of(identity);
+                    case "tipHeight" -> 7L;
+                    case "stateRoot" -> root;
+                    case "oldestProvableHeight" -> 3L;
+                    case "toString" -> "node-cache-status-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == arguments[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+
+        Map<?, ?> status = (Map<?, ?>) new AppChainResource.ChainScopedResource(gateway)
+                .status().getEntity();
+        Map<?, ?> commitment = (Map<?, ?>) status.get("stateCommitment");
+        assertEquals("mpf-blake2b256-v1", commitment.get("profile"));
+        assertEquals(7L, commitment.get("version"));
+        assertEquals(HexUtil.encodeHexString(root), commitment.get("stateRoot"));
+        assertEquals(3L, commitment.get("oldestProvableHeight"));
+        assertEquals(HexUtil.encodeHexString(identity.digest()), commitment.get("generationId"));
+        assertEquals(nodeCache, commitment.get("mpfNodeCache"));
+        assertEquals(proofPruning, commitment.get("proofPruning"));
+    }
+
+    @Test
     void profileTaggedProofBindsCommitmentBlockCertificateAndOperationsViews() {
         byte[] root = filled(0x41, 32);
         byte[] key = new byte[]{0x0a};
@@ -134,6 +173,60 @@ class AppChainProofResourceTest {
         WebApplicationException invalidHeight = assertThrows(WebApplicationException.class,
                 () -> resource.stateProof("0a", "not-a-height"));
         assertEquals(400, invalidHeight.getResponse().getStatus());
+    }
+
+    @Test
+    void certificateViewIsShownOnlyForACertificateOfALaterView() {
+        // ADR-068 D8: scheme-0 JSON is unchanged; scheme 1 adds "view"; block JSON adds "certifiedView".
+        for (long certifyingView : List.of(2L, 5L)) {
+            byte[] root = filled(0x41, 32);
+            StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                    StateCommitmentProfiles.MPF, filled(0x22, 32));
+            StateProof stateProof = new StateProof(new StateSnapshot(identity, 4, root), new byte[]{0x0a},
+                    new byte[]{0x0b}, StateProof.Presence.PRESENT, identity.profile().proofEncodingId(),
+                    new byte[]{(byte) 0x80});
+            FinalityCert certificate = FinalityCert.of(2, certifyingView,
+                    List.of(new FinalityCert.Signature(new byte[32], new byte[64])));
+            AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "chain-a", 4, filled(0x33, 32), 2,
+                    filled(0x10, 32), 0, new byte[0], 1234, new byte[32], root, List.of(), filled(0x44, 32),
+                    new byte[]{1}, certificate);
+            StateProofEnvelope envelope = new StateProofEnvelope(StateProofEnvelope.PROOF_SCHEMA_VERSION,
+                    "chain-a", AppBlockCodec.blockHash(block), stateProof, certificate);
+            AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                    AppChainGateway.class.getClassLoader(), new Class<?>[]{AppChainGateway.class},
+                    (proxy, method, arguments) -> switch (method.getName()) {
+                        case "chainId" -> "chain-a";
+                        case "tipHeight" -> 4L;
+                        case "stateRoot" -> root;
+                        case "stateCommitmentIdentity" -> Optional.of(identity);
+                        case "stateProofEnvelope", "stateProofEnvelopeAtHeight" -> Optional.of(envelope);
+                        case "block" -> Optional.of(block);
+                        case "messageHeight" -> Optional.empty();
+                        case "oldestProvableHeight" -> 2L;
+                        case "toString" -> "certified-view-gateway";
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == arguments[0];
+                        default -> defaultValue(method.getReturnType());
+                    });
+            var resource = new AppChainResource.ChainScopedResource(gateway);
+
+            Map<?, ?> proof = (Map<?, ?>) resource.stateProof("0a", "4").getEntity();
+            Map<?, ?> certificateView = (Map<?, ?>) proof.get("finalityCertificate");
+            Map<?, ?> header = (Map<?, ?>) proof.get("block");
+            assertEquals(2L, header.get("view"));
+            assertEquals(HexUtil.encodeHexString(filled(0x44, 32)), header.get("proposer"));
+            if (certifyingView == 2L) {
+                assertEquals(List.of("scheme", "signatures"), List.copyOf(certificateView.keySet()));
+                assertEquals(0, certificateView.get("scheme"));
+            } else {
+                assertEquals(List.of("scheme", "view", "signatures"), List.copyOf(certificateView.keySet()));
+                assertEquals(1, certificateView.get("scheme"));
+                assertEquals(certifyingView, certificateView.get("view"));
+            }
+            Map<?, ?> blockView = (Map<?, ?>) resource.block(4).getEntity();
+            assertEquals(certifyingView, blockView.get("certifiedView"));
+            assertEquals(HexUtil.encodeHexString(filled(0x44, 32)), blockView.get("proposer"));
+        }
     }
 
     @Test
@@ -271,6 +364,41 @@ class AppChainProofResourceTest {
         assertEquals("L1-confirmed by this node", body.get("provenance"));
     }
 
+    /** ADR-076 D8: one retained anchor by its exact height, for {@code appchain history prove --anchor}. */
+    @Test
+    void anAnchorIsReadByItsHeight() {
+        AppAnchorCommitment commitment = new AppAnchorCommitment(
+                "chain-a", "script", 9, filled(0xaa, 32), filled(0xbb, 32), "cc".repeat(32), 77);
+        AppChainGateway gateway = (AppChainGateway) Proxy.newProxyInstance(
+                AppChainGateway.class.getClassLoader(),
+                new Class<?>[]{AppChainGateway.class},
+                (proxy, method, arguments) -> switch (method.getName()) {
+                    case "anchorCommitment" -> (long) arguments[0] == 9 ? Optional.of(commitment) : Optional.empty();
+                    case "latestAnchorCommitment" -> Optional.empty();
+                    case "toString" -> "anchor-height-gateway";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == arguments[0];
+                    default -> defaultValue(method.getReturnType());
+                });
+        AppChainResource.ChainScopedResource resource = new AppChainResource.ChainScopedResource(gateway);
+
+        Response found = resource.anchorCommitment("9");
+        assertEquals(200, found.getStatus());
+        Map<?, ?> body = (Map<?, ?>) found.getEntity();
+        assertEquals(9L, body.get("anchoredHeight"));
+        assertEquals("aa".repeat(32), body.get("stateRoot"));
+        assertEquals("cc".repeat(32), body.get("transactionHash"));
+        assertEquals("L1-confirmed by this node", body.get("provenance"));
+
+        Response missing = resource.anchorCommitment("8");
+        assertEquals(404, missing.getStatus());
+        assertEquals("CONFIRMED_ANCHOR_UNAVAILABLE", ((Map<?, ?>) missing.getEntity()).get("code"));
+        assertEquals(400, resource.anchorCommitment("0").getStatus());
+        assertEquals(400, resource.anchorCommitment("x").getStatus());
+        // Without a height: the newest, as before.
+        assertEquals(404, resource.anchorCommitment(null).getStatus());
+    }
+
     private static AppChainGateway gateway() {
         return (AppChainGateway) Proxy.newProxyInstance(
                 AppChainGateway.class.getClassLoader(),
@@ -294,6 +422,9 @@ class AppChainProofResourceTest {
         }
         if (type == char.class) {
             return '\0';
+        }
+        if (type == long.class) {
+            return 0L;
         }
         return 0;
     }

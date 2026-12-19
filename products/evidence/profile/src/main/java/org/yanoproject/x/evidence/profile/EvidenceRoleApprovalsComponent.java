@@ -3,6 +3,7 @@ package org.yanoproject.x.evidence.profile;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import org.yanoproject.x.composite.ComponentDescriptor;
 import org.yanoproject.x.evidence.profile.contracts.RoleEvidenceKeys;
+import org.yanoproject.x.framework.api.appchain.AdmissionContext;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
@@ -54,6 +55,11 @@ final class EvidenceRoleApprovalsComponent implements AppStateMachine {
             AppStateReader ownState
     ) {
         return delegate.validateForBlock(routedMessage, candidateHeight, ownState);
+    }
+
+    @Override
+    public AppStateMachine.AdmissionResult validateForBlock(AppMessage routedMessage, AdmissionContext context) {
+        return delegate.validateForBlock(routedMessage, context);
     }
 
     @Override

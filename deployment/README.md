@@ -136,22 +136,24 @@ consensus:
     proposerNode: node-0
 ```
 
-The fixed proposer is an availability role: app-chain progress pauses while it
-is unavailable, although the other validators still independently verify and
-co-sign its proposals. Rotating sequencing remains available only as an
-explicit experimental choice:
+The fixed proposer is the preferred leader, not the only one: while it is
+unavailable, the next validator wins one view change and keeps proposing
+(the sticky view, ADR-073), and the fixed proposer takes leadership back at
+its next hand-back opportunity (every 1024 heights). The other validators
+still independently verify and co-sign every proposal. Rotating sequencing
+remains available only as an explicit experimental choice:
 
 ```yaml
 consensus:
   threshold: 4
   sequencer:
     mode: rotating
-    windowSlots: 60
 ```
 
-Changing this policy for a retained chain requires one reviewed manifest and a
-coordinated restart of all members. It does not regenerate member identities,
-genesis IDs, or retained app-chain stores.
+The sequencer mode and the fixed proposer are part of each chain's consensus
+profile: they are fixed for the chain's life. Changing either means a new
+chain, deployed fresh; a retained app-chain store refuses to start under
+another mode or proposer.
 
 `spec.l1.network` selects the Cardano network. `spec.l1.profile` optionally
 selects the exact comma-separated Yano launch profile and must include that

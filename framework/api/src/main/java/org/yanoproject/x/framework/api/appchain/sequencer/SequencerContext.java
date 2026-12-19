@@ -21,6 +21,6 @@ public interface SequencerContext {
     /** Newest L1 slot this node has observed (the shared clock); 0 = none yet. */
     long currentL1Slot();
 
-    /** Chain settings, suffix-keyed (e.g. {@code sequencer.window-slots}). */
+    /** Chain settings, suffix-keyed (e.g. {@code sequencer.proposer}). */
     Map<String, String> settings();
 }

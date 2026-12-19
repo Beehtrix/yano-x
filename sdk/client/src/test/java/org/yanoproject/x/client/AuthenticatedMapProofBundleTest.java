@@ -4,11 +4,16 @@ import com.bloxbean.cardano.vds.jmt.JellyfishMerkleTree;
 import com.bloxbean.cardano.vds.jmt.JmtProfile;
 import com.bloxbean.cardano.vds.jmt.store.InMemoryJmtStore;
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapAuthorizationContract;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -25,9 +30,6 @@ class AuthenticatedMapProofBundleTest {
         byte[] entryKey = CompositeCommitmentV1.componentKey(
                 AuthenticatedMapContract.STATE_MACHINE_ID,
                 AuthenticatedMapContract.canonicalKey("records", applicationKey));
-        byte[] receiptKey = CompositeCommitmentV1.componentKey(
-                AuthenticatedMapContract.STATE_MACHINE_ID,
-                AuthenticatedMapContract.receiptKey(Hex.decode("44".repeat(32))));
         byte[] unrelatedKey = CompositeCommitmentV1.componentKey(
                 AuthenticatedMapContract.STATE_MACHINE_ID,
                 AuthenticatedMapContract.canonicalKey("records",
@@ -49,24 +51,39 @@ class AuthenticatedMapProofBundleTest {
                                 AuthenticatedMapContract.STATUS_ACTIVE, 1,
                                 AuthenticatedMapContract.logicalValueHash(value)))));
 
+        // ADR-071 D2: the receipt is an outcome record under the block entry, not a state key.
+        Outcomes outcomes = new Outcomes();
+        outcomes.add(AuthenticatedMapContract.receiptOutcomeKey(Hex.decode("44".repeat(32))), receipt);
+        // Another message's genuine receipt, for another command, in the same block.
+        var otherCommand = AuthenticatedMapContract.Command.single(
+                AuthenticatedMapContract.Mutation.put("records", applicationKey, unrelatedEntryValue()));
+        byte[] otherCommitment = AuthenticatedMapAuthorizationContract.actionCommitment(
+                AuthenticatedMapAuthorizationContract.MapActionV1.open(otherCommand));
+        outcomes.add(AuthenticatedMapContract.receiptOutcomeKey(Hex.decode("45".repeat(32))),
+                AuthenticatedMapContract.encodeReceipt(AuthenticatedMapContract.Receipt.applied(
+                        Hex.decode("45".repeat(32)), 1, otherCommitment, List.of(
+                                new AuthenticatedMapContract.MutationResult("records", applicationKey,
+                                        AuthenticatedMapContract.STATUS_ACTIVE, 1,
+                                        AuthenticatedMapContract.logicalValueHash(unrelatedEntryValue()))))));
+        // A record whose body names another message than the key it is proved under.
+        outcomes.add(AuthenticatedMapContract.receiptOutcomeKey(Hex.decode("46".repeat(32))), receipt);
         InMemoryJmtStore store = new InMemoryJmtStore();
         JellyfishMerkleTree tree = new JellyfishMerkleTree(
                 store, JmtProfile.classicBlake2b256V1());
         byte[] root = tree.put(1, Map.of(
-                entryKey, entry, receiptKey, receipt, unrelatedKey, unrelatedEntry)).rootHash();
+                entryKey, entry, unrelatedKey, unrelatedEntry,
+                Outcomes.ENTRY_KEY, outcomes.entryValue())).rootHash();
         AppChainClient.Proof entryProof = proof(tree, entryKey, entry, root);
-        AppChainClient.Proof receiptProof = proof(tree, receiptKey, receipt, root);
         AppChainClient.Proof unrelatedProof = proof(
                 tree, unrelatedKey, unrelatedEntry, root);
+        var receiptFact = outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 0, tree, root);
         var bundle = new AuthenticatedMapProofBundle(
                 AuthenticatedMapProofBundle.Kind.BASIC, CHAIN,
                 ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 commitment, null, List.of(
                 new AuthenticatedMapProofBundle.Fact(
-                        AuthenticatedMapProofBundle.ENTRY, entryKey, entry, entryProof),
-                new AuthenticatedMapProofBundle.Fact(
-                        AuthenticatedMapProofBundle.RECEIPT,
-                        receiptKey, receipt, receiptProof)));
+                        AuthenticatedMapProofBundle.ENTRY, entryKey, entry, entryProof)),
+                List.of(receiptFact));
         ProofVerifier.TrustedStateRoot trusted = new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 ProofVerifier.TrustedRootSource.CALLER_PINNED);
@@ -81,22 +98,55 @@ class AuthenticatedMapProofBundleTest {
                 commitment, null, List.of(
                 new AuthenticatedMapProofBundle.Fact(
                         AuthenticatedMapProofBundle.ENTRY, entryKey,
-                        "other".getBytes(StandardCharsets.US_ASCII), entryProof),
-                new AuthenticatedMapProofBundle.Fact(
-                        AuthenticatedMapProofBundle.RECEIPT,
-                        receiptKey, receipt, receiptProof)));
+                        "other".getBytes(StandardCharsets.US_ASCII), entryProof)),
+                List.of(receiptFact));
         assertThat(substituted.verify(trusted)).isFalse();
+        // Another message's receipt, proved under the same root, does not stand in for this one: it commits to
+        // another action.
+        var otherReceipt = new AuthenticatedMapProofBundle(
+                AuthenticatedMapProofBundle.Kind.BASIC, CHAIN,
+                ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
+                commitment, null, List.of(
+                new AuthenticatedMapProofBundle.Fact(
+                        AuthenticatedMapProofBundle.ENTRY, entryKey, entry, entryProof)),
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 1, tree, root)));
+        assertThat(otherReceipt.verify(trusted)).isFalse();
+        // A receipt proved under a lookup key that is not its own message id is refused, even though its proof and
+        // its action match.
+        var misbound = new AuthenticatedMapProofBundle(
+                AuthenticatedMapProofBundle.Kind.BASIC, CHAIN,
+                ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
+                commitment, null, List.of(
+                new AuthenticatedMapProofBundle.Fact(
+                        AuthenticatedMapProofBundle.ENTRY, entryKey, entry, entryProof)),
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 2, tree, root)));
+        assertThat(misbound.verify(trusted)).isFalse();
+        // A receipt claimed under a lookup key it was not proved under fails the outcome proof, even when its body
+        // names that key's message and matches the action.
+        var misnamed = new AuthenticatedMapProofBundle(
+                AuthenticatedMapProofBundle.Kind.BASIC, CHAIN,
+                ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
+                commitment, null, List.of(
+                new AuthenticatedMapProofBundle.Fact(
+                        AuthenticatedMapProofBundle.ENTRY, entryKey, entry, entryProof)),
+                List.of(new AuthenticatedMapProofBundle.OutcomeFact(AuthenticatedMapProofBundle.RECEIPT,
+                        AuthenticatedMapContract.STATE_MACHINE_ID,
+                        AuthenticatedMapContract.receiptOutcomeKey(Hex.decode("44".repeat(32))),
+                        outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 2, tree, root).proof())));
+        assertThat(misnamed.verify(trusted)).isFalse();
         var unrelatedEntryBundle = new AuthenticatedMapProofBundle(
                 AuthenticatedMapProofBundle.Kind.BASIC, CHAIN,
                 ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 commitment, null, List.of(
                 new AuthenticatedMapProofBundle.Fact(
                         AuthenticatedMapProofBundle.ENTRY, unrelatedKey,
-                        unrelatedEntry, unrelatedProof),
-                new AuthenticatedMapProofBundle.Fact(
-                        AuthenticatedMapProofBundle.RECEIPT,
-                        receiptKey, receipt, receiptProof)));
+                        unrelatedEntry, unrelatedProof)),
+                List.of(receiptFact));
         assertThat(unrelatedEntryBundle.verify(trusted)).isFalse();
+    }
+
+    private static byte[] unrelatedEntryValue() {
+        return "other-value".getBytes(StandardCharsets.US_ASCII);
     }
 
     @Test
@@ -109,10 +159,7 @@ class AuthenticatedMapProofBundleTest {
                 Hex.decode("22".repeat(32)), new byte[]{1}, List.of(
                 new AuthenticatedMapProofBundle.Fact(
                         AuthenticatedMapProofBundle.ENTRY, new byte[]{1},
-                        new byte[]{1}, placeholder),
-                new AuthenticatedMapProofBundle.Fact(
-                        AuthenticatedMapProofBundle.RECEIPT, new byte[]{1},
-                        new byte[]{1}, placeholder))))
+                        new byte[]{1}, placeholder)), List.of()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("missing required DIRECT_ROLE facts");
     }
@@ -181,10 +228,6 @@ class AuthenticatedMapProofBundleTest {
         var keys = org.yanoproject.x.roles.contracts.RoleWorkflowKeys.class;
         byte[] entryKey = CompositeCommitmentV1.componentKey(map,
                 AuthenticatedMapContract.canonicalKey("governed-products", applicationKey));
-        byte[] receiptKey = CompositeCommitmentV1.componentKey(map,
-                AuthenticatedMapContract.receiptKey(messageId));
-        byte[] consumptionKey = CompositeCommitmentV1.componentKey(map,
-                AuthenticatedMapContract.directConsumptionKey("issuer-a", authorizationId));
         byte[] policyKey = CompositeCommitmentV1.componentKey(approvals,
                 org.yanoproject.x.roles.contracts.RoleWorkflowKeys
                         .directPolicyRevision("issuer-write", 1));
@@ -206,9 +249,13 @@ class AuthenticatedMapProofBundleTest {
         JellyfishMerkleTree tree = new JellyfishMerkleTree(
                 store, JmtProfile.classicBlake2b256V1());
         java.util.Map<byte[], byte[]> leaves = new java.util.LinkedHashMap<>();
+        // ADR-071: the direct consumption and the receipt are outcome records of the map, in that order.
+        Outcomes outcomes = new Outcomes();
+        outcomes.add(AuthenticatedMapContract.directConsumptionOutcomeKey(authorization.statementDigest()),
+                consumption.encode());
+        outcomes.add(AuthenticatedMapContract.receiptOutcomeKey(messageId), receipt);
         leaves.put(entryKey, entry);
-        leaves.put(receiptKey, receipt);
-        leaves.put(consumptionKey, consumption.encode());
+        leaves.put(Outcomes.ENTRY_KEY, outcomes.entryValue());
         leaves.put(policyKey, policy.encode());
         leaves.put(policyPointerKey, revisionOne);
         leaves.put(actorKeyBytes, actor.encode());
@@ -225,10 +272,6 @@ class AuthenticatedMapProofBundleTest {
                 commitment, authorization.encode(), List.of(
                 fact.apply(AuthenticatedMapProofBundle.ENTRY,
                         new byte[][]{entryKey, entry}),
-                fact.apply(AuthenticatedMapProofBundle.RECEIPT,
-                        new byte[][]{receiptKey, receipt}),
-                fact.apply(AuthenticatedMapProofBundle.DIRECT_CONSUMPTION,
-                        new byte[][]{consumptionKey, consumption.encode()}),
                 fact.apply(AuthenticatedMapProofBundle.DIRECT_POLICY,
                         new byte[][]{policyKey, policy.encode()}),
                 fact.apply(AuthenticatedMapProofBundle.DIRECT_POLICY_CURRENT,
@@ -238,7 +281,9 @@ class AuthenticatedMapProofBundleTest {
                 fact.apply(AuthenticatedMapProofBundle.ACTOR_CURRENT,
                         new byte[][]{actorPointerKey, revisionOne}),
                 fact.apply(AuthenticatedMapProofBundle.ORGANIZATION,
-                        new byte[][]{organizationKey, organization.encode()})));
+                        new byte[][]{organizationKey, organization.encode()})),
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 1, tree, root),
+                        outcomes.fact(AuthenticatedMapProofBundle.DIRECT_CONSUMPTION, 0, tree, root)));
         ProofVerifier.TrustedStateRoot trusted = new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 ProofVerifier.TrustedRootSource.CALLER_PINNED);
@@ -265,10 +310,6 @@ class AuthenticatedMapProofBundleTest {
                 commitment, authorization.encode(), List.of(
                 staleFact.apply(AuthenticatedMapProofBundle.ENTRY,
                         new byte[][]{entryKey, entry}),
-                staleFact.apply(AuthenticatedMapProofBundle.RECEIPT,
-                        new byte[][]{receiptKey, receipt}),
-                staleFact.apply(AuthenticatedMapProofBundle.DIRECT_CONSUMPTION,
-                        new byte[][]{consumptionKey, consumption.encode()}),
                 staleFact.apply(AuthenticatedMapProofBundle.DIRECT_POLICY,
                         new byte[][]{policyKey, policy.encode()}),
                 staleFact.apply(AuthenticatedMapProofBundle.DIRECT_POLICY_CURRENT,
@@ -278,7 +319,9 @@ class AuthenticatedMapProofBundleTest {
                 staleFact.apply(AuthenticatedMapProofBundle.ACTOR_CURRENT,
                         new byte[][]{actorPointerKey, revisionOne}),
                 staleFact.apply(AuthenticatedMapProofBundle.ORGANIZATION,
-                        new byte[][]{organizationKey, organization.encode()})));
+                        new byte[][]{organizationKey, organization.encode()})),
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 1, staleTree, staleRoot),
+                        outcomes.fact(AuthenticatedMapProofBundle.DIRECT_CONSUMPTION, 0, staleTree, staleRoot)));
         assertThat(stale.verify(new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1,
                 Hex.encode(staleRoot), ProofVerifier.TrustedRootSource.CALLER_PINNED)))
@@ -408,11 +451,38 @@ class AuthenticatedMapProofBundleTest {
                         .KIND_REGISTRY_GOVERNANCE,
                 "mutation-1",
                 org.yanoproject.x.roles.contracts.RoleWorkflowResultCode
-                        .ACCEPTED, 1, messageId, Hex.decode("50".repeat(32)));
+                        .ACCEPTED, 1, messageId, AuthenticatedMapProofBundle.activationDigest("mutation-1"));
 
         var assembled = governanceBundle(result, mutation, authority, actor, organization,
                 messageId);
         assertThat(assembled.bundle().verify(assembled.trusted())).isTrue();
+        // The result binds to the activation command: an APPROVE of the same mutation applied in the same block has
+        // an ACCEPTED result for the same subject and height, but it is not the activation.
+        var approveStatement = new org.yanoproject.x.roles.contracts.AdministratorStatementV1(
+                org.yanoproject.x.roles.contracts.AdministratorStatementV1.Decision.APPROVE,
+                CHAIN, Hex.decode(GENESIS), "registry-admins", 1, "mutation-1",
+                mutationHash, 1, 30, "admin-a", 1, "admin-a-k1", publicKey, 1, 20,
+                org.yanoproject.x.roles.contracts.AdministratorStatementV1.ED25519);
+        byte[] approveCommand = new org.yanoproject.x.roles.contracts.ActorGovernanceCommandV1(
+                org.yanoproject.x.roles.contracts.ActorGovernanceCommandV1.Operation.APPROVE, "mutation-1",
+                new byte[0], List.of(org.yanoproject.x.roles.contracts.SignedAdministratorStatementV1
+                        .sign(approveStatement, adminSeed))).encode();
+        byte[] approveMessageId = Hex.decode("4a".repeat(32));
+        var approvalResult = new org.yanoproject.x.roles.contracts.RoleCommandResultV1(
+                org.yanoproject.x.roles.contracts.RoleCommandResultV1.KIND_REGISTRY_GOVERNANCE, "mutation-1",
+                org.yanoproject.x.roles.contracts.RoleWorkflowResultCode.ACCEPTED, 1, approveMessageId,
+                org.yanoproject.x.roles.contracts.RoleCommandResultV1.commandDigest(approveCommand));
+        var approval = governanceBundle(approvalResult, mutation, authority, actor, organization,
+                approveMessageId);
+        assertThat(approval.bundle().verify(approval.trusted())).isFalse();
+        // ADR-071 D2: the result must be the owning component's outcome record under the command's message id.
+        String approvals = org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.ROLE_APPROVALS_COMPONENT_ID;
+        var otherSource = governanceBundle(result, mutation, authority, actor, organization, approvals, messageId);
+        assertThat(otherSource.bundle().verify(otherSource.trusted())).isFalse();
+        var otherKey = governanceBundle(result, mutation, authority, actor, organization,
+                org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID,
+                Hex.decode("51".repeat(32)));
+        assertThat(otherKey.bundle().verify(otherKey.trusted())).isFalse();
 
         // A fabricated ACTIVATED mutation below the authority threshold must
         // fail: the client re-derives the distinct-administrator threshold.
@@ -441,14 +511,30 @@ class AuthenticatedMapProofBundleTest {
                     organization,
             byte[] messageId
     ) {
+        return governanceBundle(result, mutation, authority, actor, organization,
+                org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID, messageId);
+    }
+
+    private static AssembledBundle governanceBundle(
+            org.yanoproject.x.roles.contracts.RoleCommandResultV1 result,
+            org.yanoproject.x.roles.contracts.GovernedMutationRecordV1
+                    mutation,
+            org.yanoproject.x.roles.contracts.AdministratorAuthorityV1
+                    authority,
+            org.yanoproject.x.roles.contracts.ActorRecordV1 actor,
+            org.yanoproject.x.roles.contracts.OrganizationRecordV1
+                    organization,
+            String resultSource,
+            byte[] resultKey
+    ) {
         String actors = org.yanoproject.x.roles.contracts
                 .RoleWorkflowIdentifiers.DOMAIN_ACTORS_COMPONENT_ID;
         byte[] revisionOne = java.nio.ByteBuffer.allocate(Long.BYTES).putLong(1).array();
         java.util.Map<String, byte[][]> leaves = new java.util.LinkedHashMap<>();
-        leaves.put(AuthenticatedMapProofBundle.GOVERNANCE_RESULT, new byte[][]{
-                CompositeCommitmentV1.componentKey(actors,
-                        org.yanoproject.x.roles.contracts.RoleWorkflowKeys
-                                .commandResult(messageId)), result.encode()});
+        // ADR-071 D2: the governance result is the domain-actors component's outcome record under the message id.
+        Outcomes outcomes = new Outcomes();
+        outcomes.add(resultSource, resultKey, result.encode());
+        leaves.put("block-entry", new byte[][]{Outcomes.ENTRY_KEY, outcomes.entryValue()});
         leaves.put(AuthenticatedMapProofBundle.GOVERNANCE_MUTATION, new byte[][]{
                 CompositeCommitmentV1.componentKey(actors,
                         org.yanoproject.x.roles.contracts.RoleWorkflowKeys
@@ -483,6 +569,7 @@ class AuthenticatedMapProofBundleTest {
         leaves.values().forEach(pair -> byKey.put(pair[0], pair[1]));
         byte[] root = tree.put(1, byKey).rootHash();
         List<AuthenticatedMapProofBundle.Fact> facts = leaves.entrySet().stream()
+                .filter(fact -> !fact.getKey().equals("block-entry"))
                 .map(fact -> new AuthenticatedMapProofBundle.Fact(
                         fact.getKey(), fact.getValue()[0], fact.getValue()[1],
                         proof(tree, fact.getValue()[0], fact.getValue()[1], root)))
@@ -490,7 +577,8 @@ class AuthenticatedMapProofBundleTest {
         var bundle = new AuthenticatedMapProofBundle(
                 AuthenticatedMapProofBundle.Kind.ADMINISTRATOR_GOVERNANCE, CHAIN,
                 ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
-                null, null, facts);
+                null, null, facts,
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.GOVERNANCE_RESULT, 0, tree, root)));
         return new AssembledBundle(bundle, new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 ProofVerifier.TrustedRootSource.CALLER_PINNED));
@@ -517,9 +605,9 @@ class AuthenticatedMapProofBundleTest {
                 CompositeCommitmentV1.componentKey(map,
                         AuthenticatedMapContract.canonicalKey(
                                 "released-products", applicationKey)), entry});
-        leaves.put(AuthenticatedMapProofBundle.RECEIPT, new byte[][]{
-                CompositeCommitmentV1.componentKey(map,
-                        AuthenticatedMapContract.receiptKey(messageId)), receipt});
+        Outcomes outcomes = new Outcomes();
+        outcomes.add(AuthenticatedMapContract.receiptOutcomeKey(messageId), receipt);
+        leaves.put("block-entry", new byte[][]{Outcomes.ENTRY_KEY, outcomes.entryValue()});
         leaves.put(AuthenticatedMapProofBundle.APPROVAL_CONSUMPTION, new byte[][]{
                 CompositeCommitmentV1.componentKey(map,
                         AuthenticatedMapContract.approvalConsumptionKey("release-1")),
@@ -570,6 +658,7 @@ class AuthenticatedMapProofBundleTest {
         leaves.values().forEach(pair -> byKey.put(pair[0], pair[1]));
         byte[] root = tree.put(1, byKey).rootHash();
         List<AuthenticatedMapProofBundle.Fact> facts = leaves.entrySet().stream()
+                .filter(fact -> !fact.getKey().equals("block-entry"))
                 .map(fact -> new AuthenticatedMapProofBundle.Fact(
                         fact.getKey(), fact.getValue()[0], fact.getValue()[1],
                         proof(tree, fact.getValue()[0], fact.getValue()[1], root)))
@@ -577,7 +666,8 @@ class AuthenticatedMapProofBundleTest {
         var bundle = new AuthenticatedMapProofBundle(
                 AuthenticatedMapProofBundle.Kind.APPROVAL, CHAIN,
                 ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
-                commitment, null, facts);
+                commitment, null, facts,
+                List.of(outcomes.fact(AuthenticatedMapProofBundle.RECEIPT, 0, tree, root)));
         return new AssembledBundle(bundle, new ProofVerifier.TrustedStateRoot(
                 CHAIN, ProofVerifier.JMT_BLAKE2B256_V1, GENESIS, 1, Hex.encode(root),
                 ProofVerifier.TrustedRootSource.CALLER_PINNED));
@@ -607,6 +697,37 @@ class AuthenticatedMapProofBundleTest {
         byte[] seed = new byte[32];
         java.util.Arrays.fill(seed, (byte) fill);
         return seed;
+    }
+
+    /** The map's outcome records of block 1 and the block entry that commits them (ADR-071 D2). */
+    private static final class Outcomes {
+        static final byte[] ENTRY_KEY = FinalizedBlockMessageRootIndex.blockKey(1);
+        private final List<OutcomeRecordV1> records = new ArrayList<>();
+
+        void add(byte[] lookupKey, byte[] body) {
+            add(AuthenticatedMapContract.STATE_MACHINE_ID, lookupKey, body);
+        }
+
+        void add(String source, byte[] lookupKey, byte[] body) {
+            records.add(new OutcomeRecordV1(1, records.size(), source, lookupKey, body));
+        }
+
+        byte[] entryValue() {
+            return new FinalizedBlockMessageRootIndex.BlockRecord(new byte[32], 0,
+                    OutcomeKeys.outcomesRoot(hashes()), records.size(), 1_000, new byte[32]).canonicalBytes();
+        }
+
+        AuthenticatedMapProofBundle.OutcomeFact fact(String name, int ordinal, JellyfishMerkleTree tree,
+                                                     byte[] root) {
+            OutcomeRecordV1 record = records.get(ordinal);
+            return new AuthenticatedMapProofBundle.OutcomeFact(name, record.source(), record.lookupKey(),
+                    new OutcomeProof(record.encode(), records.size(), OutcomeKeys.outcomeProof(hashes(), ordinal),
+                            entryValue(), 1, root, tree.getProofWire(ENTRY_KEY, 1).orElseThrow()));
+        }
+
+        private List<byte[]> hashes() {
+            return records.stream().map(OutcomeRecordV1::hash).toList();
+        }
     }
 
     private static AppChainClient.Proof proof(

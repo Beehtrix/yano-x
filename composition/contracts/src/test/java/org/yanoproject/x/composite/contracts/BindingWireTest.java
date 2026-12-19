@@ -109,17 +109,18 @@ class BindingWireTest {
     }
 
     @Test
-    void denseReceiptWithinByteCapRoundTripsDespiteMoreThanThirtyTwoThousandItems() {
+    void denseReceiptWithinByteCapRoundTripsWithTenThousandItems() {
         var events = java.util.Collections.nCopies(128, "e");
-        var conditions = java.util.Collections.nCopies(256, new BindingReceiptV1.Condition("b", -1));
+        var conditions = java.util.Collections.nCopies(BindingReceiptV1.MAX_CONDITION_RECORDS,
+                new BindingReceiptV1.Condition("b", -1));
         var steps = new ArrayList<BindingReceiptV1.Step>();
-        for (int i = 0; i < 42; i++) {
+        for (int i = 0; i < 22; i++) {
             steps.add(new BindingReceiptV1.Step(i, i == 0 ? 0 : 1, i == 0 ? null : "b", "c", new byte[32],
                     events, conditions, "PLANNED", "", false));
         }
         var receipt = new BindingReceiptV1(new byte[32], 1, true, null, "", steps);
         byte[] encoded = receipt.encode();
-        assertThat(encoded.length).isLessThan(65536);
+        assertThat(encoded.length).isLessThanOrEqualTo(BindingReceiptV1.MAX_BYTES);
         assertThat(BindingReceiptV1.decode(encoded).encode()).containsExactly(encoded);
     }
 

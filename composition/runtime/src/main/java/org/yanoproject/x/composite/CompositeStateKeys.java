@@ -1,6 +1,7 @@
 package org.yanoproject.x.composite;
 
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
+import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.effects.EffectId;
 
 import java.io.ByteArrayInputStream;
@@ -41,11 +42,11 @@ public final class CompositeStateKeys {
     /**
      * Maps a workflow-local key into its reserved authenticated namespace.
      * The encoding is the ASCII prefix {@code ~composite/workflow-state/v1/<workflowId>/} followed by the
-     * unchanged local bytes. It intentionally excludes the generation height so receipts and one-use state
-     * survive governed workflow replacement. Component keys cannot collide with this reserved namespace.
+     * unchanged local bytes. It intentionally excludes the generation height so workflow state survives governed
+     * workflow replacement. Component keys cannot collide with this reserved namespace.
      *
      * @param workflowId validated logical workflow id
-     * @param localKey nonempty local key, such as a 32-byte source-message id
+     * @param localKey nonempty local key
      * @return a fresh physical key of at most {@link #MAX_PHYSICAL_KEY_BYTES} bytes
      * @throws IllegalArgumentException if either identifier or combined key length is invalid
      */
@@ -66,6 +67,12 @@ public final class CompositeStateKeys {
 
     public static byte[] componentKey(String componentId, byte[] localKey) {
         return CompositeCommitmentV1.componentKey(componentId, localKey);
+    }
+
+    /** A read-only view of one component's namespace over the composite's committed state. */
+    public static AppStateReader componentReader(
+            String componentId, AppStateReader committed) {
+        return NamespacedStateViews.reader(componentId, committed);
     }
 
     public static byte[] governanceConfigKey() {

@@ -19,7 +19,8 @@ import java.util.Optional;
  * Catalog-selected, component-local authenticated map for declarative composites.
  *
  * <p>The ordinary {@code authenticated-map} selector remains the existing actors/approvals/map preset.
- * This leaf owns only map entries, receipts, and consumption records. Its workflow supplies explicitly
+ * This leaf owns only map entries, approval consumption records and the direct-authorization replay window; its
+ * receipts and direct consumptions are outcome records (ADR-071). Its workflow supplies explicitly
  * declared actor and approval readers; it never embeds or constructs those participants itself.
  * The ordinary component lifecycle still initializes/verifies map genesis on empty blocks.
  */
@@ -41,7 +42,7 @@ public final class AuthenticatedMapLeafStateMachine implements AppStateMachine {
 
     @Override public AppCapabilityManifest capabilityManifest() {
         return StdlibCapabilityManifests.component(ID, List.of(), List.of(
-                        AuthenticatedMapContract.POINT_QUERY_PATH, AuthenticatedMapContract.RECEIPT_QUERY_PATH))
+                        AuthenticatedMapContract.POINT_QUERY_PATH))
                 .proofSubject(StdlibProofSubjectProviders.manifest(PROOF_SUBJECT, "authenticated-map-key-v1"))
                 .build();
     }

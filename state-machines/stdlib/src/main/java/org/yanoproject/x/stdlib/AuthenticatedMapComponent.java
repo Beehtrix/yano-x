@@ -14,7 +14,6 @@ import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
 import org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers;
-import org.yanoproject.x.stdlib.contracts.AuthenticatedMapAuthorizationContract;
 import org.yanoproject.x.stdlib.contracts.AuthenticatedMapContract;
 
 import java.util.List;
@@ -26,7 +25,6 @@ public final class AuthenticatedMapComponent implements AppStateMachine {
 
     private static final List<String> BASIC_QUERY_PATHS = List.of(
             AuthenticatedMapContract.POINT_QUERY_PATH,
-            AuthenticatedMapContract.RECEIPT_QUERY_PATH,
             AuthenticatedMapContract.CAPABILITIES_QUERY_PATH).stream().sorted().toList();
 
     private final ComponentDescriptor descriptor;
@@ -43,9 +41,7 @@ public final class AuthenticatedMapComponent implements AppStateMachine {
         List<String> expectedQueryPaths = transitions.genesis().governedGenesis() == null
                 ? BASIC_QUERY_PATHS
                 : List.of(AuthenticatedMapContract.POINT_QUERY_PATH,
-                AuthenticatedMapContract.RECEIPT_QUERY_PATH,
                 AuthenticatedMapContract.CAPABILITIES_QUERY_PATH,
-                AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH,
                 AuthenticatedMapContract.APPROVAL_CONSUMPTION_QUERY_PATH).stream()
                 .sorted().toList();
         if (!COMPONENT_ID.equals(descriptor.componentId())
@@ -99,12 +95,6 @@ public final class AuthenticatedMapComponent implements AppStateMachine {
                         "authenticated-map capabilities query takes no parameters");
             }
             return AuthenticatedMapContract.encodeGenesis(transitions.genesis());
-        }
-        if (AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH.equals(localPath)) {
-            var query = AuthenticatedMapAuthorizationContract.DirectConsumptionQueryV1
-                    .decode(params);
-            return ownState.get(AuthenticatedMapContract.directConsumptionKey(
-                    query.actorId(), query.authorizationId())).orElse(new byte[0]);
         }
         if (AuthenticatedMapContract.APPROVAL_CONSUMPTION_QUERY_PATH.equals(localPath)) {
             String proposalId;

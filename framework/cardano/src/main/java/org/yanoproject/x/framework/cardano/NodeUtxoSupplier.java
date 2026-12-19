@@ -23,9 +23,19 @@ import java.util.function.Supplier;
 public final class NodeUtxoSupplier implements UtxoSupplier {
 
     private final Supplier<UtxoState> utxoStateSupplier;
+    private final java.util.function.Predicate<Utxo> selectable;
 
     public NodeUtxoSupplier(Supplier<UtxoState> utxoStateSupplier) {
+        this(utxoStateSupplier, utxo -> true);
+    }
+
+    /**
+     * {@code selectable} decides which outputs coin selection may page through; {@link #getTxOutput} still resolves
+     * every output, so a transaction that names an excluded output as its input is evaluated as usual.
+     */
+    public NodeUtxoSupplier(Supplier<UtxoState> utxoStateSupplier, java.util.function.Predicate<Utxo> selectable) {
         this.utxoStateSupplier = utxoStateSupplier;
+        this.selectable = java.util.Objects.requireNonNull(selectable, "selectable");
     }
 
     @Override
@@ -39,6 +49,7 @@ public final class NodeUtxoSupplier implements UtxoSupplier {
         int pageSize = nrOfItems != null ? nrOfItems : UtxoSupplier.DEFAULT_NR_OF_ITEMS_TO_FETCH;
         int nodePage = (page != null ? page : 0) + 1;
         return utxoState.getUtxosByAddress(address, nodePage, pageSize).stream()
+                .filter(selectable)
                 .map(NodeUtxoSupplier::toCcl)
                 .toList();
     }

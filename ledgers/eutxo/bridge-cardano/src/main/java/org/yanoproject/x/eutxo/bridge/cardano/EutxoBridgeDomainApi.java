@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.bridge.cardano;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.plutus.spec.PlutusData;
@@ -170,11 +171,13 @@ final class EutxoBridgeDomainApi implements DomainApi {
         requireMethod(request, DomainHttpMethod.POST);
         DepositAssemble body = read(request, DepositAssemble.class);
         try {
-            Transaction transaction = Transaction.deserialize(parseHex(
-                    body.unsignedTxCborHex(), L1TransactionBuilderService.MAX_TRANSACTION_BYTES));
+            byte[] unsigned = parseHex(body.unsignedTxCborHex(), L1TransactionBuilderService.MAX_TRANSACTION_BYTES);
+            byte[] witnesses = parseHex(body.witnessSetCborHex(), 256 * 1024);
+            CborBounds.requireWithinInputSize(unsigned);
+            CborBounds.requireWithinInputSize(witnesses);
+            Transaction transaction = Transaction.deserialize(unsigned);
             TransactionWitnessSet provided = TransactionWitnessSet.deserialize(
-                    (co.nstant.in.cbor.model.Map) CborSerializationUtil.deserialize(
-                            parseHex(body.witnessSetCborHex(), 256 * 1024)));
+                    (co.nstant.in.cbor.model.Map) CborSerializationUtil.deserialize(witnesses));
             if (provided.getVkeyWitnesses() == null
                     || provided.getVkeyWitnesses().isEmpty()) {
                 throw invalid("witness set carries no vkey witness");

@@ -64,9 +64,18 @@ The logical framework key namespaces are:
 | Fact | Logical key before composite wrapping |
 |---|---|
 | Genesis marker | `yano-authenticated-map-internal-v1 / genesis` |
-| Receipt/result | `yano-authenticated-map-receipts-v1 / messageId` |
-| Direct consumption | `yano-authenticated-map-direct-consumption-v1 / (v1, actorId, authorizationId)` |
 | Approval consumption | `yano-authenticated-map-approval-consumption-v1 / proposalId` |
+| Direct-authorization replay window | `authenticated-map/ ‖ rw/direct-authorization/…` (ADR-071 D6, `HEIGHT` domain) |
+
+Receipts and direct consumptions are not state keys (ADR-071). Each is an outcome
+record of the map (source `authenticated-map`): a receipt under the 32-byte
+message id, at most `MAX_RECEIPT_BYTES` (16,384) bytes, and a direct
+consumption under `direct/ ‖ statementDigest`. The statement digest is
+SHA-256 of the unsigned statement, which covers `deadlineHeight`; it is the
+replay identity and the replay-window id, held until that deadline. Two
+statements with the same `(actorId, authorizationId)` but different content are
+different ids. The window closes once per committing direct command, so
+expired markers stay until the next committing direct command sweeps them.
 
 There is deliberately no collection or action-scope suffix on the approval
 key. Physical proofs add the committed composite component namespace; domain

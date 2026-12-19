@@ -179,9 +179,11 @@ class AdmissionRuleEngineTest {
             throw new IllegalStateException("plugin fault");
         }));
         var message = recordTo("a", 1, "n");
-        assertThatThrownBy(() -> harness.apply(1, List.of(message))).isInstanceOf(IllegalStateException.class)
+        var buffer = new org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer(1);
+        assertThatThrownBy(() -> harness.apply(1, List.of(message), buffer)).isInstanceOf(IllegalStateException.class)
                 .hasMessage("plugin fault");
-        assertThat(harness.workflow.get(message.getMessageId())).isEmpty();
+        // The block's own buffer, read after the fault: no receipt was emitted for the message.
+        assertThat(CascadeHarness.receiptBytes(buffer.records(), message.getMessageId())).isEmpty();
     }
 
     @Test
@@ -404,21 +406,6 @@ class AdmissionRuleEngineTest {
     }
 
     @Test
-    void exactSourceReplayReturnsTheStoredReceiptWithoutEvaluatingRules() {
-        var needsRole = rule("needs-role", "ROLE_REQUIRED", null, new Call("in", List.of(new Literal("operator"),
-                fact("roles"))));
-        var ir = chain(List.of(needsRole), Map.of("a", List.of(attach("needs-role"))));
-        var harness = harness(ir, id -> withFacts(ignored -> Map.of("roles", List.of("operator"))));
-        var message = recordTo("a", 1, "n");
-        harness.apply(1, List.of(message));
-        byte[] stored = harness.workflow.get(message.getMessageId()).orElseThrow();
-        int calls = harness.kernels.get("a").ruleFactCalls;
-        harness.apply(2, List.of(message));
-        assertThat(harness.workflow.get(message.getMessageId())).contains(stored);
-        assertThat(harness.kernels.get("a").ruleFactCalls).isEqualTo(calls);
-    }
-
-    @Test
     void staticRulesRejectAtIngressAndOthersNeverRunThere() {
         var limit = rule("note-limit", "NOTE_FORBIDDEN", "record", new Call("ne", List.of(command("note"),
                 new Literal("forbidden"))));
@@ -466,7 +453,7 @@ class AdmissionRuleEngineTest {
     void theCompactedFailureStepKeepsItsRuleTrace() {
         String name = "a".repeat(127);
         var failed = new BindingReceiptV1.Step(17, 3, name, "target", new byte[32],
-                Collections.nCopies(257, name), Collections.nCopies(256, new BindingReceiptV1.Condition(name, 7)),
+                Collections.nCopies(257, name), Collections.nCopies(BindingReceiptV1.MAX_CONDITION_RECORDS, new BindingReceiptV1.Condition(name, 7)),
                 new RuleTrace(15, new RuleFailure("r".repeat(63), 7, "D".repeat(63))), "REJECTED",
                 "ADMISSION_RULE_DENIED", false);
         var trace = new ArrayList<>(List.of(failed));

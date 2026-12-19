@@ -44,7 +44,7 @@ class DeploymentRendererTest {
         document = loader.load(cluster);
 
         Path output = temporary.resolve("rendered");
-        DeploymentRenderer renderer = new DeploymentRenderer((artifact, members, threshold) ->
+        DeploymentRenderer renderer = new DeploymentRenderer((artifact, members, threshold, mode, proposer) ->
                 fakeAuthenticatedMapProperties());
         DeploymentRenderer.Rendered rendered = renderer.render(document, output);
         String fixtureL1GenesisId = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
@@ -195,7 +195,7 @@ class DeploymentRendererTest {
         document = loader.load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties()
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties()
                 + "yano.app-chain.chains[12].state.genesis-id=" + "ef".repeat(32) + "\n")
                 .render(document, output);
 
@@ -258,7 +258,7 @@ class DeploymentRendererTest {
         document = loader.load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties())
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties())
                 .render(document, output);
 
         assertThat(Files.readString(output.resolve("ansible/inventory.yml")))
@@ -323,7 +323,7 @@ class DeploymentRendererTest {
         loader.write(document);
         document = loader.load(cluster);
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) ->
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) ->
                 fakeAuthenticatedMapProperties()).render(document, output);
 
         assertThat(Files.readString(output.resolve("tofu/main.tf")))
@@ -363,7 +363,7 @@ class DeploymentRendererTest {
         document = loader.load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties())
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties())
                 .render(document, output);
 
         assertThat(Files.readString(output.resolve("ansible/inventory.yml")))
@@ -429,7 +429,7 @@ class DeploymentRendererTest {
         document = loader.load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties())
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties())
                 .render(document, output);
 
         assertThat(Files.readString(output.resolve("ansible/inventory.yml")))
@@ -492,7 +492,7 @@ class DeploymentRendererTest {
         writeApplicationSecrets(secrets);
         Files.writeString(cluster.resolve("deployment.yaml"), manifest().replace(
                 "sequencer: {mode: fixed, proposerNode: node-0}",
-                "sequencer: {mode: rotating, windowSlots: 120}"));
+                "sequencer: {mode: rotating}"));
         DeploymentDocument document = new DeploymentLoader().load(cluster);
         assertThat(document.validate(false)).isEmpty();
         new ShowcaseArtifact().importInto(document, fixtureArchive(temporary.resolve("showcase.zip")));
@@ -500,14 +500,57 @@ class DeploymentRendererTest {
         document = new DeploymentLoader().load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties())
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties())
                 .render(document, output);
 
         assertThat(Files.readString(output.resolve("ansible/templates/node.properties.j2")))
-                .contains("sequencer.mode=rotating", "sequencer.window-slots=120")
-                .doesNotContain("sequencer.proposer=");
+                .contains("sequencer.mode=rotating")
+                .doesNotContain("sequencer.proposer=", "sequencer.window-slots");
         assertThat(Files.readString(output.resolve("deployment.lock.json")))
-                .contains("\"mode\" : \"rotating\"", "\"windowSlots\" : 120");
+                .contains("\"mode\" : \"rotating\"").doesNotContain("windowSlots");
+    }
+
+    /** ADR-073 D7: the rotating window rule and its setting are gone. */
+    @Test
+    void rejectsTheRemovedWindowSlots(@TempDir Path temporary) throws Exception {
+        Files.writeString(temporary.resolve("deployment.yaml"), manifest().replace(
+                "sequencer: {mode: fixed, proposerNode: node-0}", "sequencer: {mode: rotating, windowSlots: 120}"));
+
+        assertThat(new DeploymentLoader().load(temporary).validate(false))
+                .contains("consensus sequencer windowSlots is no longer a setting");
+    }
+
+    /** ADR-073 D9: the generated geneses are built for the deployment's sequencer mode and selected proposer. */
+    @Test
+    void passesTheSelectedSequencerToTheGenesisGenerator(@TempDir Path temporary) throws Exception {
+        assertThat(generatorSequencer(temporary.resolve("fixed"), "sequencer: {mode: fixed, proposerNode: node-1}"))
+                .containsExactly("fixed", PUBLIC_KEYS.get(1));
+        assertThat(generatorSequencer(temporary.resolve("rotating"), "sequencer: {mode: rotating}"))
+                .containsExactly("rotating", "");
+    }
+
+    private List<String> generatorSequencer(Path temporary, String sequencer) throws Exception {
+        Path cluster = Files.createDirectories(temporary.resolve("cluster"));
+        Path secrets = Files.createDirectories(cluster.resolve("secrets"));
+        for (int index = 0; index < 5; index++) {
+            Files.writeString(secrets.resolve("node-" + index + ".seed"),
+                    "%02x".formatted(index + 1).repeat(32));
+        }
+        writeApplicationSecrets(secrets);
+        Files.writeString(cluster.resolve("deployment.yaml"), manifest().replace(
+                "sequencer: {mode: fixed, proposerNode: node-0}", sequencer));
+        DeploymentDocument document = new DeploymentLoader().load(cluster);
+        assertThat(document.validate(false)).isEmpty();
+        new ShowcaseArtifact().importInto(document, fixtureArchive(temporary.resolve("showcase.zip")));
+        new DeploymentLoader().write(document);
+        document = new DeploymentLoader().load(cluster);
+        List<String> seen = new java.util.ArrayList<>();
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> {
+            seen.add(mode);
+            seen.add(proposer);
+            return fakeAuthenticatedMapProperties();
+        }).render(document, temporary.resolve("rendered"));
+        return seen;
     }
 
     @Test
@@ -537,7 +580,7 @@ class DeploymentRendererTest {
         document = new DeploymentLoader().load(cluster);
 
         Path output = temporary.resolve("rendered");
-        new DeploymentRenderer((artifact, members, threshold) -> fakeAuthenticatedMapProperties())
+        new DeploymentRenderer((artifact, members, threshold, mode, proposer) -> fakeAuthenticatedMapProperties())
                 .render(document, output);
 
         assertThat(Files.readString(output.resolve("ansible/files/yano-x.service")))

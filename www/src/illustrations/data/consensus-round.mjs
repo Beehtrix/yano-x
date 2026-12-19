@@ -4,7 +4,7 @@
 
 // A follower's checks before it votes PREPARE, in the engine's order.
 const CHECKS = [
-  'The proposal fits the block byte budget and decodes as a block',
+  'The proposal fits the block byte budget and decodes, or rebuilds, as a block',
   'Its height is one above the local tip (a later block waits)',
   'The envelope is signed by the block’s proposer',
   'The proposer is the leader for this height and view',
@@ -23,11 +23,13 @@ const CHECKS = [
 const propose = {
   title: 'Propose',
   text: 'Member 0 leads view 0 at height h. It selects pending messages, applies the block itself to compute '
-    + 'the state root, and persists a prepare lock for (height, view, block hash). Then it sends the block '
-    + 'and its own PREPARE vote to the other members.',
+    + 'the state root, and persists a prepare lock for (height, view, block hash). Then it sends a compact '
+    + 'proposal, the block header and the message ids, with its own PREPARE vote. The members already hold the '
+    + 'messages from gossip, so each rebuilds the exact block from its pool and asks for the full block only if '
+    + 'bodies are still missing after a short wait.',
   wires: [
-    { from: 'm0', to: 'm1', label: 'block h + PREPARE' },
-    { from: 'm0', to: 'm3', label: 'block h + PREPARE (to every member)' },
+    { from: 'm0', to: 'm1', label: 'compact block h + PREPARE' },
+    { from: 'm0', to: 'm3', label: 'compact block h + PREPARE (to every member)' },
   ],
   cards: {
     m0: { title: 'Block h · view 0', detail: 'root `7f3a…` · lock persisted', tone: 'leader' },
@@ -36,7 +38,7 @@ const propose = {
 
 const check = {
   title: 'Check',
-  text: 'Each follower runs these checks, in this order, before it votes. The last one is the heart of the system: the '
+  text: 'Each follower rebuilds the block, then runs these checks, in this order, before it votes. The last one is the heart of the system: the '
     + 'follower applies the block itself and requires the same state root, byte for byte. State is never '
     + 'trusted, always recomputed.',
   checks: CHECKS.map((label) => ({ label, ok: true })),
@@ -237,12 +239,14 @@ export default {
   ],
   sources: [
     { repo: 'yano-x', path: 'docs/APP_CHAIN_CONSENSUS_GUIDE.md',
-      anchors: ['persist the `(height, view, blockHash)` prepare lock, broadcast the proposal and PREPARE',
+      anchors: ['`(height, view, blockHash)` prepare lock, broadcast the compact proposal',
+        'A fresh proposal goes out in **compact form** on `~consensus/propose-compact`',
+        '`block.compact.gossip-wait-percent` of the current round timeout',
         'height is exactly `tip+1`', '`block.proposer == envelope sender`', '`prevHash` equals the local tip hash',
         '`messagesRoot` recomputes from the message list', 'no conflicting prepare lock in this view',
         'requires byte-identical `stateRoot`', 'observation message re-derives from the node\'s own L1', 'it persists and broadcasts a `PreparedQC`; members then sign COMMIT',
         'At a COMMIT quorum, the holder assembles `FinalityCert`', 'there is no rollback path below finality',
-        'A timeout never deletes a lock', 'The next leader must carry the highest valid PreparedQC',
+        'A timeout never deletes a lock', 'bytes** of the highest prepared value',
         'Timeouts back off exponentially', 'every 5s it asks one connected peer for `tip+1 .. tip+50`'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppChainEngine.java',
       anchors: ['Proposal exceeds the v3 proposal byte budget', 'Proposal envelope sender does not match the block proposer',
@@ -250,11 +254,11 @@ export default {
         'Proposal consensus context mismatch', 'Proposal carries invalid new-view evidence',
         'violates the prepared-value rule', 'Proposal contains an invalid message', 'from a non-designated signer', 'due to durable lock',
         'Proposal state-root mismatch', 'Persist before signing: at most one prepare for this height/view',
-        'List<String> members = group.membersAt(height).stream().sorted().toList();',
+        'return group.membersAt(height).stream().sorted().toList();',
         'return members.get((initial + viewOffset) % members.size());', 'currentView = 0;',
         'CertifiedConsensusCodec.NewViewCertificate certificate', 'long multiplier = 1L << exponent;'] },
     { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/AppLedgerRuntime.java',
-      anchors: ['Math.max(config.blockIntervalMs() * 5, 10_000)', 'requestCatchUp(config.chainId(), tip + 1, tip + 50)',
+      anchors: ['Math.max(config.blockIntervalMs() * 5, 10_000)', 'peerClient.requestCatchUp(chainId, tip + 1, tip + 50)',
         'status.put("stalled"', 'STALL_WINDOW_MS = 60_000'] },
   ],
 };

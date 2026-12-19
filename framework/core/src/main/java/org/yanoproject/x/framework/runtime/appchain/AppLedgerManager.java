@@ -167,11 +167,11 @@ public class AppLedgerManager implements Subsystem, AppChainGateways {
             maxMessageSize = Math.max(maxMessageSize, chainConfig.getMaxMessageSize());
             maxTtlSeconds = Math.max(maxTtlSeconds, chainConfig.getMaxTtlSeconds());
         }
-        return AppMsgSubmissionConfig.builder()
+        return AppGossipTransport.sizedForAll(chains.values().stream().map(AppLedgerRuntime::chainConfig).toList())
                 .chainIds(chainIds)
                 .maxMessageSize(maxMessageSize)
                 .maxTtlSeconds(maxTtlSeconds)
-                .validator(this::verifyByChain)
+                .validator(AppGossipTransport.parallel(this::verifyByChain))
                 .build();
     }
 
@@ -194,13 +194,15 @@ public class AppLedgerManager implements Subsystem, AppChainGateways {
         var config = subsystem.chainConfig();
         String topic = message.getTopic();
         boolean systemTopic = topic != null && topic.startsWith("~");
-        long sizeCap = systemTopic ? config.blockMaxBytes() : config.maxMessageBytes();
+        // ADR-068 D7: a cutover's legacy re-proposal may exceed blockMaxBytes until its height finalizes.
+        long sizeCap = systemTopic ? subsystem.systemTopicMaxBytes() : config.maxMessageBytes();
         if (message.getSize() > sizeCap) {
             return AppMsgValidator.Result.reject("body exceeds chain max size ("
                     + message.getSize() + " > " + sizeCap + ")");
         }
         long now = System.currentTimeMillis() / 1000;
-        if (config.maxTtlSeconds() > 0 && message.getExpiresAt() > now + config.maxTtlSeconds()) {
+        // expiresAt - now, never now + max: a client-chosen expiresAt never overflows the comparison.
+        if (message.getExpiresAt() - now > config.maxTtlSeconds()) {
             return AppMsgValidator.Result.reject("expiresAt too far in the future (chain max TTL "
                     + config.maxTtlSeconds() + "s)");
         }

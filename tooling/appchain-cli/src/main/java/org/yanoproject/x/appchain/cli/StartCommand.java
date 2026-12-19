@@ -45,6 +45,31 @@ final class StartCommand {
         return waitReady(node, timeout, true);
     }
 
+    /**
+     * ADR-072 I67: a chain joined from a sealed file with no gateway plan carries no value in the namespaces a
+     * gateway plan derives; the node's distribution has the bundles to tell (a seal without them could not).
+     */
+    void requireNoUnplannedGatewayValues(List<NodeConfig.Joined> joined) {
+        for (NodeConfig.Joined entry : joined) {
+            for (SealedApp.ChainGenesis chain : entry.app().genesis().chains()) {
+                List<String> keys;
+                try {
+                    keys = org.yanoproject.x.devtools.AppChainGenesisDerivations.unplannedDerivedKeys(
+                            distribution.plugins(), chain.settings(), chain.nodeSettings());
+                } catch (IOException | IllegalArgumentException unreadable) {
+                    throw CliException.failure("Not started: the plugins could not be read to check chain "
+                            + chain.id() + ": " + unreadable.getMessage());
+                }
+                if (!keys.isEmpty()) {
+                    throw CliException.failure("Not started: chain " + chain.id() + " of "
+                            + entry.app().genesis().name() + " sets " + String.join(", ", keys) + " without a"
+                            + " gateway plan; these values are derived from a plan (ADR-072 I67). Seal a new"
+                            + " application with  yano.sh appchain new --gateway  and the gateway ceremony");
+                }
+            }
+        }
+    }
+
     /** Starts the node process after every check; also used by restarts in approve and anchor. */
     Process launch(NodeDir node, int timeoutSeconds, boolean foreground) throws IOException {
         distribution.requireLauncher();
@@ -79,6 +104,7 @@ final class StartCommand {
                         + " --accept-bundles");
             }
         }
+        requireNoUnplannedGatewayValues(joined);
         SealedApp first = joined.getFirst().app();
         String network = first.genesis().network();
         Map<String, String> environment = new HashMap<>();
@@ -100,7 +126,9 @@ final class StartCommand {
             Files.move(node.path("logs", "node.log"), node.path("logs", "node.log.previous"));
         }
         Files.createDirectories(node.path("data"));
-        ProcessBuilder builder = new ProcessBuilder(distribution.launcher().toString(), "start:" + network);
+        // A DevKit member runs Yano's devnet profile as an L1 client of DevKit's node (ADR-072 D7, node.yaml).
+        ProcessBuilder builder = new ProcessBuilder(distribution.launcher().toString(),
+                "start:" + (DevKit.is(network) ? "devnet" : network));
         builder.environment().putAll(environment);
         builder.directory(distribution.home().toFile());
         if (foreground) {

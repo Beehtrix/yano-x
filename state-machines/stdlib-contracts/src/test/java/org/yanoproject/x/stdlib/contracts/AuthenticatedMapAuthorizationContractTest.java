@@ -139,17 +139,48 @@ class AuthenticatedMapAuthorizationContractTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    /**
+     * ADR-071 D6: a direct authorization's identity is its statement digest. Two statements that share an actor and
+     * an authorization id but cover different mutations are distinct statements, and both are accepted; exact
+     * coverage is still required of each.
+     */
     @Test
-    void directConsumptionIsActorNamespacedAndApprovalHasOneGlobalKey() {
-        byte[] authorizationId = repeated(4);
-        byte[] actorA = AuthenticatedMapContract.directConsumptionKey(
-                "actor-a", authorizationId);
-        byte[] actorB = AuthenticatedMapContract.directConsumptionKey(
-                "actor-b", authorizationId);
+    void directEvidenceSharingAnAuthorizationIdWithDifferentCoverageIsAccepted() {
+        AuthenticatedMapContract.Genesis genesis = genesis();
+        byte[] genesisId = AuthenticatedMapContract.genesisId(genesis);
+        MapActionV1 action = new MapActionV1(true, List.of(
+                AuthenticatedMapContract.Mutation.put("issuer-keys", bytes("issuer-a"), bytes("key-a")),
+                AuthenticatedMapContract.Mutation.put("issuer-keys", bytes("issuer-b"), bytes("key-b"))),
+                List.of(new AuthorizationAssignmentV1(0, AuthenticatedMapContract.AUTH_GOVERNED_ROLE,
+                                "issuer-write", 1),
+                        new AuthorizationAssignmentV1(1, AuthenticatedMapContract.AUTH_GOVERNED_ROLE,
+                                "issuer-write", 2)));
+        byte[] commitment = AuthenticatedMapAuthorizationContract.actionCommitment(action);
+        byte[] publicKey = KeyGenUtil.getPublicKeyFromPrivateKey(ACTOR_SEED);
+        MapActorAuthorizationV1 first = MapActorAuthorizationV1.sign(repeated(7), genesis.chainId(), genesisId,
+                commitment, List.of(0), "issuer-write", 1, "admin-a", 1, "admin-a-key", publicKey, 10, 50,
+                ACTOR_SEED);
+        MapActorAuthorizationV1 second = MapActorAuthorizationV1.sign(repeated(7), genesis.chainId(), genesisId,
+                commitment, List.of(1), "issuer-write", 1, "admin-a", 1, "admin-a-key", publicKey, 10, 50,
+                ACTOR_SEED);
+        assertThat(second.authorizationId()).isEqualTo(first.authorizationId());
+        assertThat(second.statementDigest()).isNotEqualTo(first.statementDigest());
 
-        assertThat(actorA).isNotEqualTo(actorB);
-        assertThat(AuthenticatedMapContract.directConsumptionKey(
-                "actor-a", authorizationId)).isEqualTo(actorA);
+        AuthenticatedMapCommandV1 command = new AuthenticatedMapCommandV1(action, List.of(first, second));
+        assertThat(AuthenticatedMapAuthorizationContract.decodeCommand(
+                AuthenticatedMapAuthorizationContract.encodeCommand(command)).evidence()).hasSize(2);
+        assertThatThrownBy(() -> new AuthenticatedMapCommandV1(action, List.of(second, first)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("coverage");
+    }
+
+    @Test
+    void directConsumptionIsKeyedByStatementDigestAndApprovalHasOneGlobalKey() {
+        byte[] authorizationId = repeated(4);
+        byte[] lookupKey = AuthenticatedMapContract.directConsumptionOutcomeKey(repeated(7));
+        assertThat(lookupKey).hasSize(39);
+        assertThat(new String(lookupKey, 0, 7, java.nio.charset.StandardCharsets.US_ASCII)).isEqualTo("direct/");
+        assertThat(AuthenticatedMapContract.directConsumptionOutcomeKey(repeated(8))).isNotEqualTo(lookupKey);
         assertThat(AuthenticatedMapContract.approvalConsumptionKey("proposal-001"))
                 .isEqualTo(AuthenticatedMapContract.approvalConsumptionKey("proposal-001"));
 

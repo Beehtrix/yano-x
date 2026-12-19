@@ -11,6 +11,8 @@ dependencies {
     implementation libs.cardano.client.core
     implementation libs.cardano.client.quicktx
     implementation libs.julc.cardano.client.lib
+    // julc requests an older cardano-client-lib; this pins the aggregate to the catalog's, in the published POM too.
+    implementation libs.cardano.client.lib
     implementation libs.jackson.databind
     implementation libs.cbor
     implementation libs.rocksdb
@@ -39,6 +41,8 @@ dependencies {
     integrationTestImplementation testFixtures(project(':framework:core'))
     // Governed-membership topic proofs are checked with the native verifier.
     integrationTestImplementation project(':framework:proof-verifier')
+    // ADR-071 T11: message-proof packages from every node, checked with the release verifier.
+    integrationTestImplementation project(':sdk:client')
     // Shared runtime test helpers (state-commitment identities).
     integrationTestImplementation sourceSets.test.output
 }
@@ -47,4 +51,17 @@ tasks.named('check') { dependsOn tasks.named('integrationTest') }
 // classes), exactly as a distribution ships it, so run against the module jar.
 tasks.named('integrationTest', Test) {
     classpath = files(tasks.named('jar')) + classpath.filter { !(it in sourceSets.main.output.files) }
+}
+
+// ADR-059 M4a: the three-member publication test runs over the real local `file` store. Its classes only, without
+// the bundle's plugin metadata, so the plugin catalog of the other integration tests never sees a stray bundle.
+def publicationFileClasses = tasks.register('publicationFileTestClasses', Jar) {
+    archiveFileName.set('publication-file-test-classes.jar')
+    destinationDirectory.set(layout.buildDirectory.dir('publication-file-test'))
+    from(project(':connectors:publication-file').sourceSets.main.output) {
+        exclude 'META-INF/**'
+    }
+}
+dependencies {
+    integrationTestImplementation files(publicationFileClasses)
 }

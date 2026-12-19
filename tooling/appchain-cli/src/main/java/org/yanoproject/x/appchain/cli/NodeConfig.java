@@ -33,6 +33,9 @@ final class NodeConfig {
         Map<String, String> consensus = new TreeMap<>();
         Map<String, String> local = new TreeMap<>();
         String network = joined.getFirst().app().genesis().network();
+        // DevKit's genesis files first: the node and a gateway's slot clock read them (ADR-072 D7).
+        DevKit.Info devkit = DevKit.is(network) ? DevKit.info() : null;
+        if (devkit != null) DevKit.install(node, DevKit.sealedGenesisId(joined.getFirst().app().genesis()));
         consensus.putAll(nodeWideSettings(joined.stream().map(Joined::app).toList()));
         Map<String, Integer> indexes = node.chainIndexes(joined);
         for (Joined entry : joined) {
@@ -50,9 +53,14 @@ final class NodeConfig {
                 });
                 Anchoring.chainSettings(node, app.genesis().name(), chain.id())
                         .forEach((key, value) -> local.put(prefix + key, value));
+                // ADR-072 D5: a gateway chain's slot clock and, after verify, its reference-script outpoints.
+                GatewayNode.chainSettings(node, network, app.genesis().name(), chain)
+                        .forEach((key, value) -> local.put(prefix + key, value));
                 local.put(prefix + "signing-key", "${YANO_APPCHAIN_SIGNING_KEY}");
                 local.put(prefix + "peers", String.join(",", peers(entry, identity.name())));
-                if (chain.settings().keySet().stream().anyMatch(key -> key.startsWith("observers."))) {
+                // DevKit's L1 genesis id is sealed with the chain (ADR-072 D7), a public network's is known.
+                if (!DevKit.is(network)
+                        && chain.settings().keySet().stream().anyMatch(key -> key.startsWith("observers."))) {
                     local.put(prefix + "observation.l1-network-genesis-id", "devnet".equals(network)
                             ? "${YANO_APPCHAIN_L1_NETWORK_GENESIS_ID}"
                             : AppChainSealResolver.publicNetworkGenesisId(network));
@@ -77,6 +85,7 @@ final class NodeConfig {
         local.put("yano.relay.connection.source-port-reuse", "false");
         local.put("yano.relay.connection.max-connections-per-ip", "500");
         if ("devnet".equals(network)) devnet(local, node, identity, joined.getFirst().app());
+        if (devkit != null) DevKit.clientSettings(local, node, devkit);
         // A public-network anchor leader needs current protocol parameters; the devnet carries its own.
         if (Anchoring.leadsAny(node) && !"devnet".equals(network)) {
             local.put("yano.epoch-params.tracking-enabled", "true");
@@ -151,6 +160,20 @@ final class NodeConfig {
                 # This node's own settings, for example connector endpoints or JVM-independent tuning.
                 # yano.sh appchain never rewrites this file, and settings here win over config/node.yaml.
                 # Sealed consensus settings (config/consensus.yaml) cannot be changed here; start refuses.
+                #
+                # Tuning goes here too: the settings the configuration reference marks node-local
+                # (docs/APP_CHAIN_USER_GUIDE.md, section 7). Their defaults are safe, members may use different
+                # values, and a change takes effect at the next start. A node-wide setting sits directly under
+                # yano.app-chain; a chain's own sits under that chain's item of yano.app-chain.chains, in the
+                # order of apps/chain-indexes.json (the first chain is the first item). Nest every key part, as
+                # below; a dotted key such as "pool.max-messages:" is not read. For example, the first chain's
+                # pending pool:
+                #
+                # yano:
+                #   app-chain:
+                #     chains:
+                #       - pool:
+                #           max-messages: 20000
                 """);
     }
 

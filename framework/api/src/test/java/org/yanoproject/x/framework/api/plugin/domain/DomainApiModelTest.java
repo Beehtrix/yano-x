@@ -300,6 +300,40 @@ class DomainApiModelTest {
                 .hasMessageContaining("65536");
     }
 
+    /** ADR-072 D8: an effect document is read by a bounded name and a bounded size. */
+    @Test
+    void contextBoundsEffectDocumentNamesAndSizes() {
+        String[] served = {"{}"};
+        DomainQueryService delegate = new DomainQueryService() {
+            @Override
+            public List<String> chainIds() {
+                return List.of("alpha");
+            }
+
+            @Override
+            public AppQueryResult query(String chainId, String path, byte[] params) {
+                throw new AppQueryException(AppQueryException.Code.UNAVAILABLE, "unused");
+            }
+
+            @Override
+            public java.util.Optional<String> effectDocument(String chainId, String name) {
+                return served[0] == null ? null : java.util.Optional.of(served[0]);
+            }
+        };
+        DomainQueryService bounded = new DomainApiContext(Map.of(), delegate).queryService();
+        assertThat(bounded.effectDocument("alpha", "asset-gateway/manifest-inputs")).contains("{}");
+        for (String name : new String[] {"", "Upper", "../x", "a b", "x".repeat(129)}) {
+            assertThatThrownBy(() -> bounded.effectDocument("alpha", name))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        served[0] = "x".repeat(DomainApiContext.MAX_EFFECT_DOCUMENT_CHARS + 1);
+        assertThatThrownBy(() -> bounded.effectDocument("alpha", "doc")).isInstanceOf(IllegalStateException.class);
+        served[0] = null;
+        assertThatThrownBy(() -> bounded.effectDocument("alpha", "doc")).isInstanceOf(NullPointerException.class);
+        assertThat(new DomainApiContext(Map.of(), emptyQueries()).queryService().effectDocument("alpha", "doc"))
+                .isEmpty();
+    }
+
     private static void assertInvalidRoute(String template, String reason) {
         assertThatThrownBy(() -> new DomainApiRoute(
                 "route", DomainHttpMethod.GET, template, DomainApiAccess.READ))

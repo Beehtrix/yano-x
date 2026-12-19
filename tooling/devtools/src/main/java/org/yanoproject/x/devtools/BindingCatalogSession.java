@@ -47,6 +47,8 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     private final PluginProviderRegistry providers;
     private final ContextInput input;
     private final StateCommitmentIdentity identity;
+    /** The identity the machine context reports: the runtime's effective identity when seal gives one. */
+    private final StateCommitmentIdentity contextIdentity;
 
     /**
      * Explicit offline context. No secrets, signing material, node defaults, or environment lookups are needed.
@@ -77,9 +79,18 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     }
 
     BindingCatalogSession(PluginProviderRegistry providers, ContextInput input) {
+        this(providers, input, null);
+    }
+
+    /**
+     * A session whose machine context reports {@code contextIdentity} (ADR-072 D3: at seal, the chain's effective
+     * identity, as the runtime's context does) instead of the configured identity its settings carry.
+     */
+    BindingCatalogSession(PluginProviderRegistry providers, ContextInput input, StateCommitmentIdentity contextIdentity) {
         this.providers = Objects.requireNonNull(providers, "providers");
         this.input = Objects.requireNonNull(input, "input");
         this.identity = StateCommitmentIdentity.fromSettings(input.settings());
+        this.contextIdentity = contextIdentity == null ? identity : contextIdentity;
     }
 
     @Override public ConfigurationDescriptor configuration(String machineId) {
@@ -90,15 +101,23 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
         return kernel(machineId, supplied).configuration();
     }
 
+    /** ADR-066 D8 (Codex N8): normalization under the authored component id and owned topics. */
+    @Override public ConfigurationDescriptor configuration(String componentId, List<String> ownedTopics,
+                                                           String machineId, Map<String, Object> supplied) {
+        return kernel(componentId, ownedTopics, machineId, supplied).configuration();
+    }
+
     @Override public Map<String, Type> eventFields(BindingIrV1.Component component, String eventId) {
         Map<String, Object> values = new LinkedHashMap<>();
         component.configuration().forEach((key, literal) -> values.put(key, literal.value()));
-        TransitionKernel<?, ?> kernel = kernel(component.machineId(), values);
+        TransitionKernel<?, ?> kernel = kernel(component, values);
         if ("composite.command-accepted.v1".equals(eventId)) {
             return Map.of("topic", Type.TEXT, "sender", Type.BYTES, "messageId", Type.BYTES,
                     "body", Type.BYTES, "bodyHash", Type.BYTES, "bodyLength", Type.INTEGER);
         }
-        var schemas = kernel.events().stream().filter(event -> event.eventId().equals(eventId)).toList();
+        // ADR-066 D8 (Codex N7): after-commit events are binding sources like native events.
+        var schemas = java.util.stream.Stream.concat(kernel.events().stream(), kernel.afterCommitEvents().stream())
+                .filter(event -> event.eventId().equals(eventId)).toList();
         if (schemas.size() != 1) throw new IllegalArgumentException("unknown or duplicate event: " + eventId);
         Map<String, Type> fields = new LinkedHashMap<>();
         schemas.getFirst().fields().forEach(field -> fields.put(field.name(), Type.valueOf(field.type().name())));
@@ -106,24 +125,24 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     }
 
     @Override public List<CommandDescriptor> commands(BindingIrV1.Component component) {
-        return List.copyOf(kernel(component.machineId(), configurationValues(component)).commands());
+        return List.copyOf(kernel(component, configurationValues(component)).commands());
     }
 
     @Override public Map<String, RuleFact.Type> ruleFacts(BindingIrV1.Component component) {
         Map<String, RuleFact.Type> facts = new LinkedHashMap<>();
-        kernel(component.machineId(), configurationValues(component)).ruleFacts()
+        kernel(component, configurationValues(component)).ruleFacts()
                 .forEach(fact -> facts.put(fact.name(), fact.type()));
         return Map.copyOf(facts);
     }
 
     /** ADR-031.4: each namespace's view fields, value fields as {@code value.<name>}, in declaration order. */
     @Override public Map<String, Map<String, RuleFact.Type>> ruleValueViews(BindingIrV1.Component component) {
-        return valueViews(kernel(component.machineId(), configurationValues(component)));
+        return valueViews(kernel(component, configurationValues(component)));
     }
 
     /** ADR-031.4: the write view's content fields with the engine's {@code index}, its value fields and coverage. */
     @Override public Map<String, RuleFact.Type> ruleWriteFields(BindingIrV1.Component component) {
-        var kernel = kernel(component.machineId(), configurationValues(component));
+        var kernel = kernel(component, configurationValues(component));
         if (kernel.ruleWriteFields().isEmpty()) return Map.of();
         Map<String, RuleFact.Type> fields = new LinkedHashMap<>();
         fields.put("index", RuleFact.Type.INTEGER);
@@ -229,23 +248,54 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
     }
 
     private TransitionKernel<?, ?> kernel(String machineId, Map<String, Object> values) {
-        return component(machineId, values).transitionKernel().orElseThrow(() ->
+        return kernel(null, List.of(), machineId, values);
+    }
+
+    private TransitionKernel<?, ?> kernel(BindingIrV1.Component component, Map<String, Object> values) {
+        return kernel(component.id(), component.ownedTopics(), component.machineId(), values);
+    }
+
+    private TransitionKernel<?, ?> kernel(String componentId, List<String> ownedTopics, String machineId,
+                                          Map<String, Object> values) {
+        return component(componentId, ownedTopics, machineId, values).transitionKernel().orElseThrow(() ->
                 new IllegalArgumentException("catalog component has no transition kernel: " + machineId));
     }
 
     /**
-     * Constructs one catalog-selected component exactly as authoring does: state-identity settings plus
-     * {@code machines.<machine>.*} settings from the supplied configuration, with no child resolver.
+     * Constructs one catalog-selected component exactly as authoring does: state-identity settings plus the
+     * declarative provider's child projection ({@link DeclarativeCompositeProvider#childSettings}: forwarded
+     * chain-level settings and {@code machines.<machine>.*} from the supplied configuration), with no child
+     * resolver.
      * This executes trusted installed plugin code; it is not a sandbox for untrusted bundles.
      */
     AppStateMachine component(String machineId, Map<String, Object> values) {
+        return component(null, List.of(), machineId, values);
+    }
+
+    /**
+     * ADR-066 D8 (Codex N8): the component as the node constructs it, with its authored id and owned topics in the
+     * child context when given (a component id longer than a provider accepts fails here, at compile time).
+     */
+    AppStateMachine component(String componentId, List<String> ownedTopics, String machineId,
+                              Map<String, Object> values) {
         if (MACHINE.equals(machineId)) {
             throw new IllegalArgumentException("nested declarative composites are unsupported");
         }
+        // ADR-066 D8, framework item 2: the node's own projection, so a profile compiles as the node constructs it
+        // (for example a payments component whose provider reads the chain's observer settings).
         Map<String, String> settings = new LinkedHashMap<>(identity.settings());
-        values.forEach((key, value) -> settings.put("machines." + machineId + "." + key,
-                value instanceof byte[] bytes ? HexFormat.of().formatHex(bytes) : value.toString()));
-        return resolve(machineId, new Context(settings, false));
+        settings.putAll(DeclarativeCompositeProvider.childSettings(input.settings(), machineId, values));
+        return resolve(machineId, new Context(settings, false, componentId, ownedTopics));
+    }
+
+    /**
+     * Constructs a chain's own catalog-selected state machine with the chain's runtime-forwarded settings
+     * ({@code machines.*}, {@code observers.*} and the other extension settings), as a node does at start.
+     */
+    AppStateMachine chainMachine(String machineId, Map<String, String> pluginSettings) {
+        Map<String, String> settings = new LinkedHashMap<>(pluginSettings);
+        settings.putAll(identity.settings());
+        return resolve(machineId, new Context(settings, true));
     }
 
     /** Catalog selector enumeration without constructing providers; includes the host builtin. */
@@ -271,10 +321,23 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
         private final Map<String, String> settings;
         private final boolean resolveChildren;
 
+        private final String componentId;
+        private final List<String> ownedTopics;
+
         private Context(Map<String, String> settings, boolean resolveChildren) {
+            this(settings, resolveChildren, null, List.of());
+        }
+
+        private Context(Map<String, String> settings, boolean resolveChildren, String componentId,
+                        List<String> ownedTopics) {
             this.settings = Map.copyOf(settings);
             this.resolveChildren = resolveChildren;
+            this.componentId = componentId;
+            this.ownedTopics = List.copyOf(ownedTopics);
         }
+
+        @Override public Optional<String> componentId() { return Optional.ofNullable(componentId); }
+        @Override public List<String> componentOwnedTopics() { return ownedTopics; }
 
         @Override public String chainId() { return input.chainId(); }
         @Override public Map<String, String> settings() { return settings; }
@@ -284,7 +347,9 @@ final class BindingCatalogSession implements BindingDocumentCompiler.DescriptorC
         @Override public Optional<AppChainMembershipView> membershipView() {
             return Optional.of(height -> input.membership());
         }
-        @Override public Optional<StateCommitmentIdentity> stateCommitmentIdentity() { return Optional.of(identity); }
+        @Override public Optional<StateCommitmentIdentity> stateCommitmentIdentity() {
+            return Optional.of(contextIdentity);
+        }
         @Override public Optional<ObservationProfileV1> observationProfile() {
             return Optional.of(ObservationProfileV1.disabled());
         }

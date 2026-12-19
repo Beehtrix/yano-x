@@ -4,7 +4,6 @@ import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.cardano.api.effects.AppEffectExecutorFactory;
@@ -27,17 +26,21 @@ class BindingCliTest {
     @TempDir Path temporary;
 
     @Test
-    void receiptKeyUsesPublicPhysicalNamespaceWithoutCatalogOrManualCbor() throws Exception {
-        var output = run("bindings", "receipt-key", "AB".repeat(32));
+    void outcomeRouteNamesTheReceiptOutcomeRecordWithoutCatalogOrManualCbor() throws Exception {
+        var output = run("bindings", "outcome-route", "AB".repeat(32));
         assertThat(output.exit()).as(output.err()).isZero();
         var result = new ObjectMapper().readTree(output.out());
-        assertThat(result.path("stateKeyHex").textValue()).isEqualTo(HexFormat.of().formatHex(
-                CompositeStateKeys.workflowStateKey("event-bindings",
-                        HexFormat.of().parseHex("ab".repeat(32)))));
-        assertThat(result.path("receiptQueryPath").textValue()).endsWith("ab".repeat(32));
-        assertThat(run("bindings", "receipt-key", "aa").exit()).isEqualTo(AppChainDevtoolsCli.EXIT_INVALID_CONFIG);
-        assertThat(run("bindings", "receipt-key", "zz".repeat(32)).exit())
+        // ADR-071 D2: the receipt is an outcome record of source composite.event-bindings, keyed by the message id.
+        assertThat(result.path("outcomeSource").textValue()).isEqualTo("composite.event-bindings");
+        assertThat(result.path("lookupKeyHex").textValue()).isEqualTo("ab".repeat(32));
+        assertThat(result.path("outcomeProofPath").textValue())
+                .isEqualTo("app-chain/outcomes/composite.event-bindings/" + "ab".repeat(32) + "/proof");
+        assertThat(result.has("stateKeyHex")).isFalse();
+        assertThat(run("bindings", "outcome-route", "aa").exit()).isEqualTo(AppChainDevtoolsCli.EXIT_INVALID_CONFIG);
+        assertThat(run("bindings", "outcome-route", "zz".repeat(32)).exit())
                 .isEqualTo(AppChainDevtoolsCli.EXIT_INVALID_CONFIG);
+        // The command prints the outcome route, so it is named for it; the former name is not kept.
+        assertThat(run("bindings", "receipt-key", "ab".repeat(32)).exit()).isNotEqualTo(AppChainDevtoolsCli.EXIT_OK);
     }
 
     @Test

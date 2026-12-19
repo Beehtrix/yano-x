@@ -1,0 +1,7 @@
+org.yanoproject.x.assets.cardano.gateway.AssetVaultDepositObserverProvider
+org.yanoproject.x.assets.cardano.gateway.AssetVaultPayoutObserverProvider
+org.yanoproject.x.assets.cardano.gateway.AssetAnchorObserverProvider
+org.yanoproject.x.assets.cardano.gateway.AssetShardBootstrapObserverProvider
+org.yanoproject.x.assets.cardano.gateway.Cip113WiringObserverProvider
+org.yanoproject.x.assets.cardano.gateway.AssetExitModeObserverProvider
+org.yanoproject.x.assets.cardano.gateway.AssetForcedWithdrawalObserverProvider

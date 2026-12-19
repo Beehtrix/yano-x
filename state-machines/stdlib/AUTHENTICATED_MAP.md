@@ -23,9 +23,10 @@ commitment, profile fingerprint, or retained genesis marker mismatch. There is
 no node-local collection default or profile alias.
 
 Use `StdlibAppChainClient.authenticatedMapMutate(...)` or
-`authenticatedMapBatch(...)` to submit canonical commands. Point and receipt
-queries use `AuthenticatedMapContract.PointResult` and `ReceiptResult`; a
-revoked entry is reported as `REVOKED`, not absent.
+`authenticatedMapBatch(...)` to submit canonical commands. Point queries use
+`AuthenticatedMapContract.PointResult`; a revoked entry is reported as
+`REVOKED`, not absent. `authenticatedMapReceipt(...)` returns the receipt, an
+outcome record, with its checked outcome proof.
 
 Collections may independently use opaque values, canonical CBOR, one compiled
 declarative schema, or one pinned custom validator. The explicit default remains

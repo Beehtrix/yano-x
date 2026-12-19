@@ -112,7 +112,7 @@ public class PluginDomainResource {
                 case TIMEOUT -> 504;
                 case RESULT_TOO_LARGE -> 502;
                 case UNAVAILABLE -> 503;
-                case FAILED -> 500;
+                case FAILED, INTEGRITY -> 500;
             };
             String message = failure.code() == DomainApiException.Code.FAILED
                     ? "Domain API execution failed" : failure.getMessage();

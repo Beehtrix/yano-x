@@ -124,13 +124,15 @@ node-local tuning overrides; changing them changes the profile.
 | `maxExpressionWorkPerCascade` | 1,048,576 | 4,194,304 |
 | `maxExpressionWorkPerBlock` | 33,554,432 | 67,108,864 |
 | `maxRulesPerComponent` | 4 | 16 |
+| `afterEventsPerBlock` | 32 | 4,096 |
 
 Documents additionally cap components at 16, bindings at 256, clauses per
 binding at 8, assignments per mapping at 16, admission rules at 64, clauses per
-rule at 8, and parameters per rule at 16. IR and receipts each cap
-encoded bytes at 65,536. A profile's enclosing encoding can impose a tighter
+rule at 8, and parameters per rule at 16. IR caps encoded bytes at 65,536; a
+receipt is an outcome record body and caps at 16,384 bytes, with at most 100
+condition records per step. A profile's enclosing encoding can impose a tighter
 effective IR size. Work counters charge attempted work even when a cascade
-rejects; receipt replay does not repeat the work.
+rejects.
 
 Size and work are separate bounds. The defaults accommodate a near-64-KiB
 baseline raw-body tee, not arbitrary maximum-size fan-out. For a synthetic
@@ -246,6 +248,72 @@ batch establishes counts only; reading `facts.roles` for it fails closed. Value
 views, the map write view and its coverage are listed in
 [Typed views](bindings/08-typed-views.md) with the recipes and patterns.
 
+## Owned topics and after-commit events
+
+Some machines do more than decide commands: the `asset-payments` ledger also
+applies L1 observations, governance and issuer commands. A component lists
+those topics under `ownedTopics` (at most 64; the compiler sorts them). An owned
+topic reaches the component's own `apply` directly, never the binding engine,
+so its messages run no rules or bindings. Ordinary topics, `~l1/<observer-id>`
+and `~governance/<id>` are allowed; any other `~` topic is refused.
+
+```yaml
+components:
+  - id: payments
+    machine: asset-payments
+    topic: shop.payments.v1          # intents arrive here, through the kernel
+    maxEffectsPerBlock: 1
+    ownedTopics: [~l1/deposits, ~l1/payouts, ~l1/exitmode, ~l1/forced,
+                  ~governance/asset-payments, asset-payments.issuer, asset-payments.kyc]
+```
+
+A payments component must own every topic its ledger handles and may not own
+`asset-payments.intents`: its intents come only through its ingress topic and
+the kernel, so rules see them. Its component id is the ledger's `component-id`,
+at most 21 characters, and the scripts take the component's key layout as
+parameters: its vaults, inbox and exit-mode thread are its own scripts. A
+settling node's `effects.executors.asset-settlement.component-id` must name the
+same component, and its vaults must be the registry's: a settling node refuses
+to start when a registered vault's script hash or address is not the one it
+derives. The scripts also pin the application id the anchor carries, which
+is the chain's state machine id: `declarative-composite`, not `asset-payments`.
+A settling node whose `effects.executors.asset-settlement.anchor.application-id`
+names another refuses to start. An exit-app manifest of a composite chain sets
+`anchor.applicationId` to `declarative-composite` and keeps
+`chain.applicationId` as `asset-payments` for the payments domain id. A payments component needs the escape hatch (a forced inbox and an
+exit-mode observer), and, on a chain with effects, `maxEffectsPerBlock` of at
+least 1 for its settlement batches.
+
+A step that changes state outside a command can still be a binding source. A
+machine declares such **after-commit events** (for `asset-payments`:
+`asset-payments.deposit.recorded.v1`, `asset-payments.payout.confirmed.v1` and
+`asset-payments.forced.recorded.v1`). When a binding subscribes to one, the
+component writes the event into its bounded queue (4,096 entries) in the same
+write set as the change itself. Each block drains the queue before any message
+source, at most `afterEventsPerBlock` events and half of each block budget. An
+event the budget stops stays queued for the next block; one that fails on its
+own is final, with its receipt, and does not block the queue. One exception: an
+event that is the block's first cascade, on a fresh half-budget, and still does
+not fit never will, so it is rejected finally (`CAPACITY_EXCEEDED`, with its
+receipt) and dequeued instead of blocking the queue. Only a binding whose conditions
+match is stopped by a spent derived allowance; an event that matches none
+completes. An event is drained by the bindings of the workflow generation it
+was queued under, within that generation's own half-budgets, so a later
+profile that lowers a budget does not reject it. Each queued event has its own
+receipt, under the source id `blake2b-256("after" ‖ componentId ‖
+u64(eventId))`.
+
+A full queue drops the new event and never the change that raised it. The
+workflow's operational status reports, for each component, `afterQueued`,
+`afterDropped` and `lastDroppedId`; the payments diagnostics count
+`after.dropped.<event>`, and the gateway doctor warns while the count is not
+zero. A drop is not replayed: reconcile from the committed records.
+
+The compiler and the provider refuse an after-commit binding when
+`maxDerivedPerBlock` is below 2, or when its cascade can reach an effect and the
+components' summed `maxEffectsPerBlock` is below 2, because queued events may
+use only half of each budget.
+
 ## Submission validity and retry
 
 The event limit covers encoded **body plus metadata**, not just raw command
@@ -279,9 +347,9 @@ added to level 12 without a new level. Use the host that ships in the Yano X
 distribution the bundles came from.
 
 A finalized rejection rolls back all business changes and effects for that source,
-not the whole block. The receipt remains terminal for its message ID. Replaying
-the identical ID returns the original result; a new ID does not bypass business
-idempotency, authorization, or one-use approval rules. Ordinary REST resubmission
+not the whole block. The receipt remains terminal for its message ID: a message
+ID finalizes once. A new ID does not bypass business idempotency,
+authorization, or one-use approval rules. Ordinary REST resubmission
 creates a newly signed envelope/ID.
 
 Command preparation is reserved before kernel facts/decisions. Fixed source work
@@ -298,8 +366,9 @@ Not every maximum-size cascade fits: select and test event, mapping, fan-out
 and work limits together.
 
 Declarative workflow/profile version 1.1.0 introduced this reservation order.
-The current version, 1.2.0, keeps it and runs the admission-slot rules before
-any work is reserved. Explicit IR limits are preserved on decode. Recompiling
+Version 1.2.0 kept it and runs the admission-slot rules before any work is
+reserved. The current version, 1.3.0 (ADR-066), keeps both and drains queued
+after-commit events before the block's message sources. Explicit IR limits are preserved on decode. Recompiling
 YAML with omitted limits uses the defaults above and changes the committed
 identity; do not replace a retained deployment from an earlier version in place
 (see the [upgrade reference](DECLARATIVE_BINDINGS_UPGRADES.md#current-execution-version-boundary)).
@@ -340,7 +409,7 @@ answer to the code that explains it, use
 | `LOOKUP_KEY_TYPE`, `LOOKUP_KEY_INVALID`, `MAPPING_MISSING_FIELD`, `MAPPING_TYPE_ERROR`, `INVALID_UNICODE` | Mapping or logical-key decoding failed |
 | `MALFORMED_DERIVED_COMMAND`, `ADMISSION` | Target codec or admission rejected the command |
 | `ADMISSION_RULE_DENIED`, `ADMISSION_RULE_ERROR`, `ADMISSION_RULE_INPUT` | An admission rule refused a step; the step's `rules` trace names the rule, clause, deny code and deciding write |
-| `CONSUMPTION_CONFLICT`, `REPLAY_OR_CONFLICT` | One-use consumption or workflow claim conflicted |
+| `CONSUMPTION_CONFLICT` | One-use consumption conflicted |
 | `RESERVED_ACCOUNTING_KEY`, `RESERVED_EVENT_ID`, `UNDECLARED_WORK_REFERENCE` | Kernel attempted a reserved operation; check the plugin contract |
 
 Targets can also return their existing domain rejection codes, such as an
@@ -376,22 +445,20 @@ do not represent this assembly as full standalone-preset feature parity.
 
 ## Receipts, proofs, and product boundaries
 
-Query `composite/binding-receipt-v1/<source-message-id-hex>` for the canonical
-receipt. It records source identity, acceptance/rejection, step ordinals,
-events, condition results and rule traces;
+A binding receipt is an outcome record (ADR-071): source
+`composite.event-bindings`, lookup key the 32-byte source message ID, body the
+canonical receipt. It records source identity, acceptance/rejection, step
+ordinals, events, condition results and rule traces;
 [Read the receipt](bindings/01-first-workflow.md#read-the-receipt) explains each
-position. Retrieve a state proof of its authenticated
-workflow key and verify against caller-pinned chain identity and finality.
+position. Read it with its proof from
+`GET app-chain/chains/<chain>/outcomes/composite.event-bindings/<source-message-id-hex>/proof`
+(`bindings outcome-route <source-message-id-hex>` prints this route offline). The
+response carries the record, its Merkle path to the block's outcome root, the
+block entry and that entry's state proof; verify it with
+`OutcomeProofVerifier` against caller-pinned chain identity and finality. A 404
+`NOT_INDEXED` is not an authenticated absence. No workflow state key holds the
+receipt, and the bindings workflow claims nothing per source message.
 A dry-run receipt is an explanation, not a finality certificate or an L1 anchor.
-
-Find the exact physical proof key with `bindings receipt-key <source-message-id-hex>`
-or query `composite/binding-receipt-key-v1/<source-message-id-hex>` with empty
-parameters. The query returns raw key bytes: the generic query response's
-`payloadHex` is the key to pass to the state-proof endpoint. The workflow ID is
-`event-bindings`; key derivation uses `CompositeStateKeys.workflowStateKey` with
-that ID and the 32-byte source message ID. The key does not include a workflow
-version or generation height. Discovering a key does not establish receipt
-presence, authenticate its value, or prove finality.
 
 Capability metadata exposes `declarative-event-bindings` with the
 `yano-x-binding-graph-v1` schema. Studio can preview a locally imported manifest

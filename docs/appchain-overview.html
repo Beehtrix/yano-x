@@ -100,7 +100,7 @@
 
       <rect x="286" y="100" width="240" height="30" rx="3" fill="#e8eef5" stroke="#2c5282" stroke-width="1.1"/>
       <text x="406" y="113"  class="lbl" text-anchor="middle">Sequencer — picks the proposer</text>
-      <text x="406" y="124"  class="sm"  text-anchor="middle">fixed · rotating (L1-slot windows)</text>
+      <text x="406" y="124"  class="sm"  text-anchor="middle">fixed · rotating (per-height draw)</text>
 
       <rect x="286" y="138" width="240" height="38" rx="3" fill="#dbe6f2" stroke="#2c5282" stroke-width="1.6"/>
       <text x="406" y="152"  class="lbl" text-anchor="middle">Consensus — propose · verify · vote</text>
@@ -317,7 +317,7 @@
     <tr><td><b>L1 observer</b></td><td class="mono">L1ObserverProvider</td><td>Turn a Cardano fact into an app message. <i>address-deposit, metadata-label, eutxo-vault-deposit</i></td></tr>
     <tr><td><b>Effect executor</b></td><td class="mono">AppEffectExecutorFactory</td><td>Act on the outside world after finality. <i>Cardano payment</i></td></tr>
     <tr><td><b>Finalized sink</b></td><td class="mono">FinalizedStreamSinkFactory</td><td>Stream finalized blocks out. <i>Kafka, S3, IPFS, webhook</i></td></tr>
-    <tr><td><b>Sequencer mode</b></td><td class="mono">SequencerModeProvider</td><td>Decide who proposes. <i>fixed, rotating (L1-slot windows)</i></td></tr>
+    <tr><td><b>Sequencer mode</b></td><td class="mono">SequencerModeProvider</td><td>Decide who proposes. <i>fixed, rotating (per-height draw)</i></td></tr>
     <tr><td><b>Signer provider</b></td><td class="mono">SignerProviderFactory</td><td>Where the member key lives — file, KMS, HSM</td></tr>
     <tr><td><b>Auth-map validator</b></td><td class="mono">AuthenticatedMapValueValidatorFactory</td><td>Genesis-pinned rules on what values may be written</td></tr>
     <tr><td><b>Domain API</b></td><td class="mono">DomainApiProvider</td><td>Publish your own query endpoints through the node</td></tr>

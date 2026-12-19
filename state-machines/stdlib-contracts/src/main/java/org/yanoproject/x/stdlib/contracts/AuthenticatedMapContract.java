@@ -5,9 +5,12 @@ import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.UnicodeString;
 import co.nstant.in.cbor.model.UnsignedInteger;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeKeys;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.framework.api.appchain.schema.CborSchema;
 import org.yanoproject.x.roles.contracts.GovernedGenesisV1;
 import org.yanoproject.x.roles.contracts.RoleWorkflowIdentifiers;
+import org.yanoproject.x.roles.contracts.RoleWorkflowLimits;
 import org.yanoproject.x.stdlib.contracts.internal.CanonicalValueCbor;
 import org.yanoproject.x.stdlib.contracts.internal.StdlibContractCbor;
 
@@ -89,9 +92,6 @@ public final class AuthenticatedMapContract {
     public static final int OP_RESTORE = 5;
 
     public static final String POINT_QUERY_PATH = "authenticated-map/entry-v1";
-    public static final String RECEIPT_QUERY_PATH = "authenticated-map/receipt-v1";
-    public static final String DIRECT_CONSUMPTION_QUERY_PATH =
-            "authenticated-map/direct-consumption-v1";
     public static final String APPROVAL_CONSUMPTION_QUERY_PATH =
             "authenticated-map/approval-consumption-v1";
     public static final String CAPABILITIES_QUERY_PATH =
@@ -103,8 +103,6 @@ public final class AuthenticatedMapContract {
 
     public static final int RECEIPT_APPLIED = 0;
     public static final int RECEIPT_REJECTED = 1;
-    public static final int RECEIPT_ABSENT = 0;
-    public static final int RECEIPT_PRESENT = 1;
 
     public static final int ERROR_NONE = 0;
     public static final int ERROR_UNKNOWN_COLLECTION = 1;
@@ -134,13 +132,20 @@ public final class AuthenticatedMapContract {
     public static final int ERROR_GOVERNED_ROUTE_UNSUPPORTED = 25;
     public static final int ERROR_WRONG_GENESIS = 26;
     public static final int ERROR_WRONG_REVISION = 27;
+    /** ADR-071 D2: the applied receipt would exceed the outcome body cap; the batch is refused before any write. */
+    public static final int ERROR_RECEIPT_CAPACITY_EXCEEDED = 28;
+
+    /** ADR-071 D2: a receipt is an outcome record, so its encoding is at most one outcome body. */
+    public static final int MAX_RECEIPT_BYTES = OutcomeKeys.MAX_BODY_BYTES;
+    /** The replay window of direct authorizations (ADR-071 D6), under {@link #DIRECT_WINDOW_NAMESPACE}. */
+    public static final String DIRECT_AUTHORIZATION_WINDOW_ID = "direct-authorization";
+    private static final byte[] DIRECT_WINDOW_NAMESPACE =
+            "authenticated-map/".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DIRECT_CONSUMPTION_OUTCOME_PREFIX =
+            "direct/".getBytes(StandardCharsets.US_ASCII);
 
     private static final String INTERNAL_GENESIS_COLLECTION =
             "yano-authenticated-map-internal-v1";
-    private static final String INTERNAL_RECEIPTS_COLLECTION =
-            "yano-authenticated-map-receipts-v1";
-    private static final String INTERNAL_DIRECT_CONSUMPTION_COLLECTION =
-            "yano-authenticated-map-direct-consumption-v1";
     private static final String INTERNAL_APPROVAL_CONSUMPTION_COLLECTION =
             "yano-authenticated-map-approval-consumption-v1";
     private static final byte[] GENESIS_MARKER_APPLICATION_KEY =
@@ -237,26 +242,48 @@ public final class AuthenticatedMapContract {
                 INTERNAL_GENESIS_COLLECTION, GENESIS_MARKER_APPLICATION_KEY);
     }
 
-    /** Consensus-state key holding the retained receipt for one app message. */
-    public static byte[] receiptKey(byte[] messageId) {
-        return encodeCanonicalKey(NAMESPACE_KIND_FRAMEWORK,
-                INTERNAL_RECEIPTS_COLLECTION, require32(messageId, "messageId"));
+    /**
+     * ADR-071 D2: a message's receipt is an outcome record of the map's source (its machine or component id) with
+     * the 32-byte message id as lookup key. State holds no receipt.
+     */
+    public static byte[] receiptOutcomeKey(byte[] messageId) {
+        return require32(messageId, "messageId");
     }
 
-    /** One replay namespace per actor; another actor may independently use the same ID. */
-    public static byte[] directConsumptionKey(String actorId, byte[] authorizationId) {
-        byte[] actor = RoleWorkflowIdentifiers.id(actorId, "actorId")
-                .getBytes(StandardCharsets.US_ASCII);
-        byte[] identifier = require32(authorizationId, "authorizationId");
-        byte[] applicationKey = ByteBuffer.allocate(1 + Short.BYTES + actor.length
-                        + identifier.length)
-                .put((byte) 1)
-                .putShort((short) actor.length)
-                .put(actor)
-                .put(identifier)
-                .array();
-        return encodeCanonicalKey(NAMESPACE_KIND_FRAMEWORK,
-                INTERNAL_DIRECT_CONSUMPTION_COLLECTION, applicationKey);
+    /**
+     * ADR-071 D6: a consumed direct authorization is an outcome record ({@code DirectConsumptionV1}) of the map's
+     * source with lookup key {@code "direct/" ‖ statementDigest}; its length (39 bytes) keeps it apart from receipt
+     * keys (32 bytes).
+     */
+    public static byte[] directConsumptionOutcomeKey(byte[] statementDigest) {
+        byte[] digest = require32(statementDigest, "statementDigest");
+        return ByteBuffer.allocate(DIRECT_CONSUMPTION_OUTCOME_PREFIX.length + digest.length)
+                .put(DIRECT_CONSUMPTION_OUTCOME_PREFIX).put(digest).array();
+    }
+
+    /**
+     * ADR-071 D6: the {@code HEIGHT} replay window of direct authorizations, in the map's own state. The id is the
+     * statement digest, which covers {@code deadlineHeight} (T26), and the expiry is {@code deadlineHeight}. The span
+     * cap is the longest lifetime a direct authorization may have, so a statement whose deadline lies further ahead
+     * is refused ({@link ReplayWindow.Admission#TOO_FAR}) and every marker expires within that many blocks.
+     */
+    public static ReplayWindow directAuthorizationWindow() {
+        return ReplayWindow.of(DIRECT_WINDOW_NAMESPACE, DIRECT_AUTHORIZATION_WINDOW_ID,
+                ReplayWindow.ExpiryDomain.HEIGHT, RoleWorkflowLimits.MAX_AUTHORIZATION_LIFETIME_BLOCKS);
+    }
+
+    /**
+     * The smallest encoding an applied receipt of {@code command} can have, with every revision at its one-byte
+     * minimum. A command for which it exceeds {@link #MAX_RECEIPT_BYTES} is refused at admission; the exact check
+     * runs when the receipt is built.
+     */
+    public static int minimumAppliedReceiptBytes(Command command) {
+        List<MutationResult> results = new ArrayList<>(command.mutations().size());
+        for (Mutation mutation : command.mutations()) {
+            results.add(new MutationResult(mutation.collectionId(), mutation.applicationKey(),
+                    STATUS_ACTIVE, 1, new byte[32]));
+        }
+        return encodeReceipt(Receipt.applied(new byte[32], 1, new byte[32], results)).length;
     }
 
     /** Exactly one replay namespace per approval proposal, with no action-scope suffix. */
@@ -555,27 +582,6 @@ public final class AuthenticatedMapContract {
         return decoded;
     }
 
-    public static byte[] encodeReceiptQuery(ReceiptQuery query) {
-        Objects.requireNonNull(query, "query");
-        Array root = new Array();
-        root.add(new UnsignedInteger(STATE_MACHINE_VERSION));
-        root.add(new ByteString(query.messageId()));
-        return StdlibContractCbor.encode(root);
-    }
-
-    public static ReceiptQuery decodeReceiptQuery(byte[] encoded) {
-        List<co.nstant.in.cbor.model.DataItem> fields =
-                StdlibContractCbor.decodeArray(encoded, 2).getDataItems();
-        if (StdlibContractCbor.uintInt(fields.get(0)) != STATE_MACHINE_VERSION) {
-            throw malformed();
-        }
-        ReceiptQuery decoded = new ReceiptQuery(StdlibContractCbor.bytes(fields.get(1)));
-        if (!Arrays.equals(encoded, encodeReceiptQuery(decoded))) {
-            throw malformed();
-        }
-        return decoded;
-    }
-
     public static byte[] resultCommitment(int status, int errorCode,
                                           List<MutationResult> results) {
         Array items = new Array();
@@ -632,38 +638,6 @@ public final class AuthenticatedMapContract {
                 StdlibContractCbor.bytes(fields.get(6)),
                 results);
         if (!Arrays.equals(encoded, encodeReceipt(decoded))) {
-            throw malformed();
-        }
-        return decoded;
-    }
-
-    public static byte[] encodeReceiptResult(ReceiptResult result) {
-        Objects.requireNonNull(result, "result");
-        Array root = new Array();
-        root.add(new UnsignedInteger(STATE_MACHINE_VERSION));
-        root.add(new UnsignedInteger(result.committedHeight()));
-        root.add(new ByteString(result.stateRoot()));
-        root.add(new ByteString(result.messageId()));
-        root.add(new UnsignedInteger(result.presence()));
-        root.add(new ByteString(result.receipt() == null
-                ? new byte[0] : encodeReceipt(result.receipt())));
-        return StdlibContractCbor.encode(root);
-    }
-
-    public static ReceiptResult decodeReceiptResult(byte[] encoded) {
-        List<co.nstant.in.cbor.model.DataItem> fields =
-                StdlibContractCbor.decodeArray(encoded, 6).getDataItems();
-        if (StdlibContractCbor.uintInt(fields.get(0)) != STATE_MACHINE_VERSION) {
-            throw malformed();
-        }
-        byte[] receiptBytes = StdlibContractCbor.bytes(fields.get(5));
-        ReceiptResult decoded = new ReceiptResult(
-                StdlibContractCbor.uint(fields.get(1)),
-                StdlibContractCbor.bytes(fields.get(2)),
-                StdlibContractCbor.bytes(fields.get(3)),
-                StdlibContractCbor.uintInt(fields.get(4)),
-                receiptBytes.length == 0 ? null : decodeReceipt(receiptBytes));
-        if (!Arrays.equals(encoded, encodeReceiptResult(decoded))) {
             throw malformed();
         }
         return decoded;
@@ -910,14 +884,6 @@ public final class AuthenticatedMapContract {
         @Override public byte[] applicationKey() { return applicationKey.clone(); }
     }
 
-    public record ReceiptQuery(byte[] messageId) {
-        public ReceiptQuery {
-            messageId = require32(messageId, "messageId");
-        }
-
-        @Override public byte[] messageId() { return messageId.clone(); }
-    }
-
     public record MutationResult(
             String collectionId,
             byte[] applicationKey,
@@ -950,7 +916,7 @@ public final class AuthenticatedMapContract {
         public Receipt {
             messageId = require32(messageId, "messageId");
             if (height <= 0 || status < RECEIPT_APPLIED || status > RECEIPT_REJECTED
-                    || errorCode < ERROR_NONE || errorCode > ERROR_WRONG_REVISION) {
+                    || errorCode < ERROR_NONE || errorCode > ERROR_RECEIPT_CAPACITY_EXCEEDED) {
                 throw new IllegalArgumentException("receipt status/height/error is invalid");
             }
             batchCommitment = require32(batchCommitment, "batchCommitment");
@@ -989,31 +955,6 @@ public final class AuthenticatedMapContract {
                             RECEIPT_REJECTED, errorCode, List.of()),
                     List.of());
         }
-    }
-
-    public record ReceiptResult(
-            long committedHeight,
-            byte[] stateRoot,
-            byte[] messageId,
-            int presence,
-            Receipt receipt
-    ) {
-        public ReceiptResult {
-            if (committedHeight < 0) {
-                throw new IllegalArgumentException("committedHeight must be nonnegative");
-            }
-            stateRoot = require32(stateRoot, "stateRoot");
-            messageId = require32(messageId, "messageId");
-            if (presence != RECEIPT_ABSENT && presence != RECEIPT_PRESENT
-                    || presence == RECEIPT_ABSENT && receipt != null
-                    || presence == RECEIPT_PRESENT && receipt == null
-                    || receipt != null && !Arrays.equals(messageId, receipt.messageId())) {
-                throw new IllegalArgumentException("receipt result presence/message is invalid");
-            }
-        }
-
-        @Override public byte[] stateRoot() { return stateRoot.clone(); }
-        @Override public byte[] messageId() { return messageId.clone(); }
     }
 
     public record CollectionDescriptor(

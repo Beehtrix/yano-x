@@ -210,10 +210,32 @@ run_project() {
   [ "$agreed" = true ] || { echo "FAIL: nodes did not agree on the root at height $height" >&2; exit 1; }
   root="${roots[0]}"
   authed "$(api 0)/blocks/$height" | jq -e '.certSignatures >= 2' >/dev/null
+  # ADR-071 D2: the receipt is the outcome record of composite.event-bindings keyed by the message id; its body is
+  # the last field of the canonical record [height, ordinal, source, lookup-key, body].
   receipts=()
   for node in 0 1 2; do
-    receipts+=("$(authed -H 'content-type: application/json' -d '{"paramsHex":""}' \
-      "$(api "$node")/query/composite/binding-receipt-v1/$message_id" | jq -er '.payloadHex')")
+    record="$(authed "$(api "$node")/outcomes/composite.event-bindings/$message_id/proof" | jq -er '.recordCborHex')"
+    receipts+=("$(node --input-type=module -e "
+const bytes = Buffer.from(process.argv[1], 'hex');
+let at = 0;
+const head = () => {
+  const initial = bytes[at++], info = initial & 31;
+  let value = info;
+  if (info === 24) value = bytes[at++];
+  else if (info === 25) { value = bytes.readUInt16BE(at); at += 2; }
+  else if (info === 26) { value = bytes.readUInt32BE(at); at += 4; }
+  else if (info === 27) { value = Number(bytes.readBigUInt64BE(at)); at += 8; }
+  else if (info > 27) throw new Error('unexpected CBOR head');
+  return {major: initial >> 5, value};
+};
+const array = head();
+if (array.major !== 4 || array.value !== 5) throw new Error('not an outcome record');
+head(); head();
+for (const major of [3, 2]) { const item = head(); if (item.major !== major) throw new Error('bad record'); at += item.value; }
+const body = head();
+if (body.major !== 2 || at + body.value !== bytes.length) throw new Error('bad record body');
+console.log(bytes.subarray(at).toString('hex'));
+" "$record")")
   done
   if [ -z "${receipts[0]}" ] || [ "${receipts[0]}" != "${receipts[1]}" ] \
       || [ "${receipts[1]}" != "${receipts[2]}" ]; then

@@ -35,6 +35,11 @@ class AuthenticatedMapAuthorizationCliTest {
         assertThat(decoded.evidence()).singleElement()
                 .isInstanceOf(AuthenticatedMapAuthorizationContract
                         .MapActorAuthorizationV1.class);
+        // ADR-071: the digest that names the consumed authorization in the replay window and the outcome index.
+        assertThat(AuthenticatedMapAuthorizationCli.execute(new String[]{
+                "direct-statement-digest", "--authorization-hex", evidence}))
+                .isEqualTo(hex(((AuthenticatedMapAuthorizationContract.MapActorAuthorizationV1)
+                        decoded.evidence().getFirst()).statementDigest()));
     }
 
     private static String[] directArguments(

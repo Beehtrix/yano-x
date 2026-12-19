@@ -16,6 +16,8 @@ import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
@@ -203,14 +205,20 @@ class StockViewReadsTest {
                     .senderSeq(height).expiresAt(Long.MAX_VALUE).body(body).authScheme(0).authProof(new byte[0])
                     .build();
             apply(List.of(message));
-            return BindingReceiptV1.decode(machine.query("composite/binding-receipt-v1/"
-                    + HexFormat.of().formatHex(id), new byte[0], state));
+            // ADR-071 D2: the receipt is the outcome record keyed by the source message id.
+            return BindingReceiptV1.decode(state.outcomes.stream()
+                    .filter(record -> record.source().equals(BindingReceiptV1.OUTCOME_SOURCE)
+                            && java.util.Arrays.equals(record.lookupKey(), id))
+                    .reduce((first, second) -> { throw new AssertionError("two receipts for one message"); })
+                    .orElseThrow().body());
         }
 
         private void apply(List<AppMessage> messages) {
+            OutcomeBuffer outcomes = new OutcomeBuffer(height);
             machine.apply(AppBlockExecutionContext.fromValidatedBlock(new AppBlock(AppBlock.BLOCK_VERSION, CHAIN,
                     height, new byte[32], 0, new byte[0], 1_000 * height, new byte[32], new byte[32], messages,
-                    SENDER, FinalityCert.empty())), state, NO_EFFECTS);
+                    SENDER, FinalityCert.empty())).withOutcomes(outcomes, machine.id()), state, NO_EFFECTS);
+            state.outcomes.addAll(outcomes.records());
             state.height = height;
         }
     }
@@ -257,6 +265,7 @@ class StockViewReadsTest {
 
     private static final class MemoryState implements AppStateWriter, AppQueryContext {
         private final Map<String, byte[]> values = new TreeMap<>();
+        private final List<OutcomeRecordV1> outcomes = new java.util.ArrayList<>();
         private long height;
         @Override public Optional<byte[]> get(byte[] key) {
             return Optional.ofNullable(values.get(HexFormat.of().formatHex(key))).map(byte[]::clone);

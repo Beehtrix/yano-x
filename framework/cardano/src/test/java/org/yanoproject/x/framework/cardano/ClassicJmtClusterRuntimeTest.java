@@ -14,7 +14,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndexedStateMachine;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -46,8 +46,7 @@ class ClassicJmtClusterRuntimeTest {
     private static final StateCommitmentIdentity IDENTITY = StateCommitmentIdentity.explicit(
             StateCommitmentProfiles.CLASSIC_JMT, repeated(0x25, 32));
     private static final StateCommitmentIdentity RUNTIME_IDENTITY = IDENTITY.withApplicationProfile(
-            FinalizedBlockMessageRootIndexedStateMachine.configuration(
-                    IDENTITY.settings(), 1).digest());
+            FinalizedBlockMessageRootIndex.formatDigest());
 
     @TempDir
     Path directory;

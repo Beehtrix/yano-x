@@ -1,0 +1,13 @@
+# ADR-072 M4b gate: ./gradlew test --continue at 46b3e5e63 (product code as at 4345f4b5e); framework:core reported:
+AppChainCutoverTest > legacyValueOfTheOldBlockLimitIsReproposedAboveTheUsualBoundAndFinalized() FAILED
+AppChainEngineIdleTimerTest > idleViewOneDoesNotEscalateButWorkWithADeadViewOneLeaderReachesViewTwo() FAILED
+ObservationJournalCrashTest > abruptProcessExitRetainsSigningIdentityAndReadyWork(Path) FAILED
+791 tests completed, 3 failed, 2 skipped
+> Task :framework:core:test FAILED
+BUILD FAILED in 44m 53s
+# The three framework:core failures are timing-sensitive tests M4b does not touch; rerun in isolation:
+BUILD SUCCESSFUL in 2m 5s
+AppChainCutoverTest tests="24" skipped="0" failures="0" errors="0"
+AppChainEngineIdleTimerTest tests="25" skipped="0" failures="0" errors="0"
+ObservationJournalCrashTest tests="1" skipped="0" failures="0" errors="0"
+# Targeted: GatewayPlanSealIT 8/8, exit-app web vitest 166/166 (tsc clean), appchain-cli GatewayRoleTest/GatewayCommandTest/DevKitTest/SealCommandTest pass

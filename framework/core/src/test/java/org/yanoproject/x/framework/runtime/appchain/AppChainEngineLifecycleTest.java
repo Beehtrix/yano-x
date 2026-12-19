@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -97,7 +98,7 @@ class AppChainEngineLifecycleTest {
                 .maxBlockMessages(1)
                 .poolMaxMessages(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "test-always")).build();
         AssertionError primary = new AssertionError("sensitive apply assertion");
         TestVirtualMachineError fatalCleanup = new TestVirtualMachineError();
         AppStateMachine machine = new AppStateMachine() {
@@ -171,7 +172,7 @@ class AppChainEngineLifecycleTest {
                 .maxBlockMessages(1)
                 .poolMaxMessages(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "test-always")).build();
 
         ThrowFirstApplyMachine machine = new ThrowFirstApplyMachine();
         List<TrackingWriteBatch> batches = new CopyOnWriteArrayList<>();
@@ -261,7 +262,7 @@ class AppChainEngineLifecycleTest {
                 .maxBlockMessages(1)
                 .poolMaxMessages(1)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
-                .build();
+                .pluginSettings(Map.of("sequencer.mode", "test-always")).build();
 
         InterruptResistantMachine machine = new InterruptResistantMachine();
         ExecutorService closeCallers = Executors.newFixedThreadPool(4);

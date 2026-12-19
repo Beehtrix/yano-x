@@ -4,6 +4,8 @@ plugins {
 
 // Pin-only Kubo/IPFS integration for ADR-013 ipfs.pin effects.
 dependencies {
+    // ADR-059: the publication store tests compare Kubo's CIDs with the in-house ones.
+    testImplementation project(':framework:publication')
     compileOnly project(':framework:cardano-api')          // provided by the node at runtime
     implementation project(':sdk:integration-contracts')
     implementation libs.slf4j.api
@@ -34,7 +36,9 @@ tasks.withType(Test).configureEach {
             'yano.ipfs.integration.enabled',
             'yano.ipfs.integration.endpoint',
             'yano.ipfs.integration.run-id',
-            'yano.ipfs.integration.phase'
+            'yano.ipfs.integration.phase',
+            'yano.ipfs.binary',
+            'yano.publication.cid.large'
     ].each { key ->
         def value = System.getProperty(key)
         if (value != null) {
@@ -78,6 +82,9 @@ def effectService =
 def pluginManifest =
         'META-INF/yano/plugins/org.yanoproject.x.ipfs.json'
 def factoryClass = 'org.yanoproject.x.ipfs.effects.IpfsEffectExecutorFactory'
+def publicationService =
+        'META-INF/services/org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory'
+def publicationFactoryClass = 'org.yanoproject.x.ipfs.publication.IpfsPublicationStoreFactory'
 def factoryEntry = factoryClass.replace('.', '/') + '.class'
 
 tasks.register('verifyIpfsArtifactBoundaries') {
@@ -151,7 +158,7 @@ tasks.register('verifyIpfsArtifactBoundaries') {
                 throw new GradleException(
                         "IPFS artifact is missing its declared executor factory")
             }
-            [effectService, pluginManifest].each { entry ->
+            [effectService, publicationService, pluginManifest].each { entry ->
                 if (!entries.contains(entry)) {
                     throw new GradleException(
                             "IPFS artifact is missing plugin metadata entry ${entry}")
@@ -173,13 +180,21 @@ tasks.register('verifyIpfsArtifactBoundaries') {
                 throw new GradleException(
                         "Unexpected IPFS effect providers in ${artifact.name}: ${providers}")
             }
+            def stores = readEntry(artifact, publicationService).readLines()
+                    .collect { it.trim() }
+                    .findAll { !it.isBlank() && !it.startsWith('#') }
+            if (stores != [publicationFactoryClass]) {
+                throw new GradleException(
+                        "Unexpected IPFS publication store providers in ${artifact.name}: ${stores}")
+            }
             def manifest = new groovy.json.JsonSlurper().parseText(
                     readEntry(artifact, pluginManifest))
             def contributions = manifest.contributions.collect {
                 "${it.kind}:${it.name}:${it.provider}"
             }
             if (manifest.id != 'org.yanoproject.x.ipfs'
-                    || contributions != ["effect-executor:ipfs:${factoryClass}"]) {
+                    || contributions != ["effect-executor:ipfs:${factoryClass}",
+                                         "state-publication-store:ipfs:${publicationFactoryClass}"]) {
                 throw new GradleException(
                         "Unexpected IPFS manifest in ${artifact.name}")
             }

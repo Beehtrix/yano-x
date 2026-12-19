@@ -203,29 +203,13 @@ class AuthenticatedMapRuleFactsTest {
                 mixed.forged(mixed.event("event-1", "logistics-a")))));
         assertThat(batch.decision()).isInstanceOf(TransitionDecision.Rejected.class);
         assertThat(batch.offered()).containsExactly(Map.of(), Map.of());
-        // A replay recognized by its receipt approves without facts and establishes no coverage either.
-        var replayed = new Fixture();
-        byte[] body = replayed.command(List.of(replayed.claim("claim-1", "issuer-a")));
-        replayed.map.put(AuthenticatedMapContract.receiptKey(Fixture.MESSAGE_ID), new byte[]{1});
-        assertThat(replayed.decide(body).coverage()).containsExactly(Map.of());
-    }
-
-    @Test
-    void aReceiptKeyReplayApprovesWithoutFactsSoFactRulesFailClosed() {
-        var fixture = new Fixture();
-        byte[] body = fixture.command(List.of(fixture.claim("claim-1", "issuer-a")));
-        fixture.map.put(AuthenticatedMapContract.receiptKey(Fixture.MESSAGE_ID), new byte[]{1});
-        var replay = fixture.decide(body);
-        assertThat(replay.decision()).isInstanceOfSatisfying(TransitionDecision.Approved.class, approved ->
-                assertThat(approved.plan().mutations()).isEmpty());
-        assertThat(replay.values()).isEmpty();
     }
 
     /** DPP demo registry with the actor and approval components initialized from its governed genesis. */
     private static final class Fixture {
         static final byte[] MESSAGE_ID = repeated(0x44);
         final AuthenticatedMapContract.Genesis genesis = DppGenesis.genesis(DppGenesis.demo("rule-facts"),
-                List.of(HexFormat.of().formatHex(member())), 1);
+                List.of(HexFormat.of().formatHex(member())), 1, "fixed", HexFormat.of().formatHex(member()));
         final MemoryState actors = new MemoryState();
         final MemoryState approvals = new MemoryState();
         final MemoryState map = new MemoryState();

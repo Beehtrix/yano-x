@@ -1,0 +1,4 @@
+PASS  the new build refuses a base-build store at tip >= 1
+PASS  the new build refuses a base-build store at tip 0 with height-1 records
+PASS  the redeployed chain commits on the new build (tip 20)
+PASS  a fresh member catches up from genesis (d at 21 of 21, same state root)

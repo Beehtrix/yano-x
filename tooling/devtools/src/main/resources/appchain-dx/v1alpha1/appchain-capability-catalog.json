@@ -1000,14 +1000,14 @@
     },
     {
       "id": "sequencer:rotating",
-      "name": "L1-window rotating sequencer",
+      "name": "Rotating sequencer",
       "category": "sequencer",
       "availability": "BUNDLED",
       "maturity": "experimental",
       "scope": "chain",
       "selectable": true,
-      "trustStatement": "Built-in experimental policy whose proposer schedule depends on the local stable L1 slot view.",
-      "description": "Rotates proposership across members using bounded L1 slot windows.",
+      "trustStatement": "Built-in experimental policy whose proposer schedule every member derives from the consensus context and the parent block hash, with no local L1 view.",
+      "description": "Rotates proposership across members: each height's leader is drawn from the consensus context and the parent block.",
       "provides": [
         "sequencer"
       ],
@@ -1036,8 +1036,7 @@
       "nonSecretAnswers": [],
       "secretReferences": {},
       "properties": {
-        "sequencer.mode": "rotating",
-        "sequencer.window-slots": "10"
+        "sequencer.mode": "rotating"
       },
       "documentation": "docs/appchain/README.md",
       "acceptanceScenario": "rotating-sequencer"

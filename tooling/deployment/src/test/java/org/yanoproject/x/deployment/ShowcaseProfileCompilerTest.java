@@ -20,7 +20,7 @@ class ShowcaseProfileCompilerTest {
                 "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
                 "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
                 "6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1");
-        String properties = new ShowcaseProfileCompiler().compile(artifact, members, 4);
+        String properties = new ShowcaseProfileCompiler().compile(artifact, members, 4, "fixed", members.get(1));
         assertThat(properties.lines()).hasSize(8);
         assertThat(properties).contains("chains[8].machines.authenticated-map.genesis-cbor-hex=")
                 .contains("chains[9].machines.authenticated-map.genesis-cbor-hex=");

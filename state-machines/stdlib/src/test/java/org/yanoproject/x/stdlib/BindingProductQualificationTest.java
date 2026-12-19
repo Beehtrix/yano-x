@@ -217,6 +217,6 @@ class BindingProductQualificationTest {
     }
 
     private static BindingReceiptV1 receipt(AppChainSubsystem node, String id) {
-        return BindingReceiptV1.decode(node.query("composite/binding-receipt-v1/" + id, new byte[0]).payload());
+        return BindingReceiptV1.decode(DeclarativeBindingsClusterTest.receiptBytes(node, id).orElseThrow());
     }
 }

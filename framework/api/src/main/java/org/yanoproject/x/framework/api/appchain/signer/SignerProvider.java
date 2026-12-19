@@ -11,7 +11,13 @@ package org.yanoproject.x.framework.api.appchain.signer;
  */
 public interface SignerProvider {
 
-    /** Ed25519 signature over {@code message} (envelope auth scheme 0). */
+    /**
+     * Ed25519 signature over {@code message} (envelope auth scheme 0).
+     * <p>
+     * The runtime calls this while holding its own-sequence lock (ADR 008.1.1), which orders this node's
+     * submissions, governance commands and consensus broadcasts. Keep it local and fast: a remote or KMS
+     * round trip here serializes all of them behind the slowest signature.
+     */
     byte[] sign(byte[] message);
 
     /** The 32-byte Ed25519 public key — this member's identity. */

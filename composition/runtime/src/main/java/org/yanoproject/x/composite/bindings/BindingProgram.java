@@ -28,6 +28,7 @@ import org.yanoproject.x.framework.api.appchain.transition.TransitionWorkReferen
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -75,6 +76,7 @@ public final class BindingProgram {
     private final Map<String, Set<String>> accountingKeys;
     private final BindingRules rules;
     private final Map<String, Map<String, Map<String, RuleFact.Type>>> valueViews = new LinkedHashMap<>();
+    private final Map<String, Set<String>> afterCommitSubscriptions;
 
     /**
      * Validates a document against the exact kernels selected for its component instances.
@@ -99,7 +101,8 @@ public final class BindingProgram {
                 throw invalid("KERNEL_CONTRACT_INVALID", "invalid kernel read participants: " + entry.getKey());
             }
             participantReads.put(entry.getKey(), reads);
-            var events = kernel.events();
+            var events = new ArrayList<>(kernel.events());
+            events.addAll(kernel.afterCommitEvents());
             if (events.stream().anyMatch(event -> BASELINE.equals(event.eventId()))
                     || events.stream().map(event -> event.eventId()).distinct().count() != events.size()) {
                 throw invalid("KERNEL_CONTRACT_INVALID", "reserved or duplicate native event id");
@@ -160,7 +163,54 @@ public final class BindingProgram {
         }
         for (String component : components) visit(component, new HashSet<>(), new HashSet<>());
         this.rules = new BindingRules(this, admissionRules());
+        Map<String, Set<String>> subscribed = new LinkedHashMap<>();
+        for (Binding binding : ir.bindings()) {
+            if (!afterCommitEvent(binding.sourceComponent(), binding.eventId())) continue;
+            subscribed.computeIfAbsent(binding.sourceComponent(), ignored -> new java.util.TreeSet<>())
+                    .add(binding.eventId());
+        }
+        Map<String, Set<String>> frozen = new LinkedHashMap<>();
+        subscribed.forEach((component, events) -> frozen.put(component, Set.copyOf(events)));
+        this.afterCommitSubscriptions = Collections.unmodifiableMap(frozen);
+        // ADR-066 D8 (Fable M7): after-commit events get half of each block budget, so with a single derived command
+        // per block they could never fire; the halves are not rounded up, which would leave messages nothing.
+        if (!afterCommitSubscriptions.isEmpty() && ir.limits().maxDerivedPerBlock() < 2) {
+            throw invalid("AFTER_EVENT_BUDGET", "after-commit bindings need maxDerivedPerBlock >= 2: queued events"
+                    + " may use half of each block budget");
+        }
     }
+
+    /**
+     * ADR-066 D8 (Fable M7): whether a cascade sourced from an after-commit event can reach an effect target, through
+     * its own bindings or those of every component it derives commands into. The composite then needs a workflow effect
+     * quota of at least 2, of which queued events may use half.
+     */
+    public boolean afterCommitReachesEffect() {
+        Set<String> reached = new HashSet<>();
+        ArrayDeque<Binding> pending = new ArrayDeque<>();
+        for (Binding binding : ir.bindings()) {
+            if (afterCommitEvent(binding.sourceComponent(), binding.eventId())) pending.add(binding);
+        }
+        while (!pending.isEmpty()) {
+            Binding binding = pending.removeFirst();
+            if (!(binding.target() instanceof CommandTarget target)) return true;
+            if (!reached.add(target.component())) continue;
+            ir.bindings().stream().filter(next -> next.sourceComponent().equals(target.component()))
+                    .forEach(pending::add);
+        }
+        return false;
+    }
+
+    /**
+     * ADR-066 D8: whether {@code eventId} is one of the component's after-commit events, recorded by its own
+     * {@code apply} and drained from its queue, rather than a native event of a kernel decision.
+     */
+    public boolean afterCommitEvent(String component, String eventId) {
+        return kernel(component).afterCommitEvents().stream().anyMatch(event -> event.eventId().equals(eventId));
+    }
+
+    /** ADR-066 D8: each component's after-commit event ids that at least one binding of this program subscribes to. */
+    public Map<String, Set<String>> afterCommitSubscriptions() { return afterCommitSubscriptions; }
 
     /** The validated admission rules of this program. */
     BindingRules rules() { return rules; }
@@ -569,7 +619,9 @@ public final class BindingProgram {
         kernel(component);
         if (BASELINE.equals(eventId)) return Map.of("topic", Type.TEXT, "sender", Type.BYTES,
                 "messageId", Type.BYTES, "body", Type.BYTES, "bodyHash", Type.BYTES, "bodyLength", Type.INTEGER);
-        var events = kernel(component).events().stream().filter(event -> event.eventId().equals(eventId)).toList();
+        var declared = new ArrayList<>(kernel(component).events());
+        declared.addAll(kernel(component).afterCommitEvents());
+        var events = declared.stream().filter(event -> event.eventId().equals(eventId)).toList();
         if (events.size() != 1) throw invalid("UNKNOWN_EVENT", "unknown or duplicate event: " + eventId);
         Map<String, Type> result = new LinkedHashMap<>();
         events.getFirst().fields().forEach(field -> result.put(field.name(), Type.valueOf(field.type().name())));
@@ -621,6 +673,13 @@ public final class BindingProgram {
                     BindingValidationException.Context.part("source-event"));
         }
         Scoped<Type> schema = bindingScope(eventSchema);
+        // ADR-066 D8 step 4: no cascade sourced from an after-commit event crosses a topic's writer policy; the
+        // engine also checks every descendant edge at execution.
+        if (binding.crossesTopicPolicy() && afterCommitEvent(binding.sourceComponent(), binding.eventId())) {
+            throw BindingValidationException.annotate(invalid("AFTER_EVENT_TOPIC_POLICY_CROSSING",
+                    "a binding on an after-commit event cannot cross a topic writer policy"),
+                    BindingValidationException.Context.part("source-event"));
+        }
         int lookups = 0;
         for (int index = 0; index < binding.conditions().size(); index++) {
             var clause = binding.conditions().get(index);

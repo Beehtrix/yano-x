@@ -40,4 +40,38 @@ interface AppPeerLink {
 
     /** Transport in use right now — surfaced in status ("shared", "dedicated", ...). */
     String transport();
+
+    /**
+     * Outbound queue depths of this link right now (ADR-060), node-local and for status and metrics only:
+     * {@code agentQueue} (the protocol-100 agent's ordinary lane), {@code priorityLane} (its consensus and anchor
+     * lane), {@code heldBack} (ordinary messages waiting for room, in order), {@code replayQueue} (the reconnect
+     * cache) and {@code rejectedQueueFull} (copies the agent refused for a full lane). Zero when nothing is up.
+     */
+    default QueueStatus queueStatus() {
+        return QueueStatus.EMPTY;
+    }
+
+    /** One link's outbound queue depths; see {@link #queueStatus()}. */
+    record QueueStatus(int agentQueue, int priorityLane, int heldBack, int replayQueue, long rejectedQueueFull) {
+        static final QueueStatus EMPTY = new QueueStatus(0, 0, 0, 0, 0);
+
+        static QueueStatus ofAgent(com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.AppMsgSubmissionAgent agent,
+                                   int heldBack, int replayQueue) {
+            if (agent == null) {
+                return new QueueStatus(0, 0, heldBack, replayQueue, 0);
+            }
+            return new QueueStatus(AgentOffer.ordinaryQueueSize(agent), agent.getPriorityQueueSize(), heldBack,
+                    replayQueue, agent.getRejectedQueueFullCount());
+        }
+
+        java.util.Map<String, Object> toStatus() {
+            java.util.Map<String, Object> status = new java.util.LinkedHashMap<>();
+            status.put("agentQueue", agentQueue);
+            status.put("priorityLane", priorityLane);
+            status.put("heldBack", heldBack);
+            status.put("replayQueue", replayQueue);
+            status.put("rejectedQueueFull", rejectedQueueFull);
+            return status;
+        }
+    }
 }

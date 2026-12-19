@@ -38,7 +38,7 @@ class ConsensusProfileGuardTest {
             byte[] root = trie.getRootHash();
             AppBlock block = block(root);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), root, batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), root, batch);
             }
 
             assertThatCode(() -> guard.verifyRetained(ledger, config.chainId()))
@@ -64,12 +64,40 @@ class ConsensusProfileGuardTest {
         }
     }
 
+    /**
+     * ADR-073 T11, D9: a store written by the build before the sequencer binding holds the marker of the profile
+     * without it (these bytes without the sequencer tail), which no longer decodes and no longer matches.
+     */
+    @Test
+    void rejectsAMarkerWrittenBeforeTheSequencerBinding(@TempDir Path directory) {
+        AppChainConfig config = config();
+        AppChainConsensusProfile profile = EffectsSettings.from(config).consensusProfile(config);
+        assertThat(profile.sequencerMode()).isEqualTo("fixed");
+        assertThat(profile.fixedProposer()).isEqualTo("11".repeat(32));
+        byte[] unbound = AppChainConsensusProfileCommitment.encode(profile.withSequencer("", ""));
+        byte[] base = java.util.Arrays.copyOf(unbound, unbound.length - 2); // no mode length, no proposer length
+        assertThatThrownBy(() -> AppChainConsensusProfileCommitment.decode(base))
+                .isInstanceOf(IllegalArgumentException.class);
+        try (AppLedgerStore ledger = ledger(directory)) {
+            MpfTrie trie = new MpfTrie(ledger.mpfNodeStore());
+            TestStateCommitments.writer(trie).put(AppChainConsensusProfileCommitment.markerKey(), base);
+            byte[] root = trie.getRootHash();
+            AppBlock block = block(root);
+            try (WriteBatch batch = new WriteBatch()) {
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), root, batch);
+            }
+            assertThatThrownBy(() -> new ConsensusProfileGuard(profile).verifyRetained(ledger, config.chainId()))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("marker does not match effective local profile");
+        }
+    }
+
     @Test
     void rejectsLegacyRetainedStateWithoutMarker(@TempDir Path directory) {
         try (AppLedgerStore ledger = ledger(directory)) {
             AppBlock block = block(new byte[32]);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
             }
 
             AppChainConfig config = config();

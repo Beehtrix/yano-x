@@ -18,11 +18,14 @@ public final class AuthenticatedMapAuthorizationCli {
                      --public-key <64-hex> --issued-height <n> --deadline-height <n>
                or: ./yano.sh appchain authenticated-map direct-complete <the direct-preimage options>
                      --signature <128-hex>
+               or: ./yano.sh appchain authenticated-map direct-statement-digest --authorization-hex <hex>
                or: ./yano.sh appchain authenticated-map approval-payload --action-hex <hex> --genesis-id <64-hex>
                or: ./yano.sh appchain authenticated-map approval-reference --action-hex <hex> --proposal <id>
                      --indexes <list> --policy <id> --policy-revision <n>
                or: ./yano.sh appchain authenticated-map command --action-hex <hex> [--evidence-hex <hex,...>]
-            Offline: each prints hex and reads no key; sign the direct-preimage output with the actor's key.""";
+            Offline: each prints hex and reads no key; sign the direct-preimage output with the actor's key.
+            direct-statement-digest prints the digest that names a direct authorization once consumed: its
+            replay-window id and its direct-consumption outcome lookup key.""";
     private static final HexFormat HEX = HexFormat.of();
 
     private AuthenticatedMapAuthorizationCli() {
@@ -36,6 +39,7 @@ public final class AuthenticatedMapAuthorizationCli {
             case "action-commitment" -> actionCommitment(options);
             case "direct-preimage" -> direct(options, false);
             case "direct-complete" -> direct(options, true);
+            case "direct-statement-digest" -> statementDigest(options);
             case "approval-payload" -> approvalPayload(options);
             case "approval-reference" -> approvalReference(options);
             case "command" -> command(options);
@@ -82,6 +86,12 @@ public final class AuthenticatedMapAuthorizationCli {
         if (!complete) return HEX.formatHex(unsigned.signingPreimage());
         if (!unsigned.verifyClaimedKey()) throw invalid();
         return HEX.formatHex(unsigned.encode());
+    }
+
+    private static String statementDigest(Map<String, String> options) {
+        requireOnly(options, "--authorization-hex");
+        return HEX.formatHex(AuthenticatedMapAuthorizationContract.MapActorAuthorizationV1
+                .decode(bytes(options, "--authorization-hex")).statementDigest());
     }
 
     private static String approvalPayload(Map<String, String> options) {

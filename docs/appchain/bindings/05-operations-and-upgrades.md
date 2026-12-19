@@ -21,8 +21,8 @@ well-formed command can therefore still fail during execution. The host does
 not invalidate the whole finalized block because one cascade was rejected.
 Its terminal receipt remains, while the source's business changes are rolled back.
 
-Do not retry a finalized rejection using the same message ID: replay returns
-the original receipt. A fresh envelope/ID is a new attempt, not a bypass of
+Do not retry a finalized rejection using the same message ID: a message ID
+finalizes once, so its receipt is terminal. A fresh envelope/ID is a new attempt, not a bypass of
 business idempotency, authorization or one-use approval consumption. A capacity
 failure may succeed in a later block; a bad signature or invalid action needs a
 real correction.
@@ -36,28 +36,27 @@ has every code.
 
 <!-- illustration: command-stop -->
 
-## Find the receipt and its proof key
+## Find the receipt and its proof
 
-Retain the submitted source message ID in your application. Query
-`composite/binding-receipt-v1/<source-message-id-hex>` through the ordinary chain
-query API. The canonical receipt contains the overall result, visited steps,
-emitted events and condition results. A planned step inside a **rejected**
-receipt is not a committed operation.
-
-To discover its physical authenticated key without scanning state:
+Retain the submitted source message ID in your application. A binding receipt
+is an outcome record of source `composite.event-bindings` whose lookup key is
+the source message ID. Read it, with its proof, from the node's outcome route:
 
 ```bash
-./yano.sh appchain bindings receipt-key "$SOURCE_MESSAGE_ID"
+curl "$API/app-chain/chains/$CHAIN/outcomes/composite.event-bindings/$SOURCE_MESSAGE_ID/proof"
 ```
 
-This offline command returns `stateKeyHex` and the receipt/key query paths.
-Alternatively query `composite/binding-receipt-key-v1/<source-message-id-hex>`
-with empty parameters. Its generic query response's `payloadHex` is already the
-raw physical key—do not decode it as a second CBOR value.
+`recordCborHex` is the canonical outcome record; its body is the canonical
+receipt, with the overall result, visited steps, emitted events and condition
+results. A planned step inside a **rejected** receipt is not a committed
+operation. `./yano.sh appchain bindings outcome-route "$SOURCE_MESSAGE_ID"`
+prints the same source, lookup key and route offline.
 
-Key discovery works even if no receipt exists. Request a state proof for the key
-and verify its presence/value against independently trusted chain identity,
-root and finality. It is not enough to trust the same server's claimed root.
+A 404 `NOT_INDEXED` is not an authenticated absence. To trust a receipt, verify
+the response's Merkle path and block-entry state proof (for example with
+`OutcomeProofVerifier`) under a state root you trust from independent chain
+identity, root and finality. It is not enough to trust the same server's
+claimed root.
 An app-final proof is not automatically a Cardano-anchored proof; see
 [anchors and verification](../tutorials/07-anchors-and-verification.md).
 
@@ -76,6 +75,13 @@ An app-final proof is not automatically a Cardano-anchored proof; see
 6. Check event, work, fan-out, receipt and effect bounds. The
    [rejection-code table](../DECLARATIVE_BINDINGS.md#why-did-a-binding-not-fire)
    distinguishes them.
+7. For an after-commit event (a deposit recorded, a payout confirmed), the
+   source is the queued event, not a message: query its receipt under
+   `blake2b-256("after" ‖ componentId ‖ u64(eventId))`. A budget-stopped event
+   fires in a later block. A non-zero `afterDropped` in the workflow's
+   operational status means the queue was full and the event was dropped (the
+   state change itself committed); see
+   [owned topics and after-commit events](../DECLARATIVE_BINDINGS.md#owned-topics-and-after-commit-events).
 
 Reproduce with the exact document/IR, plugin catalog and explicit context, using
 appropriate pre-block state, message order and height. For multi-block rehearsals,
@@ -182,13 +188,16 @@ from the same trusted deployment records as the profiles.
 
 Success means byte-exact profile reconstruction only. It does not prove replay,
 binary semantic equivalence, migration safety, historical proof correctness or
-effect-result compatibility. The current stock provider executes version 1.2.0,
-and IR or receipts written before ADR-031.3 (versions 1.1.0 and 1.0.0) fail decode
-with a "predates ADR-031.3" error. ADR-031.4 then changed the rule layout in
-place without changing that version: IR whose admission rules were written
-before it, and receipts that record a rule failure, fail decode with a
-"predates ADR-031.4" error. Re-create such experimental chains from their YAML;
-do not upgrade them in place or rewrite their identity markers. The
+effect-result compatibility. The current stock provider executes version 1.3.0
+(ADR-066: owned topics, the `afterEventsPerBlock` limit and after-commit
+events). IR or receipts written before ADR-031.3 (versions 1.1.0 and 1.0.0) fail
+decode with a "predates ADR-031.3" error. ADR-031.4 changed the rule layout in
+place: IR whose admission rules were written before it, and receipts that record
+a rule failure, fail decode with a "predates ADR-031.4" error. Any IR written
+before ADR-066, version 1.2.0 included, fails decode with a "predates ADR-066"
+error. Every declarative chain that predates ADR-066 must be re-created from its
+YAML with this release; do not upgrade it in place or rewrite its identity
+markers. The
 [upgrade reference](../DECLARATIVE_BINDINGS_UPGRADES.md#check-a-candidate-bundle-set-without-touching-retained-state)
 steps through what `profile-check` does.
 
@@ -197,7 +206,7 @@ steps through what `profile-check` does.
 - Archive the exact host/X artifacts, plugin catalog, YAML, IR, canonical
   profiles, sealed `<app>.chain` file and deployment identity; keep key
   custody separate.
-- Test accepted and rejected cascades, authorization failures, replay and
+- Test accepted and rejected cascades, authorization failures and
   independent receipt proofs with your real command codecs.
 - Compare finalized heights, roots and profile identities across members;
   exercise catch-up, restart and historical reads.

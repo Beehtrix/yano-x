@@ -26,9 +26,11 @@ class FeedGenesisTest {
         TrustRegistryGenesis.Descriptor descriptor = FeedGenesis.demo(FeedGenesis.DEFAULT_CHAIN_ID);
         assertThat(descriptor.actors()).extracting(TrustRegistryGenesis.Actor::id)
                 .containsExactlyElementsOf(FeedGenesis.DEMO_ACTOR_IDS);
-        AuthenticatedMapContract.Genesis first = FeedGenesis.genesis(descriptor, MEMBERS, 2);
+        AuthenticatedMapContract.Genesis first = FeedGenesis.genesis(descriptor, MEMBERS, 2,
+                "fixed", MEMBERS.getFirst());
         AuthenticatedMapContract.Genesis second = FeedGenesis.genesis(
-                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2);
+                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2,
+                        "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(second))
                 .isEqualTo(AuthenticatedMapContract.genesisId(first));
         assertThat(FeedStarterProfile.matches(first)).isTrue();
@@ -49,11 +51,12 @@ class FeedGenesisTest {
                 HEX.parseHex(settings.get("machines.authenticated-map.genesis-cbor-hex")));
         assertThat(FeedStarterProfile.matches(decoded)).isTrue();
 
-        AuthenticatedMapContract.Genesis different = FeedGenesis.genesis(descriptor, MEMBERS, 3);
+        AuthenticatedMapContract.Genesis different = FeedGenesis.genesis(descriptor, MEMBERS, 3,
+                "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(different))
                 .isNotEqualTo(AuthenticatedMapContract.genesisId(first));
         AuthenticatedMapContract.Genesis registry = TrustRegistryGenesis.genesis(
-                TrustRegistryGenesis.demo(FeedGenesis.DEFAULT_CHAIN_ID), MEMBERS, 2);
+                TrustRegistryGenesis.demo(FeedGenesis.DEFAULT_CHAIN_ID), MEMBERS, 2, "fixed", MEMBERS.getFirst());
         assertThat(FeedStarterProfile.matches(registry)).isFalse();
     }
 
@@ -82,7 +85,7 @@ class FeedGenesisTest {
                 List.of(new TrustRegistryGenesis.InitialIssuer("issuer-x",
                         new TrustRegistryValues.IssuerValue("f", List.of(), 1, 0))),
                 List.of());
-        assertThatThrownBy(() -> FeedGenesis.genesis(withIssuer, MEMBERS, 2))
+        assertThatThrownBy(() -> FeedGenesis.genesis(withIssuer, MEMBERS, 2, "fixed", MEMBERS.getFirst()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no initial issuers");
     }

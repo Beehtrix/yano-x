@@ -79,7 +79,7 @@ class TypedViewsCharacterizationTest {
         var message = recordTo("a", 1, note);
         harness.apply(1, List.of(message));
         return new Outcome(harness.receipt(message), harness.evaluationWork(),
-                harness.workflow.get(message.getMessageId()).orElseThrow());
+                harness.receiptBytes(message.getMessageId()).orElseThrow());
     }
 
     private static CascadeHarness.RecordKernel roles(List<String> roles) {

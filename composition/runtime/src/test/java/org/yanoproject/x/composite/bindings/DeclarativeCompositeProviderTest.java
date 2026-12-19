@@ -12,6 +12,7 @@ import org.yanoproject.x.composite.contracts.BindingExpressionV1;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
 import org.yanoproject.x.composite.contracts.BindingSourceV1;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
+import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
 import org.yanoproject.x.framework.api.appchain.AppChainConsensusProfile;
 import org.yanoproject.x.framework.api.appchain.AppChainInfo;
 import org.yanoproject.x.framework.api.appchain.AppChainMembershipEpoch;
@@ -29,6 +30,8 @@ import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,32 +44,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DeclarativeCompositeProviderTest {
     @Test
-    void receiptKeyQueryExposesExactStablePhysicalKeyWithoutClaimingPresence() {
+    void bindingReceiptsAreNotServedByQueries() {
+        // ADR-071 D2: receipts are outcome records, served by the framework outcome route, not read from state.
         var machine = new DeclarativeCompositeProvider().create(new Context(document(1, "records.v1")));
-        byte[] id = new byte[32];
-        id[0] = 42;
-        String suffix = HexFormat.of().formatHex(id);
-        byte[] expected = CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, id);
-        Map<String, byte[]> values = new LinkedHashMap<>();
         AppQueryContext state = new AppQueryContext() {
             @Override public long committedHeight() { return 1; }
             @Override public byte[] stateRoot() { return new byte[32]; }
-            @Override public Optional<byte[]> get(byte[] key) {
-                return Optional.ofNullable(values.get(HexFormat.of().formatHex(key)));
-            }
+            @Override public Optional<byte[]> get(byte[] key) { return Optional.empty(); }
         };
-        String keyPath = "composite/binding-receipt-key-v1/" + suffix;
-        assertThat(machine.query(keyPath, new byte[0], state)).containsExactly(expected);
-        assertThat(machine.query("composite/binding-receipt-v1/" + suffix, new byte[0], state)).isEmpty();
-        values.put(HexFormat.of().formatHex(expected), new byte[]{1, 2, 3});
-        assertThat(machine.query(keyPath, new byte[0], state)).containsExactly(expected);
-        assertThat(machine.query("composite/binding-receipt-v1/" + suffix, new byte[0], state))
-                .containsExactly(1, 2, 3);
-        assertThatThrownBy(() -> machine.query(keyPath, new byte[]{1}, state))
-                .isInstanceOf(AppQueryException.class);
-        for (String invalid : List.of("", "00", "z".repeat(64), "00".repeat(33))) {
-            assertThatThrownBy(() -> machine.query("composite/binding-receipt-key-v1/" + invalid,
-                    new byte[0], state)).isInstanceOf(AppQueryException.class);
+        String suffix = "2a" + "00".repeat(31);
+        for (String path : List.of("composite/binding-receipt-v1/" + suffix,
+                "composite/binding-receipt-key-v1/" + suffix)) {
+            assertThatThrownBy(() -> machine.query(path, new byte[0], state))
+                    .isInstanceOfSatisfying(AppQueryException.class,
+                            failure -> assertThat(failure.code()).isEqualTo(AppQueryException.Code.UNSUPPORTED));
         }
     }
 
@@ -85,8 +76,8 @@ class DeclarativeCompositeProviderTest {
         var provider = new DeclarativeCompositeProvider();
         var original = (CompositeStateMachine) provider.create(new Context(document(1, "records.v1")));
         assertThat(original.profile().schemaVersion()).isEqualTo(2);
-        assertThat(original.profile().profileVersion()).isEqualTo("1.2.0");
-        assertThat(original.profile().workflows().getFirst().semanticVersion()).isEqualTo("1.2.0");
+        assertThat(original.profile().profileVersion()).isEqualTo("1.3.0");
+        assertThat(original.profile().workflows().getFirst().semanticVersion()).isEqualTo("1.3.0");
         byte[] committed = original.profile().canonicalBytes();
         AppStateReader retained = new AppStateReader() {
             @Override public Optional<byte[]> get(byte[] key) {
@@ -121,6 +112,21 @@ class DeclarativeCompositeProviderTest {
         assertThatThrownBy(() -> new DeclarativeCompositeProvider().create(fixture))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("binding changes require a new workflow generation height");
+    }
+
+    @Test
+    void aReplacementOfAConfigurationPinnedComponentMustKeepItsConfiguration() {
+        var changed = new Context(pinned(1), pinned(5));
+        changed.configurationIds.addAll(List.of("aa", "bb"));
+        assertThatThrownBy(() -> new DeclarativeCompositeProvider().create(changed))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("component records generations at heights 1 and 5 have different"
+                        + " asset-payments settings")
+                .hasMessageContaining("could not restart");
+        var kept = new Context(pinned(1), pinned(5));
+        kept.configurationIds.addAll(List.of("aa", "aa"));
+        assertThatCode(() -> new DeclarativeCompositeProvider().create(kept)).doesNotThrowAnyException();
+        assertThat(kept.constructions).isEqualTo(2);
     }
 
     @Test
@@ -176,8 +182,16 @@ class DeclarativeCompositeProviderTest {
                 List.of(), BindingIrV1.Limits.DEFAULT, generation);
     }
 
+    /** A generation of a component whose machine pins its configuration at creation. */
+    private static BindingIrV1 pinned(long fromHeight) {
+        return new BindingIrV1(List.of(new BindingIrV1.Component("records", "asset-payments", "records.v1", Map.of(),
+                0, fromHeight)), List.of(), BindingIrV1.Limits.DEFAULT, fromHeight);
+    }
+
     private static final class Context implements AppStateMachineContext {
         private final Map<String, String> settings = new LinkedHashMap<>();
+        /** The manifest configuration id of each construction in turn; the default manifest when empty. */
+        private final Deque<String> configurationIds = new ArrayDeque<>();
         private int constructions;
         private AppStateMachineContext child;
         Context(BindingIrV1... documents) {
@@ -204,8 +218,16 @@ class DeclarativeCompositeProviderTest {
             return Optional.of((id, context) -> {
                 constructions++;
                 child = context;
+                String configurationId = configurationIds.poll();
                 return new AppStateMachine() {
-                    @Override public String id() { return "ordered-log"; }
+                    // The production contract: the resolver returns the machine it was asked for.
+                    @Override public String id() { return id; }
+                    @Override public AppCapabilityManifest capabilityManifest() {
+                        if (configurationId == null) return AppCapabilityManifest.application(id);
+                        return AppCapabilityManifest.builder(id, "1.0.0").component(new AppCapabilityManifest.Component(
+                                id, "1.0.0", configurationId, "application/v1", List.of(), List.of(),
+                                AppCapabilityManifest.Origin.INTRINSIC)).build();
+                    }
                     @Override public Optional<TransitionKernel<?, ?>> transitionKernel() {
                         return Optional.of(new OrderedLogKernel());
                     }

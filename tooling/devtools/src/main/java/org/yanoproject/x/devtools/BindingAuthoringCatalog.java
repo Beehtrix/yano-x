@@ -174,32 +174,9 @@ final class BindingAuthoringCatalog {
             List<String> selectors = session.selectors();
             if (selectors.size() > MAX_SELECTORS) throw new IllegalArgumentException("catalog selector limit exceeded");
             catalog.put("selectors", selectors.stream().map(selector -> selector(session, selector)).toList());
-            // Plan every probe first so the instance bound is enforced before any provider is constructed.
-            Map<String, Probe> planned = new LinkedHashMap<>();
-            Map<String, List<String>> componentIds = new LinkedHashMap<>();
-            for (var component : authored) {
-                String key = instanceKey(component.machine(), component.configuration());
-                componentIds.computeIfAbsent(key, ignored -> new ArrayList<>()).add(component.id());
-                planned.putIfAbsent(key, new Probe(component.machine(), component.configuration(), "document",
-                        component));
-            }
             List<String> explicit = new ArrayList<>(requested);
             if (all) explicit.addAll(selectors);
-            for (String machine : explicit) {
-                planned.putIfAbsent(instanceKey(machine, Map.of()), new Probe(machine, Map.of(),
-                        requested.contains(machine) ? "explicit" : "all", null));
-            }
-            if (planned.size() > MAX_INSTANCES) throw new IllegalArgumentException("catalog instance limit exceeded");
-            List<Map<String, Object>> instances = new ArrayList<>();
-            for (var entry : planned.entrySet()) {
-                Probe next = entry.getValue();
-                Map<String, Object> instance = probe(session, next.machine(), next.configuration(), next.basis(),
-                        next.component(), wrapped);
-                List<String> ids = componentIds.get(entry.getKey());
-                if (ids != null) instance.put("componentIds", List.copyOf(ids));
-                instances.add(instance);
-            }
-            catalog.put("instances", instances);
+            catalog.put("instances", instances(session, authored, explicit, requested, wrapped));
             Map<String, Object> effects = new LinkedHashMap<>();
             effects.put("payloadSchemas", "unavailable");
             effects.put("note", "effect types are free text; no effect payload schema is published by this catalog");
@@ -228,6 +205,41 @@ final class BindingAuthoringCatalog {
         value.put("composable", BindingCatalogSession.MACHINE.equals(selector)
                 || !IR_IDENTIFIER.matcher(selector).matches() ? false : null);
         return value;
+    }
+
+    /**
+     * Plans and runs every probe. A document probe constructs its component as the node does, with its authored id
+     * and owned topics in the child context (Codex P5), and those are part of the probe's identity, so two components
+     * of one machine and configuration but different ids or topics are probed separately.
+     */
+    static List<Map<String, Object>> instances(BindingCatalogSession session,
+                                               List<BindingDocumentCompiler.AuthoredComponent> authored,
+                                               List<String> explicit, Set<String> requested, boolean wrapped) {
+        // Plan every probe first so the instance bound is enforced before any provider is constructed.
+        Map<String, Probe> planned = new LinkedHashMap<>();
+        Map<String, List<String>> componentIds = new LinkedHashMap<>();
+        for (var component : authored) {
+            String key = instanceKey(component.machine(), component.configuration(), component.id(),
+                    component.ownedTopics());
+            componentIds.computeIfAbsent(key, ignored -> new ArrayList<>()).add(component.id());
+            planned.putIfAbsent(key, new Probe(component.machine(), component.configuration(), "document",
+                    component));
+        }
+        for (String machine : explicit) {
+            planned.putIfAbsent(instanceKey(machine, Map.of(), null, List.of()), new Probe(machine, Map.of(),
+                    requested.contains(machine) ? "explicit" : "all", null));
+        }
+        if (planned.size() > MAX_INSTANCES) throw new IllegalArgumentException("catalog instance limit exceeded");
+        List<Map<String, Object>> instances = new ArrayList<>();
+        for (var entry : planned.entrySet()) {
+            Probe next = entry.getValue();
+            Map<String, Object> instance = probe(session, next.machine(), next.configuration(), next.basis(),
+                    next.component(), wrapped);
+            List<String> ids = componentIds.get(entry.getKey());
+            if (ids != null) instance.put("componentIds", List.copyOf(ids));
+            instances.add(instance);
+        }
+        return instances;
     }
 
     private record Probe(String machine, Map<String, Object> configuration, String basis,
@@ -260,9 +272,11 @@ final class BindingAuthoringCatalog {
                     "machine selector is not a binding machine identifier", false, location));
             return instance;
         }
+        String componentId = component == null ? null : component.id();
+        List<String> ownedTopics = component == null ? List.of() : component.ownedTopics();
         AppStateMachine constructed;
         try {
-            constructed = session.component(machine, authored);
+            constructed = session.component(componentId, ownedTopics, machine, authored);
         } catch (Throwable failure) {
             rethrowResourceExhaustion(failure);
             instance.put("status", "construction-failed");
@@ -271,7 +285,7 @@ final class BindingAuthoringCatalog {
             return instance;
         }
         try {
-            return describe(instance, constructed, session, machine, authored, location);
+            return describe(instance, constructed, session, machine, authored, location, componentId, ownedTopics);
         } catch (Throwable failure) {
             rethrowResourceExhaustion(failure);
             // A kernel or descriptor callback failed after construction: record it for this probe only.
@@ -302,7 +316,8 @@ final class BindingAuthoringCatalog {
      */
     private static Map<String, Object> describe(Map<String, Object> instance, AppStateMachine constructed,
                                                 BindingCatalogSession session, String machine,
-                                                Map<String, Object> authored, BindingDiagnostic.Location location) {
+                                                Map<String, Object> authored, BindingDiagnostic.Location location,
+                                                String componentId, List<String> ownedTopics) {
         var kernelOption = constructed.transitionKernel();
         if (kernelOption.isEmpty()) {
             instance.put("status", "not-composable");
@@ -333,7 +348,7 @@ final class BindingAuthoringCatalog {
         if (!typedMap(normalized).equals(typedMap(authored))) {
             AppStateMachine normalizedMachine;
             try {
-                normalizedMachine = session.component(machine, normalized);
+                normalizedMachine = session.component(componentId, ownedTopics, machine, normalized);
             } catch (Throwable failure) {
                 rethrowResourceExhaustion(failure);
                 instance.put("status", "construction-failed");
@@ -354,7 +369,9 @@ final class BindingAuthoringCatalog {
         instance.put("applicationVersion", constructed.capabilityManifest().applicationVersion());
         instance.put("status", "available");
         instance.put("normalizedConfiguration", typedMap(normalized));
-        instance.put("events", kernel.events().stream().map(event -> {
+        // ADR-066 D8 (Codex N7): a binding may subscribe to an after-commit event like a native one.
+        instance.put("events", java.util.stream.Stream.concat(kernel.events().stream(),
+                kernel.afterCommitEvents().stream()).map(event -> {
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("eventId", event.eventId());
             value.put("fields", fields(event.fields()));
@@ -444,10 +461,12 @@ final class BindingAuthoringCatalog {
         return result;
     }
 
-    /** Order-insensitive identity of a machine plus its exact typed authored configuration. */
-    private static String instanceKey(String machine, Map<String, Object> configuration) {
+    /** Order-insensitive identity of a machine, its exact typed authored configuration, its id and owned topics. */
+    private static String instanceKey(String machine, Map<String, Object> configuration, String componentId,
+                                      List<String> ownedTopics) {
         try {
-            return machine + "\u0000" + COMPACT.writeValueAsString(typedMap(configuration));
+            return machine + "\u0000" + COMPACT.writeValueAsString(typedMap(configuration)) + "\u0000"
+                    + (componentId == null ? "" : componentId) + "\u0000" + String.join("\u0000", ownedTopics);
         } catch (JsonProcessingException impossible) {
             throw new IllegalStateException(impossible);
         }

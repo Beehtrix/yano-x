@@ -16,7 +16,8 @@
   import { assessProofBinding } from '$lib/appchain/proof-verification';
   import {
     ACTOR_COMMAND_TOPIC, AUTHMAP_API_VERSION, AUTHMAP_COMMAND_TOPIC,
-    assertAuthMapEnvelope, assertPendingEnvelope, authorizationLabel,
+    assertAuthMapEnvelope, assertOutcomeEnvelope, assertPendingEnvelope, authorizationLabel,
+    commandResultLookupKey, directConsumptionLookupKey, receiptLookupKey,
     decodeEntryRecordValue, directSubmitAllowed, encodeBasicEnvelopeHex,
     encodeCommandHex, entryStatusLabel,
     governedCliHint, isAuthenticatedMapChain, isHex, OP_COMPARE_AND_SET, OP_PUT,
@@ -121,8 +122,7 @@
   let commandResultInput = '';
   let commandResult: AuthMapEnvelope<AuthMapCommandResultRecord> | null = null;
   let governanceError = '';
-  let directConsumptionActor = '';
-  let directConsumptionId = '';
+  let directConsumptionDigest = '';
   let directConsumption: AuthMapEnvelope<AuthMapDirectConsumptionRecord> | null = null;
 
   // Proofs view
@@ -243,6 +243,18 @@
     return envelope;
   }
 
+  /**
+   * ADR-071: receipts and direct consumptions are outcome records of the map, and a
+   * role command result is an outcome record of its component; each has a composed proof.
+   */
+  async function outcomeGet<T>(path: string, lookupKey: string, signal?: AbortSignal,
+                               source?: string): Promise<AuthMapEnvelope<T>> {
+    if (!api) throw new Error('API unavailable');
+    const envelope = await api.authenticatedMapDomain<AuthMapEnvelope<T>>(path, query(), signal);
+    assertOutcomeEnvelope(envelope, selectedChain, lookupKey, source);
+    return envelope;
+  }
+
   async function roleGet<T>(path: string, extra: Record<string, string> = {},
                             signal?: AbortSignal): Promise<AuthMapEnvelope<T>> {
     if (!api) throw new Error('API unavailable');
@@ -276,10 +288,10 @@
     try {
       const id = receiptInput.trim();
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Receipt lookup requires a 32-byte message ID');
-      receipt = await mapGet<AuthMapReceiptRecord>(`authenticated-map/receipts/${id}`);
+      receipt = await outcomeGet<AuthMapReceiptRecord>(`authenticated-map/receipts/${id}`, receiptLookupKey(id));
     } catch (cause) {
       receiptError = cause instanceof ApiError && cause.status === 404
-        ? 'No receipt is retained for that message.'
+        ? 'This node has no receipt indexed for that message.'
         : apiFailureMessage(cause, 'Receipt lookup failed');
     }
   }
@@ -404,9 +416,8 @@
         if (tracking.finalizedHeight !== null && !tracking.receipt && !tracking.commandResult) {
           if (tracking.topic === AUTHMAP_COMMAND_TOPIC) {
             try {
-              const envelope = await mapGet<AuthMapReceiptRecord>(
-                `authenticated-map/receipts/${tracking.messageId}`);
-              if (envelope.record.presence === 1) tracking.receipt = envelope;
+              tracking.receipt = await outcomeGet<AuthMapReceiptRecord>(
+                `authenticated-map/receipts/${tracking.messageId}`, receiptLookupKey(tracking.messageId));
             } catch (cause) {
               if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
             }
@@ -414,8 +425,9 @@
             const component = tracking.topic === ACTOR_COMMAND_TOPIC
               ? 'domain-actors' : 'role-approvals';
             try {
-              tracking.commandResult = await mapGet<AuthMapCommandResultRecord>(
-                `authenticated-map/command-results/${component}/${tracking.messageId}`);
+              tracking.commandResult = await outcomeGet<AuthMapCommandResultRecord>(
+                `authenticated-map/command-results/${component}/${tracking.messageId}`,
+                commandResultLookupKey(tracking.messageId), undefined, component);
             } catch (cause) {
               if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
             }
@@ -557,13 +569,13 @@
     actorsError = '';
     directConsumption = null;
     try {
-      const id = directConsumptionId.trim();
-      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Authorization ID must be 32-byte hex');
-      directConsumption = await mapGet<AuthMapDirectConsumptionRecord>(
-        `authenticated-map/direct-consumptions/${encodeURIComponent(directConsumptionActor.trim())}/${id}`);
+      const digest = directConsumptionDigest.trim();
+      if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('Statement digest must be 32-byte hex');
+      directConsumption = await outcomeGet<AuthMapDirectConsumptionRecord>(
+        `authenticated-map/direct-consumptions/${digest}`, directConsumptionLookupKey(digest));
     } catch (cause) {
       actorsError = cause instanceof ApiError && cause.status === 404
-        ? 'That direct authorization has not been consumed.'
+        ? 'This node has no indexed consumption for that digest.'
         : apiFailureMessage(cause, 'Consumption lookup failed');
     }
   }
@@ -600,11 +612,12 @@
     try {
       const id = commandResultInput.trim();
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Command result lookup requires a 32-byte message ID');
-      commandResult = await mapGet<AuthMapCommandResultRecord>(
-        `authenticated-map/command-results/${commandResultComponent}/${id}`);
+      commandResult = await outcomeGet<AuthMapCommandResultRecord>(
+        `authenticated-map/command-results/${commandResultComponent}/${id}`,
+        commandResultLookupKey(id), undefined, commandResultComponent);
     } catch (cause) {
       governanceError = cause instanceof ApiError && cause.status === 404
-        ? 'No command result is retained for that message.'
+        ? 'This node has no command result indexed for that message.'
         : apiFailureMessage(cause, 'Command result lookup failed');
     }
   }
@@ -852,8 +865,10 @@
             <div class="mt-2"><span class="text-slate-500">Action commitment</span>
               <CopyValue value={receipt.record.actionCommitment} width={48} label="action commitment" /></div>
           {/if}
-          <div class="mt-2"><span class="text-slate-500">Proof key</span>
-            <CopyValue value={receipt.proofKey ?? ''} width={48} label="receipt proof key" /></div>
+          <div class="mt-2 text-slate-500">Outcome record of block {receipt.outcomeProof?.height ?? '-'},
+            ordinal {receipt.outcomeProof?.ordinal ?? '-'} of {receipt.outcomeProof?.count ?? '-'}, served with an
+            outcome proof under the root at height {receipt.outcomeProof?.stateHeight ?? '-'} (not verified in this
+            browser)</div>
         </div>
       {/if}
     </section>
@@ -1046,9 +1061,7 @@
         {/if}
         <h3 class="mt-6 text-sm font-semibold">Direct consumption lookup</h3>
         <form class="mt-2 grid gap-2" onsubmit={(event) => { event.preventDefault(); void lookupDirectConsumption(); }}>
-          <input bind:value={directConsumptionActor} placeholder="actor ID" autocomplete="off" spellcheck="false"
-                 class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs" />
-          <input bind:value={directConsumptionId} placeholder="authorization ID (64 hex)" autocomplete="off" spellcheck="false"
+          <input bind:value={directConsumptionDigest} placeholder="statement digest (64 hex)" autocomplete="off" spellcheck="false"
                  class="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs" />
           <div><button class="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400">Check consumption</button></div>
         </form>
@@ -1056,6 +1069,7 @@
           <div class="mt-3 text-xs">
             <span class="badge badge-ok">consumed at height {directConsumption.record.appliedHeight}</span>
             <span class="badge ml-1">{directConsumption.record.policyId} r{directConsumption.record.policyRevision}</span>
+            <span class="badge ml-1">{directConsumption.record.actorId}</span>
             <div class="mt-2"><span class="text-slate-500">Action commitment</span>
               <CopyValue value={directConsumption.record.actionCommitment} width={44} label="action commitment" /></div>
           </div>
@@ -1339,9 +1353,12 @@
           </dl>
           {#if proofPanel.proof.finalityCertificate}
             <div class="mt-3 text-slate-500">Finality certificate scheme
-              <code>{String((proofPanel.proof.finalityCertificate as { scheme?: unknown }).scheme ?? '-')}</code> ·
-              {Array.isArray((proofPanel.proof.finalityCertificate as { signatures?: unknown[] }).signatures)
-                ? ((proofPanel.proof.finalityCertificate as { signatures?: unknown[] }).signatures?.length ?? 0) : 0} member signatures</div>
+              <code>{String(proofPanel.proof.finalityCertificate.scheme ?? '-')}</code> ·
+              {#if typeof proofPanel.proof.finalityCertificate.view === 'number'}
+                certified in view <code>{proofPanel.proof.finalityCertificate.view}</code> ·
+              {/if}
+              {Array.isArray(proofPanel.proof.finalityCertificate.signatures)
+                ? proofPanel.proof.finalityCertificate.signatures.length : 0} member signatures</div>
           {/if}
           {#if proofPanel.message}<div class="mt-2 text-slate-400">{proofPanel.message}</div>{/if}
         </div>

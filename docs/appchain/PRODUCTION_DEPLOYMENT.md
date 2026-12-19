@@ -87,6 +87,230 @@ Each node keeps its own node directory. Back up its key and its authoritative st
 retention policy for proofs and history before you need one. Historical answers need proof retention: a verifier asking
 about height H needs the node to still hold it.
 
+**Choose a storage tier for each node.** The tier decides what a node keeps of trie versions, block bodies, message ids
+and outcome records. It is node-local and never part of the chain identity, so members of one chain may use different
+tiers. Set `storage.tier` under the chain's item of `yano.app-chain.chains` in the node's `config/local.yaml`; it takes
+effect at the next start (see the [configuration reference](../site/reference-configuration.md#storage-tiers) for the
+nesting).
+
+| Tier | What it keeps | Disk |
+|---|---|---|
+| `archive` (default) | Trie versions in a window behind the tip (`state.proof-pruning.retain-heights`, default 2,000 heights) plus anchored versions; every block, message id and outcome record; a write record of each block's state changes, queued for the state history archive (ADR-076) | Old trie versions are removed; block history still grows; the write-record queue is bounded |
+| `prune-proofs` | As `archive`, with a default window of 10,000 heights and no write records | Old trie versions are removed; block history still grows |
+| `prune-history` | As `prune-proofs`, and block bodies, message ids and outcome records only for `retention.keep-blocks` (default 10,000) below the last anchored height | Old trie versions and old history are removed |
+
+- Run an `archive` node for each chain. Without one, block bodies, message ids and outcome records outside every
+  node's window are gone. History below a `prune-history` window and an
+  [archive replay](../site/reference-rest-api.md#archive-replay) come from an archive. L1 epoch observers require
+  `archive`.
+- A `prune-history` node serves catching-up peers only above its history window. Name the archive in
+  `storage.archive-peers`; without one, the node reports a warning in its status. New members catch up
+  from an `archive` or `prune-proofs` peer, or from a snapshot (static chains after a membership change:
+  snapshot only, see the app-chain user guide §14.2).
+- Pruned history is never restored in place. A node that pruned it does not restart in a tier that keeps more;
+  restore it from an archive.
+- `retain-heights` sets how far back a node serves proofs of heights that no anchor references (default 10,000
+  heights in the prune tiers, 2,000 in `archive`). Anchored versions do not depend on it: the anchor targets in
+  flight and the anchored heights from the latest L1-stable anchor on are pinned and recorded in ledger meta, so
+  they survive a restart.
+- An `archive` node queues write records on the ledger volume. The queue is bounded by
+  `storage.history.queue-max-mb` (default 16,384 MiB), and capture keeps `storage.history.min-free-mb` (default
+  4,096 MiB) free. A height that cannot be captured becomes a gap with a skip note under `storage.history` in the
+  status; the chain does not stop. These settings are node-local and need a restart.
+- A sealer thread moves queued records into segments under `storage.history.dir` (default `<ledger path>-history`),
+  every 10,000 heights, 512 MiB of records or 900 seconds by default: canonical CBOR records in ZSTD chunks of at
+  most 16 MiB, written and checked in pure Java with one chunk in memory at a time (no native library, any Linux
+  libc). An archive written before this format (Parquet) is not read and its heights show as gaps: when upgrading a
+  preview node, remove the archive directory or redeploy. Put the directory on a volume with room for the segments;
+  while sealing fails (`FAILED` in the status) the queue grows up to its bound. Stopping the runtime waits for the sealer thread to end: a seal blocked in I/O on a hung archive
+  volume holds the stop, with a warning in the log every 10 seconds.
+- The block-data column families (`app_blocks`, `app_msgs`, `app_outcomes`, `app_query_index`) are compressed with
+  ZSTD in 16 KiB blocks, about 11 % smaller than Snappy. Ledgers written by earlier builds are read as they are and
+  shrink as RocksDB compacts them.
+- A folder thread folds a snapshot of the whole state from sealed segments every
+  `storage.history.snapshot-every-heights` (default 100,000), one chunk in memory per stream, and keeps
+  `storage.history.snapshot-keep` (default 2) plus the newest verified snapshot and its base, and the archive's
+  oldest snapshot when it does not start at height 1. A snapshot holds every live key once (about the size of the
+  live state, compressed), so give the archive volume room for `snapshot-keep` + 3 snapshots on top of the segments;
+  a fold waits for `min-free-mb` free there. The per-block entries (one per height, never changed) are not part of
+  each snapshot: every fold appends only its own interval's entries to `entries/` as shared parts that later
+  snapshots reference by path and SHA-256, and the folder never deletes them, so `entries/` grows with the chain's
+  height (about 108 bytes a height compressed, 3.4 GB a year at one block a second) and every store holds one copy
+  of it. A referenced part that is
+  missing or has the wrong size holds the next fold (`entryPartMissing`, `DEGRADED`) until the folder rewrites it
+  from local segments or `appchain history import` restores it. A part damaged without a change of size is not
+  rewritten by the node: `verify` names it and refuses the snapshots referencing it without marking them bad, and
+  `appchain history import` restores it. If a part is lost after the local segments for its heights were deleted and
+  before any snapshot referencing it reached a store, the fold holds on `entryPartMissing` until those segments are
+  copied back into `segments/`; `appchain history import` cannot help here, because the store holds those heights'
+  segments (so the node reports no gap) and no copy of the part. An archive directory or store prefix holding a snapshot written before entry parts
+  (manifest version 1) is refused by name: start from fresh ones. A fold failure shows `DEGRADED` with `foldFailure` and is retried;
+  commits never wait for it. With a large live state, a lower `snapshot-every-heights` (for example 10,000)
+  shortens historical queries at the cost of more folds.
+- Run `yano.sh appchain history verify --archive <dir> --chain <id> --trust <your node>` on a schedule, for
+  example daily, with `--from` one above the last height the last passing run checked (the default replays from
+  height 1); see [verifying the archive on a schedule](#verifying-the-archive-on-a-schedule). It checks every
+  height and snapshot against your node's roots and marks them verified (retention keeps the newest verified
+  snapshot). It exits non-zero when nothing was checked. The node never verifies its own archive.
+  `appchain history serve` answers
+  historical proofs from the archive, one rebuild at a time; put a proxy or rate limit in front of a public one.
+  `storage.history.public-url` advertises it in `STATE_PRUNED` answers. The tool runs in its own process, reading
+  one chunk at a time, with its scratch RocksDB on `--work`; a cold query materializes its base snapshot on disk
+  (about the live state's size), later ones reuse it. The scratch space is deleted on exit, also when the tool is
+  stopped, and a run deletes what a killed run left; keep `--work` on a local disk, not shared between hosts or
+  containers.
+- `storage.history.stores` names `state-publication-stores` targets to upload the archive to, for example
+  `stores=archive` with `state-publication-stores.s3.targets.archive.endpoint`, `.bucket`, `.access-key-file` and
+  `.secret-key-file`. Only stores that list and read back qualify: an `s3` target with write credentials (the
+  key needs `s3:PutObject`, `s3:GetObject` and `s3:ListBucket` on the bucket) or a `file` target with a
+  `directory`; an `ipfs` or read-only `s3` target stops the start with a message naming
+  `storage.history.stores`, and so does a `file` target whose directory holds the archive directory or lies inside
+  it. A `file` target's directory is made by the first upload, so a volume missing at start shows as an upload
+  failure, not a refused start. Objects go under `v1/<storeNamespace>/history/` (`storeNamespace` is in the status):
+  `segments/`, `snapshots/` and `entries/`, each entry part sent to each store once, before the snapshot manifests
+  that reference it, and again only when the store's listing no longer shows it at its size.
+  An uploader thread sends one object at a time, files first and the manifest last, verifies each file (the
+  store's SHA-256, or a read-back) and only then writes `markers/uploaded/<alias>/`. A store that fails is retried
+  with backoff up to 5 minutes; the status shows `DEGRADED` with `uploadFailure`, while commits, sealing and
+  serving go on and nothing is deleted locally. A local file that does not match its manifest is skipped and
+  reported (`uploadLocalMismatches`, `DEGRADED`) while the other objects go on uploading. Every store is listed
+  again every 10 minutes, so an object removed from or put back into a store shows in coverage within that time.
+  `storage.history.upload-max-mbps` caps the average upload rate in megabits per second (bytes sent plus bytes
+  read back).
+- Local deletion follows one rule. A folded snapshot beyond `snapshot-keep` is derived data and goes, with or
+  without a store. A segment, or a snapshot not folded here, is the only copy until a store holds it; it goes
+  only when `storage.history.local-retention` (`all` by default: never; or a number of heights, or a duration such
+  as `30d`) allows it, it is not the newest segment, it is at or below the newest verified snapshot, and, checked
+  last and immediately before the delete, every store in `stores` returns the manifest and every file with the
+  local copy's size and SHA-256. Without stores none of these is ever deleted. Segments held back only by the
+  verified-snapshot condition show as `awaitingVerifySegments` and `awaitingVerifyBytes` in the status (metrics
+  `yano_appchain_storage_history_awaiting_verify_*`), and never cause a store read: if they grow, verify has not
+  run. A store copy that does not read back equal keeps the local copy and shows as `heldByStoreCheck` and
+  `storeCheckFailure` (`DEGRADED`). A height whose only copy is in a store stays covered; if a store loses a part
+  that no local copy backs, it becomes a gap and the archive `DEGRADED`. Plan the archive volume for the segments
+  of `local-retention` plus those not yet verified.
+- If a verified snapshot is later marked bad and the segments it was folded from are no longer local, the folder
+  cannot refold it: copy those segments (or a good copy of the snapshot) back from the store into `segments/` (or
+  `snapshots/`) under the same names. If the local archive itself is damaged, run `appchain history verify` or
+  `prove` with the store options and without `--archive` to read from the store alone.
+- `storage.history.archive-bodies=true` (optional, `archive` tier of an MPF chain, with at least one store) seals each
+  height's messages into the archive and strips old bodies from RocksDB, keeping ids, outcome records, indexes and
+  message stubs: the node's RocksDB grows by about 0.78 TB a year at 250 million payments a month instead of keeping
+  every body, and each store grows by about 1.58 TB a year (bodies about 0.95 TB, write records about 0.63 TB). A
+  height is stripped only when it is below the newest L1-confirmed anchor less `retention.keep-blocks`, every sink and
+  the cutover hold, and at or below `archivedThrough`: every segment from the body cursor up has a body part this node
+  checked against its own blocks in this run and every store returned with matching checksums. The retention tick
+  strips at most 1,000 blocks or about 250 ms at a time. After a strip, the bodies below the cursor exist only in the
+  stores: protect them as backups. The node then answers those messages with `410 PRUNED` (with `archiveUrl`) and
+  serves no catch-up below the cursor, so name full-body peers (plain `archive` or `prune-proofs`) in
+  `storage.archive-peers` for nodes that replay from genesis; read-back from the archive is planned. Without a store
+  the archive is `DEGRADED` and nothing is stripped; watch `stripHeldBy` and
+  `yano_appchain_storage_history_bodies_strip_held`. A stripped node does not start as plain `archive` or
+  `prune-proofs`; its ledger checkpoint starts `prune-history`, or `archive` with the setting, which strips only after
+  the donor's segments are in its archive (shared store prefix or `appchain history import`). `appchain history
+  block --height <h>` returns archived messages checked against your node's stubs. See the user guide (§13, body
+  archive).
+- A gap (capture suspended, heights below the archive's start, a range lost locally and in every store) keeps the
+  archive `DEGRADED` until it is filled from a **replay archive node**: a separate, non-member node with its own key
+  and node directory, configured for the chain in tier `archive`, started from an empty store or from a ledger
+  snapshot at or below the gap's first height − 1 (never from an archive snapshot), with `peers` that keep every
+  block above that height. It catches up through certified catch-up and seals the same records. Once its
+  `newestSealedHeight` is past the gap, run `yano.sh appchain history import --archive <dir> --from <replay node's
+  archive dir> --chain <id> --trust <your node>` (or the store options instead of `--from`). It copies the segments
+  and snapshots that overlap the gaps your node reports, with the entry parts those snapshots reference, after
+  checking every height they hold against your node's roots, and installs nothing if any check fails; with or without
+  a gap it also restores in place an entry part your snapshots reference that is missing or damaged; the gap closes at the node's next archive check, without a restart.
+  A crash while the objects are renamed in leaves a smaller, valid import, and rerunning `import` completes it.
+  After importing heights below the archive's start, `storage.history.start` and the reported coverage still
+  describe [start, tip], while `prove` and `state` answer below the start. Then run `verify` and retire the replay
+  node. See the user guide (§13, filling a gap).
+- If a queued range is corrupt (a write record that is missing a part or cannot be decoded), sealing stops and the
+  status shows `FAILED` with the reason. Drop those heights with `POST
+  /api/v1/app-chain/chains/<id>/admin/history/drop-unreadable` and body `{"from": <h>, "to": <h>}` (privileged). It
+  refuses unless every height of the range is queued and its record cannot be read, so a readable record is never
+  dropped. The heights become a gap with the skip note `dropped-unreadable`, the archive stays `DEGRADED`, and sealing
+  goes on; fill the gap with `appchain history import` as above. This repairs records only. If RocksDB reports
+  corruption in its own files (for example a block checksum mismatch), the database itself is damaged and may refuse
+  writes: restore the ledger from a backup or a snapshot.
+- A prune pass reads every retained trie node once, then scans the stored nodes and deletes the ones it did not reach.
+  `state.proof-pruning.mark-threads` (1 to 16, default 2) sets how many workers read in parallel: more workers finish
+  the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share. Raise it on disks
+  with IOPS to spare.
+- The first pass after a start runs one `interval-seconds` after the last completed pass, and at least a minute (or
+  the interval, if shorter) after the start, so frequent restarts do not postpone pruning. A stop ends a running pass within a step; what it deleted
+  is unreachable, and the next start runs the pass again. A pass completes only if the node stays up for a whole
+  pass: the mark does not resume across restarts.
+- When upgrading: on its first start with this build, an existing node of an MPF chain on the default `archive` tier
+  runs its first trie prune about 60 seconds after the start. To keep older trie versions through the upgrade, set
+  `state.proof-pruning.retain-heights` before that first start.
+- A query outside a node's windows answers `410` (`STATE_PRUNED` or `PRUNED`). Point clients that need old history at
+  an archive node, and widen `retain-heights` on the nodes that must serve older proofs.
+
+In a scaled-down run of 300,000 payments, trie-version pruning held the trie flat, while keeping every trie version grew it
+linearly. See [sizing and performance](deployment/sizing.md#storage) for the measured figures and their conditions.
+
+### Verifying the archive on a schedule
+
+Local deletion waits for `appchain history verify`: no segment above the newest verified snapshot is deleted,
+and the node never runs verify itself. Run it from the operator's side on a timer, each run starting one above
+the last height the previous passing run checked, so it replays from the snapshot below and checks only what is
+new. The script keeps that height in a file and advances it only after a run that exited 0; after a failure the
+next run checks the same range again. A run when nothing was sealed since the last one exits 1 with
+`Nothing checked` and changes nothing.
+
+```sh
+#!/bin/sh
+# /usr/local/bin/yano-history-verify: verify what was sealed since the last passing run.
+set -u
+STATE=/var/lib/yano/history-verified-through        # last height a passing run checked
+FROM=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+if ! OUT=$(/opt/yano/yano.sh appchain history verify --archive /var/lib/yano/<chain-id>-history \
+        --chain <chain-id> --trust http://127.0.0.1:<port> --from "$FROM" 2>&1); then
+    printf '%s\n' "$OUT" >&2
+    exit 1
+fi
+printf '%s\n' "$OUT"
+TO=$(printf '%s\n' "$OUT" | sed -n 's/^Checked heights [0-9]*\.\.\([0-9]*\) .*/\1/p' | tail -n 1)
+[ -n "$TO" ] && printf '%s\n' "$TO" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+```
+
+Add `--api-key` if your node requires one, and the `--store` options to read from the bucket what the local
+archive no longer holds. With systemd, a oneshot service and a daily timer:
+
+```ini
+# /etc/systemd/system/yano-history-verify.service
+[Unit]
+Description=Verify the Yano X state history archive against the node's roots
+
+[Service]
+Type=oneshot
+User=yano
+ExecStart=/usr/local/bin/yano-history-verify
+Nice=10
+
+# /etc/systemd/system/yano-history-verify.timer
+[Unit]
+Description=Daily state history verify
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl enable --now yano-history-verify.timer`; `systemctl status yano-history-verify` shows
+the last run. With cron, `flock` keeps two runs from overlapping:
+
+```cron
+# /etc/cron.d/yano-history-verify
+30 3 * * * yano flock -n /run/lock/yano-history-verify.lock /usr/local/bin/yano-history-verify >> /var/log/yano/history-verify.log 2>&1
+```
+
+Alert when the timer's last run failed, and on `awaitingVerifyBytes` that keeps growing.
+
 ## 3. Keys and signing
 
 This is where a demonstration differs most from a deployment.
@@ -118,6 +342,24 @@ deliberate act:
 A UI served over HTTPS cannot call a service over plain HTTP. Either serve both over HTTPS, or host
 the UI behind the same reverse proxy as the service so they share an origin.
 
+**Sizing.** For measured throughput, storage per payment, node sizes and a
+worked example, see [sizing and performance](deployment/sizing.md). Set the JVM
+heap explicitly; `appchain start` sets none.
+
+**CPU.** `yano.app-chain.execution.parallel.threads` (default `0`, serial) lets a node apply a block's
+state writes, and read ahead the state it is about to read, on a bounded pool. It is node-local and
+changes no result, so members may differ. Give a node at most about half of its CPU share, for example
+`5` for each of three nodes on a 32-vCPU host. Enable it on a minority of members first. See the user
+guide §7. `yano.app-chain.execution.parallel.mode` (default `off`; inert below `threads: 2`) switches the
+parallel block executor for state machines that opt in; run it as `shadow` (votes the serial result, counts mismatches, never
+trips) before `on`, and keep serial voters in every quorum while it is qualified (ADR-067 §9). With `on`, a
+divergence trips the whole node to serial execution until restart. Keep
+`yano.app-chain.execution.parallel.min-run` at its default (64): a very low value with many short runs
+costs near-quadratic time in a block's writes. See the user guide §7 ("as shipped in M2"). The standalone
+payments ledger opts in (M3); measured through the MPF store it saved applying-thread CPU at 8 threads but
+little wall time, and lost at 1 thread, so leave `mode` at `off` unless your own measurement shows a gain
+(user guide §7, "The payments ledger").
+
 ## 5. Anchoring to Cardano
 
 The demo anchors to a devnet the cluster runs itself. In production, anchoring is what turns
@@ -127,6 +369,12 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
   mainnet only when the operator accepts the cost and the permanence.
 - Anchoring needs a funded wallet key. Keep it in a file the launcher reads, owner-only, outside
   the data directory, and treat it as a production secret. Never pass a seed on a command line.
+- Size the anchor wallet for the chain's real cadence (fee per anchor × anchors per day × days of
+  runway, plus about 5 ADA kept back for script anchors), alert on its runway, and plan who tops
+  it up. A dry wallet stops anchoring, and history stripping and the anchor pins stay at the last
+  confirmed anchor, so the disk grows. Alert from `/q/metrics` or the `appchain` health group;
+  that group is for alerting only and must never back a liveness, readiness or load-balancer probe. See the user guide, [sizing, monitoring and topping up the
+  anchor wallet](../APP_CHAIN_USER_GUIDE.md#sizing-monitoring-and-topping-up-the-anchor-wallet).
 - Only some ledgers need anchoring. Anchor the ones whose evidence must be independently checkable
   later, and leave the rest.
 - Verifiers reach the top trust level by reading the anchor datum from a Cardano source they trust
@@ -150,6 +398,16 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - **Cardano History** answers from the L1 data its node observed. Proofs are pinned to the latest
   L1-confirmed commitment, so its chain must be anchored.
 - **The eUTxO ledger** is experimental and for disposable test funds only.
+- **The payments ledger (`asset-payments`)** pins a data-availability mode in its genesis, and the mode decides
+  whether customers can still exit with every operator gone. Only `published` guarantees that: every anchor advance's
+  state change is published to stores, and members check it before they co-sign. Choose the mode before genesis; it
+  cannot change later. In `published`, each co-signing member names at least one store run independently of the
+  members, such as an auditor's or a regulator's, with `independent=true`; on a mainnet domain the node will not start
+  without one, and a local `file` store never counts. Disclosed state (balances by account, claims, deposits) is
+  public in that mode. See [state publication](STATE_PUBLICATION.md#production-checklist).
+- **The anchor leader** of a payments ledger is custody-relevant for liveness: if no anchor advance or heartbeat
+  lands for `forced.heartbeat-timeout-ms`, anyone can end the domain through exit mode. Prepare a standby member and
+  follow the [leader handover runbook](ANCHOR_LEADER_HANDOVER.md).
 
 ## 8. Before you go live
 
@@ -159,6 +417,10 @@ The demo anchors to a devnet the cluster runs itself. In production, anchoring i
 - TLS terminates in front of every reachable endpoint, and the node API is not among them.
 - Anchoring, if used, has a funded key that is backed up and access-controlled.
 - Retention is decided, backups are tested, and a member can be restored.
+- Each node's storage tier is chosen, each chain has an archive node, and every `prune-history` node names it in
+  `storage.archive-peers`.
+- For a payments ledger: the data-availability mode is chosen and stated to customers; in `published`, an independent
+  store is in place, root age pages an operator, and a leader handover has been rehearsed.
 - Every verifier knows which trust level they require.
 - Each component's classification and its deferred stages are written down where the operator's
   stakeholders can read them.

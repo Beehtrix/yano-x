@@ -2,6 +2,7 @@ package org.yanoproject.x.stdlib;
 
 import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
+import org.yanoproject.x.framework.api.appchain.replay.ReplayWindow;
 import org.yanoproject.x.roles.GovernedCryptoWork;
 import org.yanoproject.x.roles.RoleAuthorizationCapability;
 import org.yanoproject.x.roles.contracts.GovernedAuthorizationLimitsV1;
@@ -18,6 +19,7 @@ import java.util.Set;
 
 /** Stateful direct-role evidence verifier for the final authenticated-map workflow. */
 final class AuthenticatedMapDirectAuthorizer {
+    private static final ReplayWindow DIRECT_WINDOW = AuthenticatedMapContract.directAuthorizationWindow();
     private final byte[] genesisId;
     private final GovernedAuthorizationLimitsV1 limits;
     private final RoleAuthorizationCapability authorization;
@@ -56,7 +58,9 @@ final class AuthenticatedMapDirectAuthorizer {
 
     /**
      * Verifies evidence and constructs map-owned consumption plans after the caller has reserved crypto work.
-     * Readers may be cascade overlays; no authorization record or replay marker is changed by this method.
+     * Readers may be cascade overlays; no authorization record or replay marker is changed by this method. A
+     * direct authorization is consumed into the map's replay window (ADR-071 D6) by the caller, from its
+     * {@link DirectUse}; an approval reference keeps its per-proposal consumption record.
      */
     AuthorizationResult authorizeReserved(
             AuthenticatedMapCommandV1 command,
@@ -68,6 +72,7 @@ final class AuthenticatedMapDirectAuthorizer {
     ) {
 
         List<RoleAuthorizationCapability.ConsumptionPlan> consumptions = new ArrayList<>();
+        List<DirectUse> directUses = new ArrayList<>();
         Set<Integer> governedIndexes = new LinkedHashSet<>();
         List<RoleAuthorizationCapability.DirectFacts> directFacts = new ArrayList<>();
         List<DirectCoverage> directCoverage = new ArrayList<>();
@@ -80,8 +85,9 @@ final class AuthenticatedMapDirectAuthorizer {
                         genesisId,
                         AuthenticatedMapAuthorizationContract.actionCommitment(command.action()),
                         height,
-                        mapState.get(AuthenticatedMapContract.directConsumptionKey(
-                                actor.actorId(), actor.authorizationId())).isPresent(),
+                        // ADR-071 D6: the window holds the statement digest while the statement can still be used.
+                        DIRECT_WINDOW.check(mapState::get, actor.statementDigest(), actor.deadlineHeight(),
+                                height) == ReplayWindow.Admission.REPLAYED,
                         actorState,
                         approvalState);
                 if (!verified.accepted()) {
@@ -100,10 +106,7 @@ final class AuthenticatedMapDirectAuthorizer {
                         facts.organization().revision(),
                         facts.policy().requiredRole(), actor.keyId(),
                         actor.statementDigest(), sha256(actor.signature()));
-                consumptions.add(authorization.planDirectConsumption(verified,
-                        AuthenticatedMapContract.directConsumptionKey(
-                                actor.actorId(), actor.authorizationId()),
-                        receipt.encode()));
+                directUses.add(new DirectUse(actor.statementDigest(), actor.deadlineHeight(), receipt.encode()));
             } else {
                 MapApprovalReferenceV1 approval =
                         (MapApprovalReferenceV1) evidence;
@@ -133,7 +136,7 @@ final class AuthenticatedMapDirectAuthorizer {
             }
         }
         return new AuthorizationResult(AuthenticatedMapContract.ERROR_NONE, governedIndexes, consumptions,
-                directFacts, approvalCount, directCoverage, approvalIndexes);
+                directUses, directFacts, approvalCount, directCoverage, approvalIndexes);
     }
 
     private static int errorCode(RoleAuthorizationCapability.Failure failure) {
@@ -162,6 +165,20 @@ final class AuthenticatedMapDirectAuthorizer {
     }
 
     /**
+     * One verified direct authorization to consume: its statement digest (the replay-window id), its deadline height
+     * (the window expiry) and its encoded {@code DirectConsumptionV1} (the outcome record body).
+     */
+    record DirectUse(byte[] statementDigest, long deadlineHeight, byte[] consumption) {
+        DirectUse {
+            statementDigest = statementDigest.clone();
+            consumption = consumption.clone();
+        }
+
+        @Override public byte[] statementDigest() { return statementDigest.clone(); }
+        @Override public byte[] consumption() { return consumption.clone(); }
+    }
+
+    /**
      * The mutations one verified direct-actor evidence item covers, with that actor's verified records (ADR-031.4
      * write coverage reads them without verifying again).
      */
@@ -176,7 +193,8 @@ final class AuthenticatedMapDirectAuthorizer {
      *
      * @param errorCode map error code, {@code ERROR_NONE} when every evidence item verified
      * @param governedMutationIndexes mutation indexes covered by verified evidence
-     * @param consumptions one-use consumption plans of the verified evidence
+     * @param consumptions one-use consumption plans of the verified approval references
+     * @param directUses the verified direct authorizations to consume into the replay window, in evidence order
      * @param directFacts the verified records of each direct-actor evidence item, in evidence order
      *                    (ADR-031.3 rule facts read them without verifying again)
      * @param approvalCount the number of verified approval-reference evidence items
@@ -187,6 +205,7 @@ final class AuthenticatedMapDirectAuthorizer {
             int errorCode,
             Set<Integer> governedMutationIndexes,
             List<RoleAuthorizationCapability.ConsumptionPlan> consumptions,
+            List<DirectUse> directUses,
             List<RoleAuthorizationCapability.DirectFacts> directFacts,
             int approvalCount,
             List<DirectCoverage> directCoverage,
@@ -195,6 +214,7 @@ final class AuthenticatedMapDirectAuthorizer {
         AuthorizationResult {
             governedMutationIndexes = Set.copyOf(governedMutationIndexes);
             consumptions = List.copyOf(consumptions);
+            directUses = List.copyOf(directUses);
             directFacts = List.copyOf(directFacts);
             directCoverage = List.copyOf(directCoverage);
             approvalIndexes = Set.copyOf(approvalIndexes);
@@ -207,12 +227,12 @@ final class AuthenticatedMapDirectAuthorizer {
                 int approvalCount
         ) {
             return new AuthorizationResult(AuthenticatedMapContract.ERROR_NONE,
-                    indexes, consumptions, directFacts, approvalCount, List.of(), Set.of());
+                    indexes, consumptions, List.of(), directFacts, approvalCount, List.of(), Set.of());
         }
 
         static AuthorizationResult rejected(int errorCode) {
             return new AuthorizationResult(
-                    errorCode, Set.of(), List.of(), List.of(), 0, List.of(), Set.of());
+                    errorCode, Set.of(), List.of(), List.of(), List.of(), 0, List.of(), Set.of());
         }
 
         boolean accepted() {

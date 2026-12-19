@@ -50,7 +50,6 @@ public enum AppLedgerOperatingProfile {
         if (config.l1StabilityDepth() != 0) reject("l1.stability-depth");
         if (config.epochStabilityDepth() != 0) reject("l1.epoch-stability-depth");
         if (config.anchoringEnabled()) reject("anchor.enabled");
-        if (config.retentionEnabled()) reject("retention.enabled");
         if ("rotating".equals(config.pluginSettings().getOrDefault("sequencer.mode", "").trim())) {
             reject("sequencer.mode=rotating (L1 slot clock)");
         }

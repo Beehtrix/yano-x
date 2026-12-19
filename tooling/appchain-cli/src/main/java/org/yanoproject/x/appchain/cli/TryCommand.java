@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -148,9 +149,18 @@ final class TryCommand {
                     .map(message -> message.path("height").asLong()).orElse(0L);
         }
         if (height == 0) throw CliException.notReady("The message was not finalized within a minute");
+        long finalHeight = height;
         for (String operator : OPERATORS) {
             NodeClient view = NodeClient.local(new NodeDir(root.resolve(operator).resolve("yano-node")));
-            JsonNode block = view.get("/api/v1/app-chain/chains/" + chainId + "/blocks/" + height).orElseThrow();
+            // A member that did not collect the commits itself applies the block a moment later, from the
+            // certificate notice or catch-up.
+            Optional<JsonNode> applied = Optional.empty();
+            for (int attempt = 0; attempt < 30 && applied.isEmpty(); attempt++) {
+                applied = view.get("/api/v1/app-chain/chains/" + chainId + "/blocks/" + height);
+                if (applied.isEmpty()) Devnet.sleep(1000);
+            }
+            JsonNode block = applied.orElseThrow(() -> CliException.notReady(
+                    operator + " did not finalize height " + finalHeight + " within 30 seconds"));
             terminal.say(String.format(java.util.Locale.ROOT, "  %-6s height %d  root %s…", operator, height,
                     block.path("stateRoot").asText().substring(0, 16)));
         }

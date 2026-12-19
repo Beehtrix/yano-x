@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.bridge.cardano;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import com.bloxbean.cardano.client.common.cbor.CborSerializationUtil;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.client.crypto.api.SigningProvider;
@@ -165,6 +166,7 @@ public final class SettlementCosigner implements BatchSettlementExecutor.Thresho
     }
 
     private static Transaction wrap(byte[] unsignedBodyCbor) throws Exception {
+        CborBounds.requireWithinInputSize(unsignedBodyCbor);
         TransactionBody body = TransactionBody.deserialize(
                 (co.nstant.in.cbor.model.Map) CborSerializationUtil.deserialize(unsignedBodyCbor));
         return Transaction.builder()

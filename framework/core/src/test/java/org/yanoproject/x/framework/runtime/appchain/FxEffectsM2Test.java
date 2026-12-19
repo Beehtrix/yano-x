@@ -65,6 +65,39 @@ class FxEffectsM2Test {
 
     // ------------------------------------------------------------------
 
+    /** ADR-072 D8: the first product that offers a document serves it; a failing product is skipped; none once closed. */
+    @Test
+    void publicDocument_comesFromTheFirstProductThatOffersItAndNoneOnceClosed(@TempDir Path dir) throws Exception {
+        AppEffectExecutor failing = documentExecutor("doc-failing", name -> {
+            throw new IllegalStateException("not ready");
+        });
+        AppEffectExecutor offering = documentExecutor("doc-offering",
+                name -> name.equals("gateway/manifest") ? java.util.Optional.of("{\"a\":1}")
+                        : java.util.Optional.empty());
+        AppEffectExecutor later = documentExecutor("doc-later", name -> java.util.Optional.of("later"));
+        try (Pipeline pipeline = new Pipeline(dir, noOpMachine(), FX_SETTINGS)) {
+            EffectRuntime runtime = new EffectRuntime(pipeline.store, "fx-chain", runtimeSettings(3),
+                    List.of(failing, offering, later), Map.of(), log());
+            assertThat(runtime.publicDocument("gateway/manifest")).contains("{\"a\":1}");
+            assertThat(runtime.publicDocument("other")).contains("later");
+            runtime.close();
+            assertThat(runtime.publicDocument("gateway/manifest")).isEmpty();
+        }
+    }
+
+    private static AppEffectExecutor documentExecutor(String id,
+                                                      java.util.function.Function<String, java.util.Optional<String>>
+                                                              documents) {
+        return new AppEffectExecutor() {
+            @Override public String id() { return id; }
+            @Override public boolean supports(String effectType) { return false; }
+            @Override public EffectExecution execute(EffectExecutionContext ctx, PendingEffect effect) {
+                throw new AssertionError("owns no effect");
+            }
+            @Override public java.util.Optional<String> publicDocument(String name) { return documents.apply(name); }
+        };
+    }
+
     @Test
     void executorOperations_areSampledOnceAndStatsNeverCallTheProduct(@TempDir Path dir)
             throws Exception {

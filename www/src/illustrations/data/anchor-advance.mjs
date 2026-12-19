@@ -230,7 +230,7 @@ export default {
         'Script-anchor: continuing output drops the thread token or value — refused',
         'Script-anchor: datum identity mismatch — refused',
         'Script-anchor: datum block-hash/state-root differ from MY block {} — refused',
-        'Script-anchor: datum membership/threshold differ from my current epoch — refused',
+        'Script-anchor: datum membership/threshold differ from my current epoch',
         'Co-sign round timed out below threshold (', 'retrying with',
         'refuse to submit if the', 'status.put("walletAddress", walletAddress.getAddress());'] },
     { repo: 'yano-x', path: 'framework/cardano/src/main/java/org/yanoproject/x/framework/cardano/AnchorService.java',

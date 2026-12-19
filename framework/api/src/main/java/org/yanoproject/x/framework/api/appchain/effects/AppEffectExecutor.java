@@ -44,6 +44,15 @@ public interface AppEffectExecutor extends AutoCloseable {
     }
 
     /**
+     * A public, secret-free document this product serves to the chain's domain routes by {@code name} (for example
+     * the asset gateway's deployment manifest, ADR-072 D8), as text; empty when it has none. Node-local: built from
+     * this node's executor settings, never consensus. Called on a request thread; it must be cheap and must not block.
+     */
+    default java.util.Optional<String> publicDocument(String name) {
+        return java.util.Optional.empty();
+    }
+
+    /**
      * Legacy predicate routing. Declarative products are routed exclusively
      * through {@link #effectTypes()}, so this callback is not invoked for a
      * declared type.

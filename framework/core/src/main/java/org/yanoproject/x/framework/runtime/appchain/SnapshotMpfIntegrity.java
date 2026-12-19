@@ -1,5 +1,6 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
@@ -109,6 +110,7 @@ final class SnapshotMpfIntegrity {
 
     private static Node decode(byte[] encoded) {
         try {
+            CborBounds.requireWithin(encoded);
             List<DataItem> values = new CborDecoder(new ByteArrayInputStream(encoded)).decode();
             if (values.size() != 1 || !(values.get(0) instanceof Array array)) throw corrupt("invalid MPF CBOR");
             List<DataItem> fields = array.getDataItems();

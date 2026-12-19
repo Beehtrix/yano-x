@@ -1,5 +1,6 @@
 package org.yanoproject.x.eutxo.ledger;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import com.bloxbean.cardano.client.address.Address;
 import com.bloxbean.cardano.client.address.AddressProvider;
 import com.bloxbean.cardano.client.transaction.spec.TransactionOutput;
@@ -1259,6 +1260,7 @@ public final class EutxoStateMachine implements AppStateMachine {
 
     private static BigInteger mirroredLovelace(EutxoDepositClaim claim) {
         try {
+            CborBounds.requireWithinInputSize(claim.mirroredOutputCbor());
             TransactionOutput output = TransactionOutput.deserialize(
                     com.bloxbean.cardano.client.common.cbor.CborSerializationUtil.deserialize(
                             claim.mirroredOutputCbor()));

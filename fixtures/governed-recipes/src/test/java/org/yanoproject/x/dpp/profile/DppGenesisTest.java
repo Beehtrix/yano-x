@@ -26,9 +26,11 @@ class DppGenesisTest {
         TrustRegistryGenesis.Descriptor descriptor = DppGenesis.demo(DppGenesis.DEFAULT_CHAIN_ID);
         assertThat(descriptor.actors()).extracting(TrustRegistryGenesis.Actor::id)
                 .containsExactlyElementsOf(DppGenesis.DEMO_ACTOR_IDS);
-        AuthenticatedMapContract.Genesis first = DppGenesis.genesis(descriptor, MEMBERS, 2);
+        AuthenticatedMapContract.Genesis first = DppGenesis.genesis(descriptor, MEMBERS, 2,
+                "fixed", MEMBERS.getFirst());
         AuthenticatedMapContract.Genesis second = DppGenesis.genesis(
-                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2);
+                TrustRegistryGenesis.parse(TrustRegistryGenesis.toJson(descriptor)), MEMBERS, 2,
+                        "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(second))
                 .isEqualTo(AuthenticatedMapContract.genesisId(first));
         assertThat(DppStarterProfile.matches(first)).isTrue();
@@ -50,12 +52,13 @@ class DppGenesisTest {
                 HEX.parseHex(settings.get("machines.authenticated-map.genesis-cbor-hex")));
         assertThat(DppStarterProfile.matches(decoded)).isTrue();
 
-        AuthenticatedMapContract.Genesis different = DppGenesis.genesis(descriptor, MEMBERS, 3);
+        AuthenticatedMapContract.Genesis different = DppGenesis.genesis(descriptor, MEMBERS, 3,
+                "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(different))
                 .isNotEqualTo(AuthenticatedMapContract.genesisId(first));
         // The registry's demo genesis under the same members is a different chain identity.
         AuthenticatedMapContract.Genesis registry = TrustRegistryGenesis.genesis(
-                TrustRegistryGenesis.demo(DppGenesis.DEFAULT_CHAIN_ID), MEMBERS, 2);
+                TrustRegistryGenesis.demo(DppGenesis.DEFAULT_CHAIN_ID), MEMBERS, 2, "fixed", MEMBERS.getFirst());
         assertThat(AuthenticatedMapContract.genesisId(registry))
                 .isNotEqualTo(AuthenticatedMapContract.genesisId(first));
         assertThat(TrustRegistryProfile.matches(registry)).isTrue();
@@ -80,7 +83,7 @@ class DppGenesisTest {
                 List.of(new TrustRegistryGenesis.InitialIssuer("issuer-x",
                         new TrustRegistryValues.IssuerValue("f", List.of(), 1, 0))),
                 List.of());
-        assertThatThrownBy(() -> DppGenesis.genesis(withIssuer, MEMBERS, 2))
+        assertThatThrownBy(() -> DppGenesis.genesis(withIssuer, MEMBERS, 2, "fixed", MEMBERS.getFirst()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("no initial issuers");
     }
@@ -97,7 +100,7 @@ class DppGenesisTest {
                         actor.roles(), actor.keyId(), actor.publicKeyHex(), otherChain.keyProofHex())
                         : actor).toList(),
                 demo.authority(), List.of(), List.of());
-        assertThatThrownBy(() -> DppGenesis.genesis(tampered, MEMBERS, 2))
+        assertThatThrownBy(() -> DppGenesis.genesis(tampered, MEMBERS, 2, "fixed", MEMBERS.getFirst()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("maker-a");
     }

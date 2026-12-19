@@ -1,28 +1,22 @@
 package org.yanoproject.x.framework.runtime.appchain;
 
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
-import org.yanoproject.x.framework.api.appchain.AppCapabilityIds;
-import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
-import org.yanoproject.x.framework.api.appchain.proof.ProofSubjectProvider;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageProofSubjectProvider;
 import org.yanoproject.x.framework.api.appchain.transition.OrderedLogKernel;
 import org.yanoproject.x.framework.api.appchain.transition.TransitionKernel;
-import org.yanoproject.x.framework.api.appchain.transition.TransitionPlans;
 
 import java.util.Optional;
 
 /**
  * Built-in default app: an append-only ordered log of opaque messages.
- * For every finalized message it writes
- * {@code key = sha256(namespace || message-id)} →
- * {@code cbor([height, index, topic, sender])}
- * into the state trie — so any consumer can obtain an MPF inclusion proof
- * that a given message was finalized at a given position, verifiable against
- * an anchored state root without trusting the nodes (ADR app-layer/005 D10).
+ *
+ * <p>It writes no state of its own (ADR-071 D4). The chain's per-block entry at
+ * {@code "~yano/finalized-block-messages/v1/block/" || u64be(height)}, which the core kernel writes for every block,
+ * commits each block's message root and count; a message's finality is that entry plus the message's path to the
+ * root, and its content is the block. The proof is the message proof package, checked by
+ * {@code MessageProofVerifier} off-chain or {@code BlockMessageRootOnChainVerifier} on Cardano.</p>
  */
 public final class OrderedLogStateMachine implements AppStateMachine {
 
@@ -40,39 +34,11 @@ public final class OrderedLogStateMachine implements AppStateMachine {
     }
 
     @Override
-    public AppCapabilityManifest capabilityManifest() {
-        FinalizedMessageIndex.Config config = FinalizedMessageIndex.Config.allMessages();
-        return AppCapabilityManifest.builder(ID, "1.0.0")
-                .crossCutting(new AppCapabilityManifest.CrossCutting(
-                        AppCapabilityIds.FINALIZED_MESSAGE, "1.0.0", true,
-                        java.util.HexFormat.of().formatHex(config.digest()),
-                        java.util.Map.of("policy", config.policy().name(),
-                                "maxMessagesPerBlock",
-                                Integer.toString(config.maxMessagesPerBlock()),
-                                "keyNamespace", FinalizedMessageIndex.LOGICAL_NAMESPACE,
-                                "keyDerivation", "sha256(namespace || logical-key)"),
-                        AppCapabilityManifest.Origin.INTRINSIC))
-                .proofSubject(new AppCapabilityManifest.ProofSubject(
-                        FinalizedMessageProofSubjectProvider.SUBJECT_ID, 1, "",
-                        FinalizedMessageIndex.LOGICAL_NAMESPACE, "state-proof",
-                        FinalizedMessageProofSubjectProvider.DESCRIPTOR.descriptorDigest()))
-                .build();
-    }
-
-    @Override
-    public java.util.List<ProofSubjectProvider>
-    proofSubjectProviders() {
-        return java.util.List.of(new FinalizedMessageProofSubjectProvider());
-    }
-
-    @Override
     public void apply(
             AppBlockExecutionContext context,
             AppStateWriter writer,
             AppEffectEmitter effects
     ) {
-        TransitionPlans.commit(
-                FinalizedMessageIndex.plan(context, FinalizedMessageIndex.Config.allMessages()),
-                writer, effects);
+        // Nothing to write: the per-block entry is the ordered log's whole authenticated state.
     }
 }

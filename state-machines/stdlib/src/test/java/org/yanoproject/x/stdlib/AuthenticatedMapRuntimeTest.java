@@ -95,13 +95,18 @@ class AuthenticatedMapRuntimeTest {
                 .isEqualTo("metadata-v1".getBytes(StandardCharsets.US_ASCII));
         assertThat(point.stateRoot()).isEqualTo(pointQuery.stateRoot());
 
-        AppQueryResult receiptQuery = first.query(
-                AuthenticatedMapContract.RECEIPT_QUERY_PATH,
-                AuthenticatedMapContract.encodeReceiptQuery(
-                        new AuthenticatedMapContract.ReceiptQuery(
-                                HexUtil.decodeHexString(messageId))));
-        assertThat(AuthenticatedMapContract.decodeReceiptResult(
-                receiptQuery.payload()).receipt().status())
+        // ADR-071 D2: the receipt is an outcome record of the map component, proved under the committed root.
+        byte[] lookupKey = AuthenticatedMapContract.receiptOutcomeKey(HexUtil.decodeHexString(messageId));
+        var receiptLookup = first.outcomeProof(AuthenticatedMapComponent.COMPONENT_ID, lookupKey,
+                java.util.OptionalLong.empty(), java.util.OptionalInt.empty(), finalizedHeight);
+        assertThat(receiptLookup.status())
+                .isEqualTo(org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup.Status.AVAILABLE);
+        var verified = org.yanoproject.x.framework.proof.OutcomeProofVerifier.verifyFor(receiptLookup.proof(),
+                org.yanoproject.x.framework.proof.OutcomeProofVerifier.Expected.of(
+                        AuthenticatedMapComponent.COMPONENT_ID, lookupKey),
+                rootBeforeRestart, org.yanoproject.x.framework.proof.AppChainProofVerifier.MPF_BLAKE2B256_V1);
+        assertThat(verified.valid()).as(verified.reason()).isTrue();
+        assertThat(AuthenticatedMapContract.decodeReceipt(verified.record().orElseThrow().body()).status())
                 .isEqualTo(AuthenticatedMapContract.RECEIPT_APPLIED);
 
         Path snapshot = tempDir.resolve("snapshot");

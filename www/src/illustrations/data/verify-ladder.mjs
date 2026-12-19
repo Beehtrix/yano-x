@@ -1,20 +1,21 @@
-// The seven checks that take one `ordered-log` record from "a node says so" to
+// The seven checks that take one `ordered-log` message from "a node says so" to
 // "Cardano says so", with what each check requires you to pin. Facts follow the
 // typed proof and anchor endpoints, the SDK verifiers, and the anchor datum ABI.
 
 const recompute = {
   title: 'Recompute the record',
-  text: 'Ask a node for a typed proof of `finalized-message-v1` with the view `latest-confirmed-anchor`. Recompute '
-    + 'the state key from your message id, and decode the value: height, index, topic, and sender. The node '
-    + 'labels the answer `NODE_CONFIRMED_L1_REFERENCE`, which is its own claim about Cardano.',
-  command: 'POST …/proof-subjects/finalized-message-v1/proof   {"view": "latest-confirmed-anchor", …}',
+  text: 'Ask a node for the message\'s path and a typed proof of `finalized-block-messages-v1` at its block\'s '
+    + 'height, with the view `latest-confirmed-anchor`. Derive the entry key from that height, decode the entry, '
+    + 'and fold the path from your message id to its messages root. The node labels the answer '
+    + '`NODE_CONFIRMED_L1_REFERENCE`, which is its own claim about Cardano.',
+  command: 'POST …/proof-subjects/finalized-block-messages-v1/proof   {"view": "latest-confirmed-anchor", …}',
   wires: [
     { from: 'you', to: 'node', label: 'message id' },
     { from: 'node', to: 'you', label: 'value + proof + certificate' },
   ],
   cards: {
     node: { title: 'Not trusted', detail: 'any member, any operator' },
-    you: { title: 'Record decoded', detail: 'height 42 · index 0' },
+    you: { title: 'Entry decoded', detail: 'height 42 · index 0' },
   },
 };
 
@@ -45,9 +46,9 @@ const finality = {
 
 const hashChain = {
   title: 'Follow the hash chain',
-  text: 'Needed when your record sits in an older block than the anchor, as a message proof against its '
-    + 'block’s messages root does. `evidence/{messageId}` returns every block up to the anchored one, and '
-    + '`EvidenceVerifier` checks each link and signature. A typed proof at the anchored height skips this.',
+  text: 'Needed when you check the message\'s block itself rather than its entry under the anchored root. '
+    + '`evidence/{messageId}` returns every block up to the anchored one, and `EvidenceVerifier` checks each link '
+    + 'and signature. The entry\'s proof at the anchored height skips this.',
   command: 'GET …/evidence/{messageId}',
   wires: [{ from: 'node', to: 'you', label: 'blocks to the anchor' }],
   cards: {
@@ -82,7 +83,7 @@ const identity = {
 const datum = {
   title: 'Match the datum',
   text: 'Decode the inline datum and match its fields: chain id, genesis id, application id, commitment '
-    + 'profile, format fingerprint, height, block hash, state root, member keys, and threshold. Now the record '
+    + 'profile, format fingerprint, height, block hash, state root, member keys, and threshold. Now the message '
     + 'is tied to Cardano without trusting any node: `INDEPENDENTLY_VERIFIED_L1_ANCHOR`.',
   checks: [
     { label: 'Height and block hash match the certified block', ok: true },
@@ -97,7 +98,7 @@ const datum = {
 export default {
   id: 'verify-ladder',
   type: 'steps',
-  title: 'Verify a record against Cardano',
+  title: 'Verify a message against Cardano',
   intro: 'one `orders-chain` message, final at height 42 and covered by a script anchor. Each step names what '
     + 'it proves and what you must pin yourself.',
   lanes: [
@@ -119,11 +120,11 @@ export default {
         ...recompute,
         cards: {
           node: { title: 'Dishonest', detail: 'invents a tree', tone: 'fail' },
-          you: { title: 'Record decoded', detail: 'height 42 · index 0' },
+          you: { title: 'Entry decoded', detail: 'height 42 · index 0' },
         },
       }, {
         ...path,
-        text: 'The path checks out: the node built a tree around your record and computed its root, `91c4…`. '
+        text: 'The path checks out: the node built a tree around your entry and computed its root, `91c4…`. '
           + 'Consistency says nothing about who agreed to that root.',
         cards: { you: { title: 'Consistent', detail: 'root `91c4…`', tone: 'pending' } },
       }, {
@@ -139,12 +140,12 @@ export default {
     },
     {
       id: 'too-new',
-      label: 'The anchor is older than the record',
+      label: 'The anchor is older than the message',
       summary: 'Absent under an older anchor does not mean it never happened.',
       steps: [{
         ...recompute,
         text: 'Your message is final at height 42, but the latest confirmed anchor is at height 40. The proof '
-          + 'is against the anchored root, where your record does not exist yet: its presence is `ABSENT`.',
+          + 'is against the anchored root, where your block\'s entry does not exist yet: its presence is `ABSENT`.',
         cards: {
           node: { title: 'Anchored at 40', detail: 'tip 42' },
           you: { title: 'ABSENT at 40', detail: 'exclusion proof', tone: 'pending' },
@@ -183,8 +184,8 @@ export default {
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/evidence/EvidenceVerifier.java',
       anchors: ['public static Result verify(EvidenceBundle bundle, TrustContext expected)'] },
     { repo: 'yano-x', path: 'docs/appchain/state-machines/ordered-log.md',
-      anchors: ['sha256("~yano/finalized-message/v1/" ‖ message id)',
-        '`[1, height, index, topic, sender]`'] },
+      anchors: ['"~yano/finalized-block-messages/v1/block/" ‖ u64be(height)',
+        'proof-subjects/finalized-block-messages-v1/proof'] },
     { repo: 'yano-x', path: 'framework/cardano-api/src/main/cddl/appchain/anchor-v1.cddl',
       anchors: ['chain-genesis-id : bstr .size 32', 'application-id : bstr .size (1..128)',
         'format-fingerprint : bstr .size 32', 'threshold    : uint'] },

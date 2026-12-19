@@ -24,6 +24,18 @@
       "reservedSystemNames": ["fixed", "rotating"]
     },
     {
+      "key": "membership-handoff-gate",
+      "serviceInterface": "org.yanoproject.x.framework.api.appchain.membership.MembershipHandoffGateProvider",
+      "manifestRequired": false,
+      "trustTier": "CONSENSUS"
+    },
+    {
+      "key": "genesis-derivation",
+      "serviceInterface": "org.yanoproject.x.framework.api.appchain.genesis.GenesisDerivationProvider",
+      "manifestRequired": true,
+      "trustTier": "CONSENSUS"
+    },
+    {
       "key": "l1-observer",
       "serviceInterface": "org.yanoproject.x.framework.api.appchain.l1view.L1ObserverProvider",
       "manifestRequired": false,
@@ -55,6 +67,12 @@
       "manifestRequired": false,
       "trustTier": "AUXILIARY_LOCAL",
       "forbiddenNameChars": "."
+    },
+    {
+      "key": "state-publication-store",
+      "serviceInterface": "org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory",
+      "manifestRequired": true,
+      "trustTier": "PRIVILEGED_LOCAL"
     },
     {
       "key": "domain-api",

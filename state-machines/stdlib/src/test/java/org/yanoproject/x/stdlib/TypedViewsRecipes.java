@@ -219,7 +219,8 @@ public final class TypedViewsRecipes {
                                                             List<AuthenticatedMapContract.ValidatorDescriptor> schemas,
                                                             List<AuthenticatedMapContract.GenesisEntry> entries) {
         return AuthenticatedMapGenesisFactory.mpf(TrustRegistryGenesis.unsignedConfig(chain,
-                        BindingProductFixtures.members(), 2), new byte[32], DppGenesis.MAX_BATCH_ITEMS,
+                        BindingProductFixtures.members(), 2, "fixed", BindingProductFixtures.members().getFirst()),
+                new byte[32], DppGenesis.MAX_BATCH_ITEMS,
                 AppChainConfig.DEFAULT_MAX_MESSAGE_BYTES, all, schemas, entries,
                 DppGenesis.governedGenesis(DppGenesis.demo(chain)));
     }

@@ -26,6 +26,7 @@ import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 import org.yanoproject.x.framework.runtime.appchain.AppMessageSigner;
@@ -300,6 +301,10 @@ class ScriptAnchorServiceTest {
         assertThat(advanceTx.getBody().getCollateral()).hasSize(1);
         assertThat(advanceTx.getBody().getTotalCollateral()).isNotNull();
 
+        // ADR-071 I14: the follower pins the target it co-signed until the anchor confirms.
+        assertThat(follower.inFlightTargetHeights(0)).contains(9L);
+        assertThat(follower.inFlightTargetHeights(10)).doesNotContain(9L);
+
         // One authenticated member request records only a candidate. It does
         // not authoritatively pin the identity or open finality/effect gates.
         assertThat(follower.bootstrapped()).isFalse();
@@ -309,7 +314,7 @@ class ScriptAnchorServiceTest {
                 .containsEntry("anchoredCount", 0L)
                 .containsEntry("observedAnchorCount", 0L)
                 .doesNotContainKeys("lastAnchorTx", "lastAnchorL1Slot");
-        assertThat(followerLedger.metaBytes("anchor_confirmation_history_v1")).isNull();
+        assertThat(followerLedger.metaBytes(AnchorConfirmations.META_KEY)).isNull();
 
         // --- L1 confirms the advance
         String advanceHash = txHash(submitted.get(1));
@@ -365,8 +370,8 @@ class ScriptAnchorServiceTest {
                 .containsEntry("lastAnchorL1Slot", 200L)
                 .containsEntry("anchoredCount", 0L)
                 .containsEntry("observedAnchorCount", 1L);
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                followerLedger.metaBytes("anchor_confirmation_history_v1")))
+        assertThat(AnchorConfirmations.decode(
+                followerLedger.metaBytes(AnchorConfirmations.META_KEY)))
                 .singleElement()
                 .satisfies(entry -> {
                     assertThat(entry.toHeight()).isEqualTo(9L);
@@ -760,8 +765,8 @@ class ScriptAnchorServiceTest {
         restarted.tick();
         assertThat(restarted.bootstrapped()).isTrue();
         assertThat(restarted.status()).doesNotContainKey("bootstrapConfirmationObservedAtL1Slot");
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                leaderLedger.metaBytes("anchor_confirmation_history_v1")))
+        assertThat(AnchorConfirmations.decode(
+                leaderLedger.metaBytes(AnchorConfirmations.META_KEY)))
                 .singleElement()
                 .satisfies(entry -> assertThat(entry.l1BlockHash()).isEqualTo(l1Hash(100)));
 
@@ -891,6 +896,58 @@ class ScriptAnchorServiceTest {
                 .hasMessageContaining(IllegalStateException.class.getName())
                 .hasMessageNotContaining("requires protocol parameters");
         assertThat(submitted).isEmpty();
+    }
+
+    /**
+     * An advance whose fee the wallet cannot pay is an explicit STALLED status (not only a thrown exception), is
+     * retried on every tick, and anchoring resumes on its own after a top-up, with no restart.
+     */
+    @Test
+    void underfundedWalletStallsExplicitly_andAnchoringResumesAfterTopUp() throws Exception {
+        utxoState.put(wallet, List.of(walletUtxo("cc".repeat(32), 0, 100_000_000)));
+        Map<String, Object> boot = leader.bootstrap();
+        Transaction bootstrapTx = Transaction.deserialize(submitted.get(0));
+        String bootstrapHash = (String) boot.get("txHash");
+        String scriptAddress = (String) boot.get("scriptAddress");
+        leader.onL1Block(100, l1Hash(100), List.of(bootstrapHash));
+        TransactionOutput anchorOut = outputTo(bootstrapTx, scriptAddress);
+        utxoState.put(scriptAddress, List.of(anchorUtxo(bootstrapHash,
+                bootstrapTx.getBody().getOutputs().indexOf(anchorOut), anchorOut,
+                (String) boot.get("threadPolicyId"))));
+
+        // The wallet's change was spent elsewhere: first nothing, then only dust is left for the fee and collateral.
+        utxoState.put(wallet, List.of());
+        tip[0] = 9;
+        leader.tick();
+        utxoState.put(wallet, List.of(walletUtxo("dd".repeat(32), 0, 1_100_000)));
+        leader.tick();
+
+        assertThat(submitted).hasSize(1); // the bootstrap only
+        assertThat(leader.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 1_100_000L)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsEntry("lastError", AnchorService.insufficientFundsError(wallet))
+                .doesNotContainKeys("cosignPending", "pendingTx");
+
+        // Top-up: the next tick builds, co-signs with the follower and submits.
+        utxoState.put(wallet, List.of(walletUtxo("ee".repeat(32), 0, 50_000_000)));
+        leader.tick();
+
+        assertThat(submitted).hasSize(2);
+        Transaction advanceTx = Transaction.deserialize(submitted.get(1));
+        long fee = advanceTx.getBody().getFee().longValue();
+        assertThat(AnchorDatumCodec.decode(outputTo(advanceTx, scriptAddress).getInlineDatum()).height())
+                .isEqualTo(9);
+        assertThat(leader.status())
+                .containsEntry("funding", "OK")
+                .containsEntry("walletBalanceLovelace", 50_000_000L - fee)
+                .containsEntry("avgAnchorFeeLovelace", fee)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsKey("pendingTx")
+                .doesNotContainKey("lastError");
+        // A member pays no fees and reports no wallet funding.
+        assertThat(follower.status()).doesNotContainKeys("funding", "walletBalanceLovelace");
     }
 
     @Test

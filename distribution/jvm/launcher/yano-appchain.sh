@@ -54,6 +54,43 @@ appchain_help() {
     exit 0
 }
 
+# ADR-068 D7: the offline cutover tool runs from the node's own yano.jar, so a report, a plan and a marker name
+# the build the node will start with.
+appchain_cutover() {
+    shift
+    if [ ! -f "$YANO_ROOT/yano.jar" ]; then
+        echo "Error: yano.jar not found under $YANO_ROOT; the cutover tool runs from it." >&2
+        exit 1
+    fi
+    cd "$CALLER_DIR"
+    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:-} -cp "$YANO_ROOT/yano.jar" \
+        org.yanoproject.x.framework.runtime.appchain.AppChainCutover "$@"
+}
+
+# ADR-076 D8: appchain history runs the app-chain tooling with the node's own yano.jar after it on the classpath:
+# RocksDB, the MPF RocksDB store and the archive's pure-Java ZSTD codec ship once, in yano.jar. D7: the s3 and file
+# store bundles, installed or optional, come last, so an archive can be read from a bucket (--store s3) or a file
+# store (--store-dir).
+appchain_history() {
+    local lib="$YANO_ROOT/tools/lib"
+    if [ ! -f "$YANO_ROOT/yano.jar" ] || [ ! -d "$lib" ]; then
+        echo "Error: appchain history needs the Yano X JVM distribution (yano.jar and tools/lib under $YANO_ROOT)." >&2
+        exit 1
+    fi
+    local classpath="$lib/*:$YANO_ROOT/yano.jar" store bundle
+    for store in yano-x-objectstore-s3 yano-x-publication-file; do
+        for bundle in "$YANO_ROOT"/plugins/"$store"-bundle-*.jar "$YANO_ROOT"/optional-plugins/"$store"-bundle-*.jar; do
+            if [ -f "$bundle" ]; then
+                classpath="$classpath:$bundle"
+                break
+            fi
+        done
+    done
+    cd "$CALLER_DIR"
+    exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" ${JAVA_OPTS:--Xmx4g} -cp "$classpath" \
+        org.yanoproject.x.appchain.cli.AppChainCli "$@"
+}
+
 dispatch_appchain() {
     shift
     if [ "$#" -eq 0 ]; then
@@ -62,6 +99,12 @@ dispatch_appchain() {
     case "$1" in
         help|-h|--help)
             appchain_help
+            ;;
+        cutover)
+            appchain_cutover "$@"
+            ;;
+        history)
+            appchain_history "$@"
             ;;
     esac
     local cli

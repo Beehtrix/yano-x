@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 
 /** Validation shared by the three files. */
 public final class Names {
-    public static final List<String> NETWORKS = List.of("devnet", "preview", "preprod", "mainnet");
+    public static final List<String> NETWORKS = List.of("devnet", "devkit", "preview", "preprod", "mainnet");
     public static final int MAX_MEMBERS = 32;
     public static final int MAX_CHAINS = 32;
 

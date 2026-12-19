@@ -1,0 +1,20 @@
+baseline: 7 test selections pass on the unmutated tree
+
+D8   KILLED        under a link pin, a vault keeps the builder entry's kind  [vitest:examples/exit-app/web/ src/lib/deployment.test.ts]
+D8   KILLED        a CIP-113 vault is read as dedicated under a link pin  [vitest:examples/exit-app/web/ src/lib/deployment.test.ts]
+D8   KILLED        a balance exit's recipient follows the builder card's kind alone  [vitest:examples/exit-app/web/ src/lib/flow.test.ts]
+D5   KILLED        settlement windows on DevKit keep the 600-slot default  [:tooling:appchain-cli:test --tests *DevKitTest]
+D5   KILLED        a public network's sealed anchor validity becomes the settlement window  [:tooling:appchain-cli:test --tests *DevKitTest]
+D5   KILLED        the settlement window drops below the executor's 10-slot minimum  [:tooling:appchain-cli:test --tests *DevKitTest]
+D5   KILLED        a fee wallet gateway role creates gets no pending-TTL file  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
+D5   KILLED        a fee wallet created again on a chain with an earlier record gets a pending-TTL file  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
+D5   KILLED        a supplied fee wallet key gets a pending-TTL file too  [:tooling:appchain-cli:test --tests *GatewayRoleTest]
+I67  KILLED        seal says nothing when no plugin could be read  [:tooling:appchain-cli:test --tests *SealCommandTest]
+I67  KILLED        start ignores a sealed node-local key in a derived namespace  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+I67  KILLED        start checks a planned chain as if it had no plan  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+I67  KILLED        start reads every derivation, whatever the chain's machine  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+I67  KILLED        start reads the machine from the consensus settings alone  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+I67  KILLED        start reads a key left at its framework default as hand-entered  [:tooling:devtools:integrationTest --tests *GatewayPlanSealIT]
+I67  SURVIVED      the start command does not call the check  [:tooling:appchain-cli:test]
+
+15 of 16 mutations killed by their tests; 1 expected survivors; 0 unexpected

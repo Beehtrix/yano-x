@@ -75,14 +75,19 @@ public final class AuthenticatedMapAuthorizationWorkflow implements CompositeWor
                 routedMessage);
     }
 
+    /**
+     * Applies the routed commands to the map. The map's receipts and direct consumptions are outcome records of the
+     * map component (ADR-071 D2), so the map runs on the view whose outcome source is its component id.
+     */
     @Override
     public void apply(AppBlockExecutionContext execution, CompositeWorkflowContext context) {
         AppBlock block = execution.block();
+        AppBlockExecutionContext mapView = execution.withOutcomeSource(map.id());
         if (directAuthorizer == null) {
-            map.applyCommands(execution, context.state(mapGeneration));
+            map.applyCommands(mapView, context.state(mapGeneration));
             return;
         }
-        map.applyCommands(execution, context.state(mapGeneration),
+        map.applyCommands(mapView, context.state(mapGeneration),
                 (message, command, mapState) -> {
                     AuthenticatedMapDirectAuthorizer.AuthorizationResult result =
                             directAuthorizer.authorize(command, block.height(),
@@ -90,7 +95,7 @@ public final class AuthenticatedMapAuthorizationWorkflow implements CompositeWor
                                     context.state(approvalsGeneration), mapState);
                     return new AuthenticatedMapStateMachine.FinalAuthorization(
                             result.errorCode(), result.governedMutationIndexes(),
-                            result.consumptions());
+                            result.consumptions(), result.directUses());
                 });
     }
 

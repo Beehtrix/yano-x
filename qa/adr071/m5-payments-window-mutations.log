@@ -1,0 +1,21 @@
+baseline: 6 test selections pass on the unmutated tree
+
+I5   KILLED        the decision ignores an existing window marker  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+I5   KILLED        admission ignores an existing window marker  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+D6   KILLED        the window's span is wider than max-intent-ttl-ms  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+D6   KILLED        a plan-carried window admits a TOO_FAR intent  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsKernelTest]
+D6   KILLED        a business refusal is not recorded in the window  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+D6   KILLED        a window refusal at merge is ignored instead of failing the block  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+D6   KILLED        the standalone window is never closed (no bucket, no sweep)  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsStateMachineTest]
+D6   KILLED        the standalone window closes per intent, not per block  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+D6   KILLED        the standalone window opens before the block's timestamp  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsStateMachineTest]
+D6   KILLED        a plan-carried marker is a mutation, not the plan's consumption  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsKernelTest]
+D6   KILLED        a plan-carried window is not closed (no bucket, no sweep)  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsKernelTest]
+D3.6 KILLED        the window's buckets and meta are not commit-only  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsExecutorTest]
+T10  KILLED        a merge also writes the retired used/ marker  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+T10  KILLED        the intent marker key is not the window's key layout  [:ledgers:asset-payments:contracts:test --tests *PaymentsCodecsTest]
+view KILLED        the intent-used view reads another key than the window marker  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsDomainApiTest]
+view KILLED        the intent-used view answers the marker after it is swept  [:ledgers:asset-payments:ledger:test --tests *AssetPaymentsReplayAndSweepTest]
+
+16 of 16 mutations killed by their tests; 0 expected survivors; 0 unexpected
+EXIT=0

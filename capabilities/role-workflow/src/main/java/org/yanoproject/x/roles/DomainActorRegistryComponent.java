@@ -50,7 +50,6 @@ public final class DomainActorRegistryComponent implements AppStateMachine {
     public static final String QUERY_AUTHORITY = "administrator-authority";
     public static final String QUERY_AUTHORITY_CURRENT = "administrator-authority-current";
     public static final String QUERY_GOVERNANCE_MUTATION = "governance-mutation";
-    public static final String QUERY_COMMAND_RESULT = "command-result";
     public static final String QUERY_PENDING_GOVERNANCE = "pending-governance";
 
     private final ComponentDescriptor descriptor;
@@ -173,15 +172,17 @@ public final class DomainActorRegistryComponent implements AppStateMachine {
         if (actorGovernance != null) {
             actorGovernance.prepareHeight(block.height(), ownState, ownState);
             ActorGovernanceProcessor.MutationHandler handler = actorGovernanceHandler();
+            // ADR-071 D2/D10: each command's result is an outcome record under this component's id, keyed by the
+            // message id; a message id finalizes once (D5), so the result needs no state key and no replay guard.
+            var outcomes = execution.outcomes();
             for (AppMessage message : execution.messages()) {
-                byte[] resultKey = RoleWorkflowKeys.commandResult(message.getMessageId());
-                if (ownState.get(resultKey).isPresent()) continue;
                 try {
                     ActorGovernanceCommandV1 command =
                             ActorGovernanceCommandV1.decode(message.getBody());
                     RoleWorkflowResultCode result = actorGovernance.apply(
                             command, block.height(), ownState, ownState, handler);
-                    ownState.put(resultKey, new RoleCommandResultV1(
+                    // The processor wrote directly to the block's state, so the result's writes are final here.
+                    outcomes.emit(message.getMessageId(), new RoleCommandResultV1(
                             RoleCommandResultV1.KIND_REGISTRY_GOVERNANCE,
                             command.mutationId(), result, block.height(),
                             message.getMessageId(), RoleCommandResultV1.commandDigest(
@@ -396,14 +397,6 @@ public final class DomainActorRegistryComponent implements AppStateMachine {
 
     @Override
     public byte[] query(String localPath, byte[] params, AppQueryContext ownState) {
-        if (QUERY_COMMAND_RESULT.equals(localPath)) {
-            if (params == null || params.length != 32) {
-                throw new AppQueryException(AppQueryException.Code.INVALID_REQUEST,
-                        "command-result query requires a 32-byte message id");
-            }
-            return ownState.get(RoleWorkflowKeys.commandResult(params))
-                    .orElse(new byte[0]);
-        }
         if (QUERY_PENDING_GOVERNANCE.equals(localPath)) {
             if (actorGovernance == null || genesis == null) {
                 throw new AppQueryException(AppQueryException.Code.UNSUPPORTED,

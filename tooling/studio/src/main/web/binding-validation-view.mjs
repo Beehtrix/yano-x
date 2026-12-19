@@ -234,7 +234,11 @@ function rehearsalSection(editor, current) {
           h('ol', {class: 'message-list'}, shown.map((message, messageIndex) =>
             messageView(editor, message, `${id}-message-${messageIndex}`, matching ? draft : null))),
           block.messages.length > shown.length ? h('p', {class: 'hint', text: `${block.messages.length - shown.length} more `
-            + 'messages are in the report file and are not shown here.'}) : null);
+            + 'messages are in the report file and are not shown here.'}) : null,
+          block.afterCommit.length ? h('ol', {class: 'message-list'}, block.afterCommit.slice(0, MAX_RENDERED_MESSAGES)
+            .map((message, index) => messageView(editor, message, `${id}-after-${index}`, matching ? draft : null))) : null,
+          block.afterCommit.length > MAX_RENDERED_MESSAGES ? h('p', {class: 'hint', text: `${block.afterCommit.length
+            - MAX_RENDERED_MESSAGES} more after-commit receipts are in the report file and are not shown here.`}) : null);
       })))));
 }
 
@@ -246,7 +250,8 @@ function messageView(editor, message, id, draft) {
       onclick: () => editor.select('binding', index, `select-binding-${index}`)}) : null;
   };
   return h('li', {class: `message ${message.outcome}`},
-    h('p', {}, h('strong', {text: `Message ${message.messageIndex + 1} · ${visibleText(message.topic)}: `}), message.headline),
+    h('p', {}, h('strong', {text: message.messageIndex === null ? `After-commit event ${shortHex(message.messageIdHex)}: `
+      : `Message ${message.messageIndex + 1} · ${visibleText(message.topic)}: `}), message.headline),
     message.code ? h('p', {class: 'hint', text: `Code ${visibleText(message.code.code)} · ${message.code.categoryLabel}`
       + `${message.code.levels.length ? ` · raised at ${message.code.levels.join(', ')} level` : ''}`}) : null,
     message.notes.map(note => h('p', {class: 'hint warn', text: note})),

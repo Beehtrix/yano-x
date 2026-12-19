@@ -29,6 +29,29 @@ class AppChainConfigParserTest {
                 .containsExactly(AppChainConfigParser.parse(values));
     }
 
+    /** ADR 008.1.1 I1.2b: the node-local accepted-message settings reach the runtime from flat and indexed config. */
+    @Test
+    void acceptedMessageSettingsAreForwardedFromFlatAndIndexedConfig() {
+        Map<String, Object> values = base();
+        values.put("pool.local-submit-limit-percent", 60);
+        values.put("message.resequence.max-attempts", "5");
+        values.put("message.resequence.max-per-commit", "32");
+        values.put("block.propose-on-commit", false);
+        values.put("block.min-interval-ms", "250");
+        Map<String, Object> flat = new LinkedHashMap<>();
+        values.forEach((key, value) -> flat.put("yano.app-chain." + key, value));
+        for (AppChainConfig config : List.of(AppChainConfigParser.parseChains(flat, false).getFirst(),
+                AppChainConfigParser.parseChains(Map.of("yano.app-chain.chains", List.of(values)), false)
+                        .getFirst())) {
+            assertThat(config.pluginSettings())
+                    .containsEntry("pool.local-submit-limit-percent", "60")
+                    .containsEntry("message.resequence.max-attempts", "5")
+                    .containsEntry("message.resequence.max-per-commit", "32")
+                    .containsEntry("block.propose-on-commit", "false")
+                    .containsEntry("block.min-interval-ms", "250");
+        }
+    }
+
     @Test
     void standaloneProfileIsAdditiveAndCannotBeSilentlyOverridden() {
         Map<String, Object> values = base();
@@ -112,6 +135,71 @@ class AppChainConfigParserTest {
                 .isEqualTo(FinalityGate.L1_ANCHORED);
     }
 
+    /** ADR-071 D5 (T7): max-ttl-seconds is in the consensus profile, and zero or less is a configuration error. */
+    @Test
+    void maxTtlSecondsIsPositiveAndInTheConsensusProfile() {
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "60");
+        AppChainConfig sixty = AppChainConfigParser.parse(values);
+        assertThat(AppChainEffectsConfig.from(sixty).consensusProfile(sixty).maxTtlSeconds()).isEqualTo(60);
+        AppChainConfig unset = AppChainConfigParser.parse(base());
+        assertThat(AppChainEffectsConfig.from(unset).consensusProfile(unset).maxTtlSeconds())
+                .isEqualTo(AppChainConfig.DEFAULT_MAX_TTL_SECONDS);
+
+        for (String invalid : new String[] {"0", "-1"}) {
+            values.put("max-ttl-seconds", invalid);
+            assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("max-ttl-seconds must be > 0");
+        }
+    }
+
+    /**
+     * ADR-071 D5: a locally submitted message expires default-ttl-seconds after submission, and no block may carry
+     * one that expires more than max-ttl-seconds after it, so the default may not exceed the bound.
+     */
+    @Test
+    void defaultTtlSecondsNeverExceedsMaxTtlSeconds() {
+        assertThat(AppChainConfigParser.parse(base()).defaultTtlSeconds()).isEqualTo(600);
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "60");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(60);
+        values.put("default-ttl-seconds", "30");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(30);
+        values.put("default-ttl-seconds", "60");
+        assertThat(AppChainConfigParser.parse(values).defaultTtlSeconds()).isEqualTo(60);
+        values.put("default-ttl-seconds", "61");
+        assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("default-ttl-seconds (61) must be <= max-ttl-seconds (60)");
+    }
+
+    /**
+     * ADR-071 D5: a node stamps its own messages at most max-ttl-seconds less the forward skew (in whole seconds)
+     * ahead, so a max-ttl-seconds at or below the skew leaves no TTL and the node refuses to start.
+     */
+    @Test
+    void maxTtlSecondsMustExceedTheForwardSkew() {
+        Map<String, Object> values = base();
+        values.put("max-ttl-seconds", "6");
+        assertThat(AppChainConfigParser.parse(values).maxTtlSeconds()).isEqualTo(6);
+        for (String invalid : new String[] {"5", "1"}) {
+            values.put("max-ttl-seconds", invalid);
+            assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("max-ttl-seconds (" + invalid
+                            + ") must exceed block-time.max-forward-skew-ms (5000 ms)");
+        }
+
+        values.put("block-time.max-forward-skew-ms", "2001");
+        values.put("max-ttl-seconds", "3");
+        assertThatThrownBy(() -> AppChainConfigParser.parse(values))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("max-ttl-seconds (3) must exceed block-time.max-forward-skew-ms (2001 ms)");
+        values.put("max-ttl-seconds", "4");
+        assertThat(AppChainConfigParser.parse(values).maxTtlSeconds()).isEqualTo(4);
+    }
+
     @Test
     void semanticFailuresIdentifyTheOffendingPublicProposer() {
         Map<String, Object> values = base();
@@ -122,6 +210,33 @@ class AppChainConfigParserTest {
                 AppChainConfigParser.parse(values)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(proposer);
+    }
+
+    @Test
+    void theFixedProposerMustBeAMemberWhereverItIsConfigured() {
+        AppChainConfig outside = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed", "sequencer.proposer", "c".repeat(64))).build();
+        assertThatThrownBy(() -> AppChainConfigSemantics.validate(outside))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Fixed proposer").hasMessageContaining("c".repeat(64));
+
+        AppChainConfig missing = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed")).build();
+        assertThatThrownBy(() -> AppChainConfigSemantics.validate(missing))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("needs sequencer.proposer");
+
+        AppChainConfig member = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "fixed", "sequencer.proposer", MEMBER)).build();
+        assertThat(AppChainConfigSemantics.validate(member)).containsExactly(MEMBER);
+
+        AppChainConfig rotating = AppChainConfig.builder("orders").signingKeyHex(SIGNING_KEY)
+                .memberKeysHex(java.util.Set.of(MEMBER)).threshold(1)
+                .pluginSettings(Map.of("sequencer.mode", "rotating")).build();
+        assertThat(AppChainConfigSemantics.validate(rotating)).containsExactly(MEMBER);
     }
 
     @Test
@@ -138,9 +253,28 @@ class AppChainConfigParserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("effects.result.signerz");
         assertThat(AppChainConfigParser.strictOwnershipDomains())
-                .containsExactlyInAnyOrder("effects.result.", "state.", "block-time.", "topics.");
+                .containsExactlyInAnyOrder("effects.result.", "state.", "block-time.", "topics.",
+                        "anchor-profile.", "anchor.publication.", "storage.");
 
         settings.remove("effects.result.signerz");
+        // membership. stays open for plugin strategies, but the consensus-committed handoff
+        // switch is exact: a near-miss spelling fails instead of silently reading as off.
+        settings.put("membership.custom-strategy.option", "plugin-owned");
+        settings.put("membership.anchor-handoff", "true");
+        settings.put("membership.anchor-handoff-gate", "asset-anchor-v1");
+        AppChainConfigParser.validateStrict(settings);
+        for (String typo : new String[] {"membership.anchor-handof", "membership.anchorhandoff",
+                "membership.anchor.handoff", "membership.handoff", "membership.anchor-handoff-gates"}) {
+            settings.put(typo, "true");
+            assertThatThrownBy(() -> AppChainConfigParser.validateStrict(settings))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining(typo)
+                    .hasMessageContaining("membership.anchor-handoff");
+            settings.remove(typo);
+        }
+        settings.remove("membership.custom-strategy.option");
+        settings.remove("membership.anchor-handoff");
+        settings.remove("membership.anchor-handoff-gate");
         settings.put("block-time.max-forward-skew-ms", "2000");
         settings.put("topics.mode", "enabled");
         settings.put("topics.creation.registrars.keys", MEMBER);
@@ -168,9 +302,10 @@ class AppChainConfigParserTest {
                         StateCommitmentProfiles.MPF.formatFingerprint()));
         values.put(StateCommitmentIdentity.GENESIS_ID_SETTING, "ab".repeat(32));
         values.put(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
-        values.put("state.proof-pruning.enabled", "true");
+        values.put("storage.tier", "prune-history");
         values.put("state.proof-pruning.retain-heights", "10000");
         values.put("state.proof-pruning.interval-seconds", "3600");
+        values.put("state.proof-pruning.mark-threads", "4");
 
         AppChainConfig config = AppChainConfigParser.parse(values);
         StateCommitmentIdentity identity = StateCommitmentIdentity.fromSettings(
@@ -182,9 +317,10 @@ class AppChainConfigParserTest {
         assertThat(config.pluginSettings())
                 .containsEntry(StateCommitmentIdentity.L1_PROOF_REQUIRED_SETTING, "true");
         assertThat(config.pluginSettings())
-                .containsEntry("state.proof-pruning.enabled", "true")
+                .containsEntry("storage.tier", "prune-history")
                 .containsEntry("state.proof-pruning.retain-heights", "10000")
-                .containsEntry("state.proof-pruning.interval-seconds", "3600");
+                .containsEntry("state.proof-pruning.interval-seconds", "3600")
+                .containsEntry("state.proof-pruning.mark-threads", "4");
     }
 
     private static Map<String, Object> base() {

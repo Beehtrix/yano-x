@@ -62,8 +62,8 @@ public final class BindingProductFixtures {
             descriptor = new TrustRegistryGenesis.Descriptor(chain, descriptor.organizations(), actors,
                     descriptor.authority(), List.of(), List.of());
         }
-        var genesis = dpp ? DppGenesis.genesis(descriptor, members(), 2)
-                : FeedGenesis.genesis(descriptor, members(), 2);
+        var genesis = dpp ? DppGenesis.genesis(descriptor, members(), 2, "fixed", members().getFirst())
+                : FeedGenesis.genesis(descriptor, members(), 2, "fixed", members().getFirst());
         byte[] value;
         if (dpp) {
             value = new DppValues.CertificateValue("product-1", "independent-audit", "cert-body-a",

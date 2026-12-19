@@ -1,0 +1,8 @@
+1797041152 healthy tip=5
+1797041752 stop-F tip=565
+1797043554 restart-lagging d stop tip=2238
+1797043595 restart-lagging d ready tip=2238
+1797045665 restart-F tip=4209
+1797045673 awaiting hand-back past 5140
+1797046659 after tip=5148
+1797047259 end tip=5714

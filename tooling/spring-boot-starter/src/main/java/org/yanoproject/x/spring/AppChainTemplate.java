@@ -2,7 +2,10 @@ package org.yanoproject.x.spring;
 
 import org.yanoproject.x.client.AppChainClient;
 import org.yanoproject.x.client.Hex;
+import org.yanoproject.x.client.MessageProofVerifier;
 import org.yanoproject.x.client.ProofVerifier;
+import org.yanoproject.x.framework.api.appchain.proof.ProofLabVocabulary;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -71,8 +74,50 @@ public class AppChainTemplate {
         return verifiedProof(stateKey.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Verified proof for a finalized message id (hex). */
-    public Optional<AppChainClient.Proof> verifiedMessageProof(String messageIdHex) {
-        return verifiedProof(Hex.decode(messageIdHex));
+    /**
+     * The proof that a message is finalized (ADR-071): its path to its block's {@code messagesRoot} and the proof of
+     * that block's entry, checked with {@link MessageProofVerifier} against the identity and state root this node
+     * reports. Like {@link #verifiedProof(byte[])}, this is internal consistency only: for authenticity use
+     * {@link #verifiedMessageProof(String, MessageProofVerifier.TrustContext)} with a root you trust.
+     *
+     * @return the verification result, or empty when the message is not finalized on this node
+     * @throws IllegalStateException when the node's answers do not bind the message to its block's entry, a tamper
+     *         signal distinct from "not finalized"
+     */
+    public Optional<MessageProofVerifier.Result> verifiedMessageProof(String messageIdHex) {
+        return client.messageProofPackage(Hex.decode(messageIdHex)).map(proofPackage -> {
+            StateProof entry = proofPackage.blockMessageRootProof().proof();
+            var trust = new MessageProofVerifier.TrustContext(proofPackage.chainId(),
+                    proofPackage.applicationIdentity(), entry.snapshot().height(), entry.snapshot().stateRoot(), null,
+                    ProofLabVocabulary.TrustLevel.INTERNAL_CONSISTENCY_ONLY, null);
+            MessageProofVerifier.Result result = MessageProofVerifier.verify(proofPackage, trust);
+            if (!result.messageIncluded() || !result.messageRootStateBound()) {
+                throw tampered(messageIdHex);
+            }
+            return result;
+        });
+    }
+
+    /**
+     * The proof that a message is finalized, verified with {@link MessageProofVerifier} against {@code trust}: the
+     * block's entry is proven under the root at {@code trust.height()}, which must be a height the node retains.
+     *
+     * @return the accepted result, or empty when the message is not finalized on this node
+     * @throws IllegalStateException when the node's answers are not accepted against {@code trust}
+     */
+    public Optional<MessageProofVerifier.Result> verifiedMessageProof(String messageIdHex,
+                                                                      MessageProofVerifier.TrustContext trust) {
+        return client.messageProofPackage(Hex.decode(messageIdHex), trust.height()).map(proofPackage -> {
+            MessageProofVerifier.Result result = MessageProofVerifier.verify(proofPackage, trust);
+            if (!result.accepted()) {
+                throw tampered(messageIdHex);
+            }
+            return result;
+        });
+    }
+
+    private static IllegalStateException tampered(String messageIdHex) {
+        return new IllegalStateException("Message proof verification FAILED for " + messageIdHex
+                + " — the node's path and block entry do not prove it");
     }
 }

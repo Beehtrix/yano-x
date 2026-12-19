@@ -6,7 +6,7 @@ import org.julclang.stdlib.annotation.Entrypoint;
 import org.julclang.stdlib.annotation.Param;
 import org.julclang.stdlib.annotation.SpendingValidator;
 
-/** Reference validator for the default nested finalized-message proof. */
+/** Reference validator for the default nested finalized-message proof, under a v1 or v2 anchor datum. */
 @SpendingValidator
 public final class BlockMessageRootAnchorValidator {
     @Param static byte[] anchorThreadPolicyId;
@@ -24,7 +24,7 @@ public final class BlockMessageRootAnchorValidator {
     public static boolean validate(PlutusData datum,
                                    BlockMessageRootOnChainVerifier.Claim claim,
                                    ScriptContext context) {
-        var anchor = MpfAnchorLib.acceptedAnchor(context, anchorThreadPolicyId,
+        var anchor = MpfAnchorLib.acceptedAnchorState(context, anchorThreadPolicyId,
                 anchorThreadAssetName, anchorScriptHash, expectedChainGenesisId,
                 expectedApplicationId, expectedCommitmentProfileId, expectedFormatFingerprint);
         return anchor.isPresent()

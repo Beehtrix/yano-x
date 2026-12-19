@@ -1,0 +1,17 @@
+2026-12-12 10:46:33,677 INFO  [org.yan.plu.org.yan.x.app-ledger] (main) Starting app chain 'adr073-v1' (member: 6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1, members: 4, peers: [localhost:13900, localhost:13901, localhost:13902], sequencing: true)
+2026-12-12 10:46:33,990 INFO  [org.yan.plu.org.yan.x.app-ledger] (main) App ledger opened at <run>/d/appchain/adr073-v1 (tip height: 2238)
+2026-12-12 10:46:34,001 INFO  [org.yan.plu.org.yan.x.app-ledger] (main) App-chain 'adr073-v1': cutover marker genesis (target height 0, tip 2238)
+2026-12-12 10:46:34,020 INFO  [org.yan.plu.org.yan.x.app-ledger] (main) App-chain 'adr073-v1' sequencer mode: fixed
+2026-12-12 10:46:35,656 INFO  [com.blo.car.yac.cor.net.ser.NodeServerSession] (nioEventLoopGroup-3-2) Added app-layer agent: AppChainSyncServerAgent (protocol 103)
+2026-12-12 10:46:35,754 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) Prepared app block: height=2239, view=0, hash=18f70d26a79fe863b6ecdad6ea095be12a5ce38c8566b63546a71a96fac84089
+2026-12-12 10:46:39,036 INFO  [org.yan.plu.org.yan.x.app-ledger] (nioEventLoopGroup-5-1) App-peer handshake OK: localhost:13902 — activating app message protocol
+2026-12-12 10:46:39,036 INFO  [org.yan.plu.org.yan.x.app-ledger] (nioEventLoopGroup-6-1) App-peer handshake OK: localhost:13901 — activating app message protocol
+2026-12-12 10:46:39,038 WARN  [org.yan.plu.org.yan.x.app-ledger] (app-peer-connect-localhost:13900) App-peer connection to localhost:13900 failed: com.bloxbean.cardano.yaci.core.network.NodeClientException: Failed to start node client
+2026-12-12 10:46:39,141 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-peer-connect-localhost:13901) App-peer connection started: localhost:13901
+2026-12-12 10:46:39,142 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-peer-connect-localhost:13902) App-peer connection started: localhost:13902
+2026-12-12 10:46:44,037 WARN  [org.yan.plu.org.yan.x.app-ledger] (app-peer-connect-localhost:13900) App-peer connection to localhost:13900 failed: com.bloxbean.cardano.yaci.core.network.NodeClientException: Failed to start node client
+2026-12-12 10:46:46,098 WARN  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) App-chain round at height 2239 view 0 timed out (3 of 3 prepares)
+2026-12-12 10:46:46,115 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) Installed certified app-chain view 1 at height 2239; leader=6e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf1
+2026-12-12 10:46:47,128 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) Re-proposed prepared app block: height=2239, view=1, origin view=0, hash=18f70d26a79fe863b6ecdad6ea095be12a5ce38c8566b63546a71a96fac84089
+2026-12-12 10:46:47,298 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) App block committed: height=2239, hash=18f70d26a79fe863b6ecdad6ea095be12a5ce38c8566b63546a71a96fac84089, msgs=3, stateRoot=77cad3fd1df77cef7a402598471a0672c8c58145089341b30980d64d2e9816ed
+2026-12-12 10:46:47,349 INFO  [org.yan.plu.org.yan.x.app-ledger] (app-chain-engine-adr073-v1) Prepared app block: height=2240, view=0, hash=b66fefd6c1c74f63eaca70e18f6094b5478cdad68639a68305f0cdfc9621b1b0

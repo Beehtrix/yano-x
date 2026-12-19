@@ -43,18 +43,9 @@ not copy the role-evidence workflow or introduce another approval model.
 
 Every status response includes an immutable `capabilityManifest`. The console
 uses it for the cross-chain matrix and composition panels; it does not infer
-business capabilities from a state-machine name. Start an indexed generation
-with either opt-in form:
-
-```bash
-./showcase.sh up --instance indexed --enable-finalized-message-index
-./showcase.sh up --instance selected \
-  --enable-finalized-message-index=documents-chain,workflow-chain
-```
-
-The selection is consensus state, not the rebuildable SQL indexer: it becomes
-a sealed setting of each selected chain, is retained in `instance.json`, and
-cannot be changed on restart.
+business capabilities from a state-machine name. Every chain proves its
+messages from its per-block entries (`finalized-block-messages-v1`); there is
+no per-message index to select.
 
 Cardano History defaults to parameters only. Select `--cardano-history-profile
 params-stake|params-governance|full` at genesis for the corresponding larger L1 datasets.

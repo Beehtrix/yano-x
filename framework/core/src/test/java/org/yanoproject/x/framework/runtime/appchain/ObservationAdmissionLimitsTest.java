@@ -93,6 +93,40 @@ class ObservationAdmissionLimitsTest {
         assertThat(sent).hasSize(4);
     }
 
+    @Test
+    void replacingTickInheritsItsPooledPredecessorsArrivalForTheRoundTimer() {
+        AtomicLong time = new AtomicLong();
+        AppMsgPool pool = new AppMsgPool(16, 4, time::get);
+        assertThat(pool.add(tick(1, 1, 100))).isEqualTo(AppMsgPool.AddResult.ADDED);
+        time.addAndGet(3_000_000_000L);
+        AppMessage newer = tick(1, 2, 101);
+        assertThat(pool.add(newer)).isEqualTo(AppMsgPool.AddResult.ADDED);
+        time.addAndGet(1_000_000_000L);
+        assertThat(pool.oldestAgeMillis(List.of(newer))).as("the hint has stood for 4 s, not 1 s").isEqualTo(4_000);
+
+        pool.remove(List.of(newer)); // finalized: no predecessor stays pooled
+        AppMessage fresh = tick(1, 3, 102);
+        assertThat(pool.add(fresh)).isEqualTo(AppMsgPool.AddResult.ADDED);
+        time.addAndGet(500_000_000L);
+        assertThat(pool.oldestAgeMillis(List.of(fresh))).isEqualTo(500);
+    }
+
+    @Test
+    void committedTickFloorRefusesAStaleTickAdmittedWithAnOlderKnownFloor() {
+        AtomicLong time = new AtomicLong();
+        AppMsgPool pool = new AppMsgPool(16, 4, time::get);
+        pool.removeFinalized(List.of(tick(1, 11, 111)));
+        // The caller read its floor (5) before the commit raised it to 11.
+        assertThat(pool.addAboveFloor(tick(1, 11, 112), 5)).isEqualTo(AppMsgPool.AddResult.STALE);
+        assertThat(pool.addAboveFloor(tick(1, 10, 113), 5)).isEqualTo(AppMsgPool.AddResult.STALE);
+        assertThat(pool.addAboveFloor(tick(1, 12, 114), 5)).isEqualTo(AppMsgPool.AddResult.ADDED);
+        // The local heartbeat producer inserts with a plain add: the committed floor applies there too.
+        assertThat(pool.add(tick(1, 9, 116))).isEqualTo(AppMsgPool.AddResult.STALE);
+        assertThat(pool.add(tick(1, 13, 117))).isEqualTo(AppMsgPool.AddResult.ADDED);
+        pool.clearFloors(); // a ledger was opened or restored: the committed floors are read again
+        assertThat(pool.addAboveFloor(tick(2, 3, 115), 0)).isEqualTo(AppMsgPool.AddResult.ADDED);
+    }
+
     private static AppMessage tick(int sender, long sequence, long anchor) {
         return message(sender, sequence, ObservationTopics.TICK,
                 new ObservationTick(1, ObservationAnchorType.VERIFIED_L1_SLOT, anchor).encode());

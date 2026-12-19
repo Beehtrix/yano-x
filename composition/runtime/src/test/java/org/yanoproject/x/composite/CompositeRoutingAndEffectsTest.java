@@ -19,6 +19,7 @@ import org.yanoproject.x.framework.api.appchain.effects.EffectOutcome;
 import org.yanoproject.x.framework.api.appchain.effects.EffectResult;
 import org.yanoproject.x.framework.api.appchain.effects.FinalityGate;
 import org.yanoproject.x.framework.api.appchain.effects.ResultPolicy;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeBuffer;
 import org.yanoproject.x.framework.api.appchain.topics.TopicMessageView;
 import org.yanoproject.x.framework.api.appchain.topics.TopicPayloadMessage;
 import org.yanoproject.x.framework.api.appchain.topics.TopicWire;
@@ -186,6 +187,23 @@ class CompositeRoutingAndEffectsTest {
     }
 
     @Test
+    void anEffectResultCallbackEmitsOutcomesUnderItsComponentsSource() {
+        EffectComponent component = new EffectComponent(descriptor(
+                "effects", "effects.v1", 1, 0, List.of("get"), 1));
+        component.outcomes = true;
+        CompositeStateMachine machine = machine(component);
+        MemoryState state = new MemoryState(1);
+        CapturingEmitter emitter = new CapturingEmitter(1);
+        machine.apply(block(1, message("effects.v1", "emit")), state, emitter);
+        EffectResult result = new EffectResult(emitter.ids.getFirst(), "test.effect", "scope",
+                EffectOutcome.CONFIRMED, "external".getBytes(StandardCharsets.UTF_8), null, 2);
+        var buffer = new OutcomeBuffer(2);
+        machine.onEffectResult(block(2).withOutcomes(buffer, machine.id()), result, state, new CapturingEmitter(2));
+        assertThat(buffer.records()).singleElement().satisfies(record ->
+                assertThat(record.source()).isEqualTo("effects"));
+    }
+
+    @Test
     void perComponentQuotaPreventsOneComponentFromConsumingAnotherReservation() {
         DoubleEmitComponent greedy = new DoubleEmitComponent(descriptor(
                 "greedy", "greedy.v1", 1, 0, List.of(), 1));
@@ -195,7 +213,7 @@ class CompositeRoutingAndEffectsTest {
         assertThatThrownBy(() -> machine.apply(block(1,
                 message("greedy.v1", "emit"), message("later.v1", "emit")),
                 new MemoryState(1), new CapturingEmitter(1)))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(org.yanoproject.x.framework.api.appchain.effects.EffectLimitExceededException.class)
                 .hasMessageContaining("component effect quota exceeded: greedy");
     }
 
@@ -465,7 +483,8 @@ class CompositeRoutingAndEffectsTest {
             assertThat(block.messagesRoot()).isEqualTo(
                     AppBlockCodec.messagesRoot(block.messages()));
             assertThat(context.messages()).hasSize(1);
-            assertThat(block.cert().signatures()).hasSize(1);
+            // ADR-068 D2: execution never sees the finality certificate, whichever one the member holds.
+            assertThat(block.cert().signatures()).isEmpty();
             applied = true;
         }
     }
@@ -473,6 +492,7 @@ class CompositeRoutingAndEffectsTest {
     private static final class EffectComponent extends RecordingComponent {
         int resultCalls;
         int resultBlockMessages;
+        boolean outcomes;
         private final boolean emitContinuation;
 
         private EffectComponent(ComponentDescriptor descriptor) {
@@ -501,6 +521,9 @@ class CompositeRoutingAndEffectsTest {
         ) {
             resultCalls++;
             resultBlockMessages = execution.messages().size();
+            if (outcomes) {
+                execution.outcomes().emit("result".getBytes(StandardCharsets.US_ASCII), result.externalRef());
+            }
             state.put("result".getBytes(StandardCharsets.US_ASCII), result.externalRef());
             if (emitContinuation) {
                 effects.emit(intent());

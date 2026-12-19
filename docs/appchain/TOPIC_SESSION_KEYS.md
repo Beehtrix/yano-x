@@ -1,5 +1,9 @@
 # Protect a topic and give users session keys
 
+New to topics? Start with
+[get started with the topic registry](TOPICS_GETTING_STARTED.md), which walks
+through namespaces, signed writes and refusals on a local chain.
+
 Topic policies are switched on per chain when the application is sealed: add a
 `topics:` block to the chain in the draft (`./yano.sh appchain new --topics
 arcade=members` for a chain `arcade`, or answer the wizard's question), with
@@ -231,7 +235,7 @@ height `h`):
 | `messageProof` | `GET /messages/<id>/proof` |
 | `policyProof` | `GET /topics/proof?topic=<topic>&height=<h>`, the `proof` that `resolve --json` prints |
 | `additionalStateProofs` | `[{keyHex, presence, valueHex, proofWireHex}]` from `GET /state/proof/<keyHex>?height=<h-1>` for `~yano/topics/v1/used/<write statement hash>`, and also `~yano/topics/v1/revoked/<delegationHash>` for a delegated write and `~yano/topics/v1/schema/<hash>` when the policy has a schema |
-| `trusted-block.json` | `{chainId, profile, genesisId, height, blockHash, messagesRoot, parentStateRoot, timestamp}`: block `h` from a source you trust, `parentStateRoot` from block `h-1`, `profile` and `genesisId` from `GET /state/identity` |
+| `trusted-block.json` | `{chainId, profile, genesisId, height, blockHash, messagesRoot, messageCount, parentStateRoot, timestamp}`: block `h` from a source you trust (`messageCount` is its number of messages), `parentStateRoot` from block `h-1`, `profile` and `genesisId` from `GET /state/identity` |
 
 `verify` refuses a bundle that leaves any of these out. A success reports the
 writer kind, the signers or issuer, and `availability: NOT_PROVEN`: it proves

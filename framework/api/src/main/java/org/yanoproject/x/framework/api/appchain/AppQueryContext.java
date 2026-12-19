@@ -13,6 +13,15 @@ public interface AppQueryContext extends AppStateReader {
     /** Finalized app-chain height whose post-state is exposed by this context. */
     long committedHeight();
 
+    /**
+     * The timestamp of the committed block at {@link #committedHeight()}, the block time a transition at that height
+     * judged against; empty before the first block or when this context cannot tell. A query that judges a time-bound
+     * fact "now" uses it instead of the node's clock, so every member answers alike for one height.
+     */
+    default java.util.OptionalLong committedBlockTimestampMs() {
+        return java.util.OptionalLong.empty();
+    }
+
     /** True only while the selected logical snapshot is locally proof-serving. */
     default boolean authenticatedSnapshotOnline(String seriesId, long sequence) {
         return false;

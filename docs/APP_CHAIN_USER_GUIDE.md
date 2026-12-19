@@ -78,8 +78,9 @@ connectors still require their release-matched plugin and external service:
   selected through a release-pinned recipe/capability catalog (section 9).
 - **REST endpoints** to submit and read messages, browse blocks, and fetch
   proofs (section 4).
-- **Sequencing with real finality**: fixed mode uses one configured proposer;
-  rotating mode deterministically changes proposer over L1-slot windows. The
+- **Sequencing with real finality**: fixed mode prefers one configured proposer
+  and keeps a backup leading while it is down; rotating mode draws each
+  height's proposer from the consensus context and the parent block. The
   active proposer batches messages into app blocks; every member re-executes the block,
   verifies the state root byte-for-byte and co-signs. A block is final only
   with a threshold **finality certificate** (n-of-members Ed25519 signatures,
@@ -112,7 +113,7 @@ can prove any record against a public Cardano anchor."
 |---|---|
 | **Chain id** | Name of your app chain (`yano.app-chain.chain-id`), encoded as 1–128 valid UTF-8 bytes. One group = one chain id. A node can host several chains (section 8). |
 | **Member** | A participant identified by an Ed25519 public key. Only members' messages are accepted; members co-sign blocks. The v1 profile supports at most 32 members. |
-| **Sequencer / proposer** | The member that orders messages into blocks. It is either a configured fixed proposer or the deterministic member selected for the current L1-slot window in rotating mode. |
+| **Sequencer / proposer** | The member that orders messages into blocks: in fixed mode the configured fixed proposer, or the backup that took over while it is down (the sticky view); in rotating mode the member drawn for the height. The `sequencer.leader` status field names it. |
 | **Threshold** | How many member signatures a finality certificate needs (e.g. 2 of 2). |
 | **App message** | Envelope with an **opaque body** (your bytes — CBOR/JSON/protobuf/anything), signed by the sender. The framework never parses the body. |
 | **Topic** | Optional sub-stream label inside a chain (routing/filtering). Names starting with `~` are reserved. |
@@ -221,8 +222,9 @@ EOF
 
 Run once per member (and once more for the anchor wallet if you enable
 anchoring). Keep private seeds secret; collect all **public** keys into the
-member list. **Keys are required, explicit configuration** — the node fails
-fast at startup if its own public key is not in the member list.
+member list. **Keys are required, explicit configuration** — a node whose own
+public key is not in the member list starts as a follower (`role: follower`)
+and never votes; check status after it starts.
 
 ### 3.2 Configure node A (the sequencer)
 
@@ -247,8 +249,10 @@ yano:
 ### 3.3 Configure node B (a member)
 
 Identical, except `signing-key` is B's seed and `peers` points at node A.
-`sequencer.proposer` stays `<pubA>` on **every** node — it names who may
-sequence, not who this node is.
+`sequencer.proposer` stays `<pubA>` on **every** node — it names the chain's
+fixed proposer, not who this node is. It is part of the chain's consensus
+profile: every node must name the same key, and it cannot change on a live
+chain.
 
 ### 3.4 Start and verify
 
@@ -357,16 +361,16 @@ a single-chain convenience.
 | Method & path | Purpose |
 |---|---|
 | `GET /chains` | Hosted chains: `[{chainId, tipHeight, stateRoot}]`. |
-| `POST /messages` | Submit a message. Body: `{"topic": "...", "body": "<text>"}` or `{"topic": "...", "bodyHex": "<hex bytes>"}`. Returns `202` with the content-derived `messageId`. |
+| `POST /messages` | Submit a message. Body: `{"topic": "...", "body": "<text>"}` or `{"topic": "...", "bodyHex": "<hex bytes>"}`. Returns `202` with the content-derived `messageId`: the node keeps the message in play until it is final or expires, unless it restarts (§4). |
 | `GET /messages?limit=100&topic=...` | Recently accepted messages (local + peer), with sender, sequence, body hex, source. |
-| `GET /messages/{messageIdHex}` | One finalized message: position (`height`, `index`) + full content (§15). |
+| `GET /messages/{messageIdHex}` | One finalized message: position (`height`, `index`) + full content (§15). For an id this node re-sequenced, the message under its new id with `resequencedFrom`; `404` while not final (with `status` and `currentMessageId` when this node accepted it); `410` `DROPPED_STALE` for an accepted id that can never be final (§4). |
 | `GET /messages/by-topic/{topic}?fromHeight=&limit=` | Finalized message refs on a topic, ascending (§15). |
 | `GET /messages/by-sender/{senderHex}?fromHeight=&limit=` | Finalized message refs from a member key, ascending (§15). |
 | `GET /status` | Chain status: role, tip height, state root, pool size, peer connectivity, counters, anchor + sink progress. |
 | `GET /tip` | `{chainId, height, stateRoot}` of the last finalized block. |
 | `GET /blocks/{height}` | Finalized block: hashes, roots, proposer, cert signature count, full message list. |
 | `GET /blocks?from=&limit=` | Paged block summaries, ascending (default: window ending at the tip) (§15). |
-| `GET /state/proof/{keyHex}` | MPF inclusion proof (wire format) for a state key against the committed root. OrderedLog derives a canonical key from its namespace and message id; prefer the `finalized-message-v1` typed proof subject. The endpoint supports retained `?height=` queries. |
+| `GET /state/proof/{keyHex}` | MPF inclusion proof (wire format) for a state key against the committed root. To prove a message, use `messages/{messageId}/proof-package` (its path plus its block's entry) or the `finalized-block-messages-v1` typed proof subject. The endpoint supports retained `?height=` queries. |
 | `GET /evidence/{messageIdHex}` | Portable, offline-verifiable evidence bundle for a finalized message (§13). |
 | `GET /stream?fromHeight=&topic=` | SSE stream of finalized messages: replay, then live (§10). |
 | `POST /snapshot` | Atomic ledger snapshot for fast member onboarding (§14). Body: `{"path": "<fresh dir>"}`. |
@@ -374,9 +378,10 @@ a single-chain convenience.
 | `POST /admin/drain-pool` | Drop all pending (unfinalized) messages (§14). |
 | `POST /admin/force-anchor` | Anchor the current tip now (§14). |
 | `GET /admin/members` | Effective member set + threshold (§14). |
-| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "..."}`. |
+| `POST /admin/members/add` / `.../remove` | Stage a member key in/out for rotation (§14). Body: `{"publicKey": "...", "threshold": N}`; `threshold` is optional, static mode only (§14.2). |
 | `POST /admin/members/reset` | Drop the persisted member override; back to the configured list (§14). |
 | `POST /admin/threshold` | Set the finality threshold (§14). Body: `{"threshold": N}`. |
+| `POST /admin/membership-handoff/cancel` | Approve cancelling the pending `membership.anchor-handoff` change (§5.3); 400 when none is pending. |
 
 Submission notes:
 - The node signs your submission with **its own** member key (the REST caller
@@ -386,14 +391,51 @@ Submission notes:
   (default 600) — an unfinalized message expires out of the pool after that.
 - Topics starting with `~` are reserved (consensus/system traffic).
 - **Backpressure**: when the pending pool (`pool.max-messages`, default
-  10 000) is full, `POST /messages` returns **429** and the message is
-  neither stored nor relayed — back off and retry. Inbound gossip dropped by
-  a full pool is counted in `GET /status` under `drops.pool_full`
-  (never an error: the sender's own node already holds the message).
+  10 000) holds `pool.local-submit-limit-percent` of its capacity (default
+  75%), `POST /messages` returns **429** and the message is neither stored
+  nor relayed — back off and retry. Counted as `drops.pool_soft_limit`. The
+  remaining room is for relayed copies of other members' messages, which may
+  fill the pool; inbound gossip dropped by a full pool is counted under
+  `drops.pool_full`. Governance, privileged commands and effect results are
+  not held to the local limit.
+- **What 202 means**: this node checked the message, signed it, holds it in
+  memory, has offered it to its peers, and keeps it in play until it is
+  finalized or its TTL runs out, unless this node restarts first (pending
+  messages are in memory only). If gossip loses it and a later message from
+  this node is finalized first, the node signs the same topic, body and
+  expiry again under a new seq (counted as `drops.own_orphaned` and
+  `ownMessages.resequenced`, logged with the old id and seq). The message id
+  then changes. `GET /messages/{id}` on this node answers with the message
+  under its new id, and `GET /messages/{id}/proof` and `.../proof-package`
+  answer **404** with `status` and `currentMessageId`: fetch the proof under
+  `currentMessageId`. The alias is per node, in memory, kept past the
+  message's expiry (bounded, oldest out first) and gone on a restart; other
+  members never had it.
+  A plain 404 for an id this node answered 202 for therefore does **not**
+  prove the message was not included. Ids your application puts in the body,
+  such as a payment's intent id, never change; an application that is not
+  idempotent must carry its own idempotency key in the body, or set
+  `message.resequence.max-attempts: 0` to keep message ids stable. A message
+  admission now refuses, and one already re-sequenced
+  `message.resequence.max-attempts` times (default 3, at most 16), is dropped:
+  `GET /messages/{id}` answers **410** `DROPPED_STALE` and you can resubmit
+  it. While a message is still pending above the node's floor, the node
+  re-offers the same envelope, under the same id, to its peers on its periodic
+  sweep (every 30 s, after one full interval pending): a peer whose full pool
+  dropped the first copy admits it, and a peer that still holds it, or has
+  finalized it, counts a duplicate. The re-offer is best effort and reaches
+  this node's direct peers only, so with a fixed proposer run a full mesh (the
+  backup leads after a view change); a message that is still not final
+  expires at its TTL. A re-offer needs the message to stay pending for 30–60 s,
+  so with a TTL below about a minute there is none. 202 is not finality: wait for the message (or for payments the
+  receipt by intent id). Before resubmitting a message that is not final
+  within its TTL, look it up by its idempotency key, not by its message id.
 - **Replay protection (sender-seq)**: every envelope carries a per-sender
   sequence number. A message whose seq is at or below the sender's last
   *finalized* seq is a replay — rejected at admission on every ledger node
-  (counted as `drops.stale_seq`). Gaps are allowed and meaningless (seqs are
+  (counted as `drops.stale_seq`). After each commit every node also drops
+  pooled messages at or below the floors the block raised
+  (`drops.stale_purged`). Gaps are allowed and meaningless (seqs are
   wall-clock-seeded so restarts never reuse one); the seq does **not** define
   ordering — the sequencer does. With `message.enforce-sender-seq: true`
   the rule also becomes consensus-visible: followers reject any block whose
@@ -463,6 +505,89 @@ adopt it from sign requests, so the new leader resumes where the old one
 stopped. (Metadata mode is the same minus co-signing; its commitment is
 data-only, so the leader alone signs — the trust statement is accordingly
 weaker.)
+
+#### Sizing, monitoring and topping up the anchor wallet
+
+Anchors matter beyond verification: the anchor pins kept by proof pruning
+and the state-history stripping of ADR-076 follow the newest **confirmed**
+anchor. If the wallet runs dry, anchoring stops, those pins and the stripping
+stay at the last confirmed anchor, and the disk keeps growing (the proof
+window itself still follows the tip). Size the wallet for the chain's real
+cadence and alert well before it is empty.
+
+**Size it.** The wallet needs
+
+```
+fee per anchor × anchors per day × days of runway  + reserve
+```
+
+The reserve is what the wallet must still hold to build an anchor: about
+1 ADA for metadata anchors (the change output) and about 5 ADA for script
+anchors (the collateral). The runway the node reports already keeps it back.
+
+- *Fee per anchor*: about 0.17–0.2 ADA for metadata anchors and about 0.35 ADA
+  for script anchors (the table above). After a few anchors the node reports
+  its own figure as `avgAnchorFeeLovelace` in `/status` under `anchor`.
+- *Anchors per day*: an idle chain anchors once per
+  `anchor.max-interval-minutes` (24 a day at the default 60). A busy chain
+  anchors every `anchor.every-blocks` blocks, one anchor at a time, so as
+  often as Cardano confirms them, which can be every minute or two. Measure
+  it: `86400 / avgAnchorIntervalSeconds`.
+- Example: script anchors on a busy chain, one every 2 minutes, are 720 a
+  day × 0.35 ADA ≈ 252 ADA a day; a 7-day runway needs about 1,800 ADA. The
+  same chain when idle needs about 8.4 ADA a day.
+
+**Watch it.** On the anchor leader, the `anchor` block of `/status` reports:
+
+| Field | Meaning |
+|---|---|
+| `funding` | `OK`; `LOW` when the runway is under 24 hours; `STALLED` when the last anchor build failed because the wallet cannot pay |
+| `walletBalanceLovelace` | spendable balance (pure-ADA outputs of at least 1 ADA) at the last anchor build, less the fees paid since |
+| `avgAnchorFeeLovelace`, `avgAnchorIntervalSeconds` | average fee and spacing of the node's last 32 anchor transactions |
+| `runwayAnchors`, `runwayHours` | how many anchors, and how long, the balance pays for at that fee and cadence |
+| `insufficientFundsFailures` | anchor builds that failed for funds since the node started |
+
+The node reads the balance only when it builds an anchor, from its own
+Cardano UTxO view: it uses the node's local Cardano view and makes no
+external request. Fee and cadence need one and
+two anchors after a start, so right after a restart the runway fields are
+absent and `funding` is `OK` until then. The balance is read again only at
+the next anchor build, so after a top-up `LOW` clears at that build. A
+metadata chain builds an anchor only while blocks are pending, so on an idle
+metadata chain that waits for the next block. The same values are Prometheus
+metrics (§14.4). Each change of `funding` is logged once: a WARN when it
+becomes `LOW` (`Anchor wallet ... runway is low: about N h ...`) or
+`STALLED` (`Anchor STALLED (insufficient funds): anchor wallet ... cannot pay
+the next anchor fee`), and an INFO when it is `OK` again. While stalled,
+`lastError` reads `Anchor STALLED (insufficient funds): top up anchor wallet
+<address>; anchoring retries on its own`, and the `appchain` health group is
+DOWN.
+
+**Alert on it.** Set up at least:
+
+- `yano_appchain_anchor_funding_state >= 1` (runway under 24 h): top up within
+  the day.
+- `yano_appchain_anchor_funding_state == 2`, or any increase of
+  `yano_appchain_anchor_insufficient_funds_total`: anchoring has stopped; top
+  up now.
+- `yano_appchain_anchor_lag_blocks` climbing for longer than your anchor
+  interval: anchoring has stalled for any reason, funds included.
+- `GET /q/health/group/appchain` DOWN, with `<chain>.anchorFunding` naming
+  `LOW` or `STALLED`. This health group is for alerting only: never use it
+  as a liveness, readiness or load-balancer probe, or a low wallet takes the
+  node out of service.
+
+For a different warning margin than 24 hours, alert on
+`yano_appchain_anchor_runway_hours` directly (it is NaN, not 0, while the
+runway is not known yet).
+
+**Top it up.** Send pure ADA to the wallet address (`anchor.walletAddress`
+in script mode, `anchor.address` in metadata mode, also logged at startup).
+Prefer a few large outputs over many small ones: the node selects fee inputs
+from the wallet's first 50 outputs. No restart is needed. While stalled, the
+leader retries the due anchor on every anchor tick (every 10 seconds); the
+first build after the top-up succeeds, `funding` returns to `OK` and anchoring
+carries on without any action.
 
 ### 5.2 Metadata anchors
 
@@ -553,15 +678,153 @@ member set tracks the chain's governance.
 
 Watch progress in `/status` under `anchor` (`bootstrapped`, `threadPolicyId`,
 `scriptAddress`, `walletAddress`, `cosignPending`, `lastAnchorTx`,
-`lagBlocks`), or on the `/ui/app-chain/` page's L1 Anchor card. Anchors fire
+`lagBlocks`), or on the `/ui/app-chain/` page's L1 Anchor card.
+`lastAnchoredHeight` is the newest anchor this node has seen, and
+`lastAnchorTx` and `lastAnchorL1Slot` belong to it. `canonicalAnchoredHeight`
+is the newest anchor confirmation still on L1's canonical chain, so it stays
+behind an anchor rolled back on L1, and `lagBlocks` (and
+`yano_appchain_anchor_lag_blocks`) counts from it. The canonical anchor's
+transaction comes from `GET anchor/commitment`. Anchors fire
 when at least one NEW block exists and `every-blocks` accumulated since the
 last anchor (or `max-interval-minutes` elapsed). The first real advance after
 bootstrap is immediate when the app tip is non-zero; an app chain that has
 never produced a block remains at height `0` and has nothing to anchor.
 
+Every member checks the advance body before it signs (ADR-059 framework
+addition 6). It resolves every input and collateral input in its own L1 UTxO
+view and refuses the body when an input is unknown, when any script input other
+than the anchor UTxO is spent, when an input is locked by its own member key, or
+when the body mints, burns, carries certificates, withdraws, votes or proposes.
+The leader applies the same structural checks to its own body before signing.
+
+**UTxO view requirement.** Because every member resolves every input, each
+member's L1 UTxO store must hold the anchor thread UTxO *and the anchor
+leader's fee and collateral wallet UTxOs*. A member that cannot resolve an input
+refuses to co-sign (fail closed); with too many such members the advance never
+reaches the threshold and anchoring stalls. With `yano.filters.utxo.enabled=true`
+list both the anchor script address and the leader's wallet address (or its
+payment credential) in `yano.filters.utxo.addresses` /
+`yano.filters.utxo.payment-credentials` on **every** member. Startup fails when
+the node's own anchor wallet (leader) or the known anchor script address is
+filtered out; on any member with the filter on, anchor status carries
+`utxoViewFiltered: true` and a `utxoViewWarning`, since a follower cannot know the
+leader's wallet address. Storage filters registered by plugins are not visible to
+this check; they must admit the same outputs. Anchor status reports the last
+refused co-sign as `lastCosignRefusalKind` — `unresolvable-input` (the member's
+view lacks an input: a lagging or filtered view), `hazard` (the body itself is
+unsafe) or, on anchor profile v2, `l1-tip-bound`. `l1-tip-bound` means the body's validity
+window is not bounded by the member's own L1 tip: there is no tip, or the window opens
+too far after it. The member cannot tell a lagging L1 view of its own from a
+future-dated body, so check the member's L1 sync before suspecting the leader.
+`lastCosignRefusal` and `lastError` give the detail.
+
+#### Anchor profile: v2, pinned identity, membership handoff (opt-in)
+
+These chain-wide settings must be identical on every member, including members
+without `anchor.enabled`. Without them a chain anchors exactly as described
+above.
+
+```yaml
+yano:
+  app-chain:
+    anchor-profile:
+      version: 2                 # anchor v2 (ADR-059 framework addition 5)
+      max-window-ms: 600000      # validator parameter, default 10 minutes
+      # Required off mainnet, preprod and preview (Shelley slot-to-time):
+      slot-zero: 0
+      slot-zero-time-ms: 1700000000000
+      slot-length-ms: 1000
+      pinned:                    # all seven keys or none (framework addition 3)
+        thread-policy-id: "<28-byte hex>"
+        thread-asset-name: "<hex, 0..32 bytes>"
+        script-hash: "<28-byte hex>"
+        genesis-id: "<state.genesis-id>"
+        application-id: "<state-machine id>"
+        commitment-profile: mpf-blake2b256-v1
+        format-fingerprint: "<state.format-fingerprint>"
+    membership:
+      mode: governed
+      anchor-handoff: true       # framework addition 4
+      anchor-handoff-gate: "<id of the registered membership-handoff-gate>"
+```
+
+- **Anchor v2** (`anchor-v2.cddl`) appends `updatedAtMs` to the datum. The
+  validator requires `updatedAtMs` to equal the transaction's validity upper
+  bound, with a window of at most `max-window-ms`, and allows a *pure
+  heartbeat*: the same height, block hash, state root, members and threshold
+  with a strictly newer `updatedAtMs`. The leader sends a heartbeat when no
+  advance happened for `anchor.max-interval-minutes`. On v2 the time trigger for
+  advances and heartbeats runs from the on-L1 anchor's `updatedAtMs`, not from
+  the last attempt: a failed round is retried on the next tick while the anchor
+  is older than `anchor.max-interval-minutes`. Members also bound the window by
+  their own L1 tip: they refuse a body whose window starts more than
+  `min(max-window-ms, 5 minutes)` after their tip, has already ended at their
+  tip, or is empty, and refuse to co-sign at all without a local L1 tip. A
+  leader therefore cannot collect far-future heartbeats to submit later; any
+  co-signed body can set `updatedAtMs` at most that skew plus `max-window-ms`
+  beyond the time it was signed. The validity window is
+  `min(anchor.validity-slots, max-window-ms)` from the current L1 slot, so keep
+  it inside the network's forecast horizon. A v2 chain is a new anchor
+  identity; it bootstraps its own thread. `anchor-profile.version` cannot change
+  on an existing thread: startup fails when the persisted identity's script hash
+  differs from the configured validator's (see *Persisted anchor identity* below).
+- **Pinned identity**: members install the pinned identity at startup instead
+  of adopting one from the first sign request, and only the pinned thread
+  token is the anchor. Startup fails when the configured artifact's script
+  hash, the chain's genesis id, application id, commitment profile or format
+  fingerprint differs from the pin, when the node already holds a different
+  identity, or when the anchor leader is not in script mode.
+- **Membership handoff**: a governed membership change that reaches its
+  approvals is committed as *pending* instead of activating. The next anchor
+  advance carries the pending set, co-signed by the anchor datum's current
+  members, and the change activates in consensus only when a finalized block
+  reports that an L1-stable anchor output carries it. That report comes from a
+  `MembershipHandoffGate`, which a capability bundle that observes anchor
+  outputs (ADR-059 `asset-anchor-v1`) contributes through the
+  `membership-handoff-gate` contribution kind (`MembershipHandoffGateProvider`
+  in its plugin manifest). The chain selects it by id with
+  `membership.anchor-handoff-gate`; both settings are part of the consensus
+  profile, so a new chain is needed to change either, and every member must run
+  the bundle. A gate must bind its L1 fact to the specific pending change, for
+  example by requiring the anchor datum's height to be at least the change's
+  committed height, so a stale anchor output with an equal member set never
+  finalizes a re-proposed change. The framework ships no gate, so startup
+  **fails** when `membership.anchor-handoff: true` names no gate or a gate no
+  installed bundle registers, when the chain anchors in metadata mode, or when
+  the node has no L1 access: a pending change could otherwise never activate.
+  Further changes are void while one is pending. A pending change that cannot
+  finalize is withdrawn by a governed cancel: each approving member calls
+  `POST /admin/membership-handoff/cancel` (`AppChainGateway.cancelPendingMembershipHandoff()`);
+  the cancel names the pending change's committed height, needs the current
+  threshold, and clears only that change. If the
+  pending set was already carried by an anchor, the next advance moves the
+  anchor back to the current members and needs that pending set's threshold to
+  sign. While the anchor datum carries members that are not yet consensus
+  members, the leader starts each co-sign round with the datum members that are
+  also current members when they meet the datum threshold. Status shows the
+  pending change under `membershipHandoff`.
+
+**Persisted anchor identity.** At startup every member with L1 access checks
+that the script hash of the anchor identity it already holds (bootstrapped,
+adopted or pinned) equals the hash of the configured validator
+(`anchor.script.validator` at `anchor-profile.version`), and **fails startup**
+when it does not. This catches a version or validator switch on an existing
+thread, which would otherwise make the node refuse every advance. The built-in
+v1 and v2 validators are pinned by golden script-hash tests, so a framework
+upgrade cannot move them silently; a deliberate change to a built-in validator
+is a new anchor identity and needs a new thread. To recover from a failed
+start, restore the previous `anchor-profile.version` / `anchor.script.validator`.
+
+**Exact handoff keys.** `membership.*` stays open for membership strategy
+plugins, but any key starting with `membership.anchor` or `membership.handoff`
+must be exactly `membership.anchor-handoff` or `membership.anchor-handoff-gate`.
+Other spellings (for example `membership.anchor-handof`,
+`membership.anchor.handoff` or `membership.handoff`) fail configuration
+parsing instead of silently reading as off.
+
 Every script-anchor member independently reconciles `lastAnchoredHeight`,
-`lastAnchorTx`, `lastAnchorL1Slot` and `lagBlocks` from the authenticated
-thread UTxO in its own L1 view.  These durable fields should converge across
+`canonicalAnchoredHeight`, `lastAnchorTx`, `lastAnchorL1Slot` and `lagBlocks`
+from the authenticated thread UTxO in its own L1 view.  These durable fields should converge across
 members.  The page's “Anchors Confirmed/Observed (since restart)” value is a
 node-local operational counter and may differ after restarts.
 
@@ -743,7 +1006,12 @@ is rejected (and your chain stalls at that height). Forbidden inside
 `apply()`: wall-clock time (use `context.block().timestamp()`), randomness, network or
 file I/O, environment reads, iteration over unordered collections
 (`HashMap`/`HashSet` — use ordered ones), and locale/charset-dependent or
-library-default serialization. Note that `validate()` runs at the proposer's
+library-default serialization. A block's `view`, `proposer` and
+`justification` are those of its first proposal: a value recovered in a later
+view is re-proposed with its original block bytes (ADR-068), so reading them is
+deterministic. Execution never sees the finality certificate
+(`context.block().cert()` is always empty), because members can hold different
+certificates for the same block. Note that `validate()` runs at the proposer's
 admission only — any rule that must hold by consensus belongs in `apply()`.
 
 **Verify before deploying** with the conformance harness (in `yano-x-appchain-core`,
@@ -837,20 +1105,23 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `signing-key` | — | This member's Ed25519 private seed, hex, or a `scheme:reference` external-signer spec (§12) |
 | `members` | — | Comma-separated member public keys, hex (required; must include own key; at most 32 in v1) |
 | `peers` | — | Comma-separated app-group peers `host:port` (their N2N server ports) |
-| `sequencer.proposer` | empty | Fixed sequencer's public key (implies `sequencer.mode: fixed`). No proposer AND no mode = diffusion-only (messages replicate, but no blocks/ledger) |
-| `sequencer.mode` | `fixed` | Consensus mode: `fixed` (ADR-005 S1), `rotating` (S2 — proposership rotates over L1-slot windows; needs no fixed proposer), or a plugin `SequencerModeProvider` id. **Must match on all members.** Finality (threshold certs, one-vote-per-height) is identical in every mode |
-| `sequencer.window-slots` | `60` | `rotating` only: L1 slots per proposer window. Rotating mode requires an L1 feed and prefers thresholds like 2-of-3 over all-of-n (see the rotation runbook in ADR 008.2) |
+| `sequencer.proposer` | empty | Fixed sequencer's public key F (implies `sequencer.mode: fixed`), the preferred leader of the sticky view (consensus guide §6.1). Committed in the consensus profile with `sequencer.mode`: **must match on all members** and is fixed for the chain's life. No proposer AND no mode = diffusion-only (messages replicate, but no blocks/ledger) |
+| `sequencer.mode` | `fixed` | Consensus mode: `fixed` (ADR-005 S1, with the sticky view), `rotating` (S2 — each height's view-0 leader is drawn from the consensus context and the parent block hash; needs no fixed proposer and has no settings), or a plugin `SequencerModeProvider` id. Committed in the consensus profile: **must match on all members**. Finality (threshold certs, one-vote-per-height) is identical in every mode. The `sequencer.leader` status field names the leader in every mode |
 | `threshold` | `1` | Finality certificate signatures required |
 | `membership.mode` | `static` | `governed` = membership changes are finalized chain transactions requiring threshold-many identical member commands (§14.2, ADR 008.3). **Must match on all members** |
 | `membership.approval-window-blocks` | `600` | `governed` only: blocks a half-approved command stays pending before expiring |
 | `transport.mode` | `shared` | Outbound app transport (node-global). `shared`: when the L1 upstream is also an app-group peer, protocols 100/103 ride its session — one TCP connection per peer pair, with an automatic dedicated-dial fallback if the session stays down (~15s grace). `dedicated`: always dial a separate app connection (bandwidth isolation from L1 sync). Peers that are not the upstream always use dedicated dials; inbound is unaffected (the server port multiplexes both since v1). Per-peer transport is visible in `status` under `peerTransports` |
 | `block.interval-ms` | `2000` | Proposer tick (blocks are only made when messages are pending) |
+| `block.propose-on-commit` | `true` | Node-local: when a block commits while messages wait in the pool, the next height's leader proposes on the commit path (after `block.min-interval-ms`) instead of waiting for its next tick, so a block cycle longer than `block.interval-ms` is followed at once rather than at the second tick. The tick stays the idle cadence. `false` restores tick-only proposing |
+| `block.min-interval-ms` | `block.interval-ms` | Node-local, commit path only: the earliest a proposal made on commit follows the previous block's timestamp (0..600000 when set; unset, it equals `block.interval-ms`, however long), waiting at most `block.interval-ms`. The default keeps about one block per interval under light load; `0` proposes back to back. The fixed tick ignores it |
+| `block.proposer-max-messages` | `block.max-messages` (no cap) | Node-local: the message budget of one proposal this node makes. Mandatory L1 observations take it first and are never cut (they alone may exceed it); observation results and pooled messages share the remainder. Refused above `block.max-messages`, which stays the validity bound every member applies; a proposer may always select fewer, so members with different values interoperate. Leave it unset on a WAN, where larger blocks spread each consensus round trip over more messages (in run 7 a cap of 2,000 halved the ceiling with a 0.4 s member). On a LAN at overload a lower value (for example 2,000) keeps block cycles short and latency smooth, with the same drain throughput |
+| `block.compact.gossip-wait-percent` | `25` | Node-local: a leader always proposes in compact form (`~consensus/propose-compact`, ADR-070): the header, the ordered message ids and sizes, a digest over the messages' signature bytes (it makes the rebuild byte-exact) and, inline, the inputs members cannot have from gossip (the leader's L1 inputs and observation results); it sends the full block only when the compact form would not be smaller. Members rebuild the exact block from their pools and judge it on the unchanged proposal path. This setting is how long a member still missing bodies waits for gossip, in percent of the round timeout (0–100), before it floods `~consensus/need-full` (at once when its copies' signature bytes differ); the proposer answers once with the full proposal. Re-proposals stay full. Upgrading a chain from a build without compact proposals is stop-all: stop every node, upgrade them all, start them again. Before a downgrade below this build, stop every node and check each store with `appchain cutover downgrade-check --store <dir>`, which exits 2 while a compact vote lock is outstanding above the tip. Counters are in `sequencer.compactProposals` and the `yano_appchain_compact_*` metrics |
 | `block.max-bytes` | `4194304` (4 MiB) | Primary finalized-block-size cap (v1 maximum 16 MiB). The proposer reserves the framework's worst-case 32-member finality-certificate headroom before selecting messages; members reject oversized proposals and finalized blocks. Must exceed `max-message-bytes` by the pinned envelope/certificate headroom. Tune for throughput |
 | `block.max-messages` | `5000` | Safety backstop against tiny-message floods (v1 maximum 10,000; the byte cap above is primary) |
 | `state-machine` | `ordered-log` | Built-in id, a stdlib id (§9) or a plugin provider id |
 | `max-message-bytes` | `65536` | Max opaque body size (v1 maximum = 16 MiB minus the pinned block-envelope and worst-case certificate headroom) |
-| `max-ttl-seconds` | `3600` | Max accepted message TTL |
-| `default-ttl-seconds` | `600` | TTL applied to REST submissions |
+| `max-ttl-seconds` | `3600` | Max message TTL; must exceed `block-time.max-forward-skew-ms` in whole seconds (the node refuses to start otherwise). Consensus profile (must match on all members): a block is invalid if it carries an envelope that expires before the block's time or more than this many seconds after it (ADR-071 D5) |
+| `default-ttl-seconds` | `600`, capped at `max-ttl-seconds` | TTL applied to REST submissions; must not exceed `max-ttl-seconds` |
 | `anchor.enabled` | `false` | L1 anchoring on this node (the anchor leader; script-mode members need NO anchor config) |
 | `anchor.mode` | `metadata` | `metadata` (data-only tx) or `script` (thread-NFT + on-chain validator, §5.3) |
 | `anchor.signing-key` | — | Anchor wallet seed, hex, 32 bytes (required if anchoring; §5.1) |
@@ -859,6 +1130,33 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `anchor.metadata-label` | `7014` | Metadata label of anchor txs (metadata mode) |
 | `anchor.script.validator` | `builtin:aiken` | Script mode: anchor validator artifact — `builtin:aiken`, `file:/path` (blueprint or raw hex) or `hex:...` |
 | `anchor.script.thread-policy` | `builtin:aiken` | Script mode: thread-policy artifact (same forms) |
+| `anchor-profile.version` | `1` | `2` selects anchor v2: heartbeats and a bounded `updatedAtMs` (§5.3). Must match on all members |
+| `anchor-profile.max-window-ms` | `600000` | Anchor v2 validator parameter: maximum validity window |
+| `anchor-profile.slot-zero` / `slot-zero-time-ms` / `slot-length-ms` | built in for mainnet, preprod, preview | Anchor v2 slot-to-POSIX conversion; required on other networks |
+| `anchor-profile.pinned.*` | — | Pinned anchor identity (all seven keys or none, §5.3); startup fails closed on a mismatch |
+| `membership.anchor-handoff` | `false` | Governed changes wait for an L1-stable anchor handoff (§5.3); consensus profile; requires `membership.mode: governed`, a script anchor with L1 access and `membership.anchor-handoff-gate` |
+| `membership.anchor-handoff-gate` | — | Id of the registered `membership-handoff-gate` contribution that finalizes handoffs; required with `membership.anchor-handoff: true`, rejected without it; consensus profile. Keys starting `membership.anchor` / `membership.handoff` must be one of these two exactly |
+| `block-time.max-backward-skew-ms` | `0` (off) | Opt-in: voters refuse a fresh proposal more than this many ms behind their clock (consensus profile); 0 or 1000..600000 |
+| `storage.tier` | `archive` | Node-local storage tier (ADR-071 D9, ADR-076, §13): `archive` prunes trie versions below `state.proof-pruning.retain-heights`, keeps every block, so it serves catch-up from genesis, and records each committed block's state writes for the state history archive; `prune-proofs` prunes trie versions the same way and keeps every block, without write records; `prune-history` also drops block bodies, message ids and outcome records below the anchor horizon. Every tier keeps the trie version of every anchored height from the latest L1-stable anchor on. Restart required; never in a digest |
+| `storage.archive-peers` | — | Comma-separated archive nodes for this chain. Without one, a `prune-history` node reports a status warning (`storage.warnings`) |
+| `state.proof-pruning.retain-heights` | `2000` in `archive`, `10000` in the other tiers | Trie-version window behind the tip, in every tier (MPF state only) |
+| `state.proof-pruning.interval-seconds` | `3600` | How often the trie-version prune runs; after a start, the first pass runs this long after the last completed one (at least 60 s, or the interval if shorter, after the start) |
+| `state.proof-pruning.mark-threads` | `2` | Node-local, 1 to 16: workers that read retained trie nodes in parallel during a prune pass. More workers finish the pass sooner and raise the disk's random-read IOPS while it runs, which blocks and proofs share |
+| `storage.history.queue-max-mb` | `16384` | Node-local, `archive` only (ADR-076, §13): bound of the queue of write records. A height whose record would take the queued bytes above it is not captured and becomes a gap with a skip note in the status. Restart required |
+| `storage.history.min-free-mb` | `4096` | Node-local, `archive` only: a height is not captured while the ledger volume's free space, sampled once a second, is below this plus the record's size, or while the sample is stale. Restart required |
+| `storage.history.max-record-mb` | `64` | Node-local, `archive` only: a block's write record above this is not captured; at most 1,024. Restart required |
+| `storage.history.dir` | `<ledger path>-history` | Node-local: directory of the sealed state history archive (`segments/`, `snapshots/`, `markers/`). Restart required |
+| `storage.history.segment-heights` | `10000` | Node-local, `archive` only: the oldest queued range is sealed into a segment once it holds this many heights; at most 100,000, so a segment's manifest stays readable from a store. Restart required |
+| `storage.history.segment-max-mb` | `512` | Node-local, `archive` only: the oldest queued range is also sealed once it holds this many MiB of write records; a segment holds at most this much. Restart required |
+| `storage.history.segment-max-seconds` | `900` | Node-local, `archive` only: the oldest queued range is also sealed once its oldest height has been queued this many seconds. Restart required |
+| `storage.history.snapshot-every-heights` | `100000` | Node-local, `archive` only: a snapshot of the whole state is folded from sealed segments at every multiple of this height. Restart required |
+| `storage.history.snapshot-keep` | `2` | Node-local, `archive` only: snapshots kept; an older one folded here is deleted, except the newest verified one and the one below it. A snapshot not folded here is a sole copy and follows `local-retention`. Restart required |
+| `storage.history.stores` | none | Node-local, `archive` only: comma-separated aliases of `state-publication-stores.<type>.targets.<alias>` targets the archive is uploaded to, each file verified. Only an `s3` target with write credentials or a `file` target qualifies; any other stops the start. Restart required |
+| `storage.history.local-retention` | `all` | Node-local, `archive` only: `all`, a number of heights, or a duration (`30d`, `12h`, `P30D`). How long a segment (or a snapshot not folded here) stays locally once every store holds it; each store's copy is read back and compared by checksum just before the delete. Never deletes without stores, the newest segment, or a segment above the newest verified snapshot. Restart required |
+| `storage.history.upload-max-mbps` | none | Node-local, `archive` only: the uploader's average rate in megabits per second; unset, no limit. Restart required |
+| `storage.history.public-url` | none | Node-local: `http(s)` URL of an `appchain history serve` for this chain; `410 STATE_PRUNED` answers name it as `archiveUrl`. Restart required |
+| `storage.history.archive-bodies` | `false` | Node-local, `archive` tier of an MPF chain only: seal each height's messages into the archive and strip old bodies from the ledger once every store holds a checked copy (see the body archive below). Needs `storage.history.stores`. Turning it off after a strip stops the start. Restart required |
+| `state.mpf-node-cache.max-bytes` | 256 MiB, or an eighth of the JVM heap if that is less | Node-local, per chain: memory for committed MPF trie nodes kept across blocks, so state reads skip the store; each chain on the node has its own budget. An explicit value is used as given; `0` disables. Changes only speed, never a root, proof or read; in no digest. It holds committed trie nodes and sits below the block-scoped value caches of read-ahead and the parallel executor (`execution.parallel.*`), which it does not replace. `stateCommitment.mpfNodeCache` in the chain status shows the bound in effect (`maxBytes`), the heap it holds (`bytes`) and, since the store opened, node reads answered from it (`hits`), read from the store (`misses`), `hitRate`, and nodes dropped to stay in the bound (`evictions`); also as `yano_appchain_mpf_node_cache_*` metrics (§14.4). A low recent hit rate on a large state, with `bytes` near `maxBytes` and `evictions` rising, suggests raising the bound if heap allows |
 | `observers.<id>.type` | — | L1 observer instance (§5.5): `address-deposit`, `metadata-label`, or a plugin provider id. Further `observers.<id>.*` keys are provider settings (e.g. `address`, `label`). Must be identical on all members; requires `l1.stability-depth > 0` |
 | `observation.l1-network-genesis-id` | — | Required when any block or epoch observer is configured: 32-byte L1 network genesis identity as 64 lowercase hex characters. Use the SHA-256 of the exact Shelley genesis file and configure the same value on every member (§5.5) |
 | `anchor.validity-slots` | `7200` | Anchor tx TTL = current L1 slot + this; a resubmitted anchor can never race a late-landing original |
@@ -866,6 +1164,9 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `l1.stability-depth` | `0` | Depth of the stable L1 reference in app blocks (0 = off). When > 0, followers verify each proposal's L1 ref against their **own** L1 view (monotonic, hash-matched at depth; brief proposer lead is retried, a fabricated ref is rejected fail-closed) and the node refuses to start without an L1 event feed |
 | `pool.max-messages` | `10000` | Pending-pool capacity; a full pool returns 429 on submit and drops (counted) inbound gossip (§4) |
 | `message.enforce-sender-seq` | `false` | Consensus-visible sender-seq rule: followers reject blocks with stale/duplicate per-sender seqs (§4). Must match on all members |
+| `pool.local-submit-limit-percent` | `75` | Node-local: share of `pool.max-messages` at which local submissions get 429; relayed copies may fill the rest (§4) |
+| `message.resequence.max-attempts` | `3` | Node-local: how often this node signs one accepted message again after a later own message was finalized first; `0` disables and keeps message ids stable; at most `16` (§4) |
+| `message.resequence.max-per-commit` | `256` | Node-local: own orphans re-sequenced per finalized block at most (at least 1); the rest wait for the next block (§4) |
 | `effects.enabled` | `false` | Enable the effect system (§17). **Consensus-affecting — must match on all members**; also all `effects.*` caps and gate/commitment keys below |
 | `effects.max-per-block` / `max-payload-bytes` / `max-expiry-blocks` / `result-window-blocks` | `256` / `16384` / `100000` / `100000` | Deterministic emission caps and result-incorporation window (§17.1); payload bytes are capped at 16 MiB—use payload-by-hash for larger bodies |
 | `effects.default-gate` | `app-final` | `app-final` \| `l1-anchored` \| `zk-settled` — when emitted effects become executable (§17.4) |
@@ -879,6 +1180,9 @@ Flat (single-chain) keys. The same suffixes apply per chain under
 | `effects.executors.<scheme>.*` | — | Executor plugin config (built-in `webhook`; `cardano` via the plugin jar) — passed to the executor with the prefix stripped (§17.3) |
 | `effects.retention.keep-blocks` | `100000` | Prune resolved effect records older than this behind the tip |
 | `machines.approvals.on-approved-effect.enabled` (+ `type` / `gate` / `expiry-blocks`) | `false` | Emit one generic CHAIN-result effect after final approval (§17.3); also requires `machines.approvals.activations.on-approved-effect=<height>` |
+
+The node-local tuning settings, where they go and when to change them are
+collected in §7.1.
 
 **Enabling.** Three states, checked in this order:
 
@@ -921,6 +1225,151 @@ yano:
 Never restore this derived index root as part of either authoritative
 chainstate. It can be deleted and rebuilt from finalized app-chain blocks.
 
+Parallel block execution has node-wide settings (ADR-067 D11). They are not
+per chain: every chain the node hosts shares one bounded thread pool.
+
+```yaml
+yano:
+  app-chain:
+    execution:
+      parallel:
+        threads: 0    # default: serial
+        mode: off     # default: the block executor is off
+        min-run: 64   # default
+```
+
+| Value | Effect |
+|---|---|
+| `0` (default) | Today's serial code. The MPF state flush applies a block's writes one key at a time, and nothing is read ahead. |
+| `1` | The parallel code paths run on the block's own thread only. |
+| `n > 1` | The MPF flush updates the state trie's 16 top-level subtrees on a pool of `n - 1` worker threads plus the block's own thread. While a block runs, the pool's workers also read ahead the state keys the state machine says it will read (the payments ledger names each intent's accounts, balances, grant and used marker), so the machine finds them in memory. A proposer with at least 64 candidates computes their topic and state-machine admission verdicts on the same pool before it selects them in order. Values above the host's processor count are capped at it. |
+
+The setting is node-local. It is in no digest (consensus profile, settings,
+capability manifest, genesis), it changes no state root, proof or block, and
+members of one chain may use different values. Only the node's own speed
+changes. It applies to the MPF state profile; other profiles ignore it.
+Changing it needs a restart.
+
+Sizing: the pool competes with the engine, gossip, consensus and RocksDB
+threads, so give a node at most about half of its CPU share. ADR-067 suggests
+`min(8, cores / 2)` for a host that runs one node. On a host shared by several
+nodes, size by each node's share: three nodes on 32 vCPUs have about 10 cores
+each, so `threads: 5` keeps a node inside its share. Roll a new value out to
+a minority of members first, and use `threads: 0` to go back.
+
+To watch it, each chain's `status` has a `parallelExecution` object
+(`threads`, `batchFlushes`, `flushFallbacks`, `admissionPrePasses`,
+`admissionReused`, `admissionPrePassFailures`, `workerTasks`,
+`rejectedTasks`), and the node
+exports the same values as `yano_appchain_parallel_threads`,
+`yano_appchain_parallel_flush_total{outcome="batch"|"fallback"}`,
+`yano_appchain_parallel_admission_total{outcome="prepass"|"reused"|"failure"}` and
+`yano_appchain_parallel_pool_tasks_total{outcome="worker"|"rejected"}`. A
+fallback means a batch failed and the block's writes were applied one key at a
+time instead; the result is the same, but a fallback count that grows with
+every block means the node gets no speed-up and should be investigated. An
+admission `prepass` counts proposals that used the pre-pass, `reused` the
+candidates whose pre-pass verdicts were used as computed, and `failure` the
+candidates whose verdict threw in the pre-pass; the proposer then judged
+those in order, as with `threads: 0`. For deterministic state-machine
+admission the proposer selects exactly what `threads: 0` would; a transient
+failure (a state read that fails once, say) during the pre-pass is retried in
+order instead of aborting that proposal attempt.
+`workerTasks` and `rejectedTasks` count the node-wide pool (a rejected task is
+work the block's own thread kept because no worker was idle).
+
+`mode` switches the parallel block executor (ADR-067 M2), which runs a block's
+messages speculatively on the same pool and commits them in block order. Only
+a state machine that opts in (`AppStateMachine.parallelExecution()`) is
+affected; of the stock machines only the standalone payments ledger opts in
+(below). `off` (the default) runs today's
+code; `shadow` executes each block both ways, votes the serial result and
+counts mismatches; `on` uses the executor. The executor needs `threads` of at
+least 2: with fewer it would have no worker, so the node binds none and `on`
+or `shadow` runs today's serial path, read-ahead included. With `on`, a failed parallel attempt is discarded and the block is
+applied again serially, and a member whose parallel root differs from a block's
+re-executes it serially and judges the block by the serial result. Whenever
+the serial root differs from the parallel one, the node counts a divergence and
+runs every later block serially until restart; a proposer whose parallel round
+ends in a view change rechecks its block the same way.
+`shadow` never trips: it only counts mismatches, since it already votes the
+serial result. The trip is per node: one instance serves every chain the node
+hosts, so a divergence on any chain sends them all to the serial path.
+`min-run` is the shortest run of eligible messages the executor speculates;
+shorter runs execute in order. Each run copies the block's pending writes when
+it starts, so a very low `min-run` on blocks split into many short runs (for
+example by barrier messages) costs near-quadratic time in the block's writes;
+keep the default unless measurements say otherwise. Like `threads`, both settings are node-local,
+in no digest, and need a restart; `mode: on` is never a default. The counters
+are in each chain's `status`, under `parallelExecution.executor`
+(`runs`, `speculativeCommits`, `reexecutions`, `aborts`, `serialRetries`,
+`shadowMismatches`, `divergences`, `tripped`).
+
+*As shipped in M2.* Where ADR-067 leaves a choice, the executor takes the
+stricter reading:
+
+1. A commit hook's `stateRoot()` is refused for the whole run, not only while
+   workers are active, so whether a run aborts never depends on timing.
+2. `shadow` counts mismatches and never trips (above).
+3. A speculative execution that throws aborts the attempt only if nothing it
+   read has changed since the run started; otherwise the task is executed
+   again in order, and that execution decides (it commits, or its exception
+   aborts the attempt).
+4. Read-ahead covers only the tasks predicted to depend on an earlier task,
+   and is done by the run's own workers after they finish speculating, through
+   the frozen state; it ends with the run.
+5. The frozen state is a copy of the block's pending writes taken when a run
+   starts, not a layered map (hence the `min-run` note above).
+
+A trip is per node, and a member whose parallel root differs from the serial
+root counts a divergence even when the block is rejected anyway. A task's view
+expires when the task returns, and a store read failure that a task absorbs
+aborts the attempt; both fall back to the serial attempt.
+
+*The payments ledger (ADR-067 M3).* A standalone `asset-payments` chain opts
+in; a composite's payments component stays serial. With `mode: off` it runs
+exactly as before. Under the executor each run of consecutive intents is one
+executor run, and every other message of the ledger (L1 observations,
+governance, issuer and KYC commands) is applied serially between runs, since
+it writes what every intent reads. An intent's decision runs as a task and its
+merge, in block order, commits its writes, records the intent in the block's
+replay window (ADR-071 D6) and emits its receipt; the serial path runs the same
+steps, so the bytes are the same either way. The window closes once per block,
+after every message. Only the window's bucket and meta keys are commit-only;
+its markers are ordinary keys that tasks read. The
+ledger's node-local diagnostics (`operationalStatus`) count only the attempt
+the node keeps: an attempt that aborts, and the parallel attempt of `shadow`,
+are not counted, and their WARN lines are not logged.
+
+The opt-in reaches the engine through the plugin facade, and the executor's
+tasks run inside the plugin's callback scope and class loader on its workers.
+
+Measured on one 16-core host (blocks of 1,000 owner-signed transfers;
+`AssetPaymentsExecutorBenchmark` and `AssetPaymentsExecutorStoreBenchmark` in
+the ledger's tests). On the in-memory harness, `mode: on` at 4 or 8 threads cut
+the applying thread's CPU per payment by about a quarter with distinct senders
+and recipients and by about a tenth with 40% of the payments to one merchant.
+Through the MPF store, with the signatures already verified (µs per payment,
+medians of 5 to 7 samples, applying-thread CPU in brackets):
+
+| Load | threads | `off` | `on` |
+|---|---|---|---|
+| distinct senders | 4 | 75.3 (66.0) | 77.8 (46.6) |
+| distinct senders | 8 | 60.2 (50.5) | 54.6 (35.9) |
+| 40% to one merchant | 4 | 70.2 (61.3) | 70.1 (48.3) |
+| 40% to one merchant | 8 | 57.5 (49.5) | 51.3 (38.5) |
+| every payment to one merchant | 4 | 59.4 (51.8) | 60.9 (49.5) |
+| every payment to one merchant | 8 | 52.4 (44.8) | 48.9 (40.7) |
+
+At 1 thread the node binds no executor (above), so `on` runs the serial path.
+Under the executor the ledger skips its read-ahead and its tasks predict no
+keys; the remaining wall time is bound by cold MPF trie reads on the workers.
+Each sample is the difference of three timed passes, so one slow pass (a GC
+pause or a RocksDB compaction) moves it by more than 100 µs either way (one
+4-thread sample read 153.7, others below zero); the medians above are
+unaffected, and the 4-thread `on` samples stayed within 74.9 to 79.6. Keep
+`mode: off` unless your own measurement shows a gain.
+
 Current v1 `effects.*` consensus settings—including `result.signers`, caps,
 commitment mode and root/record algorithms—are immutable after chain launch.
 Machine activation is implemented, but framework-level effect-setting epochs
@@ -936,6 +1385,69 @@ The app chain is append-only after finality; there is no rollback path.
 
 Events (for `@DomainEventListener` plugins): `AppMessageReceivedEvent`,
 `AppBlockFinalizedEvent`, `AppChainAnchoredEvent`, `AppChainStalledEvent`.
+
+### 7.1 Node-local tuning
+
+These settings change only this node's speed and memory. None of them is in
+the genesis id or any digest, none changes a block, a state root or a proof,
+and members of one chain may use different values. Each needs a restart.
+`./yano.sh appchain config explain <key>` shows the scope, default and range
+of any key.
+
+**Where they go.** On a node made with `yano.sh appchain join`, put them in
+the node directory's `config/local.yaml`, which wins over the generated
+`config/node.yaml`. A setting given in the draft with `--setting` is routed by
+`seal` into every node's `config/node.yaml` as that node's starting value;
+`config/local.yaml` overrides it on one node. Per-chain keys sit under that
+chain's item of `yano.app-chain.chains`, in the order of
+`apps/chain-indexes.json`. Whole-node keys sit directly under
+`yano.app-chain`. Nest every part of a key; a dotted YAML key such as
+`pool.max-messages:` is not read.
+
+```yaml
+# config/local.yaml
+yano:
+  app-chain:
+    execution:            # whole node: every chain on this node
+      parallel:
+        threads: 4
+    chains:
+      - block:            # the first chain in apps/chain-indexes.json
+          min-interval-ms: 0
+          proposer-max-messages: 3000
+        state:
+          mpf-node-cache:
+            max-bytes: 536870912
+```
+
+| Key | Applies to | Default | When to change it |
+|---|---|---|---|
+| `block.propose-on-commit` | chain | `true` | Leave it on. `false` proposes on the `block.interval-ms` tick only, so at most one block per tick |
+| `block.min-interval-ms` | chain | `block.interval-ms` | `0` lets the leader propose the next block as soon as one commits while messages wait. Lowers latency under sustained load; the default keeps about one block per interval when load is light |
+| `block.proposer-max-messages` | chain | unset: no cap below `block.max-messages` | On a LAN under overload, a cap such as 2,000–3,000 keeps block cycles short and latency smooth. Leave it unset on a WAN, where larger blocks spread each round trip over more messages |
+| `block.compact.gossip-wait-percent` | chain | `25` | How long a member rebuilding a compact proposal waits for missing bodies before it sends `~consensus/need-full`, in percent of the round timeout (0–100). Watch `sequencer.compactProposals`: `needFullSent` against `bodiesArrivedDuringWait` |
+| `state.mpf-node-cache.max-bytes` | chain | 256 MiB, or an eighth of the heap if less | Raise it on a large state when the recent hit rate is low, `bytes` is near `maxBytes` and evictions rise. It is heap: raise `-Xmx` with it. `0` disables it |
+| `pool.max-messages` | chain | `10000` | The pending pool. Raise it with the heap if bursts get 429 while blocks still have room |
+| `pool.local-submit-limit-percent` | chain | `75` | The share of the pool at which local submissions get 429; relayed copies may fill the rest |
+| `message.resequence.max-attempts` / `max-per-commit` | chain | `3` / `256` | `max-attempts: 0` keeps message ids stable (no re-signing of orphans, §4) |
+| `execution.parallel.threads` / `mode` / `min-run` | whole node | `0` / `off` / `64` | Optional and off by default (above). Give the pool at most about half of the node's CPU share; run `mode: shadow` before `on` |
+
+**Watching the node cache.** Each chain's `status` has
+`stateCommitment.mpfNodeCache` with `maxBytes` (the bound in effect),
+`bytes`, `hits`, `misses`, `hitRate` and `evictions`. The same values are the
+`yano_appchain_mpf_node_cache_hits_total`, `_misses_total`, `_evictions_total`,
+`_bytes` and `_max_bytes` metrics at `/q/metrics` (§14.4).
+
+**Heap.** `yano.sh appchain start` sets no `-Xmx`, so the JVM's default
+applies (on HotSpot, a quarter of the machine's memory). Set it explicitly:
+`JAVA_OPTS=-Xmx2g ./yano.sh appchain start`. A node run by its systemd unit
+takes it from the unit's environment, for example
+`Environment=JAVA_OPTS=-Xmx2g` added with `systemctl edit`. The reference
+measurements in the [sizing guide](appchain/deployment/sizing.md) use a 2 GB
+heap.
+
+`block.interval-ms`, `block.max-messages` and `block.max-bytes` are sealed
+consensus settings, not tuning: every member runs the sealed values.
 
 ---
 
@@ -1215,18 +1727,513 @@ anchor block. The auditor separately verifies the exact Cardano transaction
 output and inline datum. A message newer than the last confirmed anchor yields
 a finality-only bundle (`anchor: null`) until the next anchor.
 
-**Retention & pruning** — data minimization with proofs preserved:
+**Storage tiers, retention & pruning** (ADR-071 D9) — data minimization with
+proofs preserved. Each node picks a tier; it is node-local and never part of the
+chain identity:
 
 ```yaml
-yano.app-chain.retention.enabled: true
-yano.app-chain.retention.keep-blocks: 1000
+yano.app-chain.storage.tier: prune-proofs  # archive (default) | prune-proofs | prune-history
+yano.app-chain.storage.archive-peers: http://archive-1:7070
+yano.app-chain.retention.keep-blocks: 10000
+yano.app-chain.state.proof-pruning.retain-heights: 10000  # default 2000 in archive
 ```
 
-Message **bodies** older than `keep-blocks` and below the last confirmed L1
-anchor are stripped; headers, message ids, roots and certificates remain, so
-message-id inclusion evidence stays valid while original content verification
-is explicitly unavailable. Pruning never runs ahead of
-the slowest configured sink (§10), so at-least-once delivery is unaffected.
+| Tier | Trie versions | Block bodies | Message ids | Outcome records and lookup index |
+|---|---|---|---|---|
+| `archive` | window plus anchored versions | all | all | all |
+| `prune-proofs` | window plus anchored versions | all | all | all |
+| `prune-history` | window plus anchored versions | window | window | window |
+
+`archive` is the default. It bounds the trie history like `prune-proofs`
+(default window 2,000 heights) and keeps every block, so it answers for any
+message or outcome and serves catching-up peers from genesis. In place of the
+older trie versions it records each committed block's application state writes
+(its write record) into a durable, bounded queue for the state history archive
+(ADR-076). `prune-proofs` keeps the same blocks with a 10,000-height default
+window and no write records. `prune-history` also bounds the block history; it
+serves catch-up only above its history window, so name an archive in
+`storage.archive-peers` on such a node (without one it reports a status
+warning). Keep `archive` on the nodes that run epoch observers (which require
+it), serve as replay sources or must keep the full block history.
+
+Write-record capture never stops the chain: a height it cannot capture becomes
+a gap, with a skip note, in the status. A height is skipped when its record is
+larger than `storage.history.max-record-mb` (default 64), when the queued bytes
+would exceed `storage.history.queue-max-mb` (default 16,384), or when the ledger
+volume's free space, sampled once a second, is below
+`storage.history.min-free-mb` (default 4,096) plus the record's size, or the
+sample is stale. Capture resumes once the queue is below half its bound and
+free space is above the threshold plus 25 %. The settings are node-local and
+need a restart. On a `classic-jmt` chain, `archive` keeps every trie version and
+captures nothing; the status says so.
+
+A sealer thread moves the queue into the archive directory
+(`storage.history.dir`, default `<ledger path>-history`). Once the oldest
+queued range holds `segment-heights` heights (default 10,000), `segment-max-mb`
+of records (default 512) or has waited `segment-max-seconds` (default 900), it
+is written as an immutable segment, `segments/<from>-<to>-<id>/`: each height's
+write record and block row as canonical CBOR, in ZSTD chunks of at most 16 MiB
+uncompressed (`changes-<n>.zst`, `blocks-<n>.zst`; a record larger than that is
+a chunk of its own), and a `manifest.json` with the chain identity, the range,
+the state roots before and after it, each height's digest and, for each chunk,
+its heights, its uncompressed size and SHA-256 (its identity) and its stored
+size and SHA-256. Each chunk is decoded and checked against its identity before
+the segment is renamed in, and the range leaves the queue only after the
+segment is durable under its final name. A segment never spans a gap. Sealing
+runs on its own thread, in pure Java with one chunk in memory at a time, and
+never delays a commit; if it fails, the status reports it and it retries.
+Stopping the runtime cancels a seal in progress and
+waits for the sealer thread to end before the ledger closes; a sealer blocked in
+I/O, for example on a hung archive volume, holds the stop and logs a warning
+every 10 seconds until it returns. Before sealing, every segment must belong to this chain and the newest
+segment's state root must equal this ledger's header root at its height, at or
+below the tip; otherwise the archive is `FAILED`, nothing is sealed, and capture
+continues into the bounded queue. A height that is neither queued nor in a
+segment whose files are present at their manifest sizes is a gap.
+
+A folder thread folds snapshots of the whole state from sealed segments, never
+from the queue. At every multiple of `snapshot-every-heights` (default 100,000)
+it builds the snapshot of that height from the newest usable snapshot below it
+(or from the empty state, when the archive starts at height 1) and the sealed
+rows in between: the last write of each key wins, deletes remove the key, and
+the entries are written ordered by key, as `snapshots/<height>-<id>/` with
+ZSTD chunks of CBOR `[key, value]` entries (`part-<n>.zst`) and a
+`manifest.json` (chain identity, height, the header root as a hint, the base
+snapshot, each part's rows, sizes and SHA-256s). The per-block entries
+(`~yano/finalized-block-messages/v1/block/<height>`, one per height, never
+changed once written) are not copied into each snapshot: a fold writes only
+its own interval's entries as shared, append-only parts,
+`entries/<from>-<to>-<sha>.zst`, and the manifest lists every part from
+height 1 by path, heights, rows, sizes and SHA-256s, the earlier ones by
+reference. A snapshot's own bytes therefore stay near the size of the live
+state however old the chain is. Every height's write record must hold exactly
+one put of its own per-block entry; a fold, `verify` or `import` that reads
+one that does not refuses that height. The folder never deletes a local entry
+part. One that a snapshot references and that is missing or has the wrong
+size holds the next fold (`entryPartMissing` in the status, `DEGRADED`)
+until the folder rewrites it from local segments or `import` restores it. A
+part damaged without a change of size is not rewritten by the node: a `verify`
+that meets it refuses the snapshots referencing it and names the part, without
+marking them bad, and `import` restores it. An archive written before entry parts (snapshot
+manifest version 1) is refused with `FAILED`, naming the snapshot: start
+from a fresh archive directory and store prefix. An archive
+that does not start at height 1 folds nothing until a snapshot at or below its
+start is imported; the status says so (`foldWaiting`). The folder runs below
+normal priority with one chunk in memory per stream, never delays a commit, reports a
+failure as `DEGRADED` (`foldFailure`) and retries; a fold the runtime stops is
+redone after the restart. A fold writes a scratch delta and a whole snapshot on
+the archive volume: it starts only with `min-free-mb` free there, and one in
+progress is abandoned, its files deleted, when the free space falls below it.
+It keeps the newest `snapshot-keep` snapshots not marked bad (default 2), the
+newest verified snapshot and the base it was folded from, and, when the
+segments do not reach back to height 1, the oldest good snapshot, from which
+the archive's history starts. Other snapshots are deleted, including folded
+ones marked bad. `storage.history` reports `newestSnapshotHeight`,
+`newestSnapshotVerified`, `snapshots`, `folds` and the last fold's time,
+entries and bytes, `lastFoldEntryParts` and `lastFoldEntryPartBytes` (the
+entry parts it wrote), `newestSnapshotEntryParts` and
+`newestSnapshotEntryPartBytes` (the parts the newest snapshot references),
+and `entryPartsRestored`.
+
+A historical query replays up to `snapshot-every-heights` heights above its
+base snapshot. With a large live state (millions of keys) an operator may lower
+it, for example to 10,000, to shorten that part of a cold query, at the cost of
+more folds and snapshots; building the base snapshot into a trie takes time in
+proportion to the live state either way. The measurements are in
+`adr/benchmarks/076-m2/T4.md`.
+
+`yano.sh appchain history` answers historical state from such an archive, in a
+process of its own, for any height the archive holds. It runs from the Yano X
+JVM distribution, whose `yano.jar` carries RocksDB:
+
+```bash
+./yano.sh appchain history prove  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
+    --height 120 --key-text acct/42          # or --key <hex>; state prints the value only
+./yano.sh appchain history verify --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
+    --from 200001        # one above the newest verified snapshot; advance only after a run that exited 0
+./yano.sh appchain history block  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> \
+    --height 120         # archived messages, with storage.history.archive-bodies
+./yano.sh appchain history serve  --archive <dir> --chain <chain-id> --trust http://127.0.0.1:<port> --port 7690
+```
+
+`--trust` names your own node: the chain identity and the state root of every
+height come from its block routes, never from the archive. For height `H` the
+tool takes the newest snapshot at or below `H`, builds it into a disk-backed
+MPF trie in a scratch RocksDB (kept for reuse, `--bases`, default 2), applies
+the net change of the heights above it, and answers only when the rebuilt
+root equals the trusted root of `H`; the proof is the MPF proof a node keeping
+that trie version serves, byte for byte. Otherwise it refuses and names the
+height (exit 1); a committed height not yet sealed exits 3. A snapshot that
+does not rebuild its height's root is passed over for an older one. When the
+node serves no root for a height it needs (while it restarts, or after a
+restore without that block), the command stops (exit 1) and concludes nothing:
+no snapshot is passed over or marked. A height whose rows hold more than
+`--max-record-mb` (default 64, the node's `storage.history.max-record-mb`) is
+refused.
+
+`verify` checks every height and every snapshot in range (`--from`, `--to`),
+writes `markers/verified/` for the segments and snapshots that passed (removing
+an earlier `bad` marker) and `markers/bad/` for snapshots that did not; the
+folder never folds from a bad snapshot. A snapshot refused because an entry
+part it references is missing or damaged is not marked bad: its `verified`
+marker is removed, the part is named and the run exits 1; restore the part
+(`import`, below) and run `verify` again. Every segment in range has each of
+its files checked against its manifest by size and SHA-256, also one another
+segment covers. A segment whose file is missing, of another size, unreadable
+or different is named and the run exits 1; move it out of the archive and
+import it again if nothing else covers its heights. A store is written files
+first, manifest last: a store segment whose manifest is not listed yet is
+reported as ignored (its upload may still be in progress), and one whose
+manifest is listed but a file is missing or of another size is refused like a
+local one. A segment removed while the run is in progress (local retention,
+for example) is reported, not refused. It stops at the first height that
+fails and checks no segment that starts at or above it.
+By default it replays from height 1, which takes longer as the chain
+grows: for scheduled runs pass `--from` one above the last height the last
+passing run checked (it prints `Checked heights <from>..<to>`), so each run
+replays from the snapshot below and checks what is new. Advance a scheduled
+`--from` only after a run that exited 0; after a failure, run the same range
+again. The production guide has a systemd timer and a cron recipe. It exits 1 when nothing was checked, or
+less than an explicit `--to` asked for. An archive that does not start at
+height 1 cannot be verified until it holds a snapshot at or below its start.
+
+**The proof package.** `prove` prints the full ADR-071 Q-A package, which a
+verifier checks without trusting the archive or the tool:
+
+- `trustedRoot`: a root at a height A at or above H. By default it is the
+  certified header of your node's tip (`source: certified-header`, with its
+  `block` and `finalityCertificate`). With `--anchor <height>` or
+  `--anchor latest` it is an L1 anchor your node confirmed
+  (`source: l1-anchor`, with the anchor's `mode`, `blockHash`,
+  `transactionHash` and `l1Slot`): check that Cardano transaction and its
+  anchor datum yourself before trusting the root. The anchor must be at or
+  above H and its root must equal your node's header root at its height;
+  otherwise the command refuses. A height with no confirmed anchor is refused
+  with `No anchor` (the node keeps its last 256 confirmed anchors).
+- `nextEntry`: when A is above H, the MPF proof of the per-block entry
+  `entry(H+1)` under `trustedRoot.stateRoot`, its CBOR value and its
+  `parentStateRoot`, which is the state root of H. It comes from your node at
+  height A (`provenBy: node`) or, when A is outside the node's trie-version
+  window, from a second rebuild at A from the archive (`provenBy: archive`);
+  both give the same bytes. When A equals H there is no `nextEntry`: the
+  trusted root is the state root of H.
+- `stateRoot`, `key`, `presence`, `valueHex` and `proofWireHex`: the key's MPF
+  proof under the state root of H.
+
+The tool checks the package as a verifier would before printing it: the entry
+proof with the release-matched verifier against the trusted root, and the
+entry's `parentStateRoot` against the root it rebuilt for H. On Cardano,
+`HistoricalStateOnChainVerifier` checks the same chain against an anchor
+reference input (see the proof lab). `state` and `serve` answer with the state
+proof alone.
+
+**Object stores.** With `storage.history.stores` the node uploads each sealed
+segment and snapshot to every store named, under
+`v1/<namespace>/history/segments/<from>-<to>-<id>/`,
+`…/entries/<from>-<to>-<sha>.zst` and `…/snapshots/<height>-<id>/`
+(`<namespace>` is `storeNamespace` in the status), files first and the manifest
+last, one object at a time on a thread of its own. Each entry part goes to
+each store once, before any snapshot manifest that references it; it is put
+again only when the store's listing no longer shows it at its size, and a
+snapshot counts as held by a store only while every part it references is
+listed there. A store prefix holding a snapshot manifest of version 1 is
+refused: give the archive a fresh prefix. Each file is verified (the store's SHA-256, or a read-back) before
+`markers/uploaded/<alias>/` records it; an object already in the store with the
+same bytes counts as uploaded. A store that fails is retried with backoff and
+the archive shows `DEGRADED`; commits, sealing and serving go on. A local file
+that does not match its manifest is skipped and reported, and the others are
+still uploaded. Each store is listed again every 10 minutes. Once every store
+holds a segment, `local-retention` lets the node delete it locally, but only
+when a snapshot at or above it is verified (the node never verifies its own
+archive, so run `verify` on a schedule; see the production guide), and only
+after every store's copy, read back immediately before the delete, matches the
+local one by size and SHA-256; otherwise the local copy stays and the status
+shows `storeCheckFailure`. A height whose only copy is in a store stays
+covered. If a verified snapshot is later marked bad and its segments are no
+longer local, copy those segments (or a good copy of the snapshot) back from
+the store under the same names so the folder can refold it.
+
+The tool reads from a store as well, or from a store alone after the local
+copies are gone. The store takes the fields of the node's
+`state-publication-stores.<type>.targets.<alias>.*` settings:
+
+```bash
+./yano.sh appchain history verify --store s3 --store-setting endpoint=https://s3.example.org \
+    --store-setting bucket=yano-archive --store-setting access-key-file=/etc/yano/s3-access \
+    --store-setting secret-key-file=/etc/yano/s3-secret \
+    --chain <chain-id> --trust http://127.0.0.1:<port> --from 200001
+./yano.sh appchain history prove --store-dir /mnt/archive-copy --archive <dir> \
+    --chain <chain-id> --trust http://127.0.0.1:<port> --height 120 --key-text acct/42
+```
+
+`--namespace` defaults to `storeNamespace` from the trusted node's status. With
+`--archive` as well, the directory is read first and the store fills in what it
+lacks; markers are written to the directory. Without it, markers are kept for
+the run only; that is also how to bypass a damaged local archive: read from
+the store alone. Files fetched from the store go to `--work` and are deleted on
+exit; `--cache-mb` (default 4096) bounds them. The same trust rules apply: the
+store is never trusted, every answer is checked against your node's roots.
+
+`serve` answers
+`GET /api/v1/app-chain/chains/<chain-id>/state/proof/<keyHex>?height=<h>` with
+the state proof fields of the node's route for that height (`key`,
+`committedHeight`, `presence`, `valueHex` when present, `stateRoot`,
+`proofWireHex`), each checked against the node's root. It does not return the
+height's certified header (its block and finality certificate): take that from
+a node. One rebuild runs at a time; others get `503 BUSY` with `Retry-After`
+(`409 REFUSED`, `503 PENDING`, `404 NOT_ARCHIVED` as above). It binds to
+`127.0.0.1` unless `--bind` says otherwise; put a proxy or rate limit in front
+of a public one. Set `storage.history.public-url` on the node to point clients
+at it. A query holds one chunk in memory at a time; scratch space
+goes to a directory of the tool's own under `--work` (default the system
+temporary directory), deleted on exit, also when the tool is stopped. A
+directory left by a killed run is deleted by the next run on the same host;
+keep `--work` on a local disk, not shared between hosts or containers.
+
+**Body archive (`storage.history.archive-bodies`).** On an `archive` node of
+an MPF chain, `storage.history.archive-bodies=true` adds a body part to every
+sealed segment: each height's messages exactly as its block carries them, in
+`bodies-<n>.zst` chunks that the manifest lists and checksums like the others.
+The node then strips old message bodies from its ledger, as `prune-history`
+does with bodies: message ids, outcome records, indexes and each message's
+stub (id, chain id, topic, sender, sequence, expiry, auth scheme) stay. It
+strips a height only when the archive holds a checked copy of it:
+
+- Every height from the body cursor up to it is in a sealed segment with a
+  body part that this node has, in this run, checked against the manifest and
+  found equal record by record to its own blocks, and that every store in
+  `storage.history.stores` (at least one) holds and returned with matching
+  checksums when the segment came within reach of the strip. A segment with no
+  local copy (one sealed by the node a checkpoint came from) is fetched whole
+  from a store first. The highest such height is `archivedThrough`. It is
+  recomputed on every coverage pass (every minute), goes down when a store
+  loses an object, and is ignored once older than two passes. Nothing about it
+  is persisted.
+- The strip horizon is the lowest of: the newest anchor still confirmed on L1
+  less `retention.keep-blocks` (no confirmed anchor: nothing is stripped), each
+  sink's delivered height, the cutover hold, and `archivedThrough`. The
+  retention tick (every 30 s) strips contiguously from the body cursor, at most
+  1,000 blocks or about 250 ms per tick; after a restart it resumes from the
+  cursor.
+- A local segment with heights above the body cursor is never deleted,
+  whatever `local-retention` allows.
+- Without a store the archive starts `DEGRADED` and nothing is stripped.
+
+The trade-offs:
+
+- After a strip, the bodies below the body cursor exist only in the history
+  stores (and in local segments that `local-retention` keeps). Protect the
+  stores as you would a backup. At 250 million payments a month each store
+  grows by about 1.58 TB a year (bodies about 0.95 TB, write records about
+  0.63 TB), while the node's RocksDB grows by about 0.78 TB a year
+  (`adr/benchmarks/076-m5/T19.md`).
+- The node answers a message below the body cursor with `410 PRUNED` (with
+  `archiveUrl` when `storage.history.public-url` is set) and serves no
+  catch-up for a range starting at or below the cursor. Until read-back from
+  the archive exists (planned), a node replaying from genesis past the
+  cursor, and a replay archive node, need a peer that keeps every body: name
+  such nodes in `storage.archive-peers`; one plain `archive` or `prune-proofs`
+  node per chain is recommended. Without one the status warns.
+
+`storage.history` in the status adds `archiveBodies`, `bodyCursor`,
+`archivedThrough` with `archivedThroughAtMs`, `bodiesArchivedFrom` (and
+`bodiesNotArchived` when heights below it were stripped before any body part
+held them), `bodySegmentsChecked`, `bodySegmentsStoreChecked`,
+`bodySegmentsFetched`, `bodySegmentsRefused`, `bodyLastError`, and
+`stripHeld` with `stripHeldBy` naming what holds the strip (no anchor, a sink,
+a store not yet checked, a gap, a segment without a body part, a check that
+failed, a stale value). Metrics: `yano_appchain_storage_history_bodies_cursor`,
+`_bodies_archived_through`, `_bodies_strip_held` and
+`_bodies_segments_refused`.
+
+The setting on another tier, or on a `classic-jmt` chain, stops the start. A
+node whose bodies were stripped does not start as plain `archive` (set the
+setting again, or start it as `prune-history`) or as `prune-proofs`. A ledger
+checkpoint (§14.3) of a stripping node carries its body cursor: it starts a
+`prune-history` node, or an `archive` node with the setting, which strips
+nothing until the heights from that cursor up are in its archive and checked.
+Point its stores at the donor's store prefix (the node fetches the segments it
+lacks) or run `appchain history import` for those heights.
+
+`appchain history block --height <h>` prints height `h`'s archived messages
+(`bodyHex`, `authProofHex` and the envelope's CBOR), accepted only when they
+match your node's messages of `h` exactly (count, order, id, chain id, topic,
+sender, sequence, expiry, auth scheme) and each id and Ed25519 signature
+checks; otherwise it refuses and names `h`. A `--trust` node that no longer
+holds the messages of `h` (a `prune-history` node below its history horizon,
+`"messagesPruned": true`) cannot check them: the command stops (exit 1) and
+concludes nothing. It works with `--archive`, the store options, or both.
+`verify` checks in the same way the body part of every
+segment in range that has one, also where another segment overlaps it, and `serve` also answers
+`GET /api/v1/app-chain/chains/<chain-id>/blocks/<h>`.
+
+**Filling a gap: a replay archive node and `import`.** A gap (capture
+suspended when the queue or the disk was full, heights below the archive's
+start, a range lost locally and in every store) is listed under
+`storage.history.gaps`, and the archive stays `DEGRADED` until it is filled.
+The node never rewrites its own archive to fill one. Instead:
+
+1. Start a **replay archive node**: a separate node with its own node key and
+   node directory, configured for the same chain in tier `archive`, with
+   `storage.history.dir` on a volume of its own. It is not a member and is not
+   added to the member set; it only catches up (status `"role": "follower"`):
+   it never proposes, votes or submits. Start it from an empty store
+   (it replays from genesis) or from a ledger snapshot (§14.3) taken at or
+   below the gap's first height − 1, never from an archive snapshot, which
+   lacks the ledger metadata a replay needs. On a chain with static membership
+   whose members were rotated, replay from an empty store is not supported
+   yet: start it from a ledger snapshot. Point its `peers` at nodes that
+   keep every block above that height (`archive` or `prune-proofs`). It
+   catches up through certified catch-up and the normal commit path, so it
+   captures and seals the same records your node would have. If your node
+   sets `storage.history.archive-bodies`, set it on the replay node too:
+   `import` takes no segment without a body part into a node that archives
+   bodies, since its body archive could never pass those heights.
+2. Wait until its `storage.history.newestSealedHeight` is past the gap's last
+   height.
+3. On the archive node's host, import from its archive directory, or from the
+   store it uploads to:
+
+```bash
+./yano.sh appchain history import --archive <your node's storage.history.dir> \
+    --from <replay node's storage.history.dir> --chain <chain-id> --trust http://127.0.0.1:<port>
+./yano.sh appchain history import --archive <dir> --store-dir /mnt/replay-store \
+    --chain <chain-id> --trust http://127.0.0.1:<port>      # or --store s3 --store-setting ...
+```
+
+`import` reads the gaps from your node's status (and the heights below its
+archive start), and selects the source's segments that overlap them and its
+snapshots inside them, of this chain, at or below the node's tip. When the
+node reports `"archiveBodies": true`, it leaves out every segment without a
+body part and names each (`Not imported: … has no body part`); if that leaves
+a gap, it exits 1. It copies
+each into a staging directory inside the archive (`.import-…`, which nothing
+else reads), checks every file against its manifest by size and SHA-256,
+rebuilds the state below each segment from the archive, replays the segment
+height by height, and compares every height's root, and the manifest's root
+hints, with your node's header roots; a snapshot must rebuild its height's
+root. A snapshot brings the entry parts it references that the archive lacks,
+each checked against its manifest. Only when every object passes are they
+renamed in under their own names, the entry parts into `entries/` (fsynced)
+before any snapshot into `snapshots/`; any failure names the height and
+installs nothing (exit 1). With or without a gap, `import` first restores in
+place every entry part that a snapshot in your archive references and that is
+missing or fails its checksum, fetched from the source by name and checked
+against your own manifest; a part the source cannot give is named and the
+command exits 1. It writes nothing else: no marker and nothing of the node's
+ledger. The node's coverage counts the new segments because they are present,
+so the gap closes at the node's next archive check without a restart. Run
+`appchain history verify` afterwards to mark them verified. If a gap is still
+not covered (the replay node has not sealed past it, or its archive lacks the
+heights), `import` names it and exits 1; run it again later. One import runs
+at a time on an archive (it holds `.import.lock` there and refuses while
+another does); a staging directory left by an interrupted one is deleted when
+the next starts. A crash while the objects are renamed in leaves a smaller,
+valid import of checked objects, and running `import` again completes it. A
+directory of an object's name that is in the archive but incomplete stops the
+import: move it out of the archive and run it again (the tool never deletes
+node data). An archive holding another chain's objects is refused. After
+importing heights below the archive's start, `storage.history.start` and the
+coverage the status reports still describe [start, tip], while `prove` and
+`state` answer below the start from the imported segments. Retire the replay
+node once the gap is closed.
+
+The tier is checked against the store at startup: a node that stripped bodies
+or dropped message ids or outcome records does not restart as `archive` or
+`prune-proofs` ("restore from an archive or keep the lower tier"); pruned trie
+versions alone do not block either, so a `prune-proofs` node can switch to
+`archive`. `prune-history` accepts any store. A tier is
+never raised in place.
+
+The trie-version window is `state.proof-pruning.retain-heights` behind the tip
+(MPF state only; a `classic-jmt` chain keeps every version and refuses an
+operator prune). Every tier also keeps the trie version of every anchored
+height from the latest L1-stable anchor on, so proofs against the anchor L1
+references stay servable however far the anchor lags, and an L1 rollback finds
+the previous anchor's root. While no stable anchor is known, no anchored version
+already kept is released. A node also keeps the version of the anchor it has in
+flight (being submitted, pending or observed on L1) until the confirmation is
+recorded. On a script anchor, the leader and each co-signing member register the
+target before they sign, and a node signs an advance to a new height only while
+that height's version is still stored; otherwise it does not sign, and a leader
+does not start the round. A heartbeat anchors no new height and is signed either
+way. A member keeps the targets of the advances it signed (at most 16, released
+once an L1-stable anchor passes them); one that co-signs more than 16 overlapping
+rounds before any of them becomes stable releases the lowest target height.
+
+These pins are recorded in ledger meta: the pending metadata anchor, the
+co-signed targets, a submit observed on L1, and anchored heights that left the
+confirmation journal. A restart keeps them. A prune pass reads them under the
+state lock, so a target registered while a pass runs is either kept by that pass
+or seen as already gone by the signing check. The window therefore does not
+protect anchored versions; it sets how far back the node serves proofs of
+heights that no anchor references. The default is 10,000 heights in the prune
+tiers and 2,000 in `archive`. The node also records
+at most 256 confirmed anchors. Keep fewer than 256 anchors inside one stability
+window, so the journal still holds the latest stable anchor; at the default
+cadence the chain makes a few. When a pass cannot read the anchored heights (an
+unreadable confirmation journal, a journal that no longer holds the stable
+anchor because an L1 rollback rewound it meanwhile, or a failed read), it is
+deferred: it prunes nothing, and the status reports why under
+`stateCommitment.proofPruning.deferred`. The next scheduled pass tries again;
+an operator prune fails with the reason. The history window ends `keep-blocks` below the
+last confirmed L1 anchor: a chain without anchors prunes no history.
+
+Below the history window, a `prune-history` node strips message **bodies** and
+drops the message ids, the id and query indexes and the outcome records; headers,
+roots and certificates remain. The block header and the per-block entry still
+commit to what was dropped, so proofs issued earlier stay valid. Pruning never runs ahead of the slowest configured
+sink (§10), so at-least-once delivery is unaffected.
+
+Queries outside a node's windows answer with a typed 410: `STATE_PRUNED` for a
+state, typed, claim-package, topic-policy or outcome proof at a pruned root, and
+`PRUNED` for history the node no longer holds. A read that a prune overtakes
+answers the same 410, never a partial page or an empty body. A finalized message whose body was stripped answers
+`PRUNED` with its `height` and `bodiesRetainedFrom` on the message route (and on
+the proof and evidence routes when they cannot answer). On a `prune-history` node a
+message or outcome miss, and a topic or sender page starting below its history,
+answer `PRUNED` with `historyRetainedFrom` (page from that height), and so
+does `/stream` with a `fromHeight` below it (the console then resumes from the
+tip); the block
+listing reports the message count of a block without its ids from its per-block
+entry. An archive node answers all of them. A local read model that derives
+records from the message ids of blocks (the EUTxO lifecycle index) fails with
+`INDEX_FAILED` instead of indexing a block whose ids were dropped. That failure
+is permanent on the node: the index tries again only when another block is
+finalized. Rebuild it on an `archive` or `prune-proofs` node. Any other failure
+is retried after 1 s, with the delay doubling up to 30 s.
+
+An outcome lookup by key alone answers the first record the node indexed for
+that key. A `prune-history` node drops that lookup row with the record, so it answers
+`PRUNED` until the source emits the key again, and from then on the record
+emitted after the prune, while an archive still answers the first record. Ask by
+explicit position (`recordHeight`/`ordinal`) when a particular record matters.
+
+A `prune-history` node does not serve blocks below its history window to
+catching-up peers: they catch up from an `archive` or `prune-proofs` peer, or a
+snapshot (static chains after a membership change: snapshot only, §14.2).
+Pruned trie versions never limit catch-up, since a catching-up peer
+re-executes blocks. The chain status reports the tier, the windows and the
+pinned anchored heights under `storage`, with a warning when a `prune-history`
+node has no archive peer configured. On an `archive` node, `storage.history`
+reports the archive: its state (`OK`, `LAGGING`, `DEGRADED`, `FAILED` or
+`OFF`), the height capture started from, the queued bytes and heights, whether
+capture is suspended, the newest sealed height and the seal lag, the last seal,
+the gaps with their skip notes, and the last error.
+
+To rebuild older history, restore a snapshot (§14) and replay an archive's
+blocks over it: `POST /app-chain[/chains/{id}]/replay` with
+`{"source": "<archive ledger directory>", "toHeight": 0}` opens the archive
+read-only (an archive node's snapshot or a stopped archive store) and applies
+its blocks through the catch-up path, which re-executes and verifies every
+block, so the node ends with the same roots, entries and outcome records. The
+replay first checks that the archive's block where it resumes is this node's,
+waits for each batch to be applied, and checks the block at the target again at
+the end; a retry whose target the node already holds still compares it.
+`toHeight: 0` replays to the archive's tip; a `toHeight` above it is refused.
+On a static-membership chain, a replay cannot cross a membership change the
+node's store does not already hold: restore a snapshot taken after the latest
+change (§14.2).
 Combined with encrypted bodies (§12), destroying a topic key is
 **crypto-shredding**: content becomes unreadable everywhere while the anchored
 evidence trail survives.
@@ -1263,31 +2270,101 @@ starts with the original genesis list and derives its own membership from the
 chain. `POST /admin/members/reset` is a loudly logged local trust-model
 deviation for ordinary governed-membership chains and is disabled when a
 governed composite profile requires authenticated membership continuity.
+Do not add a removed key back within `yano.app-chain.max-ttl-seconds` of its
+removal: a removed member answers its own pending messages `410` (resubmit)
+on the assumption that the key stays out, and a re-added key could still get
+such a message finalized after the client resubmitted it.
 
 **Static mode runbook (the property's default; `./yano.sh appchain new`
-defaults to `--membership governed`)** — staged and operator-coordinated: run the
-SAME steps on EVERY node, in this order. The rotated state persists and
-overrides config across restarts (`POST /admin/members/reset` drops the
-override and returns to the configured list).
+defaults to `--membership governed`)**: staged and operator-coordinated. The
+rotated state persists and overrides config across restarts
+(`POST /admin/members/reset` drops the override and returns to the configured
+list).
 
-1. **Add the new key everywhere** — on each node:
-   `POST /app-chain/admin/members/add {"publicKey":"<newPub>"}`.
-   Both old and new keys are now accepted; nothing breaks if nodes are
-   momentarily out of step, because the union is accepted during this stage.
-2. **Switch the rotating member's signer** — update that node's
-   `yano.app-chain.signing-key` to the new seed and restart it. It now signs
-   with the new key, which every node already accepts.
-3. **(Optional) re-threshold** — `POST /app-chain/admin/threshold
-   {"threshold":N}` on every node if the effective member count changed.
-4. **Retire the old key everywhere** —
-   `POST /app-chain/admin/members/remove {"publicKey":"<oldPub>"}` on each
-   node. Guard rails: the configured proposer can't be removed (rotate the
-   fixed proposer through an identical config/restart rollout, or select
-   rotating sequencing) and the set can't drop below the threshold.
+Each admin call starts a new membership epoch at the node's next height. Two
+rules keep every node's epochs identical and every epoch able to certify
+blocks:
+
+- **Same tip everywhere.** Stop submissions first: blocks are made only on
+  messages, so the tip then stays put. Run each step on every node, then
+  check that `GET /app-chain/admin/members` and the finalized height and tip
+  hash are the same on every member before the next step. A node updated at
+  a different tip holds an epoch the chain never used. It refuses the chain's
+  blocks from that height on and has to be restored from a snapshot (§14.6).
+- **Every epoch valid.** Each epoch must satisfy the quorum rule
+  `2t − n > f` and `t ≤ n − f` (consensus guide §6.5; `f` is
+  `consensus.max-byzantine-members`, default 0). An admin call whose result
+  breaks it is refused with `400 {"code": "MEMBERSHIP_QUORUM_INVALID", …}`,
+  which lists the thresholds the new size accepts. `members/add` and
+  `members/remove` take an optional `"threshold"` applied in the same epoch.
+
+Rotating member X's key to X′ on a `t`-of-`n` chain (with `f = 0`, for
+example 2-of-3):
+
+1. **Add X′ everywhere**, with the smallest threshold the new size accepts
+   that is not below `t` (2-of-3 → 3-of-4):
+   `POST /app-chain/admin/members/add {"publicKey":"<X′ pub>","threshold":3}`.
+   Leave `threshold` out when `t` still works for `n + 1` (2-of-2 → 2-of-3).
+2. **Switch X's signer**: on X's node, set `yano.app-chain.signing-key` to
+   the new seed, add X′ to its `yano.app-chain.members` list, set its
+   `yano.app-chain.threshold` to the threshold now in effect (`GET
+   /app-chain/admin/members`), and restart it. A node whose key is not in
+   the membership in effect (the persisted epochs once a static change has
+   been applied, otherwise the configured list) starts as a follower
+   (`role: follower`) and never votes; check status after the restart. The
+   configured list and threshold are validated together at start; once
+   started, the persisted epochs override both.
+   It now signs with X′, which every node already accepts, and the old key
+   falls silent.
+3. **Retire X everywhere**, back to the original threshold (3-of-4 → 2-of-3):
+   `POST /app-chain/admin/members/remove {"publicKey":"<X pub>","threshold":2}`.
+
+Steps 1 and 3 are run on every node; step 2 only on X. Resume submissions
+between steps to finalize a block, then stop them again before the next step.
+Guard rails: the fixed proposer F can't be removed and the set can't drop below
+the threshold. F and the sequencer mode are part of the consensus profile and
+fixed for the chain's life: they cannot be changed or removed on a live chain,
+and a new F means a new chain (§14.7). A 1-of-1 chain's only member is F, so
+its key cannot be rotated; it grows to 2-of-2 in one call:
+`members/add {"publicKey":"<pub>","threshold":2}`.
 
 `GET /app-chain/admin/members` shows the effective set + threshold. Use static
 mode only when the deployment accepts this operator-coordinated procedure;
 new long-lived chains should prefer governed mode.
+
+**Upgrade note.** Earlier builds applied static changes without the quorum
+check, so a running node may hold an epoch that cannot certify blocks (for
+example 2-of-4). Before stopping any static node, for an upgrade or otherwise,
+check that `GET /app-chain/admin/members` shows a valid `t`-of-`n`. If it does
+not, fix it with `POST /app-chain/admin/threshold` while the node runs. A
+stopped node that holds an invalid epoch does not start, because startup builds
+the next height's consensus context from it; it has to be restored from a
+snapshot (§14.6).
+
+**Joining a static chain after a membership change: from a snapshot only.** A
+static change is kept in each member's own ledger. No block records it; each
+block's consensus context only commits to the membership in effect at its
+height. A node that starts from an empty store takes its configured list as
+the chain's only membership, so it cannot replay a static chain from genesis
+once its membership has changed. Catch-up stops at the first block whose
+membership differs from that list and keeps logging `Catch-up consensus
+context mismatch at height N`. Neither catch-up nor `POST /replay` (§13) can
+cross a static change that the store does not already hold. Start a new
+member, or rebuild a member's wiped store, from a member's snapshot instead
+(§14.3, §14.6). Take that snapshot after the donor has applied the latest
+static change: the snapshot carries the membership history up to then, and a
+node restored from an older one stalls at the next changed height. A governed
+chain has no such limit, because replay derives its membership history from
+the chain.
+
+Do not change membership by editing the configured `members` list of an existing
+chain: a node checks that its tip block carries the membership of its height, so
+a restart after such an edit is refused as a corrupt or tampered ledger. Use the
+static runbook above or governed mode instead. The one exception is the signer
+switch above: adding X′ to a node's `members` list and setting its `threshold` to
+the one in effect, after the admin add has been applied on that node. This only
+lets the node start with X′ as its key; its persisted epochs still decide the
+membership.
 
 ### 14.3 Snapshots & member onboarding
 
@@ -1302,20 +2379,73 @@ curl -XPOST localhost:8080/api/v1/app-chain/snapshot \
 
 Every snapshot carries a **signed manifest** (`snapshot-manifest.json` +
 `.sig`): the snapshotting member signs the chain id, height, tip block hash,
-state root, membership-epoch hash, last confirmed anchor and a sha256 of every
-file. On first start after a restore the node verifies — *before opening the
-database* — that the manifest is signed by a configured member key and that
-every file hash matches, then binds the opened ledger to the attested tip
-(height, block hash, state root, membership). Any mismatch refuses to start.
-A `.manifest-verified` marker skips re-verification on later restarts; legacy
-snapshots without a manifest still restore (integrity checks only).
+state root, membership-epoch hash, last confirmed anchor (the newest anchor
+confirmation still on L1's canonical chain, so an anchor rolled back on L1 is
+never named) and a sha256 of every file. On first start after a restore the node verifies — *before opening the
+database* — that the manifest is signed by a configured member key, names the
+configured chain id, and that every file hash matches. It then binds the
+opened ledger to the attested tip (height, block hash, chain id, state root,
+membership, last anchor). Any mismatch refuses to start. Only after binding
+succeeds does the node write a `.manifest-verified-v2` marker, which skips
+re-verification on later restarts. A start that stopped after the store was
+opened but before that marker is refused on every later start until the
+snapshot is copied in again (below). Legacy snapshots without a manifest still restore (integrity
+checks only). The manifest and markers protect against a corrupt, mismatched or
+incomplete restore; they do not protect against someone with write access to the
+ledger directory, who could equally remove the manifest. Keep that directory
+writable only by the node's operator.
+
+**Ledger format.** A new store is stamped with the ledger format id of the
+build that created it (`ledger_format` in its meta), and a snapshot carries it.
+Stores written before the ADR-071 formats are refused at open, as is any store
+whose id is missing or different: wipe the store and redeploy the chain. There
+is no upgrade path.
+
+Older builds wrote a `.manifest-verified` marker before binding. A ledger that
+carries only that marker is checked again on its first start after an upgrade:
+the manifest signature and chain id are verified, but not the file hashes,
+because the files have changed since that ledger was first opened. Then:
+
+- **tip above the manifest height** — the node has committed blocks since its
+  restore. It starts and writes the new marker; no action is needed.
+- **tip equal to the manifest height** — the ledger is bound to the manifest
+  in full, as on a fresh restore.
+- **tip below the manifest height** — a restore the older build should have
+  refused. The node refuses to start; re-copy the snapshot.
+
+Opening the database changes its files, so a restore must not be reused once
+its first start has begun. **If a restore is interrupted** (the node stops
+before it reports `Restored snapshot bound to manifest`), move the
+half-restored ledger directory to an archive path, **copy the snapshot** into
+the ledger path again, and start again.
 
 Independently of manifests, **every** start now recomputes the tip block hash
 and verifies the tip's finality certificate against membership-at-height — a
 ledger whose stored values merely agree with each other no longer passes.
 
 The restored node catches up from the snapshot height over protocol 103.
-Snapshots are also the onboarding path past a pruning horizon (§13).
+Snapshots are also the onboarding path past a `prune-history` horizon (§13).
+Peers in the `archive` and `prune-proofs` tiers keep every block and serve
+catch-up from genesis; a `prune-history` peer serves only blocks above its
+history window. A static-membership chain whose membership has changed
+through the admin API can only be joined from a snapshot (§14.2). The donor's
+storage tier does not carry over: the restored node starts in the tier it is
+configured with, which must not promise history the snapshot no longer holds
+(§13).
+
+A store also needs its **cutover marker** beside it (§14.5): this release
+refuses to start an existing store without one. Copy the donor's
+`<chain-id>.cutover.json` next to the snapshot, then write the new member's own
+marker from it before the first start (the donor's names the donor's key):
+
+```bash
+./yano.sh appchain cutover adopt --store <storage-path>/<chain-id> \
+    --from-marker donor/<chain-id>.cutover.json --member <new member public key>
+```
+
+A node that joins from an empty store needs the same marker when the chain
+was cut over at a height above 0; without one it is treated as a new chain at
+height 0.
 
 ### 14.4 Metrics & health
 
@@ -1328,6 +2458,37 @@ Standard Quarkus Prometheus endpoint `/q/metrics`, per-chain `chain` tag:
 `yano_appchain_messages_finalized_total` (counters),
 `yano_appchain_block_interval` (timer).
 
+Per peer (`chain`, `peer` tags, ADR-060): `yano_appchain_peer_agent_queue` (messages queued on the
+protocol-100 agent's ordinary lane), `yano_appchain_peer_priority_queue` (consensus and anchor envelopes in
+its priority lane) and `yano_appchain_peer_held_back` (ordinary messages waiting, in order, for room in the
+agent). The same depths, with the reconnect cache size and the copies a full lane refused, are in each chain's
+`status` under `peerQueues`.
+
+Chains on the MPF state backend add the node-local MPF node cache
+(`state.mpf-node-cache.max-bytes`, §7): `yano_appchain_mpf_node_cache_hits_total`,
+`yano_appchain_mpf_node_cache_misses_total` and
+`yano_appchain_mpf_node_cache_evictions_total` (counters since the state store
+opened), and `yano_appchain_mpf_node_cache_bytes` and
+`yano_appchain_mpf_node_cache_max_bytes` (gauges). Use them to size the cache:
+the hit rate is `hits / (hits + misses)`; watch its recent rate, for example over
+`rate()` of both counters. A low recent hit rate on a large state, with `bytes`
+near `max_bytes` and evictions rising, means the working set does not fit; raise
+the bound if the heap allows. The default is 256 MiB, or an eighth of the heap
+if less, so a 2 GB heap gets about 256 MiB (the JVM's usable heap varies by
+garbage collector).
+An `archive` node adds the state history archive (ADR-076, `storage.history`
+in the status): `yano_appchain_storage_history_queue_bytes`, `_queue_heights`,
+`_capture_suspended` (0/1), `_gap_heights`, `_start`, `_sealed_newest`,
+`_seal_lag_heights`, `_lagging` (0/1), `_failed` (0/1), `_seal_last_millis`
+and `_seal_last_bytes` (gauges), and `_captured_total`, `_skipped_total`,
+`_stage_nanos_total` and `_seals_total` (counters). Alert on `_failed`, on
+`_lagging` that persists, and on `_gap_heights` above 0. With
+`storage.history.stores`: `_upload_backlog_objects`, `_upload_backlog_bytes`,
+`_upload_failing` (0/1), `_awaiting_verify_segments` and
+`_awaiting_verify_bytes` (gauges), and `_uploads_total`,
+`_uploaded_bytes_total` and `_deleted_segments_total` (counters). Alert on
+`_upload_failing` that persists; a rising `_awaiting_verify_bytes` means
+`appchain history verify` has not run since those segments were uploaded.
 Effects add `yano_appchain_effects_open`, `queue_depth`, `in_flight`,
 `runtime_status{status}`, `result_backlog`,
 `result_backlog_by_type{type}`, `oldest_pending_age_blocks`, and
@@ -1379,10 +2540,288 @@ average), `stalled`, `drops` (by reason), `anchor.lagBlocks` and per-sink
 **Health**: `/q/health/ready` gates only on the subsystem running (peer
 connectivity is deliberately excluded — a two-node bootstrap would deadlock).
 For operational alerting use the **health group**
-`GET /q/health/group/appchain`: DOWN on stall, anchor error, sink delivery
-error, or paused submissions, with per-chain data fields.
+`GET /q/health/group/appchain`: DOWN on stall, anchor error, anchor wallet
+funding `LOW` or `STALLED` (`<chain>.anchorFunding`), sink delivery error, or
+paused submissions, with per-chain data fields. It is for alerting only;
+never back a liveness, readiness or load-balancer probe with it.
+
+**Anchor wallet** (anchor leader only; §5.1, "Sizing, monitoring and topping
+up the anchor wallet"): `yano_appchain_anchor_wallet_balance_lovelace`,
+`yano_appchain_anchor_fee_avg_lovelace` and `yano_appchain_anchor_runway_hours`
+(gauges, NaN while not known), `yano_appchain_anchor_funding_state` (0 `OK`,
+1 `LOW`: runway under 24 hours, 2 `STALLED`: insufficient funds; NaN on a
+node that does not anchor or when the status cannot be read) and
+`yano_appchain_anchor_insufficient_funds_total` (anchor builds that failed for
+funds). Alert on `funding_state >= 1` and on any increase of
+`insufficient_funds_total`.
 
 ---
+
+### 14.5 Upgrading an existing chain: the stop-all cutover
+
+This release changes how a recovered prepared value is re-proposed (ADR-068):
+the value keeps its block hash, and its finality certificate records the view
+that certified it. Members of one chain must never run different releases: an
+old member can finalize one block at a height where new members later certify
+the same value under another hash. Every existing chain therefore moves in one
+coordinated stop-all cutover, and **once the members are stopped, the old
+release is never started again.** Chains created on this release need nothing;
+their stores get a genesis marker when they are created.
+
+1. **Drain.** On every member, while the old release still runs:
+   `POST /api/v1/app-chain[/chains/{id}]/admin/pause` (§14.1; pauses local
+   submissions) and wait until the pool is empty (`status` shows
+   `poolSize: 0`); do not use `drain-pool`, which drops messages. Then stop
+   every member (stop preserves state).
+2. **Install** this release on every member. Do not start it.
+3. **Report** on every member, against its stopped store (read-only):
+
+   ```bash
+   ./yano.sh appchain cutover build          # version and digest of this node's yano.jar
+   ./yano.sh appchain cutover report --store <storage-path>/<chain-id> \
+       --chain <chain-id> --member <this member's public key> --out <member>.json
+   ```
+
+4. **Plan** once, with every member's report and the chain's genesis
+   configuration (members, threshold, `block.max-bytes`, `max-message-bytes`).
+   When the tips differ, run it on a member at the highest tip and pass its
+   stopped store as `--reference-store`:
+
+   ```bash
+   ./yano.sh appchain cutover plan --chain <chain-id> --members <k1>,<k2>,<k3> \
+       --threshold 2 --block-max-bytes 4194304 --max-message-bytes 65536 \
+       --reports a.json,b.json,c.json [--reference-store <storage-path>/<chain-id>] \
+       --out plan.json
+   ```
+
+   The plan is `READY` or `HALTED` (exit code 2, every reason listed). It
+   halts on a missing report, a report from another build, a member on a
+   conflicting certified tip (a stranded member: resync it first, §14.3 and the
+   consensus guide §8.4), a laggard whose missing bodies every up-to-date store
+   has pruned (resync it from a snapshot), a surviving commit vote at the next
+   height that names another block than the highest prepared certificate, a
+   prepared value no store can carry, or a membership (current, scheduled, or
+   from the pending value) that breaks the reserve floor
+   (`REPROPOSE_RESERVE_EXCEEDS_BLOCK_BUDGET`, §7 `block.max-bytes`). A halted
+   chain stays stopped; escalate.
+5. **Mark** every store with the same `plan.json`, then confirm the build on
+   every member (`cutover build` prints the same version and digest
+   everywhere) and start all members:
+
+   ```bash
+   ./yano.sh appchain cutover mark --store <storage-path>/<chain-id> \
+       --plan plan.json --member <this member's public key>
+   ```
+
+   `mark` re-reads the store and refuses if it changed since its report. It
+   writes `<storage-path>/<chain-id>.cutover.json`, beside the store and
+   outside the snapshot manifest's file set.
+
+**What the new release checks at start.** It refuses an existing store with
+no marker, a marker written for another member or chain, a marker whose sizes
+differ from this node's configuration, a store whose block at the target
+height is not the target block, a membership after the target that differs
+from the plan's, a build other than the planned one until the store passes
+the target, and a membership (now or scheduled) that breaks the reserve
+floor.
+
+**Members behind the target.** A member below the target height starts with
+voting disabled: it sends no proposal, vote, timeout or NewView, and reaches
+the target by certified catch-up, keeping its own store and records. While
+any member is below the target, body pruning on every member is held at the
+lowest laggard tip. Once `appchain status` shows every member at the target
+or above, release the hold on each member (no restart needed):
+
+```bash
+./yano.sh appchain cutover release-pruning-hold --store <storage-path>/<chain-id>
+```
+
+**Success.** The height advances past the target with equal block hashes on
+every member; on an idle chain, every member reports the target tip with no
+work pending (submit one message to drive a block if you want to see one).
+The consensus guide §8.4 explains each check.
+
+**After the cutover.** Finalize one block past the target before you rotate a
+member key or change the membership with the admin API (§14.2). Until then the
+marker still binds each node to the member key and membership the cutover
+checked, and a direct admin membership, threshold or reset change is refused
+with `MEMBERSHIP_CUTOVER_TARGET_NOT_PASSED`.
+
+### 14.6 Resyncing a stranded member
+
+A member whose tip hash differs from the group's at the same height is
+stranded (consensus guide §8.5): it repeats `Catch-up block prev-hash mismatch`
+and falls behind. It is repaired from a healthy member's snapshot. Never touch
+L1 `chainstate`, the member key or the genesis id. Paths below:
+`<store>` is `<storage-path>/<chain-id>`.
+
+1. **Stop the stranded member** (stop preserves its stores).
+2. **Snapshot a healthy member (the donor).** Choose a donor whose tip is at
+   least the stranded store's tip − 2. A member keeps its own consensus records
+   only for its open height and its two newest committed heights, so
+   `export-sidecar` refuses a snapshot further below the stranded store's tip:
+   the sidecar would miss the member's own votes or timeouts at heights the
+   restore reopens. If no member is at or above that height, the group is
+   behind this member's certified branch: stop and investigate, do not resync.
+   - Donor running: `POST /api/v1/app-chain[/chains/{id}]/snapshot` with
+     `{"path":"<new directory>"}` (§14.3).
+   - Every member stopped (a cutover that halted on case (c), or a member
+     that needs a snapshot resync): on the donor's host, from its stopped store,
+
+     ```bash
+     ./yano.sh appchain cutover snapshot --store <donor store> --chain <chain-id> \
+         --signing-key-file <donor signing-key file> --out <new directory>
+     ```
+
+     The key file must be the donor's own signing key: the snapshot's
+     signature decides, on the restored node, whether it restores its own
+     snapshot or a donor's. The tool refuses a store a running node holds, a
+     key file that does not hold a 32-byte hex seed, and a key other than the
+     member the store's cutover marker names (checked when the marker names a
+     member and the store's tip is at or below the marker's target; a genesis
+     marker names no member); it never prints the key file's contents. It writes into `<new directory>.partial` and renames it once
+     the manifest is written. A donor whose signer is external
+     (`scheme:reference`, no key file) cannot take an offline snapshot. During
+     a stop-all cutover, choose a donor with a key file; on a chain that has
+     already cut over, the donor can instead be started alone and snapshotted
+     with the running snapshot above.
+3. **Export the stranded member's own records** from its stopped store,
+   against the snapshot that will replace it (a copy on this host):
+
+   ```bash
+   ./yano.sh appchain cutover export-sidecar --store <store> --chain <chain-id> \
+       --member <this member's public key> --snapshot <snapshot directory>
+   ```
+
+   It refuses a snapshot whose tip is below the store's tip − 2 (step 2).
+   It takes the member's own records above the snapshot's height (timeouts,
+   vote locks, prepared certificates and values, commit votes), finds the
+   height where the store's blocks first differ from the snapshot's (the fork
+   height, which it prints), and writes `<store>.resync-sidecar.json` beside
+   the store, bound to the snapshot's height and tip hash.
+
+   If the export reports a prepared certificate or commit vote (a
+   `consensus_highest_prepared_*` or `consensus_commit_vote_*` key under the
+   sidecar's `meta`, for example `jq '.meta | keys' <store>.resync-sidecar.json`),
+   stop: with intersecting quorums a stranded member cannot hold one above its
+   fork, so two quorums have diverged. Do not resync; investigate.
+
+   It refuses a store that is neither forked from the snapshot nor behind it
+   (the same blocks up to the snapshot's tip, and at or above it): that member
+   is not stranded. On a chain that has already cut over, restart it, or
+   choose a donor at or above its tip. During a stop-all cutover, leave it
+   stopped and go on with report, plan and mark (§14.5; it is on the target
+   or a prefix of it); if the donor's snapshot may predate a suspected
+   divergence, take one from a donor at or above this store's tip.
+
+   It also refuses when a sink would resume below the bodies the snapshot
+   keeps (its pruning horizon). Take the snapshot from a donor that keeps
+   those bodies; on a chain that has already cut over, the stranded node can
+   instead be started alone until its sinks have delivered. The refusal names
+   the sink's cursor key. A cursor left by a sink that is no longer configured
+   on this node has no consumer to protect: leave it out with
+   `--drop-sink-cursor <key>` (comma-separated for several) and export again.
+
+   Then **move, do not delete**, the
+   stranded store, its `<store>.cutover.json` marker, and the
+   chain's `appchain-indexers` directory to an archive path; the indexers are
+   derived and rebuild.
+4. **Place the snapshot.** Copy it unchanged into `<store>`, leaving the
+   sidecar beside it. Check the copy, then give the store its marker:
+
+   ```bash
+   ./yano.sh appchain cutover verify-snapshot --store <store> --chain <chain-id> \
+       --members <k1>,<k2>,...
+   ./yano.sh appchain cutover adopt --store <store> \
+       --from-marker <donor store>.cutover.json --member <this member's public key>
+   ```
+
+   With every member stopped during a cutover, do not adopt: report, plan and
+   mark every member again (§14.5); the restored member is now on the target
+   or a prefix of it.
+5. **Start the member.** Its first start verifies the manifest, binds the
+   store, discards the donor's records above the tip, imports the sidecar, and
+   then marks the restore verified (consensus guide §8.5). Keep the original
+   snapshot copy and the sidecar until the log shows `Restored snapshot bound
+   to manifest`: if the first start stops before that, the next start refuses
+   with "A restore ... was interrupted". Move the half-restored `<store>`
+   directory to an archive path, copy the snapshot into `<store>` again (the
+   sidecar stays beside it) and start again. A sidecar of another member, or
+   one exported against another snapshot, refuses the start: export it again
+   against this snapshot. A restore with no sidecar logs a WARN naming the
+   path it expected. The member then catches up over protocol 103.
+
+   Restoring a member's **own** snapshot (signed by its own key) keeps every
+   record in it: nothing is discarded and no sidecar is used. A sidecar beside
+   it refuses the start, because a sidecar goes with the donor's snapshot it
+   was exported against: place that snapshot instead. An older own snapshot
+   holds only the promises made before it was taken: the timeouts, votes and
+   locks the member signed after it are dropped, so restore an own snapshot
+   only when the member signed nothing at the heights above it.
+6. **Success check.** For one height `k` at or above the fork height, every
+   member's `GET /api/v1/app-chain/chains/{chainId}/state/proof/{keyHex}?height=k`
+   names the same certified `blockHash`, and at `k+1` the block's `prevHash`
+   equals it. `appchain status` shows `members agree`.
+
+**Observers and sinks.** The restored member keeps its own observation journal
+(from the sidecar; the donor's is bound to the donor's reporter key and is
+discarded) and its own sink cursors. Each sink resumes no later than the
+snapshot's height, and before the fork height: the stranded member delivered
+a block at the fork height that the group never finalized, and the group's
+block there is delivered again. Consumers receive some heights twice and must
+treat a later delivery of a height as replacing the earlier one. A metadata anchor the stranded member
+submitted stays on L1; the next anchor supersedes it.
+
+Without a snapshot, a member can start from an empty store and catch up from
+height 1 if the others still serve the whole history and the chain has no
+static admin membership epochs; give the empty store its marker with `adopt`
+first. Archived directories stay until reviewed.
+
+### 14.7 When the fixed proposer is down
+
+In the `fixed` mode the chain keeps running while the fixed proposer F is down
+(consensus guide §6.1). The members time out F's round once, the next member
+in canonical order proposes at view 1, and it stays the leader of every
+following height: there is no timeout per block. F gets a scheduled
+opportunity to lead again every 1024 heights; while it is still down, each such
+height costs one round timeout (`T`, by default 10 s) and the backup carries on
+at view 1.
+
+The `sequencer` object of the chain status (`GET /api/v1/app-chain/status`) shows the
+situation:
+
+| Field | Meaning |
+|---|---|
+| `leader` | The leader of the open height in the current view |
+| `configuredProposer` | F, as committed in the consensus profile |
+| `stickyLeader` | The member that proposed the last block, which leads view 0 of the open height (F if that member left) |
+| `nextHandBackHeight` | The next height at which F leads view 0 |
+| `currentView` | The open height's view; above 0 while a view change is under way |
+
+What to expect and do:
+
+- **F comes back.** Start it as usual. It catches up, follows the sticky
+  leader, and takes leadership back at the next hand-back height at which it is
+  caught up and has work, or earlier by winning a view change. A light load can
+  make that take longer: heights only advance with work.
+- **The hand-back is an opportunity, not a deadline.** 1024 heights can take
+  up to about 1024 × `T` of wall clock (≈ 2.8 h at the defaults) if a backup
+  stretches each height to just under `T`, and longer on a lightly loaded
+  chain. While F is down, the backup keeps winning view 1 at every hand-back
+  height.
+- **A faulty or slow backup.** Remove it by governed membership removal
+  (§14.2); the next height is then led by F, or the next member after F. The
+  removal needs its approval messages included in blocks. A sticky backup that
+  leaves them out delays the removal until another member leads a height (F at
+  a hand-back height once it is back, or the next leader after the backup stops
+  or fails); the fixed mode has no forced inclusion.
+- **Anchoring stops while F is down if the anchor leader runs on the same node
+  as F.** The anchor leader is a separate, fixed role (consensus guide §6.4)
+  and does not move with the sticky leader. Run it on another node if anchors
+  must continue through an outage of F.
+- **F cannot be changed or removed on a live chain.** It is part of the
+  consensus profile; a governed removal of F is void and an admin removal is
+  refused. A new F means a new chain.
 
 ## 15. Query surface
 
@@ -1414,13 +2853,16 @@ AppChainClient client = AppChainClient.builder("http://node:8080/api/v1")
         .chainId("orders-chain").apiKey("...").build();
 var result = client.submitText("orders", "order #1");
 client.subscribe(-1, "orders", msg -> handle(msg));      // SSE, auto-reconnect
-var proof = client.proof(Hex.decode(result.messageId())).orElseThrow();
-boolean ok = ProofVerifier.verify(proof, anchoredRootHex); // don't trust, verify
+var pkg = client.messageProofPackage(Hex.decode(result.messageId())).orElseThrow();
+boolean ok = MessageProofVerifier.verify(pkg, trustedContext).accepted(); // don't trust, verify
 ```
 
 The SDK reconnects SSE automatically and dedups replays by `(height, index)`.
-`ProofVerifier` checks an MPF proof against an (anchored) root locally —
-tampered proofs fail closed.
+A message is proven by its path to its block's `messagesRoot` and the proof of
+that block's entry (ADR-071); `MessageProofVerifier` checks both against a chain
+identity and root you trust, such as an anchor. `ProofVerifier` checks an MPF
+proof of a state key against an (anchored) root locally — tampered proofs fail
+closed.
 
 **Spring Boot starter** (`yano-x-spring-boot-starter`) — the SDK,
 Spring-shaped:
@@ -1439,7 +2881,7 @@ class Orders {
 
     void place(String order) {
         String id = appChain.send("orders", order);
-        appChain.verifiedMessageProof(id);   // fetch + verify MPF proof locally
+        appChain.verifiedMessageProof(id);   // fetch the message path + block entry, verify locally
     }
 
     @AppChainListener(topic = "orders")     // finalized messages, SSE, auto-reconnect
@@ -2104,26 +3546,29 @@ the setup guide; the items below describe the underlying node.
 - **`/status` is your dashboard**: `role`, `tipHeight`, `stateRoot`,
   `poolSize` (pending messages), per-peer connectivity, `anchor` progress,
   sink cursors.
-- **Node won't start**: "public key ... not in the configured member list" —
-  fix `members`/`signing-key`; "Unknown app-chain state machine" — wrong
+- **Node runs but never votes**: status shows `"role": "follower"` and
+  `"memberActiveForNextBlock": false`, and the log warns "this node's key ...
+  is not in the genesis member list". The node's key is not a member, so it only
+  follows the chain: fix `members` or `signing-key`.
+- **Node won't start**: "Unknown app-chain state machine" — wrong
   `state-machine` id or plugin jar not in the plugins directory.
 - **Chain-less REST returns 400**: the node hosts more than one chain — use
   `/app-chain/chains/{chainId}/...` (section 8).
-- **Messages accepted but no blocks**: check that exactly one node has the
-  `sequencer.proposer` key **and is running**, that `threshold` ≤ member
-  count, and that enough members are connected to co-sign. A
+- **Messages accepted but no blocks**: check that every node names the same
+  `sequencer.proposer`, that `threshold` ≤ member count, and that enough
+  members are connected to co-sign. A
   `AppChainStalledEvent` (and warning log) fires when a peer's tip is ahead
   with no local progress for 60s.
 - **Submissions return "paused"**: an operator called `/admin/pause` —
   `/admin/resume` re-opens local submissions (section 14).
 - **Member behind / fresh member joining**: automatic — it catches up over
   protocol 103 from any connected peer, verifying certificates and state
-  roots block by block. For long histories, restore a snapshot first (§14.3).
-- **Proposer down**: submissions still replicate. In fixed mode, no new block
-  finalizes until that proposer returns. In rotating mode, progress resumes in
-  a window whose scheduled proposer is available; there is no general BFT
-  view-change protocol. Restart is safe: vote locks are persisted and finalized
-  history is immutable.
+  roots block by block. For long histories, restore a snapshot first (§14.3)
+  (static chains after a membership change: snapshot only, §14.2).
+- **Proposer down**: submissions still replicate. A quorum-certified view
+  change moves the round to the next member; in the fixed mode that member
+  then stays the leader (§14.7). Restart is safe: vote locks are persisted and
+  finalized history is immutable.
 - **L1 impact**: none — the app protocols are invisible to non-Yano peers
   (capability negotiated in the handshake; a Haskell node simply never
   selects it). Yano's `test-haskell-sync` skill, in the Yano repository, is

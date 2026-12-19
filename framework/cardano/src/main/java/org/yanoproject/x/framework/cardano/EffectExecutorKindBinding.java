@@ -97,6 +97,11 @@ public final class EffectExecutorKindBinding extends AppLedgerKindBindings.Bindi
         }
 
         @Override
+        public java.util.Optional<String> publicDocument(String name) {
+            return scope.call(() -> delegate.publicDocument(name));
+        }
+
+        @Override
         public EffectExecution execute(EffectExecutionContext ctx, PendingEffect effect)
                 throws Exception {
             return scope.call(() -> delegate.execute(ctx, effect));

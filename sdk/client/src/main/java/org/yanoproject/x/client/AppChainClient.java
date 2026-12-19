@@ -8,14 +8,25 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockHeader;
+import org.yanoproject.x.framework.api.appchain.AppChainConfig;
+import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.api.appchain.effects.EffectProofSide;
+import org.yanoproject.x.framework.api.appchain.effects.EffectProofStep;
 import org.yanoproject.x.framework.api.appchain.evidence.MessageInclusionProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationHashes;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationReport;
+import org.yanoproject.x.framework.api.appchain.proof.MessageProofPackageV1;
+import org.yanoproject.x.framework.api.appchain.proof.ProofLabVocabulary;
 import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotCanonicalCodec;
 import org.yanoproject.x.framework.api.appchain.snapshot.SnapshotDescriptorV1;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.api.appchain.state.StateProof;
+import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.api.appchain.state.StateProofSubject;
+import org.yanoproject.x.framework.api.appchain.state.StateSnapshot;
+import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -62,9 +73,10 @@ import java.util.function.Consumer;
  *         .build();
  *
  * SubmitResult r = client.submitText("orders", "order #1");
- * Proof proof = client.proof(HexUtil.decode(r.messageId())).orElseThrow();
- * ProofVerifier.TrustedStateRoot trustedRoot = loadVerifiedCardanoAnchor();
- * boolean ok = ProofVerifier.verify(proof, trustedRoot);
+ * MessageProofVerifier.TrustContext trusted = loadVerifiedCardanoAnchor();
+ * MessageProofPackageV1 pkg = client.messageProofPackage(HexUtil.decode(r.messageId()), trusted.height())
+ *         .orElseThrow();
+ * boolean ok = MessageProofVerifier.verify(pkg, trusted).accepted();
  * </pre>
  */
 public final class AppChainClient {
@@ -139,6 +151,8 @@ public final class AppChainClient {
             "view", "consensusContextDigest", "proposer", "justificationDigest");
     private static final Set<String> FINALITY_CERTIFICATE_FIELDS = Set.of(
             "scheme", "signatures");
+    private static final Set<String> CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS = Set.of(
+            "scheme", "view", "signatures");
     private static final Set<String> FINALITY_SIGNATURE_FIELDS = Set.of(
             "signer", "signature");
     private static final Set<String> IMPLEMENTATION_METADATA_FIELDS = Set.of(
@@ -303,6 +317,87 @@ public final class AppChainClient {
         return response == null ? Optional.empty() : Optional.of(Block.from(response));
     }
 
+    /**
+     * ADR-071 D2: the composed proof of the outcome record of {@code source} with {@code lookupKey}, under the state
+     * root at {@code rootHeight} (the latest committed one when null), as the node's outcome route serves it. Empty
+     * when the node has no index row for it, which is not an authenticated absence. A response naming another chain
+     * than the configured one, or a root height other than an explicit {@code rootHeight}, is refused. Verify the
+     * result with {@code OutcomeProofVerifier.verifyFor} against a root you trust.
+     */
+    public Optional<OutcomeProofResult> outcomeProof(String source, byte[] lookupKey, Long rootHeight) {
+        Objects.requireNonNull(source, "source");
+        byte[] key = Objects.requireNonNull(lookupKey, "lookupKey").clone();
+        JsonNode response = getJsonOrNull(chainPath("/outcomes/"
+                + URLEncoder.encode(source, StandardCharsets.UTF_8) + "/" + Hex.encode(key) + "/proof")
+                + (rootHeight != null ? "?rootHeight=" + rootHeight : ""));
+        if (response == null) return Optional.empty();
+        String resultChainId = requiredQueryIdentifier(response, "chainId");
+        if (chainId != null && !chainId.equals(resultChainId)) {
+            throw new AppChainClientException("Outcome proof response names another chain");
+        }
+        if (rootHeight != null && response.path("stateHeight").asLong() != rootHeight) {
+            throw new AppChainClientException("Outcome proof response is under another root height");
+        }
+        List<EffectProofStep> path = new ArrayList<>();
+        for (JsonNode step : response.path("merklePath")) {
+            path.add(new EffectProofStep(EffectProofSide.valueOf(step.path("side").asText()),
+                    Hex.decode(step.path("siblingHashHex").asText())));
+        }
+        OutcomeProof proof = new OutcomeProof(Hex.decode(response.path("recordCborHex").asText()),
+                response.path("count").asInt(), path, Hex.decode(response.path("blockEntryCborHex").asText()),
+                response.path("stateHeight").asLong(), Hex.decode(response.path("stateRootHex").asText()),
+                Hex.decode(response.path("stateProofWireHex").asText()));
+        return Optional.of(new OutcomeProofResult(proof, response.path("stateCommitmentProfile").asText()));
+    }
+
+    /** An outcome proof as the node served it, with the chain's state-commitment profile; untrusted until verified. */
+    public record OutcomeProofResult(OutcomeProof proof, String stateProfile) {
+        public OutcomeProofResult {
+            Objects.requireNonNull(proof, "proof");
+            Objects.requireNonNull(stateProfile, "stateProfile");
+        }
+    }
+
+    /**
+     * The id a message accepted as {@code messageId} is carried under on this node, read through
+     * {@code GET messages/{id}}, the one resolver of re-sequenced ids (ADR 008.1.1 I1.2b): the finalized message's id,
+     * or the node's {@code currentMessageId} while none is final here or its body was pruned (410 {@code PRUNED}).
+     * Every other message-id-keyed read (receipts, proofs) is keyed by that id. Empty when this node knows nothing of
+     * the id, or when it pruned the message ids of the id's range (410 {@code PRUNED} without a current id).
+     *
+     * @throws AppChainClientException when the node dropped the message as stale: it can never be finalized; resubmit
+     */
+    public Optional<String> currentMessageId(byte[] messageId) {
+        byte[] requested = Objects.requireNonNull(messageId, "messageId").clone();
+        if (requested.length != 32) {
+            throw new IllegalArgumentException("messageId must contain 32 bytes");
+        }
+        String url = chainPath("/messages/" + Hex.encode(requested));
+        try {
+            HttpResponse<String> response = httpClient.send(requestBuilder(url).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            int status = response.statusCode();
+            if (status != 200 && status != 404 && status != 410) {
+                throw new AppChainClientException("HTTP " + status + " from " + url + ": " + response.body());
+            }
+            JsonNode body = response.body().isBlank() ? objectMapper.createObjectNode()
+                    : objectMapper.readTree(response.body());
+            if ("DROPPED_STALE".equals(body.path("status").asText())) {
+                throw new AppChainClientException("Message " + Hex.encode(requested)
+                        + " was dropped as stale; resubmit");
+            }
+            String current = body.path(status == 200 ? "messageId" : "currentMessageId").asText("");
+            return current.matches("[0-9a-f]{64}") ? Optional.of(current) : Optional.empty();
+        } catch (AppChainClientException e) {
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AppChainClientException("Interrupted calling " + url, e);
+        } catch (Exception e) {
+            throw new AppChainClientException("Request failed: " + url, e);
+        }
+    }
+
     /** Compact proof that one message id occupies an exact position in a finalized block. */
     public Optional<MessageInclusionProof> messageProof(byte[] messageId) {
         byte[] expected = Objects.requireNonNull(messageId, "messageId").clone();
@@ -329,6 +424,47 @@ public final class AppChainClient {
         } catch (Exception failure) {
             throw new AppChainClientException("App-chain message proof request failed", failure);
         }
+    }
+
+    /**
+     * A message's proof package (ADR-071 D1, D4), composed from this node's answers: the compact path from the
+     * message id to its block's {@code messagesRoot}, and the proof of that block's entry, at the key derived from the
+     * path's height, under the node's state root at its tip. The node vouches for nothing here: check the package with
+     * {@link MessageProofVerifier} against a chain identity and root you trust.
+     *
+     * @return empty when the message is not finalized on this node
+     */
+    public Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId) {
+        return messageProofPackage(messageId, null);
+    }
+
+    /**
+     * As {@link #messageProofPackage(byte[])}, with the block's entry proven under the root at retained {@code height}.
+     */
+    public Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId, long height) {
+        return messageProofPackage(messageId, Long.valueOf(height));
+    }
+
+    private Optional<MessageProofPackageV1> messageProofPackage(byte[] messageId, Long height) {
+        Optional<MessageInclusionProof> inclusion = messageProof(messageId);
+        if (inclusion.isEmpty()) return Optional.empty();
+        byte[] entryKey = FinalizedBlockMessageRootIndex.blockKey(inclusion.get().blockHeight());
+        Proof entry = proof(entryKey, height).orElseThrow(() -> new AppChainClientException(
+                "App-chain node finalized the message but serves no proof of its block's entry"));
+        StateCommitmentIdentity identity = StateCommitmentIdentity.explicit(
+                StateCommitmentProfiles.require(entry.profile()), Hex.decode(entry.genesisIdHex()));
+        StateProof state = new StateProof(new StateSnapshot(identity, entry.committedHeight(),
+                Hex.decode(entry.stateRootHex())), Hex.decode(entry.keyHex()),
+                entry.valueHex() == null ? null : Hex.decode(entry.valueHex()),
+                StateProof.Presence.valueOf(entry.presence().name()), entry.proofEncodingId(),
+                Hex.decode(entry.proofWireHex()));
+        // The verifier reads the proof, not this envelope's certificate; finality evidence is a separate input.
+        StateProofEnvelope envelope = new StateProofEnvelope(StateProofEnvelope.PROOF_SCHEMA_VERSION, entry.chainId(),
+                Hex.decode(entry.block().blockHashHex()), state, FinalityCert.empty());
+        return Optional.of(new MessageProofPackageV1(MessageProofPackageV1.SCHEMA, inclusion.get().chainId(),
+                identity, messageId, null, inclusion.get(), null, envelope, null,
+                MessageProofPackageV1.VerificationPolicy.CALLER_PINNED_ROOT_OR_ANCHOR,
+                ProofLabVocabulary.Availability.NOT_PROVEN, null));
     }
 
     /** Strict offline decoder for a persisted compact message-proof response. */
@@ -697,6 +833,10 @@ public final class AppChainClient {
                 || !outerBlockHash.equals(block.blockHashHex())) {
             throw new AppChainClientException("App-chain proof and certified block differ");
         }
+        // ADR-068 D5: a scheme-1 certificate certifies a view above the header view.
+        if (finality.scheme() == FinalityCertificate.SCHEME_CERTIFIED_VIEW && finality.view() <= block.view()) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
         Proof proof = new Proof(keyHex, resultChainId, rootHex, proofWireHex,
                 valueHex, finalizedAtHeight, committedHeight, proofSchemaVersion,
                 profile, backend, commitmentFormatId, formatFingerprint,
@@ -782,16 +922,27 @@ public final class AppChainClient {
     }
 
     private static FinalityCertificate parseFinalityCertificate(JsonNode certificate) {
-        if (certificate == null || !certificate.isObject()
-                || !hasOnlyFields(certificate, FINALITY_CERTIFICATE_FIELDS)
-                || !hasRequiredFields(certificate, FINALITY_CERTIFICATE_FIELDS)) {
+        if (certificate == null || !certificate.isObject()) {
             throw new AppChainClientException("Invalid app-chain finality certificate");
         }
         JsonNode schemeNode = certificate.get("scheme");
+        // ADR-068 D8: "view" is present exactly when the scheme carries the certifying view.
+        Set<String> fields = schemeNode != null && schemeNode.isIntegralNumber()
+                && schemeNode.canConvertToInt()
+                && schemeNode.intValue() == FinalityCertificate.SCHEME_CERTIFIED_VIEW
+                ? CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS : FINALITY_CERTIFICATE_FIELDS;
+        if (!hasOnlyFields(certificate, fields) || !hasRequiredFields(certificate, fields)) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
         JsonNode signaturesNode = certificate.get("signatures");
+        Long view = fields == CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS
+                ? optionalNonNegativeLong(certificate, "view") : null;
         if (!schemeNode.isIntegralNumber() || !schemeNode.canConvertToInt()
+                || schemeNode.intValue() != FinalityCertificate.SCHEME_HEADER_VIEW
+                && schemeNode.intValue() != FinalityCertificate.SCHEME_CERTIFIED_VIEW
+                || fields == CERTIFIED_VIEW_FINALITY_CERTIFICATE_FIELDS && (view == null || view < 1)
                 || !signaturesNode.isArray() || signaturesNode.isEmpty()
-                || signaturesNode.size() > 64) {
+                || signaturesNode.size() > AppChainConfig.MAX_MEMBERS) {
             throw new AppChainClientException("Invalid app-chain finality certificate");
         }
         List<FinalitySignature> signatures = new ArrayList<>(signaturesNode.size());
@@ -804,7 +955,11 @@ public final class AppChainClient {
                     requiredCanonicalBoundedHex(signature, "signer", 32, 32),
                     requiredCanonicalBoundedHex(signature, "signature", 64, 64)));
         }
-        return new FinalityCertificate(schemeNode.intValue(), signatures);
+        FinalityCertificate parsed = new FinalityCertificate(schemeNode.intValue(), view, signatures);
+        if (parsed.scheme() == FinalityCertificate.SCHEME_CERTIFIED_VIEW && !parsed.canonicalSignerOrder()) {
+            throw new AppChainClientException("Invalid app-chain finality certificate");
+        }
+        return parsed;
     }
 
     private static int requiredPositiveInt(JsonNode object, String field) {
@@ -2372,9 +2527,38 @@ public final class AppChainClient {
         }
     }
 
-    public record FinalityCertificate(int scheme, List<FinalitySignature> signatures) {
+    /**
+     * Finality certificate as served by the node. Scheme 0 certifies the header view and has no
+     * {@code view}; scheme 1 carries the view it was signed in, greater than the header view, for a
+     * recovered value whose block keeps its origin view (ADR-068 D5, D8).
+     */
+    public record FinalityCertificate(int scheme, Long view, List<FinalitySignature> signatures) {
+        public static final int SCHEME_HEADER_VIEW = 0;
+        public static final int SCHEME_CERTIFIED_VIEW = 1;
+
         public FinalityCertificate {
             signatures = signatures != null ? List.copyOf(signatures) : List.of();
+        }
+
+        /** A certificate of a scheme that carries no view. */
+        public FinalityCertificate(int scheme, List<FinalitySignature> signatures) {
+            this(scheme, null, signatures);
+        }
+
+        /**
+         * True when the signers are in strictly ascending order of their canonical lowercase hex, which
+         * is ascending unsigned signer-byte order: the only order of a scheme-1 certificate.
+         */
+        public boolean canonicalSignerOrder() {
+            for (int index = 1; index < signatures.size(); index++) {
+                FinalitySignature previous = signatures.get(index - 1);
+                FinalitySignature next = signatures.get(index);
+                if (previous == null || next == null || previous.signerHex() == null || next.signerHex() == null
+                        || previous.signerHex().compareTo(next.signerHex()) >= 0) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 

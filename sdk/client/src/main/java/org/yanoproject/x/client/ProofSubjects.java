@@ -3,7 +3,6 @@ package org.yanoproject.x.client;
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
 import org.yanoproject.x.framework.api.appchain.state.StateProofSubject;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
 import org.yanoproject.x.framework.cardano.api.l1view.ProtocolParamsCanonicalCodec;
 import org.yanoproject.x.roles.contracts.ApprovalProposalV1;
 import org.yanoproject.x.roles.contracts.RoleWorkflowKeys;
@@ -26,26 +25,15 @@ public final class ProofSubjects {
         return CompositeCommitmentV1.componentKey(componentId, localKey);
     }
 
-    public static StateProofSubject<FinalizedMessageIndex.MessageRecord> finalizedMessage(
-            byte[] messageId
-    ) {
-        return subject("finalized-message-v1",
-                FinalizedMessageIndex.messageKey(exact32(messageId, "messageId")),
-                FinalizedMessageIndex::decode);
-    }
-
+    /**
+     * The per-block entry at {@code height} (ADR-071 D1). A message's finality is this entry plus the message's path
+     * to its {@code messagesRoot}: verify a message proof package with {@code MessageProofVerifier}.
+     */
     public static StateProofSubject<FinalizedBlockMessageRootIndex.BlockRecord>
     finalizedBlockMessages(long height) {
         return subject(FinalizedBlockMessageRootIndex.SUBJECT_ID,
                 FinalizedBlockMessageRootIndex.blockKey(height),
                 FinalizedBlockMessageRootIndex::decode);
-    }
-
-    public static StateProofSubject<FinalizedMessageIndex.MessageRecord>
-    compositeFinalizedMessage(String componentId, byte[] messageId) {
-        return componentSubject("finalized-message-v1", componentId,
-                FinalizedMessageIndex.messageKey(exact32(messageId, "messageId")),
-                FinalizedMessageIndex::decode);
     }
 
     public static StateProofSubject<DocTrailContract.Head> documentHead(

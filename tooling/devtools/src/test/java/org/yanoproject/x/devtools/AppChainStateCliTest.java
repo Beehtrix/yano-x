@@ -102,6 +102,41 @@ class AppChainStateCliTest {
                 .doesNotContain(root);
     }
 
+    /** ADR-068 D8: the proof output adds the certificate's "view" for scheme 1 only. */
+    @Test
+    void proofOutputShowsTheCertifyingViewOfASchemeOneCertificateOnly() throws Exception {
+        String recorded; // the SDK's recorded main v3 proof (copied from sdk/client test resources)
+        try (var input = getClass().getResourceAsStream("/proofs/main-310b9f37b-certified-orders.json")) {
+            recorded = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode envelope =
+                (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(recorded);
+        java.lang.reflect.Method proofJson = AppChainStateCli.class.getDeclaredMethod(
+                "proofJson", org.yanoproject.x.client.AppChainClient.Proof.class, boolean.class);
+        proofJson.setAccessible(true);
+
+        JsonNode schemeZero = (JsonNode) proofJson.invoke(new AppChainStateCli(),
+                org.yanoproject.x.client.AppChainClient.decodeProofEnvelope(json.writeValueAsString(envelope)), true);
+        assertThat(schemeZero.path("finalityCertificate").has("view")).isFalse();
+        assertThat(schemeZero.path("finalityCertificate").path("scheme").asInt()).isZero();
+
+        com.fasterxml.jackson.databind.node.ObjectNode certificate =
+                (com.fasterxml.jackson.databind.node.ObjectNode) envelope.get("finalityCertificate");
+        certificate.put("scheme", 1);
+        certificate.put("view", 4);
+        com.fasterxml.jackson.databind.node.ArrayNode signatures =
+                (com.fasterxml.jackson.databind.node.ArrayNode) certificate.get("signatures");
+        List<JsonNode> sorted = new java.util.ArrayList<>();
+        signatures.forEach(sorted::add);
+        sorted.sort(java.util.Comparator.comparing(signature -> signature.path("signer").asText()));
+        signatures.removeAll();
+        sorted.forEach(signatures::add);
+        JsonNode schemeOne = (JsonNode) proofJson.invoke(new AppChainStateCli(),
+                org.yanoproject.x.client.AppChainClient.decodeProofEnvelope(json.writeValueAsString(envelope)), true);
+        assertThat(schemeOne.path("finalityCertificate").path("scheme").asInt()).isEqualTo(1);
+        assertThat(schemeOne.path("finalityCertificate").path("view").asLong()).isEqualTo(4);
+    }
+
     @Test
     void stateHelpDocumentsCurrentHistoricalAndTrustedRootOperations() {
         Result result = run("state", "help");

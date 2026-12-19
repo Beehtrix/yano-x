@@ -160,6 +160,7 @@ public final class LocalReadModelContributionRegistry implements AutoCloseable {
             }
             return delegate.block(height);
         }
+        @Override public long historyRetainedFrom() { return delegate.historyRetainedFrom(); }
         @Override public AppQueryResult query(
                 String path, byte[] request) {
             AppQueryPath.validate(path);

@@ -65,14 +65,25 @@ public final class BindingExpressionEvaluator {
             this.maximum = maximum;
         }
         public long used() { return used; }
+        private long failures;
+        /** Whether the budget is spent: a charge failed, or the last charge used it exactly. */
+        public boolean exhausted() { return used >= maximum; }
+        /** How many charges this budget has refused. */
+        public long failures() { return failures; }
         /**
          * Charges work without overflowing the counter, saturating it when the request cannot be satisfied.
          *
          * @throws BindingFailure with {@code EXPRESSION_CAPACITY_EXCEEDED} when the charge is invalid or too large
          */
+        /** Adds work already performed elsewhere, saturating at the maximum; never a failure. */
+        public void absorb(long work) {
+            used = work < 0 || work > maximum - used ? maximum : used + work;
+        }
+
         public void charge(long work) {
             if (work < 0 || work > maximum - used) {
                 used = maximum;
+                failures++;
                 throw new BindingFailure("EXPRESSION_CAPACITY_EXCEEDED");
             }
             used += work;

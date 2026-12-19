@@ -40,7 +40,7 @@ class ObservationProfileGuardTest {
             byte[] root = trie.getRootHash();
             AppBlock block = block(root);
             try (WriteBatch batch = new WriteBatch()) {
-                ledger.commitBlock(block, AppBlockCodec.blockHash(block), root, batch);
+                AppLedgerTestFixtures.commitBlock(ledger, block, AppBlockCodec.blockHash(block), root, batch);
             }
 
             assertThatCode(() -> guard.verifyRetained(ledger, "profile-test"))
@@ -53,7 +53,7 @@ class ObservationProfileGuardTest {
         try (AppLedgerStore legacy = ledger(directory.resolve("legacy"))) {
             AppBlock block = block(new byte[32]);
             try (WriteBatch batch = new WriteBatch()) {
-                legacy.commitBlock(block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
+                AppLedgerTestFixtures.commitBlock(legacy, block, AppBlockCodec.blockHash(block), block.stateRoot(), batch);
             }
             assertThatThrownBy(() -> guard.verifyRetained(legacy, "profile-test"))
                     .isInstanceOf(IllegalStateException.class)
@@ -81,7 +81,7 @@ class ObservationProfileGuardTest {
 
             assertThatThrownBy(() -> kernel.apply(machine(),
                     AppBlockExecutionContext.fromValidatedBlock(block),
-                    TestStateCommitments.writer(trie), ledger.fxReader()))
+                    TestStateCommitments.writer(trie), ledger.fxReader(), new byte[32]))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("disabled");
         }

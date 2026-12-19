@@ -111,6 +111,11 @@ final class TopicRegistryKernel {
     /** The D11 verdict on one message: a refusal, or the message the machine's admission receives (D7a). */
     record Verdict(TopicRefusal refusal, String detail, AppMessage machineMessage, TopicWriteRules.Result write,
                    String command) {
+        Verdict {
+            // The machine's admission sees only signed fields, as its execution does.
+            machineMessage = machineMessage != null ? AppBlockExecutionContext.machineMessage(machineMessage) : null;
+        }
+
         boolean allowed() {
             return refusal == null;
         }

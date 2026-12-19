@@ -42,11 +42,17 @@ AppChainClient client = AppChainClient.builder("http://localhost:7070/api/v1")
 var submitted = client.submitText("orders", "order-1");
 var tip = client.tip();
 
-var proof = client.proof(Hex.decode(submitted.messageId()));
-ProofVerifier.TrustedStateRoot trustedRoot = loadFromIndependentlyVerifiedAnchor(
+// A message is proven by its path and its block's entry (ADR-071), not by a state key.
+MessageProofVerifier.TrustContext trusted = loadFromIndependentlyVerifiedAnchor("orders-chain");
+var proofPackage = client.messageProofPackage(Hex.decode(submitted.messageId()), trusted.height());
+boolean verified = proofPackage.isPresent()
+        && MessageProofVerifier.verify(proofPackage.orElseThrow(), trusted).accepted();
+
+// A state key's value is proven by an MPF proof of that key.
+var proof = client.proof("account/alice".getBytes(StandardCharsets.UTF_8));
+ProofVerifier.TrustedStateRoot trustedRoot = loadFromIndependentlyVerifiedAnchorRoot(
         "orders-chain", proof.orElseThrow().committedHeight());
-boolean verified = proof.isPresent()
-        && ProofVerifier.verify(proof.orElseThrow(), trustedRoot);
+boolean present = proof.isPresent() && ProofVerifier.verify(proof.orElseThrow(), trustedRoot);
 ```
 
 State-proof responses are transport-bounded and bind the key, optional value,

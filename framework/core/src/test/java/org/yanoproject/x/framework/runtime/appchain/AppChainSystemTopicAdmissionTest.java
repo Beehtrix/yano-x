@@ -77,7 +77,8 @@ class AppChainSystemTopicAdmissionTest {
                 .threshold(1)
                 .blockIntervalMs(200)
                 .maxMessageBytes(1_024)
-                .blockMaxBytes(8_192)
+                // ADR-068 D11: the smallest block whose fresh proposals keep room for a maximal message.
+                .blockMaxBytes(20_480)
                 .pluginSettings(Map.of("consensus.operating-profile", "standalone-v1"))
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
@@ -90,6 +91,9 @@ class AppChainSystemTopicAdmissionTest {
 
         assertBodyBoundary(ConsensusCodec.TOPIC_PROPOSE,
                 Math.toIntExact(config.proposalMaxBytes()));
+        // ADR-068 D11: a re-proposal carries the origin block (at most P) plus its NewView, within P + 64.
+        assertBodyBoundary(ConsensusCodec.TOPIC_REPROPOSE,
+                Math.toIntExact(config.proposalMaxBytes()) + CertifiedConsensusCodec.REPROPOSE_FRAMING_BYTES);
         assertBodyBoundary(ConsensusCodec.TOPIC_PREPARE,
                 CertifiedConsensusCodec.MAX_VOTE_BYTES);
         assertBodyBoundary(ConsensusCodec.TOPIC_PREPARED,
@@ -172,6 +176,65 @@ class AppChainSystemTopicAdmissionTest {
                 .containsEntry("received", 1L)
                 .containsEntry("duplicates", 0L)
                 .containsEntry("poolSize", 0);
+    }
+
+    /**
+     * ADR-068 D7: until a cutover's legacy height finalizes, its re-proposal (up to {@code P + R(n) + 64}) passes all
+     * three limits: the transport's {@code maxMessageSize}, the shared inbound validator's {@code ~}-topic cap and
+     * the per-topic check. With 32 members the bound is far above {@code blockMaxBytes}.
+     */
+    @Test
+    void legacyHeightReproposalPassesAllThreeTransportLimits() throws Exception {
+        AppMessageSigner signer = signer(HexUtil.encodeHexString(MEMBER_SEED));
+        AppChainConfig config = AppChainConfig.builder("system-topic-bounds")
+                .signingKeyHex(HexUtil.encodeHexString(MEMBER_SEED))
+                .memberKeysHex(Set.of(signer.publicKeyHex()))
+                .proposerKeyHex(signer.publicKeyHex())
+                .threshold(1)
+                .blockIntervalMs(200)
+                .pluginSettings(Map.of("consensus.operating-profile", "standalone-v1"))
+                .stateCommitmentIdentity(TestStateCommitments.MPF)
+                .build();
+        Path ledger = directory.resolve("ledger");
+        long bound = config.proposalMaxBytes() + AppChainEngine.newViewReserve(AppChainConfig.MAX_MEMBERS)
+                + CertifiedConsensusCodec.REPROPOSE_FRAMING_BYTES;
+        assertThat(bound).isGreaterThan(config.blockMaxBytes() + 65_536);
+        java.util.Set<String> members = new java.util.TreeSet<>();
+        for (int fill = 1; fill <= AppChainConfig.MAX_MEMBERS; fill++) {
+            members.add(signer(HexUtil.encodeHexString(filled(fill))).publicKeyHex());
+        }
+        new CutoverMarker("system-topic-bounds", CutoverMarker.ORIGIN_CUTOVER, signer.publicKeyHex(), 4,
+                new byte[32], 5, new byte[32], bound, -1, members, 22, config.blockMaxBytes(),
+                config.maxMessageBytes(), BuildIdentity.current(), "").write(ledger.resolve("system-topic-bounds"));
+        subsystem = new AppLedgerRuntime(config, 42, null, null, ledger.toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+
+        // Per-topic check.
+        assertBodyBoundary(ConsensusCodec.TOPIC_REPROPOSE, Math.toIntExact(bound));
+        // Transport maxMessageSize, for the dedicated and the shared agents.
+        assertThat((long) subsystem.chainTransportConfig().getMaxMessageSize()).isGreaterThanOrEqualTo(bound);
+        // The shared inbound validator's coarse cap on reserved topics.
+        try (AppLedgerManager manager = new AppLedgerManager(List.of(subsystem), LoggerFactory.getLogger(getClass()))) {
+            java.lang.reflect.Method verify = AppLedgerManager.class.getDeclaredMethod("verifyByChain", AppMessage.class);
+            verify.setAccessible(true);
+            var atBound = (com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.AppMsgValidator.Result) verify.invoke(
+                    manager, message(signer, ConsensusCodec.TOPIC_REPROPOSE, new byte[Math.toIntExact(bound)], 7));
+            assertThat(String.valueOf(atBound.getReason())).doesNotContain("exceeds chain max size");
+            var above = (com.bloxbean.cardano.yaci.core.protocol.appmsg.n2n.AppMsgValidator.Result) verify.invoke(
+                    manager, message(signer, ConsensusCodec.TOPIC_REPROPOSE, new byte[Math.toIntExact(bound) + 1], 8));
+            assertThat(above.isAccepted()).isFalse();
+            assertThat(above.getReason()).contains("exceeds chain max size");
+        }
+
+        // Without a legacy height the bound is P + 64 again.
+        subsystem.close();
+        new CutoverMarker("system-topic-bounds", CutoverMarker.ORIGIN_CUTOVER, signer.publicKeyHex(), 4,
+                new byte[32], 0, new byte[0], 0, -1, members, 22, config.blockMaxBytes(), config.maxMessageBytes(),
+                BuildIdentity.current(), "").write(ledger.resolve("system-topic-bounds"));
+        subsystem = new AppLedgerRuntime(config, 42, null, null, ledger.toString(), PluginProviderRegistry.empty(),
+                LoggerFactory.getLogger(getClass()));
+        assertBodyBoundary(ConsensusCodec.TOPIC_REPROPOSE,
+                Math.toIntExact(config.proposalMaxBytes()) + CertifiedConsensusCodec.REPROPOSE_FRAMING_BYTES);
     }
 
     private void assertBodyBoundary(String topic, int limit) {

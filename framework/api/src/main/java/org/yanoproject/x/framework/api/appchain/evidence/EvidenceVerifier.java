@@ -1,6 +1,8 @@
 package org.yanoproject.x.framework.api.appchain.evidence;
 
-import com.bloxbean.cardano.client.crypto.config.CryptoConfiguration;
+import com.bloxbean.cardano.client.crypto.api.SigningProvider;
+import com.bloxbean.cardano.client.crypto.api.impl.BouncyCastleEd25519Verifier;
+import com.bloxbean.cardano.client.crypto.api.impl.EdDSASigningProvider;
 import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import com.bloxbean.cardano.yaci.core.util.HexUtil;
 import org.yanoproject.x.framework.api.appchain.AppBlock;
@@ -35,6 +37,12 @@ import java.util.Set;
  * and threshold.</p>
  */
 public final class EvidenceVerifier {
+    /**
+     * Pinned libsodium-equivalent Ed25519 verification, independent of the replaceable global
+     * {@code CryptoConfiguration} verifier, so every verifier of evidence accepts the same signatures.
+     */
+    private static final SigningProvider ED25519 = new EdDSASigningProvider(new BouncyCastleEd25519Verifier());
+
 
     private EvidenceVerifier() {
     }
@@ -197,7 +205,8 @@ public final class EvidenceVerifier {
                     || block.l1Slot() > 0 && block.l1BlockHash().length != 32) {
                 return Result.fail("invalid app-block header profile");
             }
-            if (block.cert().scheme() != FinalityCert.SCHEME_ED25519) {
+            if (block.cert() == null || !block.cert().supportedScheme()
+                    || !block.cert().canonicalFor(block.view())) {
                 return Result.fail("unsupported finality certificate scheme");
             }
             for (AppMessage message : block.messages()) {
@@ -261,14 +270,27 @@ public final class EvidenceVerifier {
 
     private static boolean validFullMessage(AppMessage message, String chainId,
                                             Set<String> members) {
-        if (!validMessageStructure(message, chainId, members)
+        return validMessageStructure(message, chainId, members)
+                && validMessageContent(message, chainId);
+    }
+
+    /**
+     * The content checks of a full message, without membership: the envelope profile of {@code chainId}, an
+     * Ed25519 auth scheme (the only one admission takes), the message id recomputed from its fields, and the
+     * {@code authProof} verified over its signed bytes under its sender. ADR-076 D11 applies them to a message taken
+     * from an untrusted archive once it matched the trusted stub of its height, which fixes its sender.
+     */
+    public static boolean validMessageContent(AppMessage message, String chainId) {
+        if (message == null || message.getSender() == null || message.getSender().length != 32
+                || !validMessageStructure(message, chainId,
+                Set.of(HexUtil.encodeHexString(message.getSender()).toLowerCase(Locale.ROOT)))
                 || message.getAuthProof().length
                 != AppChainConfig.ED25519_SIGNATURE_BYTES
                 || !message.hasValidMessageId()) {
             return false;
         }
         try {
-            return CryptoConfiguration.INSTANCE.getSigningProvider().verify(
+            return ED25519.verify(
                     message.getAuthProof(), message.signedBodyBytes(), message.getSender());
         } catch (Exception invalidSignature) {
             return false;
@@ -309,6 +331,13 @@ public final class EvidenceVerifier {
                 || cert.signatures().size() > AppChainConfig.MAX_MEMBERS) {
             return -1;
         }
+        byte[] commitDigest;
+        try {
+            // ADR-068 D6: every signature signs the certificate's certifying view.
+            commitDigest = ConsensusDigests.certifiedCommit(block);
+        } catch (IllegalArgumentException unsupported) {
+            return -1;
+        }
         Set<String> seen = new HashSet<>();
         int valid = 0;
         for (FinalityCert.Signature signature : cert.signatures()) {
@@ -324,9 +353,8 @@ public final class EvidenceVerifier {
                 return -1;
             }
             try {
-                if (!CryptoConfiguration.INSTANCE.getSigningProvider()
-                        .verify(signature.signature(), ConsensusDigests.commit(block),
-                                signature.signer())) {
+                if (!ED25519
+                        .verify(signature.signature(), commitDigest, signature.signer())) {
                     return -1;
                 }
                 valid++;

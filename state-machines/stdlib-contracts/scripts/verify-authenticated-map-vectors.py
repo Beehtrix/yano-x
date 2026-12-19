@@ -288,16 +288,14 @@ def verify_vectors(values):
     require(decode_key(bytes.fromhex(values["key.framework.genesis"]), 0)
             == ("yano-authenticated-map-internal-v1", b"genesis"),
             "framework genesis key encoding")
-    receipt_key = decode_key(bytes.fromhex(values["key.framework.receipt"]), 0)
-    require(receipt_key == ("yano-authenticated-map-receipts-v1", bytes([0x55]) * 32),
-            "framework receipt key encoding")
+    require(bytes.fromhex(values["outcome.receipt.lookup-key"]) == bytes([0x55]) * 32,
+            "receipt outcome lookup key is the message id")
     require(digest(VALUE_DOMAIN + struct.pack(">I", 2) + b"\x01\x02").hex()
             == values["value.0102.hash"], "logical value hash")
 
     for name in ("command.put", "command.batch", "entry.active", "entry.revoked",
                  "genesis.cbor", "query.point.current", "query.point.history",
-                 "query.point.result", "query.receipt", "receipt.applied",
-                 "receipt.rejected", "query.receipt.result",
+                 "query.point.result", "receipt.applied", "receipt.rejected",
                  "jmt.proof.inclusion", "jmt.proof.absence"):
         decode_exact(bytes.fromhex(values[name]))
     batch = bytes.fromhex(values["command.batch"])
@@ -349,11 +347,6 @@ def verify_vectors(values):
     rejected_material = [1, rejected_receipt[3], rejected_receipt[4], []]
     require(digest(RESULT_DOMAIN + encode_cbor(rejected_material)) == rejected_receipt[6],
             "rejected receipt result commitment")
-    receipt_result = decode_exact(bytes.fromhex(values["query.receipt.result"]))
-    require(receipt_result[:5] == [1, 7, bytes([0x66]) * 32,
-                                   bytes([0x55]) * 32, 1]
-            and receipt_result[5] == bytes.fromhex(values["receipt.applied"]),
-            "receipt query result shape")
 
     count = int(values["workload.count"])
     require(count == 3, "workload count")

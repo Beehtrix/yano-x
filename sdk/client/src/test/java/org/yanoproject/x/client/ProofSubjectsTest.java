@@ -3,7 +3,6 @@ package org.yanoproject.x.client;
 import org.junit.jupiter.api.Test;
 import org.yanoproject.x.composite.contracts.CompositeCommitmentV1;
 import org.yanoproject.x.framework.api.appchain.transition.FinalizedBlockMessageRootIndex;
-import org.yanoproject.x.framework.api.appchain.transition.FinalizedMessageIndex;
 import org.yanoproject.x.roles.contracts.ApprovalPolicyV1;
 import org.yanoproject.x.roles.contracts.ApprovalProposalV1;
 import org.yanoproject.x.roles.contracts.RecordStatus;
@@ -22,12 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ProofSubjectsTest {
     @Test
     void derivesEveryFirstPartySubjectThroughTheSharedCompositeMapping() {
-        byte[] messageId = filled(1, 32);
         assertThat(ProofSubjects.finalizedBlockMessages(7).canonicalKey())
                 .containsExactly(FinalizedBlockMessageRootIndex.blockKey(7));
-        assertThat(ProofSubjects.compositeFinalizedMessage("ordered-log", messageId)
-                .canonicalKey()).containsExactly(CompositeCommitmentV1.componentKey(
-                "ordered-log", FinalizedMessageIndex.messageKey(messageId)));
         assertThat(ProofSubjects.documentHead("doc-trail", "invoice-7").canonicalKey())
                 .containsExactly(CompositeCommitmentV1.componentKey(
                         "doc-trail", DocTrailContract.entityKey("invoice-7")));

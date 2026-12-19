@@ -26,6 +26,14 @@ Cardano is optional and happens later. See [Cardano anchoring](/concepts/anchori
 A ledger produces a block only when there are pending messages. An idle ledger
 stays at the same height.
 
+**How fast is it?**
+It depends on the state machine, the hardware and the network. As one measured
+example, a payments ledger on three nodes with a 2 GB heap held 800
+payments/s through 30-minute runs on a chain already holding millions of
+payments. See
+[sizing and performance](/deployment/sizing/) for the conditions, the other
+measurements and node sizes.
+
 ## Messages and results
 
 **My submission returned 202. Did it succeed?**

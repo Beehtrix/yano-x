@@ -17,6 +17,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
 
 import java.io.ByteArrayOutputStream;
@@ -151,9 +152,103 @@ class AnchorServiceTest {
 
         assertThat(service.forceAnchorNow()).isFalse();
         assertThat(submitted).isEmpty();
-        assertThat(service.status().get("lastError").toString())
-                .isEqualTo("Anchor build/submit failed (errorType="
-                        + IllegalStateException.class.getName() + ")");
+        assertThat(service.status())
+                .containsEntry("lastError", AnchorService.insufficientFundsError(service.anchorAddress()))
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 1_050_000L)
+                .containsEntry("insufficientFundsFailures", 1L);
+    }
+
+    /**
+     * A build that fails for funds is explicit (STALLED, counted, one WARN), is retried on every tick rather than
+     * after the next due interval, and anchoring resumes on its own once the wallet is topped up.
+     */
+    @Test
+    void stalledForFunds_retriesEachTick_andResumesAfterTopUpWithoutRestart() throws Exception {
+        List<Utxo> wallet = new ArrayList<>();
+        Logger mockLog = mock(Logger.class);
+        // every 10 blocks or 60 minutes: tip 3 is due only by time (the first anchor)
+        AppChainConfig.AnchorConfig config = new AppChainConfig.AnchorConfig(true, "aa".repeat(32), 10, 60, 7014);
+        UtxoState utxoState = new FixedUtxoState(wallet);
+        AnchorService service = new AnchorService("test-chain", config, ledger,
+                cbor -> {
+                    submitted.add(cbor);
+                    return "txhash-" + submitted.size();
+                },
+                () -> utxoState, this::blockAt, () -> tip[0], 42, mockLog);
+        service.wireFees(() -> new AnchorService.FeeParams(MIN_FEE_A, MIN_FEE_B), () -> 500L);
+
+        service.tick();
+        service.tick();
+
+        assertThat(submitted).isEmpty();
+        assertThat(service.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("walletBalanceLovelace", 0L)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .containsEntry("lastError", AnchorService.insufficientFundsError(service.anchorAddress()));
+        verify(mockLog, times(1)).warn(org.mockito.ArgumentMatchers.startsWith("Anchor STALLED (insufficient funds)"),
+                org.mockito.ArgumentMatchers.<Object>any(), org.mockito.ArgumentMatchers.<Object>any());
+
+        wallet.add(utxo(0, 5_000_000)); // the operator tops the wallet up
+        service.tick();
+
+        assertThat(submitted).hasSize(1);
+        long fee = Transaction.deserialize(submitted.get(0)).getBody().getFee().longValue();
+        Map<String, Object> status = service.status();
+        assertThat(status)
+                .containsEntry("funding", "OK")
+                .containsEntry("walletBalanceLovelace", 5_000_000L - fee)
+                .containsEntry("avgAnchorFeeLovelace", fee)
+                .containsEntry("runwayAnchors", (5_000_000L - fee - 1_000_000L) / fee)
+                .containsEntry("insufficientFundsFailures", 2L)
+                .doesNotContainKeys("lastError", "runwayHours");
+        assertThat(status.get("pendingTx")).isEqualTo("txhash-1");
+    }
+
+    /** A resubmission that fails for funds is retried on the next tick after a top-up, not after max-interval. */
+    @Test
+    void dryResubmit_thenTopUp_nextTickSubmits() throws Exception {
+        List<Utxo> wallet = new ArrayList<>(List.of(utxo(0, 5_000_000)));
+        long[] now = {1_000_000L};
+        AppChainConfig.AnchorConfig config = new AppChainConfig.AnchorConfig(true, "aa".repeat(32), 10, 60, 7014);
+        UtxoState utxoState = new FixedUtxoState(wallet);
+        AnchorService service = new AnchorService("test-chain", config, ledger,
+                cbor -> {
+                    submitted.add(cbor);
+                    return "txhash-" + submitted.size();
+                },
+                () -> utxoState, this::blockAt, () -> tip[0], 42, log);
+        service.wireFees(() -> new AnchorService.FeeParams(MIN_FEE_A, MIN_FEE_B), () -> 500L);
+        service.setClock(() -> now[0]);
+
+        service.tick(); // the first anchor, due by time
+        assertThat(submitted).hasSize(1);
+
+        wallet.clear(); // the wallet is drained while the anchor is unconfirmed
+        now[0] += 121_000; // past the resubmission timeout
+        service.tick();
+        assertThat(submitted).hasSize(1);
+        assertThat(service.status())
+                .containsEntry("funding", "STALLED")
+                .containsEntry("insufficientFundsFailures", 1L)
+                .doesNotContainKey("pendingTx");
+
+        // Neither due by count (3 < 10 blocks) nor by time (60 minutes): only the stall makes it retry.
+        now[0] += 10_000;
+        service.tick();
+        assertThat(service.status()).containsEntry("insufficientFundsFailures", 2L);
+
+        wallet.add(utxo(1, 5_000_000)); // top-up
+        now[0] += 10_000;
+        service.tick();
+
+        assertThat(submitted).hasSize(2);
+        assertThat(service.status())
+                // No longer stalled; 5 ADA at one anchor per ~2 minutes is under a day of runway.
+                .containsEntry("funding", "LOW")
+                .containsEntry("pendingTx", "txhash-2")
+                .doesNotContainKey("lastError");
     }
 
     @Test
@@ -343,7 +438,7 @@ class AnchorServiceTest {
         assertThat(AnchorService.stableAnchoredHeight(ledger, 299)).isEqualTo(3);
         assertThat(AnchorService.stableAnchoredHeight(ledger, 300)).isEqualTo(10);
 
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, new byte[]{1, 2, 3});
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, new byte[]{1, 2, 3});
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isZero(); // unreadable: fail closed
     }
 
@@ -400,13 +495,13 @@ class AnchorServiceTest {
 
     @Test
     void rollbackOlderThanBoundedHistoryConservativelyResetsToGenesis() {
-        List<AnchorService.Confirmation> retained = new ArrayList<>();
-        for (int i = 0; i < AnchorService.ConfirmationHistory.MAX_ENTRIES; i++) {
+        List<AnchorConfirmations.Confirmation> retained = new ArrayList<>();
+        for (int i = 0; i < AnchorConfirmations.MAX_ENTRIES; i++) {
             long height = i + 1L;
-            retained.add(new AnchorService.Confirmation(
+            retained.add(new AnchorConfirmations.Confirmation(
                     height, height, "tx-" + height, 100L + i, new byte[32], l1Hash(100L + i)));
         }
-        AnchorService.Confirmation latest = retained.getLast();
+        AnchorConfirmations.Confirmation latest = retained.getLast();
         ledger.metaPutAll(
                 java.util.Map.of(
                         "anchor_last_height", latest.toHeight(),
@@ -415,8 +510,8 @@ class AnchorServiceTest {
                 java.util.Map.of(
                         "anchor_last_block_hash", latest.blockHash(),
                         "anchor_last_tx", latest.txHash().getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                        "anchor_confirmation_history_v1",
-                        AnchorService.ConfirmationHistory.encode(retained)));
+                        AnchorConfirmations.META_KEY,
+                        AnchorConfirmations.encode(retained)));
         AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
 
         service.onL1Rollback(50);
@@ -426,8 +521,8 @@ class AnchorServiceTest {
         assertThat(ledger.metaLong("anchor_last_from_height", -1)).isZero();
         assertThat(ledger.metaString("anchor_last_tx")).isEmpty();
         assertThat(ledger.metaBytes("anchor_last_block_hash")).isEmpty();
-        assertThat(AnchorService.ConfirmationHistory.decode(
-                ledger.metaBytes("anchor_confirmation_history_v1"))).isEmpty();
+        assertThat(AnchorConfirmations.decode(
+                ledger.metaBytes(AnchorConfirmations.META_KEY))).isEmpty();
     }
 
     /** ADR-038 D4a: the L1 fact is durable, so a restart (pending anchor lost) still completes it once. */
@@ -453,6 +548,51 @@ class AnchorServiceTest {
         assertThat(restarted.confirmationHistory()).singleElement()
                 .satisfies(entry -> assertThat(entry.l1BlockHash()).isEqualTo(l1Hash(100)));
         assertThat(submitted).hasSize(1);
+    }
+
+    /**
+     * ADR-071 I14: the target of an anchor in flight is named for pinning from submission, across a restart, until
+     * the confirmation journal records it, so proof pruning never sweeps its version before it confirms.
+     */
+    @Test
+    void anAnchorInFlightNamesItsTargetUntilTheJournalRecordsIt() {
+        AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
+        service.setCompletionGate(() -> false);
+        assertThat(service.inFlightTargetHeights()).isEmpty();
+
+        assertThat(service.forceAnchorNow()).isTrue();
+        assertThat(service.inFlightTargetHeights()).containsExactly(3);
+        assertThat(service(List.of(utxo(0, 50_000_000)), true, 500).inFlightTargetHeights())
+                .as("the pending anchor is durable").containsExactly(3);
+
+        assertThat(service.onL1Block(100, l1Hash(100), List.of("txhash-1"))).isEqualTo(L1PhaseResult.DURABLE);
+        assertThat(service.inFlightTargetHeights()).contains(3);
+
+        service.setCompletionGate(() -> true);
+        service.tick();
+        assertThat(service.lastAnchoredHeight()).isEqualTo(3);
+        assertThat(service.inFlightTargetHeights()).isEmpty();
+    }
+
+    /** A resubmission keeps the target named at every step: pending clears only once the target is being submitted. */
+    @Test
+    void aResubmissionKeepsTheInFlightTargetVisibleAtEveryStep() {
+        AnchorService service = service(List.of(utxo(0, 50_000_000)), true, 500);
+        long[] now = {1_000_000L};
+        service.setClock(() -> now[0]);
+        assertThat(service.forceAnchorNow()).isTrue();
+
+        // Every pending-anchor write (the clear, then the new pending anchor) observes the in-flight heights.
+        List<long[]> observed = new ArrayList<>();
+        injectMetaWriteFault(ledger, () -> observed.add(service.inFlightTargetHeights()));
+        now[0] += 130_000L;
+        service.tick();
+        injectMetaWriteFault(ledger, null);
+
+        assertThat(submitted).as("the anchor was resubmitted").hasSize(2);
+        assertThat(observed).isNotEmpty();
+        assertThat(observed).allSatisfy(heights -> assertThat(heights).contains(3));
+        assertThat(service.inFlightTargetHeights()).containsExactly(3);
     }
 
     @Test
@@ -566,13 +706,13 @@ class AnchorServiceTest {
         assertThat(service.forceAnchorNow()).isTrue();
         assertThat(service.onL1Block(300, l1Hash(300), List.of("txhash-3"))).isEqualTo(L1PhaseResult.DURABLE);
         assertThat(service.status()).containsEntry("confirmationObservedAtL1Slot", 300L);
-        byte[] history = ledger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+        byte[] history = ledger.metaBytes(AnchorConfirmations.META_KEY);
 
         BiPredicate<Long, byte[]> onlyFirst = (slot, hash) -> slot == 100 && Arrays.equals(hash, l1Hash(100));
         Consumer<WriteBatch> historyStager = AnchorService.reconcileHistory(ledger, onlyFirst);
         Consumer<WriteBatch> factStager = service.reconcile(onlyFirst);
 
-        assertThat(ledger.metaBytes(AnchorService.META_ANCHOR_HISTORY)).as("read-only").isEqualTo(history);
+        assertThat(ledger.metaBytes(AnchorConfirmations.META_KEY)).as("read-only").isEqualTo(history);
         assertThat(service.status()).containsEntry("confirmationObservedAtL1Slot", 300L);
         ledger.writeAtomically(historyStager.andThen(factStager));
         assertThat(service.confirmationHistory()).extracting(entry -> entry.l1BlockHash() != null)
@@ -580,6 +720,22 @@ class AnchorServiceTest {
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isEqualTo(3);
         assertThat(service.status()).doesNotContainKey("confirmationObservedAtL1Slot");
         assertThat(service.lastAnchoredHeight()).as("only the frontier changes").isEqualTo(8);
+        // anchor/commitment?height= (ADR-076 D8) reports the canonical confirmation only, never the orphaned one.
+        assertThat(AnchorService.confirmedAt(ledger, 3)).hasValueSatisfying(entry ->
+                assertThat(entry.txHash()).isEqualTo("txhash-1"));
+        assertThat(AnchorService.confirmedAt(ledger, 8)).isEmpty();
+        assertThat(AnchorService.confirmedAt(ledger, 5)).isEmpty();
+        // The newest anchor reported (anchor/commitment, --anchor latest) is the newest canonical one: 3, not 8.
+        assertThat(AnchorService.newestConfirmed(ledger)).hasValueSatisfying(entry ->
+                assertThat(entry.toHeight()).isEqualTo(3));
+    }
+
+    /** An unreadable confirmation journal confirms no anchor, by height or as the newest. */
+    @Test
+    void anUnreadableJournalConfirmsNoAnchor() {
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, new byte[]{1, 2, 3, 4, 5});
+        assertThat(AnchorService.confirmedAt(ledger, 3)).isEmpty();
+        assertThat(AnchorService.newestConfirmed(ledger)).isEmpty();
     }
 
     /** ADR-038 D8a: v1 journals decode as legacy entries, which never count toward the F7 frontier. */
@@ -597,21 +753,21 @@ class AnchorServiceTest {
             out.write(tx);
             out.write(new byte[32]);
         }
-        List<AnchorService.Confirmation> legacy = AnchorService.ConfirmationHistory.decode(bytes.toByteArray());
+        List<AnchorConfirmations.Confirmation> legacy = AnchorConfirmations.decode(bytes.toByteArray());
         assertThat(legacy).singleElement().satisfies(entry -> {
             assertThat(entry.toHeight()).isEqualTo(3);
             assertThat(entry.l1BlockHash()).isNull();
         });
-        metaPutBytes(ledger, AnchorService.META_ANCHOR_HISTORY, bytes.toByteArray());
+        metaPutBytes(ledger, AnchorConfirmations.META_KEY, bytes.toByteArray());
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isZero();
 
-        List<AnchorService.Confirmation> mixed = new ArrayList<>(legacy);
-        mixed.add(new AnchorService.Confirmation(4, 8, "new-tx", 200, new byte[32], l1Hash(200)));
-        byte[] reencoded = AnchorService.ConfirmationHistory.encode(mixed);
-        assertThat(AnchorService.ConfirmationHistory.decode(reencoded))
+        List<AnchorConfirmations.Confirmation> mixed = new ArrayList<>(legacy);
+        mixed.add(new AnchorConfirmations.Confirmation(4, 8, "new-tx", 200, new byte[32], l1Hash(200)));
+        byte[] reencoded = AnchorConfirmations.encode(mixed);
+        assertThat(AnchorConfirmations.decode(reencoded))
                 .extracting(entry -> entry.l1BlockHash() != null)
                 .containsExactly(false, true);
-        ledger.metaPutAll(Map.of(), Map.of(AnchorService.META_ANCHOR_HISTORY, reencoded));
+        ledger.metaPutAll(Map.of(), Map.of(AnchorConfirmations.META_KEY, reencoded));
         assertThat(AnchorService.stableAnchoredHeight(ledger, 1_000)).isEqualTo(8);
         assertThat(AnchorService.stableAnchoredHeight(ledger, 150)).isZero();
     }

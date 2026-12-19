@@ -93,11 +93,14 @@ trail reads. Reads decode only locally verified MPF inclusion proofs.
 ## Proof Verification
 
 ```java
-var proof = appChain.verifiedMessageProof(messageIdHex);
+var consistent = appChain.verifiedMessageProof(messageIdHex);           // against the node's own root
+var accepted = appChain.verifiedMessageProof(messageIdHex, trustContext); // against a root you trust
 ```
 
-`verifiedProof(...)` and `verifiedMessageProof(...)` throw if the node returns a
-proof that fails local MPF verification.
+A message is proven by its path to its block's `messagesRoot` and the proof of
+that block's entry (ADR-071), checked with `MessageProofVerifier`; the result is
+empty when the message is not finalized on the node. `verifiedProof(...)` and
+`verifiedMessageProof(...)` throw if the node's answers fail local verification.
 
 ## Test
 

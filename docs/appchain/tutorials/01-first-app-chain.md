@@ -51,9 +51,11 @@ happens when a member is down.
    with its member key and answers 202 with a message id.
 4. **Gossip.** Bob's node shares the envelope with alice's and carol's nodes.
 5. **Propose.** Alice's node, the proposer of `orders`, builds a block, applies
-   it, and sends it with its PREPARE vote.
-6. **Vote.** Bob's and carol's nodes re-execute the block and vote PREPARE,
-   then COMMIT, only if their own state root matches.
+   it, and sends a compact proposal (the block header and the message ids) with
+   its PREPARE vote.
+6. **Vote.** Bob's and carol's nodes rebuild the block from the messages they
+   already hold, re-execute it, and vote PREPARE, then COMMIT, only if their own
+   state root matches.
 7. **Certify.** Two COMMIT votes form the finality certificate, and every node
    commits the block.
 8. **Agree again.** `status` prints `members agree` with a higher height.
@@ -209,25 +211,36 @@ echo "final at height $HEIGHT"
 
 > **✓ You should see** `final at height` followed by a number greater than 0.
 
-Then request a typed proof that the message is recorded:
+Then prove it. A message's proof has two parts: its path to its block's
+`messagesRoot`, and the block's entry, which the chain writes once per block,
+under the state root. Read the path:
+
+```bash
+INCLUSION=$(curl -s \
+  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/messages/$MESSAGE_ID/proof")
+echo "$INCLUSION" | jq '{blockHeight, messageIndex, leafCount}'
+```
+
+Then request a typed proof of that block's entry, with the claim that its
+messages root is the one the path folds to:
 
 ```bash
 curl -s -X POST \
-  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/proof-subjects/finalized-message-v1/proof" \
+  "http://127.0.0.1:$ALICE/api/v1/app-chain/chains/orders/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
-  -d "$(jq -nc --arg id "$MESSAGE_ID" '
-    {coordinates:{"message-id":$id}, view:"latest",
-     claim:{claimId:"recorded",operands:{}}, includeEvidence:false}')" \
-  | jq '{stateRoot:.proof.stateRoot,presence:.proof.presence,position:.fact.fields,claim:.claimResult.satisfied}'
+  -d "$(jq -nc --arg height "$(echo "$INCLUSION" | jq -r .blockHeight)" \
+    --arg root "$(echo "$INCLUSION" | jq -r .messagesRoot)" '
+    {coordinates:{"height":$height}, view:"latest",
+     claim:{claimId:"messages-root-equals",operands:{expected:$root}}, includeEvidence:false}')" \
+  | jq '{stateRoot:.proof.stateRoot,presence:.proof.presence,entry:.fact.fields,claim:.claimResult.satisfied}'
 ```
 
-> **✓ You should see** `"presence": "PRESENT"`, `"claim": true`, and a
-> `position` with the message's `height`, `index`, `topic`, and `sender`.
+> **✓ You should see** `"presence": "PRESENT"`, `"claim": true`, and an
+> `entry` whose `message-count` equals the path's `leafCount`.
 
-The typed subject resolves the public message ID to its namespaced physical
-state key and connects that record to the member's committed state root. The
-`sender` is carol's member key, because carol's node accepted and signed the
-envelope; `jq -r .publicKey appchain-try/carol/yano-node/node.json` prints it.
+The subject derives the entry's state key from the height and connects the
+block's messages, yours included, to the member's committed state root.
+`messages/$MESSAGE_ID/proof-package` returns both parts in one package.
 Tutorial 7 connects a state root to a Cardano anchor.
 
 ## 5. Stop and restart

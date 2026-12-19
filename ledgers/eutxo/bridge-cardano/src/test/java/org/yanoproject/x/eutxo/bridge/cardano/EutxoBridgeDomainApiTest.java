@@ -80,4 +80,52 @@ class EutxoBridgeDomainApiTest {
         assertThat(plan.get().ttlSlot()).isEqualTo(12_200);
         assertThat(plan.get().inlineDatum()).isNotEmpty();
     }
+
+    /**
+     * A witness set whose native script nests 64 {@code all} scripts is assembled as before: the pre-decode CBOR check
+     * bounds nesting only by the input's own size.
+     */
+    @Test
+    void aWitnessSetWithDeeplyNestedNativeScriptsIsAssembled() throws Exception {
+        DomainQueryService queries = new DomainQueryService() {
+            @Override public List<String> chainIds() { return List.of(CHAIN); }
+            @Override public AppQueryResult query(String chainId, String path, byte[] request) {
+                byte[] payload = new EutxoBridgeInfo(true, VAULT, "44".repeat(28), "", 0, BigInteger.ONE, true)
+                        .encode();
+                return new AppQueryResult(chainId, "eutxo-ledger", 2, new byte[32], payload);
+            }
+        };
+        EutxoBridgeDomainApi api = new EutxoBridgeDomainApi(new DomainApiContext(
+                Map.of("max-deposit-lovelace", "100000000"), queries, LocalReadModelQueryService.unavailable(),
+                PrivilegedSystemMessageService.unavailable(), L1TransactionBuilderService.unavailable()));
+        var body = com.bloxbean.cardano.client.transaction.spec.TransactionBody.builder()
+                .inputs(List.of(new com.bloxbean.cardano.client.transaction.spec.TransactionInput("11".repeat(32), 0)))
+                .outputs(List.of(com.bloxbean.cardano.client.transaction.spec.TransactionOutput.builder()
+                        .address(VAULT).value(com.bloxbean.cardano.client.transaction.spec.Value.fromCoin(
+                                BigInteger.valueOf(8_000_000))).build()))
+                .fee(BigInteger.valueOf(170_000)).build();
+        byte[] unsigned = com.bloxbean.cardano.client.transaction.spec.Transaction.builder().body(body)
+                .witnessSet(new com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet()).build()
+                .serialize();
+        com.bloxbean.cardano.client.transaction.spec.script.NativeScript script =
+                new com.bloxbean.cardano.client.transaction.spec.script.ScriptPubkey("55".repeat(28));
+        for (int level = 0; level < 64; level++) {
+            script = new com.bloxbean.cardano.client.transaction.spec.script.ScriptAll().addScript(script);
+        }
+        var witnesses = new com.bloxbean.cardano.client.transaction.spec.TransactionWitnessSet();
+        witnesses.setVkeyWitnesses(new java.util.ArrayList<>(List.of(
+                new com.bloxbean.cardano.client.transaction.spec.VkeyWitness(new byte[32], new byte[64]))));
+        witnesses.setNativeScripts(new java.util.ArrayList<>(List.of(script)));
+        byte[] witnessSet = com.bloxbean.cardano.client.common.cbor.CborSerializationUtil.serialize(
+                witnesses.serialize());
+        byte[] request = new ObjectMapper().writeValueAsBytes(Map.of(
+                "unsignedTxCborHex", java.util.HexFormat.of().formatHex(unsigned),
+                "witnessSetCborHex", java.util.HexFormat.of().formatHex(witnessSet)));
+
+        var result = api.handle(new DomainApiRequest("bridge-deposit-assemble", DomainHttpMethod.POST,
+                "chains/payments/bridge/deposit/assemble", Map.of("chain_id", CHAIN), Map.of(), request));
+
+        assertThat(result.status()).as(new String(result.body())).isEqualTo(200);
+        assertThat(new String(result.body())).contains("signedTxCborHex");
+    }
 }

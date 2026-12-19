@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '../api/client';
 import { parseSseFrame, StreamCursor } from './sse';
 
 describe('app-chain SSE', () => {
@@ -21,5 +22,15 @@ describe('app-chain SSE', () => {
     const cursor = new StreamCursor();
     expect(cursor.accept('event: app-message\ndata: {"height":1.5,"index":0}', 'x')).toBeNull();
     expect(cursor.accept('event: app-message\ndata: nope', 'x')).toBeNull();
+  });
+
+  it('resumes from the tip when the node pruned the resume height', () => {
+    const cursor = new StreamCursor();
+    cursor.accept('event: app-message\ndata: {"chainId":"c","height":5,"index":0}', 'c');
+    expect(cursor.fromHeight(900)).toBe(5);
+    cursor.failed(new ApiError(503, 'Request failed (503)'));
+    expect(cursor.fromHeight(900)).toBe(5);
+    cursor.failed(new ApiError(410, 'Request failed (410)'));
+    expect(cursor.fromHeight(900)).toBe(900);
   });
 });

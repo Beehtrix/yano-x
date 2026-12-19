@@ -21,6 +21,8 @@ import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.observation.ObservationProfileV1;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
+import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelBlockExecution;
+import org.yanoproject.x.framework.runtime.appchain.parallel.ParallelExecutionMode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -80,6 +82,9 @@ public final class StateMachineConformance {
     private final long restartAtHeight;
     private final long snapshotAtHeight;
     private final List<StateProbe> stateProbes;
+    private final int[] parallelThreads;
+    private final ParallelExecutionMode[] parallelModes;
+    private final int parallelMinRun;
 
     /** Deterministic command generator: same (height, index, seeded random) → same body. */
     @FunctionalInterface
@@ -144,6 +149,9 @@ public final class StateMachineConformance {
         this.restartAtHeight = builder.restartAtHeight;
         this.snapshotAtHeight = builder.snapshotAtHeight;
         this.stateProbes = builder.stateProbes;
+        this.parallelThreads = builder.parallelThreads.clone();
+        this.parallelModes = builder.parallelModes.clone();
+        this.parallelMinRun = builder.parallelMinRun;
     }
 
     public static Builder builder(AppStateMachineProvider provider) {
@@ -160,7 +168,7 @@ public final class StateMachineConformance {
      * Conformance ledgers are fresh, generated chain instances. Give them an
      * explicit deterministic MPF identity unless the fixture selected one.
      */
-    private static Map<String, String> conformanceSettings(
+    static Map<String, String> conformanceSettings(
             Map<String, String> settings,
             String chainId
     ) {
@@ -192,6 +200,9 @@ public final class StateMachineConformance {
         private long restartAtHeight = -1; // default: mid-corpus
         private long snapshotAtHeight = -1;
         private List<StateProbe> stateProbes = List.of();
+        private int[] parallelThreads = {0};
+        private ParallelExecutionMode[] parallelModes = {ParallelExecutionMode.OFF};
+        private int parallelMinRun = ParallelBlockExecution.DEFAULT_MIN_RUN;
 
         private Builder(AppStateMachineProvider provider) {
             this.provider = provider;
@@ -222,6 +233,36 @@ public final class StateMachineConformance {
          * checkpoint as a fresh ledger, recreates the machine, and continues.
          */
         public Builder snapshotAtHeight(long value) { this.snapshotAtHeight = value; return this; }
+        /**
+         * ADR-067 parity: run {@code r} applies the corpus with {@code execution.parallel.threads =
+         * threads[r % threads.length]} (the parallel flush and read-ahead), so its outcomes are compared with runs at
+         * other thread counts. Default: every run at {@code 0}, today's serial paths.
+         */
+        public Builder parallelThreads(int... threads) {
+            if (threads.length == 0) throw new IllegalArgumentException("at least one thread count");
+            for (int count : threads) {
+                if (count < 0) throw new IllegalArgumentException("thread count must not be negative");
+            }
+            this.parallelThreads = threads.clone();
+            return this;
+        }
+        /**
+         * ADR-067 M2 parity mode: run {@code r} applies the corpus with {@code execution.parallel.mode =
+         * modes[r % modes.length]}, so a machine that opts in to the parallel executor is compared with and without
+         * it. The executor runs only in a run whose {@link #parallelThreads} is at least 2. Default: {@code off}.
+         */
+        public Builder parallelModes(ParallelExecutionMode... modes) {
+            if (modes.length == 0) throw new IllegalArgumentException("at least one mode");
+            for (ParallelExecutionMode mode : modes) Objects.requireNonNull(mode, "mode");
+            this.parallelModes = modes.clone();
+            return this;
+        }
+        /** {@code execution.parallel.min-run} for the parity mode's runs (default 64). */
+        public Builder parallelMinRun(int value) {
+            if (value < 1) throw new IllegalArgumentException("min-run must be at least 1");
+            this.parallelMinRun = value;
+            return this;
+        }
         /** Capture one exact state leaf after every commit and compare it across all runs. */
         public Builder stateProbe(String name, byte[] key) {
             List<StateProbe> updated = new ArrayList<>(stateProbes);
@@ -243,7 +284,7 @@ public final class StateMachineConformance {
         }
     }
 
-    /** Per-run, per-height outcomes (state root + ordered effect hashes) and the first divergence. */
+    /** Per-run, per-height outcomes ({@link HeightOutcome}) and the first divergence. */
     public record Result(List<Map<Long, HeightOutcome>> outcomesPerRun, Divergence divergence) {
 
         public boolean deterministic() {
@@ -264,11 +305,15 @@ public final class StateMachineConformance {
         }
     }
 
-    /** State root and the block's ordered effect hashes (hex). */
+    /**
+     * State root, the block's ordered effect hashes (hex), the probed state values and, on the MPF backend, the digest
+     * of the block's state write record (ADR-076 D2, hex; empty on other backends).
+     */
     public record HeightOutcome(
             String root,
             List<String> effectHashes,
-            Map<String, String> stateValues
+            Map<String, String> stateValues,
+            String stateChangeDigest
     ) {
     }
 
@@ -290,12 +335,12 @@ public final class StateMachineConformance {
                         : -1;
                 outcomesPerRun.add(applyCorpus(provider, settings, chainId, member, corpus,
                         workDir.resolve("run-" + run), restartAt, -1, stateProbes,
-                        messagesPerBlock));
+                        messagesPerBlock, parallelThreads[run % parallelThreads.length], executor(run)));
             }
             if (snapshotAtHeight > 0) {
                 outcomesPerRun.add(applyCorpus(provider, settings, chainId, member, corpus,
                         workDir.resolve("snapshot-run"), -1, snapshotAtHeight, stateProbes,
-                        messagesPerBlock));
+                        messagesPerBlock, parallelThreads[runs % parallelThreads.length], executor(runs)));
             }
         } catch (Exception e) {
             throw new RuntimeException("Conformance harness failed", e);
@@ -325,6 +370,10 @@ public final class StateMachineConformance {
                 if (!expected.effectHashes().equals(actual.effectHashes())) {
                     return new Divergence("effect-emission", height, run,
                             String.valueOf(expected.effectHashes()), String.valueOf(actual.effectHashes()));
+                }
+                if (!expected.stateChangeDigest().equals(actual.stateChangeDigest())) {
+                    return new Divergence("state-change-record", height, run,
+                            expected.stateChangeDigest(), actual.stateChangeDigest());
                 }
                 if (!expected.stateValues().equals(actual.stateValues())) {
                     return new Divergence("state-probe", height, run,
@@ -389,6 +438,25 @@ public final class StateMachineConformance {
         return corpus;
     }
 
+    /** Run {@code run}'s parallel executor (a fresh one per run: its D8 trip is node state). */
+    private ParallelBlockExecution executor(int run) {
+        return ParallelBlockExecution.configured(parallelModes[run % parallelModes.length], parallelMinRun);
+    }
+
+    private static Map<Long, HeightOutcome> applyCorpus(AppStateMachineProvider provider,
+                                                        Map<String, String> settings,
+                                                        String chainId,
+                                                        String member,
+                                                        List<AppBlock> corpus,
+                                                        Path dir, long restartAt,
+                                                        long snapshotAt,
+                                                        List<StateProbe> stateProbes,
+                                                        int maxBlockMessages,
+                                                        int threads) throws Exception {
+        return applyCorpus(provider, settings, chainId, member, corpus, dir, restartAt, snapshotAt, stateProbes,
+                maxBlockMessages, threads, ParallelBlockExecution.OFF);
+    }
+
     /** Apply the corpus through the real ledger commit path; returns outcome per height. */
     private static Map<Long, HeightOutcome> applyCorpus(AppStateMachineProvider provider,
                                                         Map<String, String> settings,
@@ -398,12 +466,20 @@ public final class StateMachineConformance {
                                                         Path dir, long restartAt,
                                                         long snapshotAt,
                                                         List<StateProbe> stateProbes,
-                                                        int maxBlockMessages) throws Exception {
+                                                        int maxBlockMessages,
+                                                        int threads,
+                                                        ParallelBlockExecution executor) throws Exception {
         Map<Long, HeightOutcome> outcomes = new LinkedHashMap<>();
+        ParallelExecution parallel = threads == 0 ? ParallelExecution.SERIAL : new ParallelExecution(threads);
         AppChainConsensusProfile profile = profileFor(
-                chainId, settings, Math.max(1, maxBlockMessages));
+                chainId, settings, member, Math.max(1, maxBlockMessages));
         StateCommitmentIdentity stateIdentity = StateCommitmentIdentity.fromSettings(settings);
+        // Node-local, as on a node: state.mpf-node-cache.max-bytes bounds the MPF node cache; it changes no root.
+        long nodeCacheBytes = MpfNodeCache.maxBytes(settings);
         AppLedgerStore store = new AppLedgerStore(dir.toString(), log, stateIdentity);
+        store.useParallelExecution(parallel);
+        store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+        captureStateChanges(store, stateIdentity);
         try {
             new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
             new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
@@ -415,6 +491,9 @@ public final class StateMachineConformance {
                     // Kill-and-reopen replay: crash recovery must not change roots
                     store.close();
                     store = new AppLedgerStore(dir.toString(), log, stateIdentity);
+                    store.useParallelExecution(parallel);
+                    store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+                    captureStateChanges(store, stateIdentity);
                     new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
                     new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
                     machine = provider.create(
@@ -426,6 +505,9 @@ public final class StateMachineConformance {
                     store.createSnapshot(checkpoint.toString());
                     store.close();
                     store = new AppLedgerStore(checkpoint.toString(), log, stateIdentity);
+                    store.useParallelExecution(parallel);
+                    store.mpfNodeCacheMaxBytes(nodeCacheBytes);
+                    captureStateChanges(store, stateIdentity);
                     new ConsensusProfileGuard(profile).verifyRetained(store, chainId);
                     new StateCommitmentGuard(stateIdentity).verifyRetained(store, chainId);
                     machine = provider.create(
@@ -434,10 +516,11 @@ public final class StateMachineConformance {
                 }
                 outcomes.put(block.height(), applyAndCommit(
                         store, machine, settings, profile, stateIdentity, member, block, stateProbes,
-                        maxBlockMessages));
+                        maxBlockMessages, executor));
             }
         } finally {
             store.close();
+            if (parallel != ParallelExecution.SERIAL) parallel.close();
         }
         return outcomes;
     }
@@ -450,14 +533,15 @@ public final class StateMachineConformance {
                                                 String member,
                                                 AppBlock block,
                                                 List<StateProbe> stateProbes,
-                                                int maxBlockMessages) {
+                                                int maxBlockMessages,
+                                                ParallelBlockExecution executor) {
         TopicRegistryKernel topics = TopicRegistryKernel.forChain(block.chainId(), settings,
                 () -> HexUtil.encodeHexString(stateIdentity.digest()), new MemberGroup(Set.of(member), 1),
                 profile.maxMessageBytes(), Math.max(1, maxBlockMessages));
         SystemInputKernel kernel = new SystemInputKernel(
                 EffectsSettings.fromSettings(settings), new ConsensusProfileGuard(profile),
                 new ObservationProfileGuard(ObservationProfileV1.disabled()), null, topics);
-        FxBlockApplier.Applied applied = FxBlockApplier.applyAndCommit(store, kernel, machine, block);
+        FxBlockApplier.Applied applied = FxBlockApplier.applyAndCommit(store, kernel, machine, block, executor);
         List<String> effectHashes = new ArrayList<>(applied.fx().emitted().size());
         for (FxKernel.StagedEffect staged : applied.fx().emitted()) {
             effectHashes.add(HexUtil.encodeHexString(staged.effectHash()));
@@ -470,11 +554,25 @@ public final class StateMachineConformance {
                 throw new IllegalArgumentException("duplicate state probe name: " + probe.name());
             }
         }
+        List<byte[]> record = store.stateChangeRecordParts(block.height());
+        String stateChangeDigest = record.isEmpty() ? "" : HexUtil.encodeHexString(
+                StateChangeRecordCodec.digest(StateChangeRecordCodec.decode(record)));
         return new HeightOutcome(HexUtil.encodeHexString(applied.block().stateRoot()),
-                effectHashes, Map.copyOf(stateValues));
+                effectHashes, Map.copyOf(stateValues), stateChangeDigest);
     }
 
-    private static AppStateMachineContext contextFor(
+    /**
+     * On the MPF backend, captures each block's state write record as an {@code archive} node does (ADR-076 D3), so
+     * runs compare its digest at every height (H9). The free space is reported as unlimited: no height is skipped.
+     */
+    private static void captureStateChanges(AppLedgerStore store, StateCommitmentIdentity stateIdentity) {
+        if (stateIdentity.profile().equals(StateCommitmentProfiles.MPF)) {
+            store.enableStateHistory(StateHistorySettings.DEFAULTS, "conformance", () -> Long.MAX_VALUE,
+                    System::currentTimeMillis, false);
+        }
+    }
+
+    static AppStateMachineContext contextFor(
             String chainId,
             Map<String, String> settings,
             AppChainConsensusProfile profile,
@@ -499,12 +597,13 @@ public final class StateMachineConformance {
         };
     }
 
-    private static AppChainConsensusProfile profileFor(
+    /** The harness chain's profile: its single member is the fixed proposer (ADR-073 D9 binds the proposer). */
+    static AppChainConsensusProfile profileFor(
             String chainId,
             Map<String, String> settings,
+            String member,
             int maxBlockMessages
     ) {
-        String member = "11".repeat(32);
         AppChainConfig config = AppChainConfig.builder(chainId)
                 .signingKeyHex("22".repeat(32))
                 .memberKeysHex(Set.of(member))
@@ -515,7 +614,7 @@ public final class StateMachineConformance {
         return EffectsSettings.from(config).consensusProfile(config);
     }
 
-    private static AppStateReader readerFor(AppLedgerStore store) {
+    static AppStateReader readerFor(AppLedgerStore store) {
         return new AppStateReader() {
             @Override public Optional<byte[]> get(byte[] key) { return store.stateGet(key); }
             @Override public byte[] stateRoot() {
@@ -621,12 +720,12 @@ public final class StateMachineConformance {
                 Path workDir = Files.createTempDirectory("appchain-upgrade-conformance");
                 Map<Long, HeightOutcome> baseline = applyCorpus(oldProvider, baseSettings, chainId, member,
                         corpus, workDir.resolve("baseline"), -1, -1, List.of(),
-                        messagesPerBlock);
+                        messagesPerBlock, 0);
                 List<Map<Long, HeightOutcome>> newRuns = new ArrayList<>();
                 for (int run = 0; run < runs; run++) {
                     newRuns.add(applyCorpus(newProvider, upgraded, chainId, member, corpus,
                             workDir.resolve("upgraded-" + run), -1, -1, List.of(),
-                            messagesPerBlock));
+                            messagesPerBlock, 0));
                 }
                 // Exercise crash recovery on both sides of the boundary. A restart
                 // point is the last committed height before reopen, so A-1 reopens
@@ -642,7 +741,7 @@ public final class StateMachineConformance {
                 for (long restartAt : restartPoints) {
                     newRuns.add(applyCorpus(newProvider, upgraded, chainId, member, corpus,
                             workDir.resolve("upgraded-restart-" + restartRun++), restartAt, -1,
-                            List.of(), messagesPerBlock));
+                            List.of(), messagesPerBlock, 0));
                 }
                 // Replay stability below the activation: new version vs OLD baseline
                 List<Map<Long, HeightOutcome>> vsBaseline = new ArrayList<>();

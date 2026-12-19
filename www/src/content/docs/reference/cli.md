@@ -234,7 +234,7 @@ see [State and proofs](/concepts/state-and-proofs/).
 ```
 
 The subcommands are `compile`, `validate`, `graph`, `dry-run`, `catalog`,
-`receipt-key`, and `profile-check`. See the
+`outcome-route`, and `profile-check`. See the
 [bindings CLI reference](/reference/declarative-bindings-cli/).
 
 ## Business identities and authorizations

@@ -92,26 +92,18 @@ public final class AuthenticatedMapGoldenVectorGenerator {
                 AuthenticatedMapContract.Receipt.rejected(
                         repeated(0x56), 8, AuthenticatedMapContract.batchCommitment(command),
                         AuthenticatedMapContract.ERROR_PRECONDITION);
-        AuthenticatedMapContract.ReceiptResult receiptResult =
-                new AuthenticatedMapContract.ReceiptResult(
-                        7, queryRoot, messageId,
-                        AuthenticatedMapContract.RECEIPT_PRESENT, appliedReceipt);
         vectors.put("key.framework.genesis", hex(AuthenticatedMapContract.genesisMarkerKey()));
-        vectors.put("key.framework.receipt", hex(AuthenticatedMapContract.receiptKey(messageId)));
+        vectors.put("outcome.receipt.lookup-key", hex(AuthenticatedMapContract.receiptOutcomeKey(messageId)));
         vectors.put("query.point.current", hex(
                 AuthenticatedMapContract.encodePointQuery(currentQuery)));
         vectors.put("query.point.history", hex(
                 AuthenticatedMapContract.encodePointQuery(historyQuery)));
         vectors.put("query.point.result", hex(
                 AuthenticatedMapContract.encodePointResult(pointResult)));
-        vectors.put("query.receipt", hex(AuthenticatedMapContract.encodeReceiptQuery(
-                new AuthenticatedMapContract.ReceiptQuery(messageId))));
         vectors.put("receipt.applied", hex(
                 AuthenticatedMapContract.encodeReceipt(appliedReceipt)));
         vectors.put("receipt.rejected", hex(
                 AuthenticatedMapContract.encodeReceipt(rejectedReceipt)));
-        vectors.put("query.receipt.result", hex(
-                AuthenticatedMapContract.encodeReceiptResult(receiptResult)));
 
         AuthenticatedMapContract.Genesis genesis = genesis();
         vectors.put("genesis.cbor", hex(AuthenticatedMapContract.encodeGenesis(genesis)));

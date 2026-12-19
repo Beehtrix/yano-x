@@ -31,8 +31,11 @@ import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentIdentity;
 import org.yanoproject.x.framework.api.appchain.state.StateCommitmentProfiles;
 import org.yanoproject.x.framework.cardano.AppChainSubsystem;
+import org.yanoproject.x.framework.runtime.appchain.AppChainCutover;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -209,6 +212,9 @@ class CompositeProfileGovernanceClusterIntegrationTest {
         Path restoredLedgerBase = tempDir.resolve("ledger-c");
         deleteRecursively(restoredLedgerBase);
         copyRecursively(snapshotDir, restoredLedgerBase.resolve(CHAIN));
+        // ADR-068 D7: restore as an operator does (user guide §14.3), writing the restored store's cutover marker
+        // from the donor's with 'appchain cutover adopt'; a restored store without one is refused at start.
+        adoptCutoverMarker(restoredLedgerBase.resolve(CHAIN), tempDir.resolve("ledger-a").resolve(CHAIN), pubC);
         AppChainSubsystem snapshotRestoredC = start(
                 "c", KEY_C, members, pubA, ports, 2, true, membership);
         assertThat(snapshotRestoredC.tipHeight()).isEqualTo(snapshotHeight);
@@ -227,6 +233,14 @@ class CompositeProfileGovernanceClusterIntegrationTest {
         assertThat(currentEpoch(lateJoinC)).isEqualTo(1);
         assertThat(activeDigest(lateJoinC))
                 .isEqualTo(HexUtil.encodeHexString(NEXT_PROFILE.digest()));
+    }
+
+    private static void adoptCutoverMarker(Path store, Path donorStore, String member) {
+        StringWriter err = new StringWriter();
+        int code = AppChainCutover.run(new String[]{"adopt", "--store", store.toString(), "--from-marker",
+                        donorStore.resolveSibling(CHAIN + ".cutover.json").toString(), "--member", member},
+                new PrintWriter(new StringWriter()), new PrintWriter(err));
+        assertThat(code).as(err.toString()).isZero();
     }
 
     private AppChainSubsystem start(String name,

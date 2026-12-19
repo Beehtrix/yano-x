@@ -13,10 +13,10 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.exc.ValueInstantiationException;
 import org.yanoproject.x.composite.CompositeProfile;
 import org.yanoproject.x.composite.CompositeProfileCodec;
-import org.yanoproject.x.composite.CompositeStateKeys;
 import org.yanoproject.x.composite.bindings.BindingValidationException;
 import org.yanoproject.x.composite.bindings.EventBindingWorkflow;
 import org.yanoproject.x.composite.contracts.BindingIrV1;
+import org.yanoproject.x.composite.contracts.BindingReceiptV1;
 import org.yanoproject.x.framework.api.appchain.AppCapabilityManifest;
 import org.yanoproject.x.framework.api.appchain.AppQueryContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
@@ -54,7 +54,7 @@ public final class BindingCli {
             Usage: appchain bindings compile|validate|graph|dry-run <document.yml> [options]
               or: appchain bindings catalog [<document.yml>] --plugins-directory <directory> --context <context.json>
                     [--machine <selector>]... [--all]
-              or: appchain bindings receipt-key <source-message-id-hex>
+              or: appchain bindings outcome-route <source-message-id-hex>
               or: appchain bindings profile-check --profiles <profiles.json> --context <context.json>
                     --plugins-directory <directory>
               --plugins-directory <directory>  exact manifested runtime bundles (required except graph --ir)
@@ -102,20 +102,21 @@ public final class BindingCli {
         try {
             if (args[0].equals("profile-check")) return BindingProfileCheck.run(args, out, err);
             if (args[0].equals("catalog")) return BindingAuthoringCatalog.run(args, out, err);
-            if (args[0].equals("receipt-key")) {
-                if (args.length != 2) throw new Usage("receipt-key requires one source message id");
+            if (args[0].equals("outcome-route")) {
+                if (args.length != 2) throw new Usage("outcome-route requires one source message id");
                 if (args[1].length() != 64) {
                     throw new IllegalArgumentException("source message id must contain 32 bytes");
                 }
                 byte[] id = HexFormat.of().parseHex(args[1]);
                 if (id.length != 32) throw new IllegalArgumentException("source message id must contain 32 bytes");
                 String canonical = HexFormat.of().formatHex(id);
+                // ADR-071 D2: a binding receipt is an outcome record, looked up by its source and the message id.
                 out.println(JSON.writerWithDefaultPrettyPrinter().writeValueAsString(Map.of(
                         "workflowId", EventBindingWorkflow.ID,
-                        "stateKeyHex", HexFormat.of().formatHex(
-                                CompositeStateKeys.workflowStateKey(EventBindingWorkflow.ID, id)),
-                        "receiptQueryPath", "composite/binding-receipt-v1/" + canonical,
-                        "keyQueryPath", "composite/binding-receipt-key-v1/" + canonical)));
+                        "outcomeSource", BindingReceiptV1.OUTCOME_SOURCE,
+                        "lookupKeyHex", canonical,
+                        "outcomeProofPath", "app-chain/outcomes/" + BindingReceiptV1.OUTCOME_SOURCE + "/"
+                                + canonical + "/proof")));
                 return AppChainDevtoolsCli.EXIT_OK;
             }
             Arguments parsed = Arguments.parse(args);
@@ -585,8 +586,8 @@ public final class BindingCli {
         return identity;
     }
 
-    private static Map<String, Object> rehearsalReport(BindingDryRun.Fixture fixture, BindingDryRun.Result executed,
-                                                       String identity) {
+    static Map<String, Object> rehearsalReport(BindingDryRun.Fixture fixture, BindingDryRun.Result executed,
+                                               String identity) {
         Map<String, Object> rehearsal = new LinkedHashMap<>();
         Map<String, Object> assumptions = new LinkedHashMap<>();
         assumptions.put("height", Long.toString(fixture.height()));
@@ -598,21 +599,32 @@ public final class BindingCli {
         rehearsal.put("assurance", executed.assurance());
         rehearsal.put("postStateSha256", BindingReport.postStateDigest(executed.postState()));
         rehearsal.put("stateChangeCount", executed.stateChanges().size());
+        Map<String, Map<String, Object>> byKey = new LinkedHashMap<>();
+        executed.receipts().forEach(receipt -> byKey.put((String) receipt.get("messageIdHex"), receipt));
         List<Map<String, Object>> messages = new ArrayList<>();
         for (int index = 0; index < fixture.messages().size(); index++) {
             var message = fixture.messages().get(index);
-            var receipt = executed.receipts().get(index);
-            byte[] bytes = HexFormat.of().parseHex((String) receipt.get("receiptHex"));
+            String id = message.messageIdHex().toLowerCase();
+            // A message on a component's owned topic has no binding receipt (disposition not-routed).
+            var receipt = byKey.remove(id);
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("messageIndex", index);
-            value.put("messageIdHex", message.messageIdHex().toLowerCase());
+            value.put("messageIdHex", id);
             value.put("topic", message.topic());
             value.put("disposition", executed.dispositions().get(index));
-            value.put("receiptHex", receipt.get("receiptHex"));
-            value.put("receipt", BindingReport.receiptView(bytes));
+            value.put("receiptHex", receipt == null ? null : receipt.get("receiptHex"));
+            value.put("receipt", receipt == null ? null : receiptView(receipt));
             messages.add(value);
         }
         rehearsal.put("messages", messages);
+        // Receipts of after-commit events the block drained, keyed by their derived source ids, in emission order.
+        rehearsal.put("afterCommitReceipts", byKey.values().stream().map(receipt -> {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("lookupKeyHex", receipt.get("messageIdHex"));
+            value.put("receiptHex", receipt.get("receiptHex"));
+            value.put("receipt", receiptView(receipt));
+            return value;
+        }).toList());
         rehearsal.put("effects", executed.effects().stream().map(effect -> {
             // Explicit field order: the dry-run effect maps are unordered.
             Map<String, Object> value = new LinkedHashMap<>();
@@ -623,6 +635,10 @@ public final class BindingCli {
             return value;
         }).toList());
         return rehearsal;
+    }
+
+    private static Object receiptView(Map<String, Object> receipt) {
+        return BindingReport.receiptView(HexFormat.of().parseHex((String) receipt.get("receiptHex")));
     }
 
     private static BindingIrV1 decode(String source) {

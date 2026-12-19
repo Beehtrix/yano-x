@@ -109,8 +109,8 @@ data/showcase/<instance>/
   outbox/            workflow-chain outbox receipts
 ```
 
-Showcase options such as `--cardano-history-profile` or
-`--enable-finalized-message-index` become sealed settings of the application.
+Showcase options such as `--cardano-history-profile` become sealed settings of
+the application.
 What only one node runs, such as the outbox executor and settlement executor
 ownership on node 0 or snapshot archive directories, goes into that node's
 `config/local.yaml`. `stop` preserves state; `restart` starts the same node
@@ -178,5 +178,6 @@ other nodes still validate the effect intent and its incorporated result.
 - [PRESENTERS.md](docs/PRESENTERS.md)
 
 Architecture and product/demo boundaries are recorded in ADR-023. ADR-033
-defines the catalog, manifest discovery contract, generic finalized-message
-index wrapper, console presentation, and qualification requirements.
+defines the catalog, manifest discovery contract, console presentation, and
+qualification requirements; ADR-071 replaced its finalized-message index with
+the per-block entry.

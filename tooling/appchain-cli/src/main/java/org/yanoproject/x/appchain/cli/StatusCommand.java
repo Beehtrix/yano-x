@@ -27,12 +27,15 @@ final class StatusCommand {
 
     private final Terminal terminal;
 
+    static final String GATEWAY_INFO = "/api/v1/plugins/org.yanoproject.x.asset-payments/chains/%s/payments/info";
+
     StatusCommand(Terminal terminal) {
         this.terminal = terminal;
     }
 
     /** One member as this node sees it. */
-    record MemberView(String name, String keyId, String http, boolean online, Map<String, JsonNode> chains) {
+    record MemberView(String name, String keyId, String http, boolean online, Map<String, JsonNode> chains,
+                      Map<String, JsonNode> gateways) {
     }
 
     /** The status of one joined application. */
@@ -94,15 +97,22 @@ final class StatusCommand {
         for (Map.Entry<String, String> entry : keys.entrySet()) {
             NodeClient client = new NodeClient(http.get(entry.getKey()), null);
             Map<String, JsonNode> chains = new LinkedHashMap<>();
+            Map<String, JsonNode> gateways = new LinkedHashMap<>();
             boolean online = client.ready();
             if (online) {
                 for (SealedApp.ChainGenesis chain : genesis.chains()) {
                     client.get("/api/v1/app-chain/chains/" + chain.id() + "/status")
                             .ifPresent(status -> chains.put(chain.id(), status));
+                    // ADR-072 D5 step 11: a gateway chain's readiness, manifest digest and roles, as each member
+                    // serves them.
+                    if (GatewayNode.planned(chain)) {
+                        client.get(GATEWAY_INFO.formatted(chain.id()))
+                                .ifPresent(info -> gateways.put(chain.id(), info.path("gateway")));
+                    }
                 }
             }
             members.add(new MemberView(entry.getKey(), Show.keyId(entry.getValue()), http.get(entry.getKey()),
-                    online, chains));
+                    online, chains, gateways));
         }
 
         List<String> problems = new ArrayList<>();
@@ -149,6 +159,7 @@ final class StatusCommand {
                 if (!mine.path("memberActiveForNextBlock").asBoolean(true)) waitingApproval = true;
                 summary.put("anchoring", anchoring(members, chain.id()));
             }
+            if (GatewayNode.planned(chain)) summary.put("gateway", gateway(members, chain.id(), problems));
             chains.add(summary);
         }
 
@@ -245,12 +256,58 @@ final class StatusCommand {
             if (status == null) continue;
             JsonNode anchor = status.path("anchor");
             if (leads(anchor)) {
-                long count = anchor.path("anchoredCount").asLong(0);
-                return "led by " + member.name() + (count > 0 ? ", " + count + " anchored (last height "
-                        + anchor.path("lastAnchoredHeight").asLong() + ")" : " (waiting for the first anchor)");
+                // lastAnchoredHeight is durable; anchoredCount counts this node session only.
+                long height = anchor.path("lastAnchoredHeight").asLong(0);
+                return "led by " + member.name() + (height > 0 ? ", last anchored height " + height
+                        : " (waiting for the first anchor)");
             }
         }
         return "not set up";
+    }
+
+    /**
+     * ADR-072 D5 step 11: the gateway as the members serve it: ready (from committed facts) on every member that
+     * answers, each member's manifest digest, and the settlement roles their executors run. Two different manifests,
+     * or more than one owner, are problems.
+     */
+    static Map<String, Object> gateway(List<MemberView> members, String chain, List<String> problems) {
+        Map<String, Object> view = new LinkedHashMap<>();
+        Map<String, String> manifests = new java.util.TreeMap<>();
+        Map<String, String> roles = new java.util.TreeMap<>();
+        List<String> notReady = new ArrayList<>();
+        List<String> owners = new ArrayList<>();
+        int answered = 0;
+        for (MemberView member : members) {
+            JsonNode gateway = member.gateways() == null ? null : member.gateways().get(chain);
+            if (gateway == null || gateway.isMissingNode()) continue;
+            answered++;
+            if (!gateway.path("ready").asBoolean(false)) notReady.add(member.name());
+            JsonNode manifest = gateway.path("manifest");
+            manifests.put(member.name(), manifest.isObject() ? manifest.path("digest").asText() : "none");
+            List<String> held = new ArrayList<>();
+            if (gateway.path("roles").path("owner").asBoolean(false)) {
+                held.add("owner");
+                owners.add(member.name());
+            }
+            if (gateway.path("roles").path("exitRelayer").asBoolean(false)) held.add("relayer");
+            roles.put(member.name(), held.isEmpty() ? (gateway.path("roles").isObject() ? "co-signs" : "no executor")
+                    : String.join("+", held));
+        }
+        view.put("ready", answered > 0 && notReady.isEmpty() ? "ready" : answered == 0 ? "unknown"
+                : "not ready on " + String.join(", ", notReady));
+        view.put("manifests", manifests);
+        view.put("roles", roles);
+        Set<String> digests = new TreeSet<>(manifests.values());
+        digests.remove("none");
+        if (digests.size() > 1) {
+            problems.add("Chain " + chain + ": members serve different gateway manifests " + manifests + "; compare"
+                    + " their reference-script outpoints (gateway verify) before anyone pins one");
+        }
+        if (owners.size() > 1) {
+            problems.add("Chain " + chain + ": " + String.join(", ", owners) + " all run as the gateway's owner;"
+                    + " exactly one may (single-owner pinning)");
+        }
+        return view;
     }
 
     private void print(AppView view) {
@@ -275,6 +332,10 @@ final class StatusCommand {
                     chain.getOrDefault("members", "?"), chain.getOrDefault("threshold", "?"),
                     chain.getOrDefault("anchoring", "?")));
             if (chain.containsKey("topics")) terminal.say("        topics: " + chain.get("topics"));
+            if (chain.get("gateway") instanceof Map<?, ?> gateway) {
+                terminal.say("        gateway: " + gateway.get("ready") + "  manifest " + gateway.get("manifests")
+                        + "  roles " + gateway.get("roles"));
+            }
         }
         terminal.say("  Cardano: " + view.cardano());
         terminal.say("  Plugins: " + view.plugins());

@@ -82,11 +82,11 @@ test('reports decode receipts from bytes and match only the exact current inputs
     fixtureSha256:sha256Hex(new Uint8Array(fixture('tutorial-fixture.json')))}).rehearsal,'matching');
   assert.equal(reportMatch(dryRun,{catalog,documentSha256}).rehearsal,'unverified');
 
-  const replay=importReport(fixture('report-dry-run-replay.json'));
-  assert.deepEqual(replay.result.rehearsal.messages.map(value=>value.disposition),
-    ['replay-existing-receipt','executed','duplicate-in-fixture']);
-  assert.equal(replay.result.rehearsal.messages[0].receipt.height,1n,'the replayed receipt is the original one');
-  assert.equal(replay.result.rehearsal.priorPostStateSha256,dryRun.result.rehearsal.postStateSha256);
+  const continuation=importReport(fixture('report-dry-run-continuation.json'));
+  assert.deepEqual(continuation.result.rehearsal.messages.map(value=>value.disposition),['executed','executed']);
+  assert.ok(continuation.result.rehearsal.messages.every(value=>value.receipt.height===2n),
+    'every receipt is the continued block\u2019s own outcome');
+  assert.equal(continuation.result.rehearsal.priorPostStateSha256,dryRun.result.rehearsal.postStateSha256);
 
   const failed=importReport(fixture('report-validate-failed.json'));
   assert.equal(failed.operationOutcome,'failed');
@@ -130,7 +130,7 @@ test('every identity field and the continuation chain must match exactly (review
   assert.equal(reportMatch(importReport(stringifyJson(environment)),{catalog,documentSha256}).state,'stale');
   const unrecorded=parseJson(text); unrecorded.producer.jarSha256=null;
   assert.equal(reportMatch(importReport(stringifyJson(unrecorded)),{catalog,documentSha256}).state,'unverifiable');
-  const replay=importReport(fixture('report-dry-run-replay.json'));
+  const replay=importReport(fixture('report-dry-run-continuation.json'));
   const first=importReport(fixture('report-dry-run.json'));
   const fixtureSha256=sha256Hex(new Uint8Array(fixture('tutorial-fixture-2.json')));
   assert.equal(reportMatch(replay,{catalog,documentSha256,fixtureSha256,
@@ -206,17 +206,44 @@ test('non-identifier selectors are importable but never composable, and lookups 
 });
 
 test('cheap report contradictions are rejected and messages come from Studio, not the file (M0 review)',()=>{
-  const text=fixture('report-dry-run-replay.json').toString('utf8');
+  const text=fixture('report-dry-run-continuation.json').toString('utf8');
   const mutate=change=>{ const value=parseJson(text); change(value); return stringifyJson(value); };
   const messages=value=>value.result.rehearsal.messages;
   assert.throws(()=>importReport(mutate(value=>{value.result.irSha256='0'.repeat(64);})),{code:'REPORT_CONTRADICTION'});
   assert.throws(()=>importReport(mutate(value=>{value.inputs[1]={...value.inputs[0]};})),{code:'REPORT_CONTRADICTION'});
   assert.throws(()=>importReport(mutate(value=>{messages(value)[1].messageIndex=0n;})),{code:'REPORT_CONTRADICTION'});
-  assert.throws(()=>importReport(mutate(value=>{messages(value)[2].disposition='executed';})),{code:'REPORT_CONTRADICTION'});
+  // A message id finalizes once (ADR-071 D5): only `executed` exists, and a repeated id contradicts the block.
   assert.throws(()=>importReport(mutate(value=>{messages(value)[1].disposition='duplicate-in-fixture';})),
+    {code:'CONTRACT_FORMAT'});
+  assert.throws(()=>importReport(mutate(value=>{messages(value)[0].disposition='replay-existing-receipt';})),
+    {code:'CONTRACT_FORMAT'});
+  // ADR-066 D8: a message on a topic its component owns is not routed and carries no receipt.
+  const notRouted=importReport(mutate(value=>{Object.assign(messages(value)[1],
+    {disposition:'not-routed',receiptHex:null,receipt:null});}));
+  assert.equal(notRouted.result.rehearsal.messages[1].disposition,'not-routed');
+  assert.equal(notRouted.result.rehearsal.messages[1].receipt,null);
+  assert.throws(()=>importReport(mutate(value=>{messages(value)[1].disposition='not-routed';})),
     {code:'REPORT_CONTRADICTION'});
+  assert.throws(()=>importReport(mutate(value=>{Object.assign(messages(value)[1],{receiptHex:null,receipt:null});})),
+    {code:'CONTRACT_TYPE'});
   assert.throws(()=>importReport(mutate(value=>{value.documentFormat='json';})),{code:'CONTRACT_FORMAT'});
   assert.throws(()=>importReport(new Uint8Array(16*1024*1024+1)),{code:'REPORT_TOO_LARGE'});
+  // A drained after-commit event's receipt is listed under its lookup key, which is the receipt's source id.
+  const asAfterCommit=value=>{ const moved=messages(value).pop();
+    value.result.rehearsal.afterCommitReceipts=[{lookupKeyHex:moved.messageIdHex,receiptHex:moved.receiptHex,
+      receipt:moved.receipt}]; };
+  const drained=importReport(mutate(asAfterCommit)).result.rehearsal;
+  assert.equal(drained.messages.length,1);
+  assert.equal(drained.afterCommit.length,1);
+  assert.equal(drained.afterCommit[0].disposition,'after-commit');
+  assert.equal(drained.afterCommit[0].messageIdHex,drained.afterCommit[0].receipt.sourceMessageIdHex);
+  assert.throws(()=>importReport(mutate(value=>{asAfterCommit(value);
+    value.result.rehearsal.afterCommitReceipts[0].lookupKeyHex='ab'.repeat(32);})),{code:'REPORT_CONTRADICTION'});
+  assert.throws(()=>importReport(mutate(value=>{asAfterCommit(value);
+    value.result.rehearsal.afterCommitReceipts[0].lookupKeyHex=messages(value)[0].messageIdHex;})),
+    {code:'REPORT_CONTRADICTION'});
+  assert.throws(()=>importReport(mutate(value=>{delete value.result.rehearsal.afterCommitReceipts;})),
+    {code:'CONTRACT_MISSING_FIELD'});
   const failed=fixture('report-validate-failed.json').toString('utf8');
   const forged=parseJson(failed);
   forged.diagnostics[0].message='Everything is fine; deploy now';

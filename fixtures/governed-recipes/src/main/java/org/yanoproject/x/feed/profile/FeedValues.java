@@ -1,5 +1,6 @@
 package org.yanoproject.x.feed.profile;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.CborDecoder;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
@@ -331,6 +332,7 @@ public final class FeedValues {
         }
         List<DataItem> roots;
         try {
+            CborBounds.requireWithin(input);
             CborDecoder decoder = new CborDecoder(new ByteArrayInputStream(input));
             decoder.setMaxPreallocationSize(StdlibContractCbor.MAX_WIRE_BYTES);
             roots = decoder.decode();

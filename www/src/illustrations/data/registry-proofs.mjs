@@ -1,6 +1,6 @@
 // Tutorial 2 as a step-through: why you compare the proven entry, not the
 // state root. Heights and roots are illustrative; the rules are the
-// kv-registry decision and the host's per-block message-root record.
+// kv-registry decision and the per-block entry the framework writes.
 
 const ENTRY_A = '`[bob\'s key, "active"]`';
 const PUT = (port, value) => `PUT_HEX=$(python3 "$TOOL" kv-registry put supplier-42 --value-text ${value})\n`
@@ -52,8 +52,9 @@ export default {
       cards: { n2: { title: 'Final, no effect', detail: '`KV_NOT_OWNER`', tone: 'fail' } },
     }, {
       title: 'Compare',
-      text: 'Read the proof again. The entry is byte-for-byte the same. The root is not: every block also writes a '
-        + 'record of its own messages root, so the root moves with every block. Compare the proven entry, not the root.',
+      text: 'Read the proof again. The entry is byte-for-byte the same. The root is not: every block also writes its '
+        + 'own permanent block entry (its messages root, timestamp and parent root), so the root moves with every block. '
+        + 'Compare the proven entry, not the root.',
       wires: [{ from: 'chain', to: 'you', label: 'proof at a later height' }],
       state: {
         caption: 'Before and after the rejected write',
@@ -93,10 +94,11 @@ export default {
     { repo: 'yano-x', path: 'tooling/devtools/src/main/resources/appchain-dx/v1alpha1/appchain-recipe-catalog.json',
       anchors: ['"id": "owned-registry"', '"state:kv-registry"'] },
     { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessageRootIndex.java',
-      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-block-messages/v1/"',
-        'StateMutation.put(blockKey(block.height()), record.canonicalBytes())'] },
-    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessageRootIndexedStateMachine.java',
-      anchors: ['source.getOrDefault(ENABLED_SETTING, "true")'] },
+      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-block-messages/v1/"'] },
+    { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/BlockEntryKernel.java',
+      anchors: ['state.put(key, entry.canonicalBytes());'] },
+    { repo: 'yano-x', path: 'framework/core/src/main/java/org/yanoproject/x/framework/runtime/appchain/SystemInputKernel.java',
+      anchors: ['BlockEntryKernel.write(block, outcomeResult, parentStateRoot, state);'] },
     { repo: 'yano-x', path: 'framework/rest/src/main/java/org/yanoproject/x/framework/rest/AppChainResource.java',
       anchors: ['result.put("presence", proof.presence().name());', 'result.put("valueHex"',
         'result.put("stateRoot", HexUtil.encodeHexString(stateRoot));', '"No finalized message with id "'] },

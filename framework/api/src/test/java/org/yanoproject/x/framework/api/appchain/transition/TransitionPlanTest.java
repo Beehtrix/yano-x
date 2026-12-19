@@ -1,11 +1,7 @@
 package org.yanoproject.x.framework.api.appchain.transition;
 
-import com.bloxbean.cardano.yaci.core.protocol.appmsg.model.AppMessage;
 import org.junit.jupiter.api.Test;
-import org.yanoproject.x.framework.api.appchain.AppBlock;
-import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
-import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
 
 import java.util.Arrays;
@@ -48,38 +44,6 @@ class TransitionPlanTest {
                 List.of(), List.of(StateMutation.delete(new byte[]{1}))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("duplicate state key");
-    }
-
-    @Test
-    void finalizedMessageIndexPreservesGlobalPositionAndUsesVersionedRecord() {
-        AppMessage hidden = message(1, "other");
-        AppMessage selected = message(2, "orders");
-        AppBlock block = new AppBlock(AppBlock.BLOCK_VERSION, "chain", 8,
-                new byte[32], 0, new byte[0], 99, new byte[32], new byte[32],
-                List.of(hidden, selected), new byte[32], FinalityCert.empty());
-        AppBlockExecutionContext routed = AppBlockExecutionContext.fromValidatedBlock(block)
-                .routeToMessageIndexes(List.of(1));
-
-        MapWriter writer = new MapWriter();
-        TransitionPlans.commit(FinalizedMessageIndex.plan(
-                        routed, FinalizedMessageIndex.Config.allMessages()),
-                writer, AppEffectEmitter.rejecting("effects forbidden"));
-
-        FinalizedMessageIndex.MessageRecord record = FinalizedMessageIndex.decode(
-                writer.get(FinalizedMessageIndex.messageKey(selected.getMessageId())).orElseThrow());
-        assertThat(record.height()).isEqualTo(8);
-        assertThat(record.originalMessageIndex()).isEqualTo(1);
-        assertThat(record.topic()).isEqualTo("orders");
-        assertThat(writer.get(FinalizedMessageIndex.messageKey(hidden.getMessageId()))).isEmpty();
-        assertThat(writer.get(FinalizedMessageIndex.TIP_KEY)).isPresent();
-    }
-
-    private static AppMessage message(int marker, String topic) {
-        byte[] id = new byte[32];
-        id[0] = (byte) marker;
-        return AppMessage.builder().version(1).messageId(id).chainId("chain")
-                .topic(topic).sender(new byte[32]).body(new byte[]{1})
-                .authProof(new byte[0]).build();
     }
 
     private static final class MapWriter implements AppStateWriter {

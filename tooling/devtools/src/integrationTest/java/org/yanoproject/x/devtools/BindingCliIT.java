@@ -234,7 +234,7 @@ class BindingCliIT {
     }
 
     @Test
-    void priorResultCarriesCompleteStateAndPreservesExactReplayAcrossFreshCatalogInstances() throws Exception {
+    void priorResultCarriesCompleteStateAcrossFreshCatalogInstances() throws Exception {
         Inputs inputs = inputs(DOCUMENT);
         Output first = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString()));
         assertThat(first.exit()).as(first.err()).isZero();
@@ -249,13 +249,16 @@ class BindingCliIT {
         var next = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(inputs.fixture().toFile());
         next.put("height", 2);
         next.put("timestamp", 124);
+        // A message id finalizes once (ADR-071 D5), so the continued block is an empty one: the carried state is
+        // the complete prior post-state, and no receipt is replayed from it.
+        next.putArray("messages");
         JSON.writeValue(inputs.fixture().toFile(), next);
-        Output replay = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString(),
+        Output continued = run("dry-run", inputs, List.of("--fixture", inputs.fixture().toString(),
                 "--prior-result", prior.toString()));
-        assertThat(replay.exit()).as(replay.err()).isZero();
+        assertThat(continued.exit()).as(continued.err()).isZero();
         var original = JSON.readTree(first.out());
-        var result = JSON.readTree(replay.out());
-        assertThat(result.path("receipts")).isEqualTo(original.path("receipts"));
+        var result = JSON.readTree(continued.out());
+        assertThat(result.path("receipts")).isEmpty();
         assertThat(result.path("postState")).isEqualTo(original.path("postState"));
         assertThat(result.path("height").longValue()).isEqualTo(2);
         var changed = (com.fasterxml.jackson.databind.node.ObjectNode) JSON.readTree(inputs.context().toFile());

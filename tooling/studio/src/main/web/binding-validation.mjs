@@ -146,6 +146,8 @@ export function assessReports({reports, fixtureDigests, replacedFixtures = new M
         const receiptCodes = matching && catalog ? catalog.language.receiptCodes : block.report.receiptCodes;
         return Object.freeze({...block, name: entry.name, match,
           messages: block.messages.map(message => explainMessage(message, {receiptCodes, effects: run.effects,
+            draft: matching ? draft : null})),
+          afterCommit: block.afterCommit.map(message => explainMessage(message, {receiptCodes, effects: run.effects,
             draft: matching ? draft : null}))});
       });
       return Object.freeze({...sequence, blocks: Object.freeze(blocks)});

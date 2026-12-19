@@ -93,9 +93,17 @@ curl -fsS "$api0/blocks/$height0" \
       '.stateRoot == $root and .certSignatures == 2 and .messages[0].messageId == $id' >/dev/null
 curl -fsS "$api0/messages/$message_id" \
   | jq -e --arg id "$message_id" '.messageId == $id and .height > 0' >/dev/null
-curl -fsS "$api0/state/proof/$message_id" \
-  | jq -e --arg id "$message_id" --arg root "$root0" \
-      '.key == $id and .stateRoot == $root and .proofWireHex != ""' >/dev/null
+# ADR-071: the message is proven by its path and its block's entry; it has no state key of its own.
+inclusion="$(curl -fsS "$api0/messages/$message_id/proof")"
+entry="$(curl -fsS -X POST -H 'content-type: application/json' \
+  -d "$(jq -nc --arg height "$(jq -r .blockHeight <<<"$inclusion")" \
+    --argjson tip "$height0" '{coordinates:{height:$height},view:"height",height:$tip,includeEvidence:false}')" \
+  "$api0/proof-subjects/finalized-block-messages-v1/proof")"
+jq -e --arg root "$root0" '.proof.presence == "PRESENT" and .proof.stateRoot == $root and .proof.proofWireHex != ""' \
+  <<<"$entry" >/dev/null
+python3 "$YANO_HOME/examples/showcase/tools/showcase_codec.py" message-path "$inclusion" \
+  "$(jq -r '.fact.fields["messages-root"]' <<<"$entry")" "$(jq -r '.fact.fields["message-count"]' <<<"$entry")" \
+  >/dev/null
 curl -fsS "$api0/evidence/$message_id" \
   | jq -e --arg id "$message_id" \
       '.messageId == $id and (.blocksCbor | length) > 0 and .threshold == 2' >/dev/null

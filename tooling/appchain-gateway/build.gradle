@@ -1,0 +1,16 @@
+// ADR-072 D5, D9: the gateway ceremony's L1 steps (prepare, deploy, verify) for the appchain CLI's gateway verbs.
+dependencies {
+    api project(':capabilities:asset-gateway-cardano-support')
+    // gateway verify decodes the anchor bootstrap datum with the public anchor ABI.
+    implementation project(':framework:cardano-api')
+    api libs.jackson.databind
+    // The support library takes the Cardano model from its host; this tool is the host here.
+    api libs.cardano.client.core
+    api libs.cardano.client.address
+    api libs.cardano.client.common
+    api libs.cardano.client.crypto
+    api libs.cardano.client.backend
+    implementation libs.cardano.client.backend.blockfrost
+    implementation libs.cardano.client.quicktx
+    implementation libs.cbor
+}

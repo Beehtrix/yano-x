@@ -1,0 +1,6 @@
+base-committed tip 7
+2026-12-12 08:24:49,395 ERROR [org.yan.app.YanoProducer] (main) Failed to initialize or auto-start Yano: App-chain 'adr073-v2' retained consensus profile is incompatible at tip 8: marker does not match effective local profile (expected=bc284e19f9d0a99d89e9ff1beacd483f3f574b4d438b01b48cc7ac9ccdd654a7, observed=malformed(65 bytes)). Start with a fresh app-chain ledger.: java.lang.IllegalStateExcepti
+base-tip0 tip a=0 b=0
+2026-12-12 08:25:43,143 ERROR [org.yan.app.YanoProducer] (main) Failed to initialize or auto-start Yano: App-chain 'adr073-v2' retained consensus profile is incompatible at tip 0: retained height-1 consensus records were written under another consensus context [vote_lock_env_1, consensus_locked_value_1, consensus_timeout_1_1_8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394] (expect
+redeploy tip a=21 d=21 root a=e286561052347282039f6b90ac107b6c064267b2b09b879938e4ca5e92adeac4 d=e286561052347282039f6b90ac107b6c064267b2b09b879938e4ca5e92adeac4
+proposers:      21 8a88e3dd 

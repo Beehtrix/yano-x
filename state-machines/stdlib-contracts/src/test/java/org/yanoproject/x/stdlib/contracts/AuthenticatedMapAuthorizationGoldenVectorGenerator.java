@@ -154,12 +154,9 @@ public final class AuthenticatedMapAuthorizationGoldenVectorGenerator {
         vectors.put("actor.evidence", hex(actorAuthorization.encode()));
         vectors.put("approval.reference", hex(approval.encode()));
         vectors.put("command.cbor", hex(AuthenticatedMapAuthorizationContract.encodeCommand(command)));
-        vectors.put("consumption.direct.key.actor-a", hex(
-                AuthenticatedMapContract.directConsumptionKey(
-                        "admin-a", actorAuthorization.authorizationId())));
-        vectors.put("consumption.direct.key.actor-b", hex(
-                AuthenticatedMapContract.directConsumptionKey(
-                        "admin-b", actorAuthorization.authorizationId())));
+        vectors.put("actor.statement-digest", hex(actorAuthorization.statementDigest()));
+        vectors.put("outcome.direct.lookup-key", hex(
+                AuthenticatedMapContract.directConsumptionOutcomeKey(actorAuthorization.statementDigest())));
         vectors.put("consumption.approval.key", hex(
                 AuthenticatedMapContract.approvalConsumptionKey("release-001")));
         vectors.put("consumption.direct.value", hex(directConsumption.encode()));

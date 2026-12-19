@@ -8,6 +8,18 @@ dependencies {
     testImplementation libs.assertj.core
 }
 
+// ADR-059 D13 §1: the Ed25519 differential harness and its vectors, kept with cardano-wallet-auth.
+def ed25519Differential = rootProject.file('capabilities/cardano-wallet-auth/src/ed25519Differential')
+sourceSets.test.java.srcDir new File(ed25519Differential, 'java')
+sourceSets.test.resources.srcDir new File(ed25519Differential, 'resources')
+
+tasks.named('test') {
+    // A long run of the differential test: -Ped25519DifferentialFamilies=N (each family is ten cases).
+    if (project.hasProperty('ed25519DifferentialFamilies')) {
+        systemProperty 'ed25519.differential.families', project.property('ed25519DifferentialFamilies')
+    }
+}
+
 java {
     sourceCompatibility = 25
     targetCompatibility = 25

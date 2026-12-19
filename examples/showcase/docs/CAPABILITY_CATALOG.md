@@ -7,7 +7,7 @@ light` renders it directly.
 
 | Chain | Kind | Demonstrates | Proof target |
 |---|---|---|---|
-| `orders-chain` | foundation | ordered log + intrinsic finalized-message record | MPF, off-chain + on-chain |
+| `orders-chain` | foundation | ordered log; messages proven from the per-block entry | MPF, off-chain + on-chain |
 | `registry-chain` | foundation | conditional key/value state | MPF, off-chain + on-chain |
 | `approvals-chain` | foundation | basic sender-quorum approval | MPF, off-chain + on-chain |
 | `balances-chain` | foundation | deterministic balances | MPF, off-chain + on-chain |
@@ -26,34 +26,18 @@ application’s `capabilityManifest`. Membership governance and executable
 profile governance are displayed separately from business authorization and
 approval.
 
-## Optional finalized-message state proof
+## Message state proofs
 
-Every finalized block already has a message-inclusion path to `messagesRoot`.
-The optional index additionally stores a compact authenticated record
-containing height, original message index, topic, and sender. It does not copy
-the body and does not prove continued body availability.
+Every finalized block has a message-inclusion path to `messagesRoot`, and
+every chain writes one entry per block that commits that root and the message
+count in state (ADR-071). A message's state proof is its path plus the entry's
+proof (`finalized-block-messages-v1` at the block's height); the chain keeps no
+record per message. Neither part copies the body or proves continued body
+availability.
 
-```bash
-# Default: off for non-intrinsic applications.
-./showcase.sh up --instance default
-
-# Selected applications.
-./showcase.sh up --instance selected \
-  --enable-finalized-message-index=documents-chain,workflow-chain
-
-# Every configured application. orders-chain remains intrinsically indexed.
-./showcase.sh up --instance all-indexed \
-  --enable-finalized-message-index
-```
-
-The policy and per-block cost bound become sealed settings of each selected
-chain, so selected applications receive a distinct state-generation identity.
-The scope is retained in `instance.json`; repeating the option with a
-different value fails closed.
-
-In the UI, select a message, inspect its block inclusion, choose “Use message
-state key,” retrieve the authenticated state proof, and compare the state root
-with the latest applicable L1 anchor. MPF proof wires can also be consumed by
+In the UI, select a message, inspect its block inclusion, enter the entry's
+state key for that height, retrieve the authenticated state proof, and compare
+the state root with the latest applicable L1 anchor. MPF proof wires can also be consumed by
 the reference on-chain verifier. JMT proofs are intentionally off-chain-only.
 
 ## Three composition traces

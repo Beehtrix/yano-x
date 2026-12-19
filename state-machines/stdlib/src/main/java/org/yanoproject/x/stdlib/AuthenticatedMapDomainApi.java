@@ -11,6 +11,11 @@ import org.yanoproject.x.framework.api.plugin.domain.DomainApiMediaType;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiRequest;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiResponse;
 import org.yanoproject.x.framework.api.plugin.domain.DomainApiRoute;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProof;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeProofLookup;
+import org.yanoproject.x.framework.api.appchain.outcomes.OutcomeRecordV1;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import org.yanoproject.x.framework.api.plugin.domain.DomainHttpMethod;
 import org.yanoproject.x.roles.DomainActorRegistryComponent;
 import org.yanoproject.x.roles.RoleApprovalsDomainApi;
@@ -61,7 +66,7 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
             route(ENTRY, "authenticated-map/entries/{collection}/{key}"),
             route(RECEIPT, "authenticated-map/receipts/{message_id}"),
             route(DIRECT_CONSUMPTION,
-                    "authenticated-map/direct-consumptions/{actor}/{authorization_id}"),
+                    "authenticated-map/direct-consumptions/{statement_digest}"),
             route(APPROVAL_CONSUMPTION,
                     "authenticated-map/approval-consumptions/{proposal}"),
             route(DIRECT_POLICY, "authenticated-map/direct-policies/{id}"),
@@ -176,49 +181,101 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
                 value, null);
     }
 
+    /**
+     * ADR-071 D2: a message's receipt is an outcome record of the map component, found through the node's outcome
+     * index and returned with its composed proof under the latest committed root. A miss is 404 and is not an
+     * authenticated absence.
+     */
     private DomainApiResponse receipt(String chain, DomainApiRequest request) {
         requireKeys(request, Set.of("message_id"), Set.of("chain"));
         byte[] messageId = exactHex(request.pathParameters().get("message_id"), 32, 32);
-        AppQueryResult result = query(chain, AuthenticatedMapContract.RECEIPT_QUERY_PATH,
-                AuthenticatedMapContract.encodeReceiptQuery(
-                        new AuthenticatedMapContract.ReceiptQuery(messageId)));
-        AuthenticatedMapContract.ReceiptResult value = decode(
-                () -> AuthenticatedMapContract.decodeReceiptResult(result.payload()));
-        requireEnvelope(result, value.committedHeight(), value.stateRoot());
-        byte[] encoded = value.receipt() == null ? new byte[0]
-                : AuthenticatedMapContract.encodeReceipt(value.receipt());
-        String record = "{\"type\":\"receipt\",\"messageId\":"
-                + string(hex(messageId)) + ",\"presence\":" + value.presence()
-                + (value.receipt() == null ? "" : ",\"status\":"
-                + value.receipt().status() + ",\"errorCode\":"
-                + value.receipt().errorCode() + ",\"actionCommitment\":"
-                + string(hex(value.receipt().batchCommitment()))) + "}";
-        return response(result, record,
-                mapProofKey(AuthenticatedMapContract.receiptKey(messageId)), encoded, null);
+        return outcome(chain, AuthenticatedMapComponent.COMPONENT_ID,
+                AuthenticatedMapContract.receiptOutcomeKey(messageId), body -> {
+            AuthenticatedMapContract.Receipt receipt = AuthenticatedMapContract.decodeReceipt(body);
+            if (!MessageDigest.isEqual(receipt.messageId(), messageId)) throw corrupt();
+            return "{\"type\":\"receipt\",\"messageId\":" + string(hex(messageId))
+                    + ",\"height\":" + receipt.height() + ",\"status\":" + receipt.status()
+                    + ",\"errorCode\":" + receipt.errorCode() + ",\"actionCommitment\":"
+                    + string(hex(receipt.batchCommitment())) + "}";
+        });
     }
 
+    /**
+     * ADR-071 D6: a consumed direct authorization is an outcome record of the map component keyed by its statement
+     * digest; the map's replay window holds the digest only until the authorization's deadline.
+     */
     private DomainApiResponse directConsumption(String chain, DomainApiRequest request) {
-        requireKeys(request, Set.of("actor", "authorization_id"), Set.of("chain"));
-        String actor = id(request.pathParameters().get("actor"));
-        byte[] authorization = exactHex(
-                request.pathParameters().get("authorization_id"), 32, 32);
-        var subject = new AuthenticatedMapAuthorizationContract.DirectConsumptionQueryV1(
-                actor, authorization);
-        AppQueryResult result = query(chain,
-                AuthenticatedMapContract.DIRECT_CONSUMPTION_QUERY_PATH, subject.encode());
-        if (result.payload().length == 0) return notFound();
-        var value = decode(() -> AuthenticatedMapAuthorizationContract.DirectConsumptionV1
-                .decode(result.payload()));
-        String record = "{\"type\":\"direct-consumption\",\"actorId\":"
-                + string(value.actorId()) + ",\"authorizationId\":"
-                + string(hex(value.authorizationId())) + ",\"actionCommitment\":"
-                + string(hex(value.actionCommitment())) + ",\"appliedHeight\":"
-                + value.appliedHeight() + ",\"policyId\":"
-                + string(value.policyId()) + ",\"policyRevision\":"
-                + value.policyRevision() + "}";
-        return response(result, record, mapProofKey(
-                AuthenticatedMapContract.directConsumptionKey(actor, authorization)),
-                result.payload(), null);
+        requireKeys(request, Set.of("statement_digest"), Set.of("chain"));
+        byte[] digest = exactHex(request.pathParameters().get("statement_digest"), 32, 32);
+        return outcome(chain, AuthenticatedMapComponent.COMPONENT_ID,
+                AuthenticatedMapContract.directConsumptionOutcomeKey(digest), body -> {
+            var value = AuthenticatedMapAuthorizationContract.DirectConsumptionV1.decode(body);
+            if (!MessageDigest.isEqual(value.statementDigest(), digest)) throw corrupt();
+            return "{\"type\":\"direct-consumption\",\"actorId\":"
+                    + string(value.actorId()) + ",\"authorizationId\":"
+                    + string(hex(value.authorizationId())) + ",\"statementDigest\":"
+                    + string(hex(value.statementDigest())) + ",\"messageId\":"
+                    + string(hex(value.messageId())) + ",\"actionCommitment\":"
+                    + string(hex(value.actionCommitment())) + ",\"appliedHeight\":"
+                    + value.appliedHeight() + ",\"policyId\":"
+                    + string(value.policyId()) + ",\"policyRevision\":"
+                    + value.policyRevision() + "}";
+        });
+    }
+
+    /** One outcome record of a component of the assembly with its composed proof, rendered by {@code record}. */
+    private DomainApiResponse outcome(String chain, String source, byte[] lookupKey,
+                                      java.util.function.Function<byte[], String> record) {
+        // The same machine-identity gate as every other map route: the chain must run the authenticated map.
+        query(chain, AuthenticatedMapContract.CAPABILITIES_QUERY_PATH, new byte[0]);
+        OutcomeProofLookup lookup;
+        try {
+            lookup = context.queryService().outcomeProof(chain, source, lookupKey, OptionalLong.empty(),
+                    OptionalInt.empty(), OptionalLong.empty());
+        } catch (IllegalStateException integrity) {
+            throw new DomainApiException(DomainApiException.Code.INTEGRITY,
+                    "Authenticated-map outcome integrity failure", integrity);
+        }
+        return switch (lookup.status()) {
+            case NOT_INDEXED -> notFound();
+            case NOT_IN_ROOT, NO_ROOT -> json(409, "{\"error\":" + string(lookup.status().name()) + "}");
+            case STATE_PRUNED -> json(410, "{\"error\":\"STATE_PRUNED\"}");
+            case PRUNED -> json(410, "{\"error\":\"PRUNED\"}");
+            case AVAILABLE -> {
+                OutcomeProof proof = lookup.proof();
+                OutcomeRecordV1 outcome = decode(() -> OutcomeRecordV1.decode(proof.record()));
+                if (!outcome.source().equals(source) || !MessageDigest.isEqual(outcome.lookupKey(), lookupKey)) {
+                    throw corrupt();
+                }
+                String rendered = decode(() -> record.apply(outcome.body()));
+                StringBuilder path = new StringBuilder("[");
+                for (var step : proof.merklePath()) {
+                    if (path.length() > 1) path.append(',');
+                    path.append("{\"side\":").append(string(step.side().name()))
+                            .append(",\"siblingHashHex\":").append(string(hex(step.siblingHash()))).append('}');
+                }
+                String body = "{\"apiVersion\":" + string(API_VERSION)
+                        + ",\"chainId\":" + string(chain)
+                        + ",\"stateMachineId\":" + string(AuthenticatedMapContract.STATE_MACHINE_ID)
+                        + ",\"committedHeight\":" + proof.stateHeight()
+                        + ",\"stateRoot\":" + string(hex(proof.stateRoot()))
+                        + ",\"source\":" + string(source)
+                        + ",\"lookupKey\":" + string(hex(lookupKey))
+                        + ",\"recordValue\":" + string(hex(outcome.body()))
+                        + ",\"verificationLevel\":" + string("outcome-record")
+                        + ",\"outcomeProof\":{\"height\":" + outcome.height()
+                        + ",\"ordinal\":" + outcome.ordinal()
+                        + ",\"recordCborHex\":" + string(hex(proof.record()))
+                        + ",\"count\":" + proof.count()
+                        + ",\"merklePath\":" + path.append(']')
+                        + ",\"blockEntryCborHex\":" + string(hex(proof.entryValue()))
+                        + ",\"stateHeight\":" + proof.stateHeight()
+                        + ",\"stateRootHex\":" + string(hex(proof.stateRoot()))
+                        + ",\"stateProofWireHex\":" + string(hex(proof.stateProofWire())) + "}"
+                        + ",\"record\":" + rendered + "}";
+                yield json(200, body);
+            }
+        };
     }
 
     private DomainApiResponse approvalConsumption(String chain, DomainApiRequest request) {
@@ -314,17 +371,15 @@ public final class AuthenticatedMapDomainApi implements DomainApi {
         if (!Set.of(DomainActorRegistryComponent.COMPONENT_ID,
                 RoleAwareApprovalsComponent.COMPONENT_ID).contains(component)) throw invalid();
         byte[] messageId = exactHex(request.pathParameters().get("message_id"), 32, 32);
-        AppQueryResult result = componentQuery(chain, component,
-                "command-result", messageId);
-        if (result.payload().length == 0) return notFound();
-        RoleCommandResultV1 value = decode(
-                () -> RoleCommandResultV1.decode(result.payload()));
-        String record = "{\"type\":\"command-result\",\"commandKind\":"
-                + value.commandKind() + ",\"subjectId\":" + string(value.subjectId())
-                + ",\"resultCode\":" + string(value.resultCode().name())
-                + ",\"appliedHeight\":" + value.appliedHeight() + "}";
-        return response(result, record, componentProofKey(component,
-                RoleWorkflowKeys.commandResult(messageId)), result.payload(), null);
+        // ADR-071 D2: a role command's result is an outcome record of its component, keyed by the message id.
+        return outcome(chain, component, messageId, body -> {
+            RoleCommandResultV1 value = RoleCommandResultV1.decode(body);
+            if (!MessageDigest.isEqual(value.messageId(), messageId)) throw corrupt();
+            return "{\"type\":\"command-result\",\"commandKind\":"
+                    + value.commandKind() + ",\"subjectId\":" + string(value.subjectId())
+                    + ",\"resultCode\":" + string(value.resultCode().name())
+                    + ",\"appliedHeight\":" + value.appliedHeight() + "}";
+        });
     }
 
     private DomainApiResponse pending(

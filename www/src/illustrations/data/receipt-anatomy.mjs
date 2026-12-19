@@ -14,8 +14,8 @@ export default {
   intro: 'the receipt of chapter 1’s accepted cascade. `bindings dry-run` prints it as this positional array '
     + 'under `.receipts[].receipt`; a `--report` file and Studio show the same fields by name. The lower zone is '
     + 'one element of `steps`, the derived audit append.',
-  caption: 'Every source message that reaches a block gets exactly one receipt, stored under its id, whether the '
-    + 'cascade was accepted or rejected. Read `status` first: it decides whether any step committed.',
+  caption: 'Every source message that reaches a block gets exactly one receipt, an outcome record under its id, '
+    + 'whether the cascade was accepted or rejected. Read `status` first: it decides whether any step committed.',
   zones: [
     {
       id: 'envelope', kind: 'ledger', label: 'Receipt · 7 positions',
@@ -33,8 +33,8 @@ export default {
       + 'place, so a receipt written by an older runtime fails to decode with a “predates” error instead of '
       + 'being misread.'),
     env('source', 'sourceMessageId', '[1] 1111…1111',
-      'The 32-byte id of the message your application submitted. The receipt is stored under it; '
-      + '`bindings receipt-key <id>` prints the state key you need for a proof.'),
+      'The 32-byte id of the message your application submitted. It is the receipt’s outcome lookup key; '
+      + '`bindings outcome-route <id>` prints the outcome-proof route.'),
     env('height', 'height', '[2] 1', 'The block height of the source message.'),
     env('r-status', 'status', '[3] ACCEPTED',
       '`ACCEPTED`: every planned write and effect intent committed. `REJECTED`: none did, including the source '
@@ -46,7 +46,7 @@ export default {
       + '`ADMISSION_RULE_DENIED`. The reference lists every code.'),
     env('steps', 'steps', '[6] 2 steps',
       'One array per visited step, ordered by ordinal: the source first, then derived steps. At most 257 '
-      + 'steps, and the encoded receipt at most 65,536 bytes.'),
+      + 'steps, and the encoded receipt at most 16,384 bytes.'),
     step('ordinal', 'ordinal', '[0] 1',
       '`0` for the source command. Derived steps count from `1`, in the order the bindings derived them.'),
     step('depth', 'depth', '[1] 1',
@@ -151,10 +151,11 @@ export default {
         'Arrays.asList(ordinal, depth, bindingId, targetComponentId, messageId, eventsProduced',
         'rules.wire(), status, code, rawBody', 'Arrays.asList(ruleId, failedClause, denyCode, writeIndex)',
         'Arrays.asList(heldCount, failure == null ? null : failure.wire())', 'List.of(bindingId, failedClause)',
-        'MAX_BYTES = 65_536', 'steps.size() > 257', 'PLANNED, EFFECT_PLANNED, or REJECTED',
+        'MAX_BYTES = 16_384', 'steps.size() > 257', 'PLANNED, EFFECT_PLANNED, or REJECTED',
         'binding receipt predates ADR-031.3', 'binding receipt predates ADR-031.4'] },
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/EventBindingWorkflow.java',
-      anchors: ['yano-x-derived-command-v1', 'context.workflowState().put(source.getMessageId(), encoded)'] },
+      anchors: ['yano-x-derived-command-v1',
+        'withOutcomeSource(BindingReceiptV1.OUTCOME_SOURCE).outcomes().emit(source.getMessageId(), encoded)'] },
     { repo: 'yano-x', path: 'tooling/studio/src/test/fixtures/scenarios/cascade-report.json',
       anchors: ['"status" : "ACCEPTED"', '"bindingId" : "audit-record"', '"targetComponentId" : "audit"',
         '1abf2641e409d9098e32b325fa2d910ebe4591f7428bcd2b0e731235b4ce6f3d', '"heldCount" : 0',

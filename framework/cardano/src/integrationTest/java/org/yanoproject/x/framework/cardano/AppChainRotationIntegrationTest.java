@@ -19,6 +19,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+import java.util.ArrayList;
+import java.time.Duration;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -58,11 +61,15 @@ class AppChainRotationIntegrationTest {
 
     @AfterEach
     void tearDown() {
+        List<String> pendingCleanup = new ArrayList<>();
         feeding.set(false);
         for (AppChainSubsystem subsystem : nodes.values()) {
             try {
                 subsystem.stop();
-            } catch (Exception ignored) {
+                // stop() returns before the deferred ledger close; @TempDir must not be deleted under it.
+                if (!subsystem.awaitStopped(Duration.ofSeconds(30))) pendingCleanup.add(subsystem.toString());
+            } catch (Exception cleanupFailure) {
+                if (Thread.currentThread().isInterrupted()) throw cleanupFailure;
             }
         }
         for (NodeServer server : servers) {
@@ -71,6 +78,7 @@ class AppChainRotationIntegrationTest {
             } catch (Exception ignored) {
             }
         }
+        assertThat(pendingCleanup).as("runtime cleanup still pending after 30 s").isEmpty();
     }
 
     @Test
@@ -121,7 +129,9 @@ class AppChainRotationIntegrationTest {
         byte[] proposer1 = nodes.get("a").block(1).orElseThrow().proposer();
         String victim = keyOf(proposer1, pubA, pubB, pubC);
         log.info("Killing block-1 proposer: node {}", victim);
-        nodes.remove(victim).stop();
+        AppChainSubsystem stopped = nodes.remove(victim);
+        stopped.stop();
+        assertThat(stopped.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         List<AppChainSubsystem> survivors = new ArrayList<>(nodes.values());
         assertThat(survivors).hasSize(2); // threshold 2-of-3 still reachable
@@ -155,7 +165,9 @@ class AppChainRotationIntegrationTest {
 
         // Crash A. Its pool (holding the message) is memory-only and gone —
         // from here, ONLY the persisted locked proposal can finalize height 1.
-        nodes.remove("a").stop();
+        AppChainSubsystem oldA = nodes.remove("a");
+        oldA.stop();
+        assertThat(oldA.awaitStopped(Duration.ofSeconds(30))).isTrue();
 
         // Restart A with the same ledger; bring B up
         AppChainSubsystem restartedA = startFixed("a", KEY_A, members, pubA, portA,
@@ -182,9 +194,7 @@ class AppChainRotationIntegrationTest {
                 .peers(peers)
                 .threshold(2)
                 .blockIntervalMs(500)
-                .pluginSettings(Map.of(
-                        "sequencer.mode", "rotating",
-                        "sequencer.window-slots", "5"))
+                .pluginSettings(Map.of("sequencer.mode", "rotating"))
                 .build();
         return start(name, config, serverPort, l1, ledgerDir);
     }

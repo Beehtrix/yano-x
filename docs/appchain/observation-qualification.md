@@ -200,8 +200,7 @@ for a create-new omission attempt (round 10..99). Start only with all five nodes
 converged and all twenty directed proxy links connected; preferably complete
 historical L1 catch-up first. The helper authenticates the previous result and
 new opening on all nodes, then prints `partition-required` with the actual
-certified-consensus leader's node index and view. This is not the legacy
-rotating-window proposer display.
+certified-consensus leader's node index and view.
 
 Send `partition <node>` to the retained proxy control terminal. The helper
 verifies every expected directed connection state and rejects bypass addresses.

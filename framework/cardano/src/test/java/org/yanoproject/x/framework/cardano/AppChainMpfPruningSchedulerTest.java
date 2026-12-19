@@ -34,7 +34,7 @@ class AppChainMpfPruningSchedulerTest {
                 .blockIntervalMs(100)
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .pluginSettings(Map.of(
-                        "state.proof-pruning.enabled", "true",
+                        "storage.tier", "prune-proofs",
                         "state.proof-pruning.retain-heights", "2",
                         "state.proof-pruning.interval-seconds", "1"))
                 .build();
@@ -51,6 +51,8 @@ class AppChainMpfPruningSchedulerTest {
             }
             await(() -> node.oldestProvableHeight() >= 3);
             await(() -> pruningLong(node, "lastCompletedAt") > 0);
+            // The watermark advances inside a pass before the pass records its retainFrom.
+            await(() -> pruningLong(node, "lastRetainFrom") >= 3);
 
             Map<?, ?> commitment = (Map<?, ?>) node.status().get("stateCommitment");
             Map<?, ?> pruning = (Map<?, ?>) commitment.get("proofPruning");

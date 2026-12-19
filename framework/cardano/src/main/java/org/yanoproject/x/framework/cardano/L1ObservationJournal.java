@@ -208,6 +208,15 @@ final class L1ObservationJournal {
     }
 
     synchronized List<L1Observation> pending(long stableSlot, int maxCount, long maxBytes) {
+        return pending(stableSlot, maxCount, maxBytes, true);
+    }
+
+    /** {@link #pending} without the {@code SEEN_UNSTABLE -> STABLE_PENDING} write: a validation read (ADR-068 D3). */
+    synchronized List<L1Observation> pendingView(long stableSlot, int maxCount, long maxBytes) {
+        return pending(stableSlot, maxCount, maxBytes, false);
+    }
+
+    private List<L1Observation> pending(long stableSlot, int maxCount, long maxBytes, boolean persistStable) {
         if (!healthy() || maxCount <= 0 || maxBytes <= 0) {
             return List.of();
         }
@@ -237,7 +246,9 @@ final class L1ObservationJournal {
             pending.add(observation);
             selectedBytes += bytes;
         }
-        ledger.epochSpoolWrite(stableMutations);
+        if (persistStable) {
+            ledger.epochSpoolWrite(stableMutations);
+        }
         return List.copyOf(pending);
     }
 
@@ -275,6 +286,23 @@ final class L1ObservationJournal {
             byte[] key = recordKey(observation, observationId(observation));
             byte[] existing = ledger.epochSpoolGet(key);
             if (existing == null) {
+                // ADR-068 D3: a recovered value can finalize an observation this member accepted on its certificate
+                // (outside its window), before any prepared hook recorded it. Stage the finalized row, its source
+                // mapping and the observer cursor in the block's batch anyway, so a later L1 rollback below it is
+                // still caught.
+                byte[] sourceKey = sourceKey(observation);
+                byte[] observationId = observationId(observation);
+                byte[] source = ledger.epochSpoolGet(sourceKey);
+                if (source != null && !Arrays.equals(source, observationId)) {
+                    throw new IllegalStateException("CONFLICTING_L1_OBSERVATION_SOURCE");
+                }
+                if (source == null) {
+                    mutations.add(AppLedgerStore.EpochSpoolMutation.put(sourceKey, observationId));
+                    mutations.add(AppLedgerStore.EpochSpoolMutation.put(key,
+                            encodeRecord(new Record(State.FINALIZED, encoded))));
+                }
+                mutations.add(AppLedgerStore.EpochSpoolMutation.put(
+                        cursorKey(observation.observerId()), cursorValue(observation, identityContext)));
                 continue;
             }
             if (!Arrays.equals(decodeRecord(existing).observationBytes(), encoded)) {
@@ -293,7 +321,25 @@ final class L1ObservationJournal {
         transitionBlockObservations(block, State.IN_FLIGHT, false);
     }
 
-    synchronized void markPrepared(AppBlock block) {
+    /**
+     * A fresh prepared value must find every observation in the journal. A recovered value (ADR-068 D3) may carry one
+     * this member accepted as UNKNOWN on the strength of its prepared QC, with no row: it is recorded as prepared. A
+     * row with other bytes is still a conflict.
+     */
+    synchronized void markPrepared(AppBlock block, boolean recoveredValue) {
+        if (recoveredValue) {
+            List<L1Observation> absent = new ArrayList<>();
+            for (var sequenced : AppBlockExecutionContext.fromValidatedBlock(block).l1Observations()) {
+                L1Observation observation = sequenced.observation();
+                if (!(observation.anchor() instanceof L1Observation.EpochAnchor)
+                        && ledger.epochSpoolGet(recordKey(observation, observationId(observation))) == null) {
+                    absent.add(observation);
+                }
+            }
+            if (!absent.isEmpty()) {
+                observe(absent);
+            }
+        }
         transitionBlockObservations(block, State.QC_PREPARED, true);
     }
 

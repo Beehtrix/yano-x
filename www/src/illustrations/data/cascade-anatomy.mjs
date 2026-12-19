@@ -39,12 +39,12 @@ const ingress = {
   },
 };
 
-const replay = {
-  title: 'Replay check',
+const once = {
+  title: 'Once per id',
   text: 'A leader puts the message in a block, and every member runs the same cascade when it executes that block. '
-    + 'First, the engine looks for a receipt already stored under this source message id. If one exists, nothing '
-    + 'runs again and the stored receipt stands.',
-  cards: { engine: { title: 'No receipt yet', detail: 'one work budget per block' } },
+    + 'A message id finalizes at most once, so this source message runs its cascade exactly once; there is no '
+    + 'receipt lookup first.',
+  cards: { engine: { title: 'One run per id', detail: 'one work budget per block' } },
 };
 
 const decide = {
@@ -87,21 +87,21 @@ const decideDerived = {
 };
 
 const preflight = {
-  title: 'Preflight and claim',
+  title: 'Preflight',
   text: 'Before anything commits, the engine checks the planned effects against the block’s effect capacity '
-    + '(there are none here), claims the source message id, and confirms the receipt fits its 65,536-byte cap.',
+    + '(there are none here) and confirms the receipt fits its 16,384-byte cap.',
   checks: [
     { label: 'Effect intents fit the remaining capacity', code: 'EFFECT_CAPACITY_EXCEEDED', ok: true },
-    { label: 'The source id is claimed once', code: 'REPLAY_OR_CONFLICT', ok: true },
     { label: 'The receipt encodes within its cap', code: 'RECEIPT_CAPACITY_EXCEEDED', ok: true },
   ],
-  cards: { engine: { title: 'Preflight ✓', detail: 'claim the source id', tone: 'ok' } },
+  cards: { engine: { title: 'Preflight ✓', detail: 'effects and receipt fit', tone: 'ok' } },
 };
 
 const commit = {
   title: 'Commit all',
-  text: 'Every planned write commits together, and the receipt is stored under the source id with status '
-    + '**ACCEPTED**. Both steps still read `PLANNED`: in an accepted receipt that means committed.',
+  text: 'Every planned write commits together, and the receipt is emitted as the block’s outcome record under the '
+    + 'source id with status **ACCEPTED**. Both steps still read `PLANNED`: in an accepted receipt that means '
+    + 'committed.',
   cards: {
     engine: { title: 'Receipt ACCEPTED', detail: '2 steps, both `PLANNED`', tone: 'final' },
     records: { title: 'Put committed', detail: 'key `0102`', tone: 'final' },
@@ -126,13 +126,13 @@ export default {
     {
       id: 'accepted',
       label: 'Condition true',
-      steps: [submit, ingress, replay, decide, condition, derive, decideDerived, preflight, commit],
+      steps: [submit, ingress, once, decide, condition, derive, decideDerived, preflight, commit],
     },
     {
       id: 'skipped',
       label: 'Condition false',
       summary: 'A value of 100 bytes or more. The binding is skipped, and the put still commits.',
-      steps: [submit, ingress, replay, decide, {
+      steps: [submit, ingress, once, decide, {
         title: 'Skip the binding',
         text: 'The condition is false at clause 0, so `audit-record` derives nothing. A false condition is not an '
           + 'error: the receipt records `failedClause 0` and the cascade goes on.',
@@ -152,7 +152,7 @@ export default {
       id: 'rejected',
       label: 'Mapping fails',
       summary: 'The mapping copies `previousValueHash`, which a first insertion does not have.',
-      steps: [submit, ingress, replay, decide, condition, {
+      steps: [submit, ingress, once, decide, condition, {
         title: 'Mapping error',
         text: 'Building the append fails: the event has no `previousValueHash`. An evaluation error is not a false '
           + 'condition. It rejects the whole cascade with `MAPPING_MISSING_FIELD` at step 1.',
@@ -203,13 +203,14 @@ export default {
   sources: [
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/EventBindingWorkflow.java',
       anchors: ['UNKNOWN_BINDING_SOURCE', 'COMMAND_WORK_EXCEEDED', 'MALFORMED_SOURCE_COMMAND',
-        'kernel.admit(command)', 'program.rules().advisory', 'work.replayed++', 'queue.addLast',
-        'derivedId(source.getMessageId(), binding.id(), produced)', 'preflightEffects', 'REPLAY_OR_CONFLICT',
+        'kernel.admit(command)', 'program.rules().advisory', 'queue.addLast',
+        'derivedId(source.getMessageId(), binding.id(), produced)', 'preflightEffects',
+        'withOutcomeSource(BindingReceiptV1.OUTCOME_SOURCE).outcomes().emit(source.getMessageId(), encoded)',
         'RECEIPT_CAPACITY_EXCEEDED', 'TransitionPlans.commit(plan.plan', 'Executes declarative cascades in breadth-first order'] },
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/BindingProgram.java',
       anchors: ['False conditions skip a binding, whereas evaluation errors'] },
     { repo: 'yano-x', path: 'composition/contracts/src/main/java/org/yanoproject/x/composite/contracts/BindingReceiptV1.java',
-      anchors: ['MAX_BYTES = 65_536', 'A planned step in a rejected receipt is diagnostic only'] },
+      anchors: ['MAX_BYTES = 16_384', 'A planned step in a rejected receipt is diagnostic only'] },
     { repo: 'yano-x', path: 'tooling/studio/src/test/fixtures/scenarios/cascade-report.json',
       anchors: ['1abf2641e409d9098e32b325fa2d910ebe4591f7428bcd2b0e731235b4ce6f3d', '"failedClause" : 0',
         '"failedClause" : -1', 'kv-registry.entry-put.v1', 'doc-trail.entry-appended.v1'] },

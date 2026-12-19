@@ -399,10 +399,14 @@ class AppChainL1DeliveryTest {
         return (Map<String, Object>) ((Map<?, ?>) observers.get("journal")).get("states");
     }
 
-    /** ADR-038 §15 item 4: bodies stripped by app-block retention do not leave an upgrade without evidence. */
+    /**
+     * ADR-038 §15 item 4: bodies stripped by app-block retention do not leave an upgrade without evidence. The node
+     * runs the prune-history tier (ADR-071 D9), the one that strips bodies.
+     */
     @Test
     void upgradeReconcilesAChainWhosePrunedBodiesHeldObservations() throws Exception {
-        try (StartedHarness harness = startHarness("upgrade-pruned", new Controls())) {
+        try (StartedHarness harness = startHarness("upgrade-pruned", new Controls(),
+                Map.of("storage.tier", "prune-history"))) {
             harness.block(50);
             harness.block(60);
             awaitCondition(() -> observationCommitted(harness.subsystem, 50));
@@ -467,9 +471,12 @@ class AppChainL1DeliveryTest {
         }
     }
 
-    /** A chain that consumes no L1 runs no delivery loop, yet its rotating sequencer still clocks off the L1 tip. */
+    /**
+     * A chain that consumes no L1 runs no delivery loop, and its rotating sequencer needs no L1 clock: the engine draws
+     * the leader of each height from the consensus context and the parent hash (ADR-073 D7).
+     */
     @Test
-    void rotatingSequencerClocksOffTheL1TipWithoutADeliveryLoop() throws Exception {
+    void rotatingSequencerRunsWithoutADeliveryLoopOrAnL1Clock() throws Exception {
         L1TestChain l1 = new L1TestChain();
         l1.append(10, 130);
         AppChainConfig config = AppChainConfig.builder("l1-clock")
@@ -477,7 +484,7 @@ class AppChainL1DeliveryTest {
                 .memberKeysHex(Set.of(PUBLIC_KEY))
                 .threshold(1)
                 .blockIntervalMs(60_000)
-                .pluginSettings(Map.of("sequencer.mode", "rotating", "sequencer.window-slots", "60"))
+                .pluginSettings(Map.of("sequencer.mode", "rotating"))
                 .stateCommitmentIdentity(TestStateCommitments.MPF)
                 .build();
         AppChainSubsystem subsystem = new AppChainSubsystem(config, 42, new DirectEventBus(), null,
@@ -487,7 +494,9 @@ class AppChainL1DeliveryTest {
             subsystem.start();
             assertThat(subsystem.status()).doesNotContainKey("l1Delivery");
             assertThat(subsystem.status().get("sequencer")).isInstanceOfSatisfying(Map.class,
-                    sequencer -> assertThat(sequencer.get("currentWindow")).isEqualTo(2L));
+                    sequencer -> assertThat(sequencer).containsEntry("mode", "rotating")
+                            .containsEntry("leader", PUBLIC_KEY).doesNotContainKeys("currentWindow",
+                                    "currentProposer", "windowSlots"));
         } finally {
             subsystem.close();
         }

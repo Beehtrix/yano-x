@@ -99,6 +99,9 @@ def pluginManifest =
         'META-INF/yano/plugins/org.yanoproject.x.objectstore.s3.json'
 def factoryClass = ('org.yanoproject.x.objectstore.s3.effects.'
         + 'ObjectStoreS3EffectExecutorFactory')
+def publicationService =
+        'META-INF/services/org.yanoproject.x.framework.api.appchain.publication.StatePublicationStoreFactory'
+def publicationFactoryClass = 'org.yanoproject.x.objectstore.s3.publication.S3PublicationStoreFactory'
 
 tasks.register('verifyObjectStoreS3ArtifactBoundaries') {
     group = 'verification'
@@ -184,7 +187,7 @@ tasks.register('verifyObjectStoreS3ArtifactBoundaries') {
         }
         [thin, bundle].each { artifact ->
             def entries = entryNames(artifact)
-            [effectService, pluginManifest].each { entry ->
+            [effectService, publicationService, pluginManifest].each { entry ->
                 if (!entries.contains(entry)) {
                     throw new GradleException(
                             "Object-store artifact is missing plugin metadata entry ${entry}")
@@ -206,13 +209,21 @@ tasks.register('verifyObjectStoreS3ArtifactBoundaries') {
                 throw new GradleException(
                         "Unexpected effect providers in ${artifact.name}: ${providers}")
             }
+            def stores = readEntry(artifact, publicationService).readLines()
+                    .collect { it.trim() }
+                    .findAll { !it.isBlank() && !it.startsWith('#') }
+            if (stores != [publicationFactoryClass]) {
+                throw new GradleException(
+                        "Unexpected publication store providers in ${artifact.name}: ${stores}")
+            }
             def manifest = new groovy.json.JsonSlurper().parseText(
                     readEntry(artifact, pluginManifest))
             def contributions = manifest.contributions.collect {
                 "${it.kind}:${it.name}:${it.provider}"
             }
             if (manifest.id != 'org.yanoproject.x.objectstore.s3'
-                    || contributions != ["effect-executor:objectstore-s3:${factoryClass}"]) {
+                    || contributions != ["effect-executor:objectstore-s3:${factoryClass}",
+                                         "state-publication-store:s3:${publicationFactoryClass}"]) {
                 throw new GradleException(
                         "Unexpected object-store manifest in ${artifact.name}")
             }

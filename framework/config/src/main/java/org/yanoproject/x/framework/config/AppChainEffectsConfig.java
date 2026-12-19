@@ -114,7 +114,10 @@ public record AppChainEffectsConfig(
                 config.enforceSenderSeq(), enabled, maxPerBlock,
                 maxPayloadBytes, maxExpiryBlocks, resultWindowBlocks, defaultGate,
                 outcomeCommitment, strictReservedPrefix,
-                resultSigners.stream().sorted().toList());
+                resultSigners.stream().sorted().toList(),
+                AppChainConsensusProfile.blockMaxBackwardSkewMs(config.pluginSettings()),
+                AppChainConsensusProfile.membershipHandoffGate(config.pluginSettings()),
+                config.maxTtlSeconds(), config.sequencerModeId(), config.fixedProposerKeyHex());
     }
 
     public boolean resultSignerAllowedHex(String senderHex) {

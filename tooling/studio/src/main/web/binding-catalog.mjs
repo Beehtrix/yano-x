@@ -28,7 +28,7 @@ const TYPES = ['integer', 'text', 'bytes', 'boolean'];
 const SELECTOR = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]{1,256}$/;
 const STATUSES = ['available', 'requires-configuration', 'construction-failed', 'descriptor-failed', 'not-composable'];
 export const RECEIPT_CATEGORIES = Object.freeze(['target-rejection', 'resource-exhaustion', 'evaluation-error',
-  'replay-or-conflict', 'contract-violation', 'admission-rule']);
+  'conflict', 'contract-violation', 'admission-rule']);
 export const RECEIPT_ORIGINS = Object.freeze(['engine', 'kernel', 'either']);
 export const RECEIPT_LEVELS = Object.freeze(['source', 'step', 'condition', 'mapping', 'effect']);
 export const LOCATION_CERTAINTY = Object.freeze(['always', 'never', 'ambiguous']);
@@ -156,7 +156,7 @@ export function clauseLocation(entry, step) {
 const LIMIT_NAMES = ['maxCascadeDepth', 'maxDerivedPerSourceMessage', 'maxDerivedPerBlock', 'maxEventPayloadBytes',
   'maxLookupsPerCondition', 'maxFunctionCallsPerMapping', 'maxFunctionInputBytes', 'maxExpressionNodes',
   'maxExpressionDepth', 'maxExpressionValueBytes', 'maxExpressionWorkPerCascade', 'maxExpressionWorkPerBlock',
-  'maxRulesPerComponent'];
+  'maxRulesPerComponent', 'afterEventsPerBlock'];
 // ADR-031.3 policy-plane vocabulary: field types by wire ordinal, scopes by wire ordinal, and use sites. ADR-031.4
 // adds the reads and write-element scopes, the rule-key use site (lookup keys and read keys), and the rule reads.
 const FIELD_TYPE_NAMES = ['integer', 'text', 'bytes', 'boolean', 'text-set'];

@@ -1,0 +1,15 @@
+baseline: 1 test selections pass on the unmutated tree
+
+R1   KILLED        a failed submit arms no retry  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R1   KILLED        a co-sign round that times out arms no retry  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R2   KILLED        the retry ignores the backoff  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R2   KILLED        the failure path makes the first-advance rule due again (no backoff)  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R3   KILLED        a failed round holds back the v2 time trigger  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R4   KILLED        the round records no spent thread output  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R4   KILLED        the retry survives a moved anchor  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R5   SURVIVED      a submission does not clear the retry  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R5   SURVIVED      a retry that starts no round is not re-armed  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R5   SURVIVED      a submission not observed in time arms no retry  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+R5   SURVIVED      a body-hash mismatch arms no retry  [:framework:cardano:integrationTest --tests *ScriptAnchorProfileTest.*etr* --tests *ScriptAnchorProfileTest.v2TimeTrigger*]
+
+7 of 11 mutations killed by their tests; 4 expected survivors; 0 unexpected

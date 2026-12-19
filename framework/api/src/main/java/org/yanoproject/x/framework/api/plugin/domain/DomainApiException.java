@@ -12,7 +12,12 @@ public final class DomainApiException extends RuntimeException {
         TIMEOUT,
         RESULT_TOO_LARGE,
         UNAVAILABLE,
-        FAILED
+        FAILED,
+        /**
+         * Committed records failed an integrity check on this node (for example an outcome leaf whose unpruned
+         * side-store rows are missing): a node fault, never the caller's or the plugin's. Hosts map it to 500.
+         */
+        INTEGRITY
     }
 
     private final Code code;

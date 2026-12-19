@@ -49,7 +49,7 @@ cd /path/to/yano-x
 ```
 
 `mavenLocal()` is disabled unless `-PuseMavenLocal=true`. The Maven version and
-the JVM ZIP identity must match exactly; for a SNAPSHOT or staged version also
+the JVM ZIP identity must match exactly; for a staged or locally built version also
 pass `-PyanoJvmDist=/absolute/path/to/yano-<build-identity>.zip`.
 
 ## The gates

@@ -158,19 +158,33 @@ final class ObservationRuntime implements AutoCloseable {
     }
 
     Optional<AppMessage> heartbeat(long stableSlot, Function<byte[], AppMessage> envelope) {
-        if (closed.get() || profile.logicalTimeVersion() != 2 || stableSlot <= 0
-                || profile.maxTicksPerBlock() == 0 || reader.activeCount() == 0) return Optional.empty();
-        boolean needed = !reader.dueAtOrBefore(ObservationAnchorType.VERIFIED_L1_SLOT,
-                stableSlot, 1).isEmpty();
-        if (!needed) {
-            needed = reader.openRounds(profile.maxOpenRounds()).stream().anyMatch(round ->
-                    round.anchorType() == ObservationAnchorType.VERIFIED_L1_SLOT
-                            && (stableSlot > round.reportDeadlineAnchor()
-                                || committedHeight.getAsLong() >= round.absoluteMaxRoundHeight()));
-        }
-        if (!needed) return Optional.empty();
+        if (!heartbeatNeeded(stableSlot)) return Optional.empty();
         byte[] body = new ObservationTick(1, ObservationAnchorType.VERIFIED_L1_SLOT, stableSlot).encode();
         return Optional.of(journal.pendingTick(body, () -> envelope.apply(body)));
+    }
+
+    /**
+     * Whether slot-anchored observation work is due at {@code stableSlot}: a subscription due at or before it, or an
+     * open round past its report deadline or its height bound, which only a block carrying a tick can advance.
+     * A committed-state read only: it builds, signs and sequences nothing.
+     */
+    boolean heartbeatNeeded(long stableSlot) {
+        if (closed.get() || profile.logicalTimeVersion() != 2 || stableSlot <= 0
+                || profile.maxTicksPerBlock() == 0 || reader.activeCount() == 0) return false;
+        if (!reader.dueAtOrBefore(ObservationAnchorType.VERIFIED_L1_SLOT, stableSlot, 1).isEmpty()) return true;
+        return reader.openRounds(profile.maxOpenRounds()).stream().anyMatch(round ->
+                round.anchorType() == ObservationAnchorType.VERIFIED_L1_SLOT
+                        && (stableSlot > round.reportDeadlineAnchor()
+                            || committedHeight.getAsLong() >= round.absoluteMaxRoundHeight()));
+    }
+
+    /**
+     * Whether due slot-anchored work counts against the leader at {@code stableSlot}. It counts only above the
+     * committed high-water slot, so a healthy leader is not voted out over residual work at a slot the chain has
+     * already reached; such work waits at most until the next stable L1 block. A committed-state read only.
+     */
+    boolean tickWorkDue(long stableSlot) {
+        return stableSlot > reader.highWaterSlot() && heartbeatNeeded(stableSlot);
     }
 
     void onFinalized() {
@@ -423,6 +437,9 @@ final class ObservationRuntime implements AutoCloseable {
     }
 
     private boolean tryAcquire(ObservationSubscription subscription, ObservationRound round, long height) {
+        // Reports are checked against the round's opening epoch: only a member of that epoch acquires and signs one
+        // (a member removed while the round is open still reports it; a follower never does).
+        if (!members.containsAt(signer.publicKeyHex(), round.openingHeight())) return true;
         if (round.reporterMode() != ObservationReporterMode.ACTIVE_MEMBERS || round.resultExpiryHeight() != 0
                 || height > round.absoluteMaxRoundHeight() || !stillCollecting(round)) return true;
         boolean alreadyReported = journal.reports(round.subscriptionId(), round.roundNumber(),

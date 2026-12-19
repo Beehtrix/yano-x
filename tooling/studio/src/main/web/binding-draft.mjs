@@ -268,7 +268,7 @@ export function draftFromTree(root) {
     .map((node, index) => {
       const at = [...prefix, 'components', index];
       const fields = entries(node, at, ['id', 'machine', 'topic', 'config', 'maxEffectsPerBlock', 'fromHeight',
-        'admission', 'payloadSchemas']);
+        'admission', 'payloadSchemas', 'ownedTopics']);
       let config = null;
       if (fields.has('config')) {
         const configNode = fields.get('config');
@@ -288,7 +288,10 @@ export function draftFromTree(root) {
         payloadSchemas: fields.has('payloadSchemas') ? sequence(fields.get('payloadSchemas'), [...at, 'payloadSchemas'], 16)
           .map((item, s) => text(item, [...at, 'payloadSchemas', s])) : null,
         admission: fields.has('admission') ? sequence(fields.get('admission'), [...at, 'admission'], 16)
-          .map((item, a) => attachment(item, [...at, 'admission', a])) : null};
+          .map((item, a) => attachment(item, [...at, 'admission', a])) : null,
+        // ADR-066 D8: topics the component's own apply owns (L1 observers, governance), kept only when authored.
+        ...(fields.has('ownedTopics') ? {ownedTopics: sequence(fields.get('ownedTopics'), [...at, 'ownedTopics'], 64)
+          .map((item, t) => text(item, [...at, 'ownedTopics', t]))} : {})};
     });
   const rules = map.has('rules') ? sequence(map.get('rules'), [...prefix, 'rules'], 64)
     .map((node, index) => rule(node, [...prefix, 'rules', index])) : null;
@@ -422,6 +425,7 @@ export function emitDocument(draft, options = {}) {
     ['maxEffectsPerBlock', component.maxEffectsPerBlock ?? undefined],
     ['fromHeight', component.fromHeight ?? undefined],
     ['payloadSchemas', component.payloadSchemas == null ? undefined : component.payloadSchemas],
+    ['ownedTopics', component.ownedTopics == null ? undefined : component.ownedTopics],
     ['admission', component.admission == null ? undefined : component.admission.map(entry => new YamlMap([
       ['rule', entry.rule], ['params', entry.params === null ? undefined : emitNamedScalars(entry.params)]]))]]));
   const bindings = draft.bindings.map(binding => new YamlMap([

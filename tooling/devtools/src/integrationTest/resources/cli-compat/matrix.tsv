@@ -24,7 +24,7 @@ empty-plugin-directory	bindings	validate	inputs/bindings.yaml	--plugins-director
 unknown-command	bindings	explode	inputs/bindings.yaml
 dry-run-without-fixture	bindings	dry-run	inputs/bindings.yaml	--plugins-directory	plugins	--context	inputs/context.json
 graph-ir-prior-result	bindings	graph	outputs/compile.out	--ir	--prior-result	outputs/dry-run.out
-receipt-key	bindings	receipt-key	abababababababababababababababababababababababababababababababab
-receipt-key-invalid	bindings	receipt-key	zz
+outcome-route	bindings	outcome-route	abababababababababababababababababababababababababababababababab
+outcome-route-invalid	bindings	outcome-route	zz
 profile-check-usage	bindings	profile-check	--profiles
 recipe-removed	bindings	recipe	dpp

@@ -41,4 +41,14 @@ public interface CompositeWorkflowContext {
      * block application and repeatedly poisoning proposer selection.
      */
     ClaimResult claim(String operationId, byte[] commandHash);
+
+    /**
+     * ADR-066 D8, framework item 7: another generation (by {@code fromHeight}) of this same workflow, kept executable
+     * while after-commit queue entries pinned to it remain. Its participants are reachable through this context's
+     * {@link #state} and {@link #effects}, and its effects count against this context's quota. Empty when the
+     * generation is not in the executable catalog.
+     */
+    default Optional<CompositeWorkflow> generation(long fromHeight) {
+        return Optional.empty();
+    }
 }

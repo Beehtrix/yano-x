@@ -8,6 +8,7 @@ import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppBlockExecutionContext;
 import org.yanoproject.x.framework.api.appchain.AppStateMachine;
 import org.yanoproject.x.framework.api.appchain.AppStateMachineContext;
+import org.yanoproject.x.framework.api.appchain.AppStateReader;
 import org.yanoproject.x.framework.api.appchain.AppStateWriter;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
 import org.yanoproject.x.framework.api.appchain.effects.AppEffectEmitter;
@@ -20,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -212,6 +214,37 @@ class CompositeIsolationTest {
         assertThat(machine.operationalStatus()).containsEntry("mode", "fixed");
         assertThat(machine.operationalStatus().get("components"))
                 .isEqualTo(Map.of("documents/1@1", Map.of("ready", true)));
+    }
+
+    /** The composite names the lowest proof-retention floor of its components, each read in its own namespace. */
+    @Test
+    void composedMachineNamesItsComponentsLowestRetentionFloor() {
+        AppStateMachine low = floored("low", OptionalLong.of(3));
+        AppStateMachine high = floored("high", OptionalLong.of(7));
+        AppStateMachine none = floored("none", OptionalLong.empty());
+        AppStateReader empty = new AppStateReader() {
+            @Override public Optional<byte[]> get(byte[] key) { return Optional.empty(); }
+            @Override public byte[] stateRoot() { return new byte[32]; }
+        };
+        CompositeStateMachine all = ComposableAppStateMachine.builder("floors", context(1), "floor-profile", "1")
+                .machine(descriptor("high", "high-topic", 1, 0, 0), high)
+                .machine(descriptor("low", "low-topic", 1, 0, 0), low)
+                .machine(descriptor("none", "none-topic", 1, 0, 0), none)
+                .build();
+        CompositeStateMachine without = ComposableAppStateMachine.builder("floors", context(1), "floor-profile",
+                "1").machine(descriptor("none", "none-topic", 1, 0, 0), none).build();
+
+        assertThat(all.proofRetentionFloor(empty)).hasValue(3);
+        assertThat(without.proofRetentionFloor(empty)).isEmpty();
+    }
+
+    private static AppStateMachine floored(String id, OptionalLong floor) {
+        return new AppStateMachine() {
+            @Override public String id() { return id; }
+            @Override public OptionalLong proofRetentionFloor(AppStateReader committedState) { return floor; }
+            @Override public void apply(AppBlockExecutionContext execution, AppStateWriter state,
+                                        AppEffectEmitter effects) { }
+        };
     }
 
     private static ComponentDescriptor descriptor(

@@ -7,6 +7,9 @@ import java.util.Objects;
 /**
  * Bounded authenticated explanation of one source-message cascade, including rejected attempts.
  * The version-one CBOR envelope stores source id, height, overall status, failed ordinal, code, and steps.
+ * A receipt is an outcome record of the block that ran the cascade (ADR-071 D2): source {@link #OUTCOME_SOURCE},
+ * lookup key the 32-byte source message id, body the encoded receipt. It is proved by the outcome proof, never read
+ * from state.
  * ADR-031.3 amended each step in place with an eleventh element, the compact admission-rule trace; steps written
  * before that amendment fail decode with an explicit error. ADR-031.4 amended the rule failure in place with a fourth
  * element, the deciding write's index; a failure written before it fails decode with an explicit error, while steps
@@ -23,8 +26,20 @@ import java.util.Objects;
  */
 public record BindingReceiptV1(byte[] sourceMessageId, long height, boolean accepted,
                                Integer failedStepOrdinal, String code, List<Step> steps) {
-    public static final int MAX_BYTES = 65_536;
-    public static final int MAX_CONDITION_RECORDS = 256;
+    /**
+     * The outcome-record source of binding receipts. Component ids match {@code [a-z][a-z0-9-]{0,62}}, so no
+     * component's own records can carry it.
+     */
+    public static final String OUTCOME_SOURCE = "composite.event-bindings";
+    /** The encoded receipt cap: the outcome-record body cap ({@code OutcomeKeys.MAX_BODY_BYTES}). */
+    public static final int MAX_BYTES = 16_384;
+    /**
+     * Condition records per step. A rejected receipt always keeps its failed step whole, except event names; this
+     * cap makes the worst such step fit {@link #MAX_BYTES}: 100 conditions of 131 bytes (127-character binding
+     * name) plus at most 916 bytes of envelope and step metadata (127-character names, a maximal rule trace, a
+     * 127-unit code of three-byte characters) is 14,016 bytes. At 118 conditions it would still fit; at 119 not.
+     */
+    public static final int MAX_CONDITION_RECORDS = 100;
     /**
      * A considered binding and its first false or error-producing clause.
      *
@@ -156,7 +171,7 @@ public record BindingReceiptV1(byte[] sourceMessageId, long height, boolean acce
     }
     @Override public byte[] sourceMessageId() { return sourceMessageId.clone(); }
     /**
-     * Serializes the receipt and enforces its authenticated-state byte cap.
+     * Serializes the receipt and enforces its outcome-record byte cap.
      * Callers must complete this operation before committing any component mutations or effects.
      *
      * @throws IllegalArgumentException if the encoded receipt exceeds {@link #MAX_BYTES}
@@ -170,7 +185,7 @@ public record BindingReceiptV1(byte[] sourceMessageId, long height, boolean acce
 
     /**
      * Decodes a receipt for queries and offline inspection, enforcing both canonical bytes and trace bounds.
-     * A successfully decoded receipt still needs a state proof when used outside a trusted local read.
+     * A successfully decoded receipt still needs an outcome proof when used outside a trusted local read.
      *
      * @throws IllegalArgumentException if the envelope, status, trace, or canonical encoding is invalid
      */

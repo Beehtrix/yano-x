@@ -45,14 +45,14 @@ export default {
     'ordered-log': {
       result: {
         title: 'ordered-log',
-        text: 'The built-in machine. It records where each message was finalized and never rejects one for '
-          + 'business reasons.',
+        text: 'The built-in machine. It gives one agreed order of messages, keeps no state of its own, and never '
+          + 'rejects a message for business reasons.',
         facts: [
           ['Maturity', 'stable'],
           ['Recipe', '`audit-log`'],
-          ['State key', '`sha256("~yano/finalized-message/v1/" ‖ message id)`'],
-          ['Proof subject', '`finalized-message-v1`, claim `recorded`'],
-          ['Proves', 'the height, index, topic and sender of a finalized message'],
+          ['State key', 'none; each block\'s entry, `"~yano/finalized-block-messages/v1/block/" ‖ u64be(height)`'],
+          ['Proof', 'the message path plus `finalized-block-messages-v1`, claim `messages-root-equals`'],
+          ['Proves', 'the block and position at which a message was finalized'],
           ['Cannot prove', 'anything about what the payload means'],
         ],
         links: [{ label: 'ordered-log', href: '/state-machines/ordered-log/' }],
@@ -178,9 +178,9 @@ export default {
       anchors: ['("b/" + account)'] },
     { repo: 'yano-x', path: 'state-machines/stdlib-contracts/src/main/java/org/yanoproject/x/stdlib/contracts/DocTrailContract.java',
       anchors: ['("e/" + entityId)'] },
-    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedMessageIndex.java',
-      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-message/v1/"', 'MessageDigest.getInstance("SHA-256")'] },
-    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedMessageProofSubjectProvider.java',
-      anchors: ['SUBJECT_ID = "finalized-message-v1"', '"recorded"'] },
+    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessageRootIndex.java',
+      anchors: ['LOGICAL_NAMESPACE = "~yano/finalized-block-messages/v1/"', 'KEY_PREFIX = LOGICAL_NAMESPACE + "block/"'] },
+    { repo: 'yano-x', path: 'framework/api/src/main/java/org/yanoproject/x/framework/api/appchain/transition/FinalizedBlockMessagesProofSubjectProvider.java',
+      anchors: ['SUBJECT_ID, 1, ""', '"messages-root-equals"'] },
   ],
 };

@@ -6,8 +6,10 @@ import co.nstant.in.cbor.model.DataItem;
 import co.nstant.in.cbor.model.UnsignedInteger;
 import com.bloxbean.cardano.client.crypto.Blake2bUtil;
 import com.bloxbean.cardano.yaci.core.util.CborSerializationUtil;
+import org.yanoproject.x.framework.api.appchain.AppBlock;
 import org.yanoproject.x.framework.api.appchain.AppChainConfig;
 import org.yanoproject.x.framework.api.appchain.FinalityCert;
+import org.yanoproject.x.framework.api.appchain.codec.AppBlockCodec;
 import org.yanoproject.x.framework.api.appchain.codec.internal.CborStructurePreflight;
 
 import java.io.ByteArrayOutputStream;
@@ -40,6 +42,8 @@ final class CertifiedConsensusCodec {
     private static final CborStructurePreflight.Limits NEW_VIEW_LIMITS =
             new CborStructurePreflight.Limits(MAX_NEW_VIEW_BYTES, 8, 4096,
                     AppChainConfig.MAX_MEMBERS, MAX_TIMEOUT_BYTES);
+    /** ADR-068 D11 {@code W}: the re-proposal framing (array, target view and justification headers). */
+    static final int REPROPOSE_FRAMING_BYTES = 64;
     private static final byte[] TIMEOUT_DOMAIN =
             "yano-appchain-timeout-v2\0".getBytes(StandardCharsets.US_ASCII);
 
@@ -190,7 +194,74 @@ final class CertifiedConsensusCodec {
         @Override public List<SignedTimeout> timeouts() { return List.copyOf(timeouts); }
     }
 
+    /**
+     * ADR-068 D3 {@code repropose = [target-view, justification, block]}: the leader of {@code targetView} carries
+     * the exact origin bytes of the prepared value its NewView certificate requires, with that certificate.
+     *
+     * @param blockBytes the canonical origin block, certificate empty
+     */
+    record Repropose(long targetView, byte[] justification, AppBlock block, byte[] blockBytes) {
+        Repropose {
+            if (targetView < 1) {
+                throw new IllegalArgumentException("Invalid re-proposal target view");
+            }
+            justification = bounded(justification, MAX_NEW_VIEW_BYTES, "justification");
+            Objects.requireNonNull(block, "block");
+            blockBytes = Objects.requireNonNull(blockBytes, "blockBytes").clone();
+        }
+
+        @Override public byte[] justification() { return justification.clone(); }
+        @Override public byte[] blockBytes() { return blockBytes.clone(); }
+    }
+
     private CertifiedConsensusCodec() {
+    }
+
+    /** Encodes the re-proposal; the block is embedded as its canonical app-block item, not as a byte string. */
+    static byte[] encodeRepropose(long targetView, byte[] justification, byte[] blockBytes) {
+        if (targetView < 1) {
+            throw new IllegalArgumentException("Invalid re-proposal target view");
+        }
+        byte[] view = CborSerializationUtil.serialize(new UnsignedInteger(targetView));
+        byte[] evidence = CborSerializationUtil.serialize(new ByteString(
+                bounded(justification, MAX_NEW_VIEW_BYTES, "justification")));
+        byte[] encoded = new byte[1 + view.length + evidence.length + blockBytes.length];
+        encoded[0] = (byte) 0x83; // definite array of three items
+        System.arraycopy(view, 0, encoded, 1, view.length);
+        System.arraycopy(evidence, 0, encoded, 1 + view.length, evidence.length);
+        System.arraycopy(blockBytes, 0, encoded, 1 + view.length + evidence.length, blockBytes.length);
+        return encoded;
+    }
+
+    /**
+     * Bounded canonical decoder (ADR-068 D3 step 1, D11): at most {@code maximumBytes} in all, and an embedded block of
+     * at most {@code maximumBlockBytes} in its own canonical encoding.
+     */
+    static Repropose decodeRepropose(byte[] encoded, long maximumBytes, long maximumBlockBytes) {
+        int bound = Math.toIntExact(Math.min(maximumBytes, Integer.MAX_VALUE));
+        if (encoded == null || encoded.length > bound || !CborStructurePreflight.accepts(encoded,
+                new CborStructurePreflight.Limits(bound, 9, 150_010, AppChainConfig.MAX_BLOCK_MESSAGES, bound))) {
+            throw invalid("Invalid bounded re-proposal");
+        }
+        try {
+            List<DataItem> fields = ((Array) CborSerializationUtil.deserializeOne(encoded)).getDataItems();
+            if (fields.size() != 3 || !(fields.get(0) instanceof UnsignedInteger)
+                    || !(fields.get(1) instanceof ByteString) || !(fields.get(2) instanceof Array)) {
+                throw invalid("Invalid re-proposal shape");
+            }
+            long targetView = number(fields.get(0));
+            byte[] justification = bytes(fields.get(1));
+            int offset = 1 + CborSerializationUtil.serialize(fields.get(0)).length
+                    + CborSerializationUtil.serialize(fields.get(1)).length;
+            byte[] blockBytes = Arrays.copyOfRange(encoded, offset, encoded.length);
+            AppBlock block = AppBlockCodec.deserializeCanonical(blockBytes, maximumBlockBytes);
+            if (!Arrays.equals(encoded, encodeRepropose(targetView, justification, blockBytes))) {
+                throw invalid("Non-canonical re-proposal");
+            }
+            return new Repropose(targetView, justification, block, blockBytes);
+        } catch (RuntimeException failure) {
+            throw invalid("Invalid canonical re-proposal");
+        }
     }
 
     static byte[] signingDigest(Phase phase, long height, long view,

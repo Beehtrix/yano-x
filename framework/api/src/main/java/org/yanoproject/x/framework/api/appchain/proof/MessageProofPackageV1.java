@@ -10,7 +10,12 @@ import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import java.util.Map;
 import java.util.Objects;
 
-/** Portable ADR-037 message statement. Embedded verification is explanatory only. */
+/**
+ * Portable ADR-037 message statement. Embedded verification is explanatory only.
+ *
+ * <p>Finality is the per-block entry ({@code blockMessageRootProof}, ADR-071 D1) plus the message's inclusion path,
+ * or a finality certificate bound to the same block (I15). There is no per-message state record (ADR-071 D4).</p>
+ */
 public record MessageProofPackageV1(
         String schema,
         String chainId,
@@ -20,7 +25,6 @@ public record MessageProofPackageV1(
         MessageInclusionProof messageInclusionProof,
         EvidenceBundle evidence,
         StateProofEnvelope blockMessageRootProof,
-        StateProofEnvelope stateRecordProof,
         AppAnchorCommitment anchorReference,
         VerificationPolicy verificationPolicy,
         ProofLabVocabulary.Availability localAvailability,

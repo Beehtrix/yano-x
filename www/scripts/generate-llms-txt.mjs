@@ -78,7 +78,12 @@ const SECTIONS = [
   },
   {
     title: 'Recipes',
-    files: ['recipes/index.md', 'recipes/choosing-a-recipe.md', 'recipes/topic-session-keys.md'],
+    files: [
+      'recipes/index.md',
+      'recipes/choosing-a-recipe.md',
+      'recipes/topics-getting-started.md',
+      'recipes/topic-session-keys.md',
+    ],
   },
   {
     title: 'Plugin framework',

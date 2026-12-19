@@ -20,13 +20,13 @@ const decode = (ok) => ({
   text: ok
     ? 'Each entry must be a declarative schema-v2 profile with explicit binding IR, and that IR must decode with '
       + 'this build. Duplicates are refused.'
-    : 'This IR has admission rules written before ADR-031.4 changed the rule layout in place. It fails to decode '
-      + 'with “binding IR predates ADR-031.4”. The execution version still reads 1.2.0, so the version number gives '
-      + 'no warning.',
+    : 'This IR was written before ADR-066 changed the component and limits layouts in place. It fails to decode '
+      + 'with “binding IR predates ADR-066”, whatever execution version it was built for: such a chain is '
+      + 're-created, not upgraded.',
   checks: [
     { label: 'Declarative schema-v2 profile with explicit IR', ok: true },
     ok ? { label: 'IR decodes with this build', ok: true }
-      : { label: 'IR decodes with this build', ok: false, code: 'predates ADR-031.4' },
+      : { label: 'IR decodes with this build', ok: false, code: 'predates ADR-066' },
     { label: 'No duplicate profile', ok: ok ? true : null },
   ],
   cards: { check: ok ? { title: 'Profiles decoded', tone: 'ok' } : { title: 'Decode failed', tone: 'fail' } },
@@ -136,9 +136,9 @@ export default {
     { repo: 'yano-x', path: 'tooling/devtools/src/main/java/org/yanoproject/x/devtools/BindingCatalogSession.java',
       anchors: ['multiple profiles require explicit membership.mode=governed', 'machines.composite.profile-mode", "governed"'] },
     { repo: 'yano-x', path: 'composition/contracts/src/main/java/org/yanoproject/x/composite/contracts/BindingIrV1.java',
-      anchors: ['binding IR predates ADR-031.4: '] },
+      anchors: ['binding IR predates ADR-031.4: ', 'binding IR predates ADR-066: '] },
     { repo: 'yano-x', path: 'composition/runtime/src/main/java/org/yanoproject/x/composite/bindings/DeclarativeCompositeProvider.java',
-      anchors: ['EXECUTION_VERSION = "1.2.0"'] },
+      anchors: ['EXECUTION_VERSION = "1.3.0"'] },
     { repo: 'yano-x', path: 'docs/appchain/DECLARATIVE_BINDINGS_UPGRADES.md',
       anchors: ['Machine `applicationVersion`', 'Machine query subjects'] },
   ],

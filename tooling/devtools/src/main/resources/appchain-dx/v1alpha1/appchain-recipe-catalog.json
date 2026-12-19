@@ -14,7 +14,7 @@
       "description": "Compile bounded event bindings into one committed atomic composite profile.",
       "primaryOutcome": "A source command and its event-derived commands commit atomically with an auditable receipt.",
       "firstCommand": "submit a source command to the source component, then read its binding receipt",
-      "verificationQuery": "query/composite/binding-receipt-v1/{sourceMessageId}",
+      "verificationQuery": "app-chain/outcomes/composite.event-bindings/{sourceMessageId}/proof",
       "capabilities": ["state:declarative-composite", "sequencer:fixed"],
       "recommended": {"blockIntervalMs": "1000"},
       "runtimeTypes": ["jvm"],
@@ -40,7 +40,7 @@
       "description": "A replicated append-only log for opaque application records.",
       "primaryOutcome": "One opaque record is threshold-finalized in the shared application order.",
       "firstCommand": "submit <topic> <payload>",
-      "verificationQuery": "messages/{messageId} and state/proof/{messageId}",
+      "verificationQuery": "messages/{messageId}/proof-package (the message path and its block entry)",
       "capabilities": [
         "state:ordered-log",
         "sequencer:fixed"

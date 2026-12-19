@@ -68,8 +68,6 @@ RATE=25
 SAMPLE=5
 SPREAD=false
 REPORT_DIR=""
-FINALIZED_INDEX_SELECTION=""
-FINALIZED_INDEX_EXPLICIT=false
 AUTHENTICATED_SNAPSHOT_SELECTION=""
 AUTHENTICATED_SNAPSHOT_EXPLICIT=false
 AUTHENTICATED_SNAPSHOT_PROFILE="mpf-blake2b256-v1"
@@ -115,10 +113,6 @@ parse() {
       --sample) SAMPLE="${2:-}"; shift 2;;
       --spread) SPREAD=true; shift;;
       --report-dir) REPORT_DIR="${2:-}"; shift 2;;
-      --enable-finalized-message-index)
-        FINALIZED_INDEX_SELECTION=all; FINALIZED_INDEX_EXPLICIT=true; shift;;
-      --enable-finalized-message-index=*)
-        FINALIZED_INDEX_SELECTION="${1#*=}"; FINALIZED_INDEX_EXPLICIT=true; shift;;
       --enable-authenticated-snapshots)
         if [ -n "${2:-}" ] && [[ "${2:-}" != --* ]]; then
           AUTHENTICATED_SNAPSHOT_SELECTION="$2"; shift 2
@@ -184,30 +178,6 @@ canonical_anchor_chains() {
   printf '%s' "$result"
 }
 
-canonical_finalized_index_chains() {
-  local requested="$1" item cid seen="" result=""
-  local -a values=()
-  [ -n "$requested" ] || { printf ''; return; }
-  [ "$requested" != all ] || requested="$(IFS=,; printf '%s' "${LIGHT_CHAINS[*]}")"
-  [ -n "$requested" ] || die "finalized-message index scope cannot be empty"
-  IFS=',' read -r -a values <<< "$requested"
-  for item in "${values[@]}"; do
-    [[ "$item" =~ ^[A-Za-z0-9._~-]{1,128}$ ]] \
-      || die "invalid finalized-message index chain id: $item"
-    [ "$item" != all ] || die "finalized-message index cannot mix all with chain ids"
-    chain_in_csv "$seen" "$item" \
-      && die "duplicate finalized-message index chain: $item"
-    seen+="${seen:+,}$item"
-    local found=false
-    for cid in "${LIGHT_CHAINS[@]}"; do [ "$cid" != "$item" ] || found=true; done
-    [ "$found" = true ] || die "unknown finalized-message index chain: $item"
-  done
-  for cid in "${LIGHT_CHAINS[@]}"; do
-    chain_in_csv "$seen" "$cid" && result+="${result:+,}$cid"
-  done
-  printf '%s' "$result"
-}
-
 canonical_authenticated_snapshot_chains() {
   local requested="$1" item seen=""
   local -a values=()
@@ -257,10 +227,6 @@ validate_common() {
     [ -n "$ANCHOR_KEY_FILE" ] || die "preprod anchoring requires --anchor-key-file"
   fi
   case "$ANCHOR_MODE" in script|metadata) ;; *) die "anchor mode must be script or metadata";; esac
-  [ "$FINALIZED_INDEX_EXPLICIT" != true ] || [ -n "$FINALIZED_INDEX_SELECTION" ] \
-    || die "finalized-message index selection cannot be empty"
-  FINALIZED_INDEX_SELECTION="$(canonical_finalized_index_chains \
-    "$FINALIZED_INDEX_SELECTION")"
   case "$AUTHENTICATED_SNAPSHOT_PROFILE" in
     mpf-blake2b256-v1|jmt-blake2b256-v1) ;;
     *) die "authenticated snapshot profile must be mpf-blake2b256-v1 or jmt-blake2b256-v1";;
@@ -400,7 +366,7 @@ write_instance() {
   jq -n --arg version "$VERSION" --arg network "$NETWORK" --argjson nodes "$NODES" \
     --argjson threshold "$THRESHOLD" --argjson httpBase "$HTTP_BASE" --argjson serverBase "$SERVER_BASE" \
     --argjson historyEnabled "$CARDANO_HISTORY_ENABLED" --arg historyProfile "$CARDANO_HISTORY_PROFILE" \
-    --arg finalized "$FINALIZED_INDEX_SELECTION" --arg snapshots "$AUTHENTICATED_SNAPSHOT_SELECTION" \
+    --arg snapshots "$AUTHENTICATED_SNAPSHOT_SELECTION" \
     --arg snapshotProfile "$AUTHENTICATED_SNAPSHOT_PROFILE" \
     --arg pruning "$AUTHENTICATED_SNAPSHOT_MPF_PRUNING_SELECTION" \
     --arg retention "$L1_SOURCE_SNAPSHOT_RETENTION_EPOCHS" --arg anchorMode "$ANCHOR_MODE" \
@@ -409,7 +375,6 @@ write_instance() {
     {schema: "yano-x-showcase-instance-v1", version: $version, profile: "light", network: $network,
      nodes: $nodes, threshold: $threshold, httpBase: $httpBase, serverBase: $serverBase,
      cardanoHistory: {enabled: $historyEnabled, profile: $historyProfile},
-     finalizedMessageIndex: ($finalized | list),
      authenticatedSnapshots: {chainIds: ($snapshots | list), profile: $snapshotProfile,
                               mpfPruningChainIds: ($pruning | list)},
      l1SourceSnapshotRetentionEpochs: $retention,
@@ -451,10 +416,6 @@ adopt_instance() {
   [ "$CARDANO_HISTORY_PROFILE_EXPLICIT" != true ] || [ "$CARDANO_HISTORY_PROFILE" = "$value" ] \
     || die "requested Cardano History profile differs from the retained instance; use a new instance or reset"
   CARDANO_HISTORY_PROFILE="$value"
-  value="$(instance_value '.finalizedMessageIndex | join(",")')"
-  [ "$FINALIZED_INDEX_EXPLICIT" != true ] || [ "$FINALIZED_INDEX_SELECTION" = "$value" ] \
-    || die "requested finalized-message index scope differs from the retained instance; use a new instance or reset"
-  FINALIZED_INDEX_SELECTION="$value"
   value="$(instance_value '.authenticatedSnapshots.chainIds | join(",")')"
   if [ "$AUTHENTICATED_SNAPSHOT_EXPLICIT" = true ] && { [ "$AUTHENTICATED_SNAPSHOT_SELECTION" != "$value" ] \
       || [ "$AUTHENTICATED_SNAPSHOT_PROFILE" != "$(instance_value .authenticatedSnapshots.profile)" ]; }; then
@@ -505,12 +466,6 @@ draft_options() {
     [ "$(chain_app "$cid")" = "$app" ] || continue
     # The anchor policy is sealed; `./showcase.sh anchor` turns anchoring on later.
     DRAFT_OPTIONS+=(--setting "$cid.anchor.mode=$ANCHOR_MODE" --setting "$cid.anchor.every-blocks=$every")
-    # ordered-log already owns this intrinsic state index and keeps its ALL policy.
-    if chain_in_csv "$FINALIZED_INDEX_SELECTION" "$cid" && [ "$cid" != orders-chain ]; then
-      DRAFT_OPTIONS+=(--setting "$cid.machines.finalized-message-index.enabled=true"
-        --setting "$cid.machines.finalized-message-index.policy=APPLICATION_ONLY"
-        --setting "$cid.machines.finalized-message-index.max-messages-per-block=1000")
-    fi
   done
   [ "$app" = "$HISTORY_APP" ] || return 0
   DRAFT_OPTIONS+=(--setting "$index.machines.cardano-history.preset=$CARDANO_HISTORY_PROFILE")
@@ -930,15 +885,21 @@ proof_key() {
   curl -fsS "http://127.0.0.1:$((HTTP_BASE + NODE))/api/v1/app-chain/chains/$1/state/proof/$2"
 }
 
-finalized_message_proof() {
-  local chain="$1" message_id="$2"
+message_inclusion_proof() {
+  curl -fsS "http://127.0.0.1:$((HTTP_BASE + NODE))/api/v1/app-chain/chains/$1/messages/$2/proof"
+}
+
+# The block's entry (finalized-block-messages-v1) under the state root, with the claim that its messages root is
+# the one the message's inclusion path folds to (ADR-071: a message's finality is the entry plus the message path).
+block_entry_proof() {
+  local chain="$1" height="$2" messages_root="$3"
   curl -fsS -X POST \
-    "http://127.0.0.1:$((HTTP_BASE + NODE))/api/v1/app-chain/chains/$chain/proof-subjects/finalized-message-v1/proof" \
+    "http://127.0.0.1:$((HTTP_BASE + NODE))/api/v1/app-chain/chains/$chain/proof-subjects/finalized-block-messages-v1/proof" \
     -H 'Content-Type: application/json' \
-    -d "$(jq -nc --arg id "$message_id" '{
-      coordinates:{"message-id":$id},
+    -d "$(jq -nc --arg height "$height" --arg root "$messages_root" '{
+      coordinates:{"height":$height},
       view:"latest",
-      claim:{claimId:"recorded",operands:{}},
+      claim:{claimId:"messages-root-equals",operands:{expected:$root}},
       includeEvidence:false
     }')"
 }
@@ -985,18 +946,27 @@ run_cardano_history() {
 }
 
 run_orders() {
-  local value="${1:-showcase-order-$(date +%s)}" id finalized proof
+  local value="${1:-showcase-order-$(date +%s)}" id finalized inclusion proof
   id="$(submit_text orders-chain orders.command.v1 "$value")"
   finalized="$(wait_message orders-chain "$id")"
-  proof="$(finalized_message_proof orders-chain "$id")"
-  printf '%s' "$proof" | jq -e \
-    '.proof.presence == "PRESENT" and .claimResult.evaluated == true and
-     .claimResult.satisfied == true and .fact.fields.height >= 1' >/dev/null \
-    || die "ordered-log finalized-message proof is not a present, satisfied claim"
-  printf '%s' "$proof" | jq \
+  inclusion="$(message_inclusion_proof orders-chain "$id")"
+  printf '%s' "$inclusion" | jq -e --arg id "$id" '.messageId == $id and .blockHeight >= 1' >/dev/null \
+    || die "ordered-log message inclusion proof does not name the message"
+  proof="$(block_entry_proof orders-chain "$(printf '%s' "$inclusion" | jq -r .blockHeight)" \
+    "$(printf '%s' "$inclusion" | jq -r .messagesRoot)")"
+  printf '%s' "$proof" | jq -e '.proof.presence == "PRESENT"' >/dev/null \
+    || die "ordered-log block entry is not present under the state root"
+  # Checked here, not taken from the node: the path folds from the message id to the proven entry's messages root,
+  # and the ordinal is below the entry's message count.
+  python3 "$CODEC" message-path "$inclusion" "$(printf '%s' "$proof" | jq -r '.fact.fields["messages-root"]')" \
+    "$(printf '%s' "$proof" | jq -r '.fact.fields["message-count"]')" >/dev/null \
+    || die "ordered-log message path does not fold to its block entry's messages root"
+  printf '%s' "$proof" | jq --argjson inclusion "$inclusion" \
     '{chainId:.proof.chainId,committedHeight:.proof.version,
-      stateRoot:.proof.stateRoot,presence:.proof.presence,
-      finalizedPosition:.fact.fields,claimSatisfied:.claimResult.satisfied}'
+      stateRoot:.proof.stateRoot,entryPresence:.proof.presence,
+      finalizedPosition:{height:$inclusion.blockHeight,index:$inclusion.messageIndex},
+      blockEntry:.fact.fields,messagePathFoldsToEntry:true,
+      stateRootTrust:"as served by this node; check it against an anchor"}'
   note "ORDERED: message finalized at height $(printf '%s' "$finalized" | jq -r .height)"
 }
 
@@ -1133,7 +1103,7 @@ run_authmap_entry() {
 }
 
 run_authmap_receipt() {
-  authmap_domain "authenticated-map/receipts/$1" | jq '{record, committedHeight, stateRoot, proofKey}'
+  authmap_domain "authenticated-map/receipts/$1" | jq '{record, committedHeight, stateRoot, source, lookupKey}'
 }
 
 # End-to-end governed-role PUT that prints every offline-signing step so the
@@ -1216,7 +1186,8 @@ run_authmap_governed_put() {
   id="$(submit_hex "$AUTHMAP_CHAIN" authenticated-map.command.v1 "$final")"
   authmap_track "$id"
   note "direct authorization consumed exactly once:"
-  authmap_domain "authenticated-map/direct-consumptions/$actor/$authz_id" | jq -c .record
+  authmap_domain "authenticated-map/direct-consumptions/$("$yano" appchain authenticated-map \
+    direct-statement-digest --authorization-hex "$evidence")" | jq -c .record
   note "entry:"
   run_authmap_entry "$collection" "$key"
 }
@@ -1240,7 +1211,7 @@ expect_receipt_applied() {
   local id="$1" label="$2" deadline=$(( $(date +%s) + 60 )) receipt
   while :; do
     receipt="$(authmap_domain "authenticated-map/receipts/$id" 2>/dev/null || true)"
-    if printf '%s' "$receipt" | jq -e '.record.presence == 1' >/dev/null 2>&1; then
+    if printf '%s' "$receipt" | jq -e '.record.type == "receipt"' >/dev/null 2>&1; then
       printf '%s' "$receipt" | jq -e '.record.status == 0' >/dev/null \
         || die "$label was rejected: $(printf '%s' "$receipt" | jq -c .record)"
       return 0
@@ -1289,7 +1260,8 @@ print(hashlib.sha256(("yano-showcase-authz:"+sys.argv[1]).encode()).hexdigest())
   id="$(submit_hex authenticated-map-chain authenticated-map.command.v1 "$governed_cmd")"
   wait_message authenticated-map-chain "$id" >/dev/null
   expect_receipt_applied "$id" "direct-role governed-catalog write"
-  authmap_domain "authenticated-map/direct-consumptions/issuer-a/$authz_id" \
+  authmap_domain "authenticated-map/direct-consumptions/$("$yano" appchain authenticated-map \
+    direct-statement-digest --authorization-hex "$evidence")" \
     | jq -e '.record.policyId == "issuer-write" and .record.appliedHeight > 0' >/dev/null \
     || die "direct authorization consumption record is missing"
   note "DIRECT ROLE: issuer-a wrote governed-catalog/$key with externally signed evidence"
@@ -2141,7 +2113,6 @@ for every node; each node is a node directory under data/showcase/<instance>/.
 Common options: --instance, --network devnet|preprod, --nodes, --threshold,
 --http-base, --server-base, --data-dir, --variant, --anchor-mode, --anchor-chain,
 --anchor-key-file, --confirm-public-anchor preprod,
---enable-finalized-message-index[=chain-id,chain-id],
 --enable-authenticated-snapshots[=cardano-history-chain],
 --authenticated-snapshot-profile mpf-blake2b256-v1|jmt-blake2b256-v1,
 --enable-authenticated-snapshot-mpf-pruning[=cardano-history-chain],

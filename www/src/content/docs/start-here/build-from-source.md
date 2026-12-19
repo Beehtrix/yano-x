@@ -36,7 +36,7 @@ cd yano-x
 ./gradlew clean build -PskipSigning=true
 ```
 
-For a checkout pinned to a released host version, no `-PyanoVersion`,
+For a checkout pinned to a released or published-snapshot host version, no `-PyanoVersion`,
 `-PuseMavenLocal`, or `-PyanoJvmDist` override is needed. If the version table
 below says **Local build required**, first publish that exact Yano version and
 build its ordinary JVM ZIP, following [Developing Yano X](/contributing/).
@@ -58,11 +58,11 @@ the latest release it is:
 
 | Value | Current |
 |---|---|
-| Yano X version | `0.1.0-pre4` |
-| Yano host version | `0.1.0-pre19` |
+| Yano X version | `0.1.0-pre6` |
+| Yano host version | `0.1.0-pre23-a865ade-SNAPSHOT` |
 | Maven group | `org.yanoproject.x` |
 | Java | `25` |
-| Base Yano JVM ZIP | [`yano-0.1.0-pre19.zip`](https://github.com/bloxbean/yano/releases/download/v0.1.0-pre19/yano-0.1.0-pre19.zip) |
+| Base Yano JVM ZIP | [`yano-0.1.0-pre23-a865ade.zip`](https://repo.bloxbean.org/dist/snapshots/yano/0.1.0-pre23-a865ade/yano-0.1.0-pre23-a865ade.zip) |
 
 <!-- catalog:versions-end -->
 
@@ -80,9 +80,11 @@ https://github.com/bloxbean/yano/releases/download/v<version>/yano-<version>.zip
 ```
 
 For a published release, `-PyanoJvmDist` optionally overrides that asset.
-For snapshot or locally staged builds, it is required: the Maven artifacts and
-ZIP must carry the same exact build identity. A snapshot version is not a
-downloadable GitHub release.
+For a published BloxBean commit snapshot (`<base>-<commit>-SNAPSHOT`) the ZIP
+and its manifest are resolved from `https://repo.bloxbean.org/dist/snapshots/yano/`
+and the ZIP is checked against the manifest. `-PyanoJvmDist` is required only
+for locally staged or locally built Yano versions, whose Maven artifacts and ZIP
+must carry the same exact build identity; it skips the manifest check.
 
 `-PskipSigning=true` skips artifact signing, which is only relevant when
 publishing.

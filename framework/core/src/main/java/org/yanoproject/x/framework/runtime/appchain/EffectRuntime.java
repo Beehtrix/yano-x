@@ -1643,6 +1643,30 @@ final class EffectRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * ADR-072 D8: the first public document an executor product offers under {@code name}, in registration order;
+     * empty once closed. A product that fails is skipped and reported.
+     */
+    Optional<String> publicDocument(String name) {
+        if (!beginApiOperation()) return Optional.empty();
+        try {
+            for (ExecutorBinding binding : executorBindings) {
+                if (!beginPluginCallback()) return Optional.empty();
+                try {
+                    Optional<String> document = binding.executor().publicDocument(name);
+                    if (document != null && document.isPresent()) return document;
+                } catch (RuntimeException failure) {
+                    reportFailure("publicDocument", failure);
+                } finally {
+                    endPluginCallback();
+                }
+            }
+            return Optional.empty();
+        } finally {
+            endApiOperation();
+        }
+    }
+
     Map<String, Object> stats() {
         if (!beginApiOperation()) {
             return Map.of("closed", true);

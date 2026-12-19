@@ -251,7 +251,8 @@ public final class ObservationQualificationMembership {
                         var record = FinalizedBlockMessageRootIndex.decode(ObservationQualificationBaseline.prove(client,
                                 FinalizedBlockMessageRootIndex.blockKey(cursor), cursor, members, genesis, consensus, profile));
                         var proof = client.messageProof(signed.getMessageId()).orElseThrow();
-                        if (!proof.verifiesRoot() || proof.blockHeight() != cursor || record.height() != cursor
+                        // The entry key binds the height (ADR-071 D1): the value carries none to compare.
+                        if (!proof.verifiesRoot() || proof.blockHeight() != cursor
                                 || record.messageCount() != proof.leafCount()
                                 || !Arrays.equals(record.messagesRoot(), proof.messagesRoot())) {
                             throw new IllegalStateException("Governance inclusion differs from certified block record");

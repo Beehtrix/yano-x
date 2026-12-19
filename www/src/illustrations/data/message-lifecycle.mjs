@@ -59,11 +59,12 @@ const propose = {
   title: 'Propose',
   text: 'Member B leads this height. On its next tick (every 2 seconds by default) it selects pending messages, '
     + 'checks them again against the current state, applies the block itself to compute the new state root, '
-    + 'records a prepare lock, and sends the block with its PREPARE vote. No pending messages, no block.',
+    + 'records a prepare lock, and sends a compact proposal (the block header and the message ids) with its '
+    + 'PREPARE vote. No pending messages, no block.',
   viewText: { app: 'Still pending. A block containing your message is being proposed.' },
   wires: [
-    { from: 'b', to: 'a', label: 'block h + PREPARE' },
-    { from: 'b', to: 'c', label: 'block h + PREPARE' },
+    { from: 'b', to: 'a', label: 'compact block h + PREPARE' },
+    { from: 'b', to: 'c', label: 'compact block h + PREPARE' },
   ],
   cards: {
     b: { title: 'Block h · view 0', detail: 'own root `7f3a…`', tone: 'leader' },

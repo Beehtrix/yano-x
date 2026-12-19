@@ -51,6 +51,17 @@ class SealCommandTest {
     }
 
     @Test
+    void saysWhenNoDerivationCouldBeLoadedToCheckForHandEnteredGatewayValues() throws Exception {
+        // ADR-072 I67: the fixture's distribution has an empty plugins directory, so no derivation can read the
+        // chain's state machine; seal goes on and says so in one line.
+        CeremonyFixture fixture = new CeremonyFixture(temporary);
+        fixture.draftAndCards("supply", "preprod", OPERATORS, "orders=audit-log");
+        var sealed = fixture.ok("seal", fixture.draft("supply").toString());
+        assertThat(sealed.out()).containsOnlyOnce("! chain orders: settings not checked for hand-entered gateway"
+                + " values (ADR-072 I67): no plugin derivation could be loaded; no plugin in ");
+    }
+
+    @Test
     void reportsMissingCardsWithExitThreeAndRefusesForeignOrDuplicateCards() throws Exception {
         CeremonyFixture fixture = new CeremonyFixture(temporary);
         fixture.draftAndCards("supply", "devnet", List.of("alice", "bob"), "orders=audit-log");
@@ -153,6 +164,18 @@ class SealCommandTest {
         fixture.ok("seal", fixture.draft("fast").toString());
         assertThat(fixture.sealed("fast").genesis().chain("orders").settings())
                 .containsEntry("anchor.validity-slots", "299");
+
+        // DevKit's short epochs: its seal caps the validity from DevKit's Shelley genesis (k=100, f=1: 299).
+        assertThat(SealCommand.sealedAnchorValidity("devkit", fixture.distribution, () ->
+                "{\"securityParam\": 100, \"activeSlotsCoeff\": 1.0, \"epochLength\": 600}".getBytes()))
+                .isEqualTo("299");
+        assertThat(SealCommand.sealedAnchorValidity("devkit", fixture.distribution, () ->
+                "{\"securityParam\": 10, \"activeSlotsCoeff\": 0.5}".getBytes())).isEqualTo("59");
+        assertThat(SealCommand.sealedAnchorValidity("devkit", fixture.distribution, () ->
+                "{\"systemStart\": \"2026-12-08T12:15:15Z\"}".getBytes())).isEqualTo("299");
+        assertThat(SealCommand.sealedAnchorValidity("preprod", fixture.distribution, () -> {
+            throw new AssertionError("a public network reads no DevKit genesis");
+        })).isNull();
 
         CeremonyFixture preprod = new CeremonyFixture(temporary.resolve("preprod"));
         preprod.draftAndCards("slow", "preprod", List.of("alice", "bob"), "orders=audit-log");

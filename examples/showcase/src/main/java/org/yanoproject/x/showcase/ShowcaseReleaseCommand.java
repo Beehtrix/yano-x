@@ -1,5 +1,6 @@
 package org.yanoproject.x.showcase;
 
+import org.yanoproject.x.proofs.cbor.CborBounds;
 import co.nstant.in.cbor.model.Array;
 import co.nstant.in.cbor.model.ByteString;
 import co.nstant.in.cbor.model.DataItem;
@@ -47,6 +48,7 @@ public record ShowcaseReleaseCommand(String releaseId, byte[] orderKey, String a
 
     public static ShowcaseReleaseCommand decode(byte[] encoded) {
         try {
+            CborBounds.requireLengthsWithin(encoded, CborBounds.DEFAULT_MAX_DEPTH, CborBounds.DEFAULT_MAX_ITEMS);
             Array value = (Array) CborSerializationUtil.deserializeOne(encoded);
             List<DataItem> items = value.getDataItems();
             if (items.size() != 4

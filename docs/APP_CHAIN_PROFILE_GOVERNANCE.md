@@ -196,6 +196,12 @@ quota rules, and by approvals and readiness that complete only at or after `H`.
 A `BEGIN` whose base digest is not the active profile is ignored rather than
 recorded.
 
+A proposal is also voided at scheduling, when its approvals and readiness
+complete, if it would retire a custody component or change the genesis outcome
+retention or disclosure rules. Every node applying the scheduling block needs
+the target bundle, including when it replays a proposal that was later
+cancelled or refused.
+
 ## Observe and verify
 
 The chain status/UI projects the active epoch, digest, proposal state,

@@ -1,0 +1,16 @@
+# In-house UnixFS CID golden vectors (ADR-059 D8g §7, R4).
+#
+# Generated with Kubo 0.9.1 (`ipfs version`), offline:
+#   python3 gen.py <size> | ipfs add --only-hash -Q --cid-version=1 --raw-leaves \
+#       --chunker=size-1048576 --hash=sha2-256
+# where byte i of the input is (i mod 251). The network gate repeats them with Kubo 0.42.0.
+#
+# size cid
+0 bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku
+1 bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu
+1048576 bafkreidddocae7lltzjlkooe5a3tmiwsgazn7logjvqk7bzttsidpzhxne
+1048577 bafybeidjogjfwuhbzwopgd4bn3skcf5m6oz72xshywcndzxgqb623nfclu
+182452224 bafybeieq7vmtajvffxyv5fa7bj3demekby7wz3u55iron6zh4hmo55shtu
+182452225 bafybeid6rnwk4p26rnpm2hptfa2b4liiadd5ctskfacvpzysk63bquyzte
+1073741825 bafybeianqs4ygbisjhgapk6jla4kd6wdu5uqcxs4f7cfidqgipebvbldle
+4294967296 bafybeicpx6zj5hnkzyopdil3rlm4jophnyoo54x2myv2sjejcrdou6fqjm

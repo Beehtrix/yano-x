@@ -29,15 +29,26 @@ import org.yanoproject.x.framework.api.appchain.l1view.BridgeDiffusionHandler;
 import org.yanoproject.x.framework.api.appchain.l1view.L1EpochObserver;
 import org.yanoproject.x.framework.api.appchain.l1view.L1EpochStateProvider;
 import org.yanoproject.x.framework.api.appchain.l1view.L1Observation;
+import org.yanoproject.x.framework.api.appchain.membership.MembershipHandoff;
+import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationSettings;
+import org.yanoproject.x.framework.api.appchain.publication.AnchorPublicationStatus;
 import org.yanoproject.x.framework.api.appchain.signer.SignerProvider;
+import org.yanoproject.x.framework.api.appchain.state.StateProofEnvelope;
 import org.yanoproject.x.framework.cardano.api.effects.AppChainEffectContext;
 import org.yanoproject.x.framework.cardano.api.effects.AppEffectExecutorFactory;
 import org.yanoproject.x.framework.cardano.api.events.AppChainAnchoredEvent;
+import org.yanoproject.x.framework.runtime.appchain.AnchorConfirmations;
 import org.yanoproject.x.framework.runtime.appchain.AppChainEngine;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerRuntime;
 import org.yanoproject.x.framework.runtime.appchain.AppLedgerStore;
+import org.yanoproject.x.framework.runtime.appchain.StateExporter;
+import org.yanoproject.x.framework.publication.DisclosureRules;
+import org.yanoproject.x.framework.publication.PublicationIdentity;
 
+import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -112,6 +123,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     /** Script anchors (008.4). Every ledger member gets one (co-sign verifier);
      *  only the anchor.enabled node runs it in leader mode. */
     private volatile ScriptAnchorService scriptAnchorService;
+    /** ADR-072 T9: the check the chain's executors registered for the script-anchor bootstrap, if any. */
+    private volatile org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck anchorBootstrapCheck;
 
 
     /** L1 observations (008.4 I3.2): all members recompute; the scheduled
@@ -193,10 +206,32 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     }
 
 
+    /**
+     * Every ledger member with L1 access runs the script-anchor co-sign verifier (008.4); the single decision
+     * that wires it here and that {@code AnchorPublicationSettings.coSigning()} reports (ADR-059 addition 12).
+     */
+    @Override
+    protected boolean scriptCoSigning() {
+        return txSubmitter != null && utxoStateSupplier != null;
+    }
+
     public void wireL1(java.util.function.Function<byte[], String> txSubmitter,
                        java.util.function.Supplier<org.yanoproject.api.utxo.UtxoState> utxoStateSupplier) {
         this.txSubmitter = txSubmitter;
         this.utxoStateSupplier = utxoStateSupplier;
+    }
+
+
+    private volatile L1UtxoViewFilter utxoViewFilter = L1UtxoViewFilter.NONE;
+
+
+    /**
+     * Wire the node's flattened global configuration so the script anchor can check the
+     * configured UTxO storage filter ({@code yano.filters.utxo.*}) against what co-signing
+     * needs (ADR-059 review P2-1). Optional: without it the view is treated as unfiltered.
+     */
+    public void wireL1UtxoFilter(Map<String, ?> nodeGlobals) {
+        this.utxoViewFilter = L1UtxoViewFilter.fromGlobals(nodeGlobals);
     }
 
 
@@ -307,6 +342,17 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                     BridgeDiffusionHandler handler) {
                 AppChainSubsystem.this.registerBridgeDiffusionHandler(handler);
             }
+
+            @Override
+            public void registerAnchorBootstrapCheck(
+                    org.yanoproject.x.framework.cardano.api.effects.AnchorBootstrapCheck check) {
+                anchorBootstrapCheck = check;
+            }
+
+            @Override
+            public Optional<StateProofEnvelope> stateProofAtHeight(long height, byte[] key) {
+                return AppChainSubsystem.this.stateProofEnvelopeAtHeight(height, key);
+            }
         };
     }
 
@@ -338,12 +384,17 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     }
 
 
-    private List<L1Observation> mandatoryObservationFacts(long stableSlot) {
+    /**
+     * The canonical mandatory observation prefix at {@code stableSlot}. Only the proposer consumes the queue
+     * ({@code consume}); validating a proposal reads it without side effects (ADR-068 D3).
+     */
+    private List<L1Observation> mandatoryObservationFacts(long stableSlot, boolean consume) {
         List<L1Observation> available = new ArrayList<>();
         L1ObservationService blockObservations = observationService;
         if (blockObservations != null) {
-            available.addAll(blockObservations.drainInjectable(stableSlot,
-                    config.maxBlockMessages(), Long.MAX_VALUE));
+            available.addAll(consume
+                    ? blockObservations.drainInjectable(stableSlot, config.maxBlockMessages(), Long.MAX_VALUE)
+                    : blockObservations.peekInjectable(stableSlot, config.maxBlockMessages(), Long.MAX_VALUE));
         }
         L1EpochObservationCoordinator epochObservations = epochObservationCoordinator;
         if (epochObservations != null) {
@@ -387,8 +438,14 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     }
 
 
+    /**
+     * @param certifiedValue a re-proposal of exact QC-certified bytes (ADR-068 D3): each included observation is still
+     *                       checked for structure, order and real contradiction (MISMATCH), at the block's own L1
+     *                       reference; UNKNOWN is acceptable; completeness is not re-run, a quorum judged it when it
+     *                       prepared the bytes
+     */
     private AppChainEngine.L1RefVerdict verifyMandatoryObservationPrefix(
-            AppBlockExecutionContext executionContext) {
+            AppBlockExecutionContext executionContext, boolean certifiedValue, long freshLimit) {
         AppBlock block = executionContext.block();
         List<SequencedL1Observation> proposed = executionContext.l1Observations();
         long stableSlot = block.l1Slot();
@@ -396,24 +453,16 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         if (blockObservations != null && blockObservations.newestSlot() < stableSlot) {
             return AppChainEngine.L1RefVerdict.AHEAD;
         }
-        for (SequencedL1Observation sequenced : proposed) {
-            L1Observation observation = sequenced.observation();
-            AppChainEngine.L1RefVerdict verdict;
-            if (observation.anchor() instanceof L1Observation.EpochAnchor) {
-                L1EpochObservationCoordinator coordinator = epochObservationCoordinator;
-                verdict = coordinator != null
-                        ? coordinator.verify(observation, false)
-                        : AppChainEngine.L1RefVerdict.MISMATCH;
-            } else {
-                verdict = blockObservations != null
-                        ? blockObservations.verify(sequenced)
-                        : AppChainEngine.L1RefVerdict.MISMATCH;
-            }
-            if (verdict != AppChainEngine.L1RefVerdict.OK) {
-                return verdict;
-            }
+        L1EpochObservationCoordinator coordinator = epochObservationCoordinator;
+        AppChainEngine.L1RefVerdict included = verifyIncludedObservations(proposed, certifiedValue,
+                sequenced -> blockObservations != null
+                        ? blockObservations.verify(sequenced) : AppChainEngine.L1RefVerdict.MISMATCH,
+                (observation, historical) -> coordinator != null
+                        ? coordinator.verify(observation, historical) : AppChainEngine.L1RefVerdict.MISMATCH);
+        if (included != AppChainEngine.L1RefVerdict.OK || certifiedValue) {
+            return included;
         }
-        List<L1Observation> expected = mandatoryObservationFacts(stableSlot);
+        List<L1Observation> expected = mandatoryObservationFacts(stableSlot, false);
         if (proposed.size() > expected.size()) {
             return AppChainEngine.L1RefVerdict.MISMATCH;
         }
@@ -429,18 +478,67 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             }
             AppMessage next = unsignedObservationInput(
                     expected.get(proposed.size()), block.proposer());
-            List<AppMessage> extended = new ArrayList<>(block.messages());
-            extended.add(next);
-            AppBlock withNext = new AppBlock(block.version(), block.chainId(), block.height(),
-                    block.consensusContextDigest(), block.view(), block.prevHash(),
-                    block.l1Slot(), block.l1BlockHash(), block.timestamp(),
-                    AppBlockCodec.messagesRoot(extended), block.stateRoot(), extended,
-                    block.proposer(), block.justification(), block.cert());
-            if (AppBlockCodec.serialize(withNext).length <= config.proposalMaxBytes()) {
+            // ADR-068 D11: the proposer trims to the fresh-value limit P - R(n), so completeness uses it too.
+            if (proposalFitsWith(block, next, freshLimit)) {
                 return AppChainEngine.L1RefVerdict.MISMATCH;
             }
         }
         return AppChainEngine.L1RefVerdict.OK;
+    }
+
+
+    /**
+     * The per-observation part of the mandatory prefix check. For a re-proposed prepared value (ADR-068 D3) epoch
+     * facts are verified in certified-history mode, where a missing historical job is UNKNOWN; UNKNOWN is then
+     * accepted, and only contradicting local evidence is MISMATCH. A fresh proposal accepts only OK.
+     */
+    static AppChainEngine.L1RefVerdict verifyIncludedObservations(
+            List<SequencedL1Observation> proposed, boolean certifiedValue,
+            java.util.function.Function<SequencedL1Observation, AppChainEngine.L1RefVerdict> blockVerifier,
+            java.util.function.BiFunction<L1Observation, Boolean, AppChainEngine.L1RefVerdict> epochVerifier) {
+        for (SequencedL1Observation sequenced : proposed) {
+            L1Observation observation = sequenced.observation();
+            AppChainEngine.L1RefVerdict verdict = observation.anchor() instanceof L1Observation.EpochAnchor
+                    ? epochVerifier.apply(observation, certifiedValue)
+                    : blockVerifier.apply(sequenced);
+            if (certifiedValue && verdict == AppChainEngine.L1RefVerdict.UNKNOWN) {
+                continue;
+            }
+            if (verdict != AppChainEngine.L1RefVerdict.OK) {
+                return verdict;
+            }
+        }
+        return AppChainEngine.L1RefVerdict.OK;
+    }
+
+    /**
+     * Whether the proposal, extended by {@code next}, still fits {@code proposalMaxBytes}. The execution context
+     * passes only signed message fields, so {@code block} carries empty {@code authProof}s; every valid block
+     * message has an Ed25519 proof, so a 64-byte placeholder restores the proposer's wire size.
+     */
+    static boolean proposalFitsWith(AppBlock block, AppMessage next, long proposalMaxBytes) {
+        List<AppMessage> extended = new ArrayList<>(block.messages().size() + 1);
+        for (AppMessage message : block.messages()) {
+            extended.add(AppMessage.builder()
+                    .version(message.getVersion())
+                    .messageId(message.getMessageId())
+                    .chainId(message.getChainId())
+                    .topic(message.getTopic())
+                    .sender(message.getSender())
+                    .senderSeq(message.getSenderSeq())
+                    .expiresAt(message.getExpiresAt())
+                    .body(message.getBody())
+                    .authScheme(message.getAuthScheme())
+                    .authProof(new byte[AppChainConfig.ED25519_SIGNATURE_BYTES])
+                    .build());
+        }
+        extended.add(next);
+        AppBlock withNext = new AppBlock(block.version(), block.chainId(), block.height(),
+                block.consensusContextDigest(), block.view(), block.prevHash(),
+                block.l1Slot(), block.l1BlockHash(), block.timestamp(),
+                AppBlockCodec.messagesRoot(extended), block.stateRoot(), extended,
+                block.proposer(), block.justification(), block.cert());
+        return AppBlockCodec.serialize(withNext).length <= proposalMaxBytes;
     }
 
 
@@ -483,10 +581,8 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
             anchorCommitmentWithinGeneration(long height) {
         AppLedgerStore currentLedger = ledger;
         if (currentLedger == null || height <= 0) return Optional.empty();
-        byte[] encoded = currentLedger.metaBytes(AnchorService.META_ANCHOR_HISTORY);
-        if (encoded == null) return Optional.empty();
-        AnchorService.Confirmation confirmation = AnchorService.ConfirmationHistory.decode(encoded).stream()
-                .filter(value -> value.toHeight() == height).findFirst().orElse(null);
+        // An orphaned (rolled back) confirmation keeps its journal entry without an L1 block hash: not confirmed.
+        AnchorConfirmations.Confirmation confirmation = AnchorService.confirmedAt(currentLedger, height).orElse(null);
         if (confirmation == null) return Optional.empty();
         AppBlock block = currentLedger.block(height).orElse(null);
         if (block == null || !config.chainId().equals(block.chainId())) return Optional.empty();
@@ -506,30 +602,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         if (currentLedger == null) {
             return Optional.empty();
         }
-        Optional<AppLedgerStore.ConfirmedAnchorSnapshot> snapshot =
-                currentLedger.confirmedAnchorSnapshot();
-        if (snapshot.isEmpty()) {
-            return Optional.empty();
-        }
-        AppLedgerStore.ConfirmedAnchorSnapshot confirmed = snapshot.orElseThrow();
-        AppBlock anchoredBlock = confirmed.block();
-        if (!config.chainId().equals(anchoredBlock.chainId())
-                || anchoredBlock.height() != confirmed.height()) {
-            return Optional.empty();
-        }
-        byte[] calculatedHash =
-                AppBlockCodec.blockHash(anchoredBlock);
-        if (!java.util.Arrays.equals(confirmed.blockHash(), calculatedHash)) {
-            log.warn("Ignoring inconsistent confirmed anchor record for app-chain '{}' at height {}",
-                    config.chainId(), confirmed.height());
-            return Optional.empty();
-        }
-        String mode = config.anchor() != null && config.anchor().scriptMode()
-                ? AppChainConfig.AnchorConfig.MODE_SCRIPT
-                : AppChainConfig.AnchorConfig.MODE_METADATA;
-        return Optional.of(new AppAnchorCommitment(
-                config.chainId(), mode, confirmed.height(), anchoredBlock.stateRoot(), calculatedHash,
-                confirmed.transactionHash(), confirmed.l1Slot()));
+        // The newest confirmation still on L1's canonical chain as this node knows it, not the anchor_last_* record,
+        // which keeps pointing at an anchor an L1 rollback orphaned.
+        return AnchorService.newestConfirmed(currentLedger)
+                .flatMap(confirmation -> anchorCommitmentWithinGeneration(confirmation.toHeight()));
     }
 
 
@@ -773,7 +849,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
          */
         @Override
         public boolean hasL1DerivedState() {
-            byte[] anchorHistory = ledgerStore.metaBytes(AnchorService.META_ANCHOR_HISTORY);
+            byte[] anchorHistory = ledgerStore.metaBytes(AnchorConfirmations.META_KEY);
             return ledgerStore.tipHeight() > 0 || (anchorHistory != null && anchorHistory.length > 0)
                     || !ledgerStore.epochSpoolScan(new byte[0], 1).isEmpty();
         }
@@ -854,9 +930,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         /**
          * Checks every L1 observation in committed app blocks (D8b rule 4). Read-only. Blocks at or below the
          * retention prune cursor had their bodies stripped by configuration, below an L1 anchor, and are treated as
-         * settled (Q8(b) with the prune cursor as the horizon); otherwise a retention-enabled chain could never
-         * reconcile. The journal's finalized cursors are still checked. Any other missing body makes the evidence
-         * unavailable (rule 6).
+         * settled (Q8(b) with the prune cursor as the horizon); otherwise a node in the prune-history storage tier,
+         * or an archive node with the body archive (ADR-076 D11, whose body cursor is the same cursor), could never
+         * reconcile. The journal's finalized cursors are still checked. Any other missing body makes the
+         * evidence unavailable (rule 6).
          */
         private CommittedEvidence scanCommittedObservations(BiPredicate<Long, byte[]> canonicalAtSlot) {
             boolean unavailable = false;
@@ -1028,6 +1105,23 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         return delivery != null ? delivery.stablePoint() : null;
     }
 
+    /**
+     * Also true while stable L1 observations await their block: the same journal read the mandatory-input provider
+     * makes, without building or signing the inputs, and as a peek (ADR-068 D3): a probe never advances journal
+     * records.
+     */
+    @Override
+    protected boolean systemWorkPending() {
+        if (super.systemWorkPending()) {
+            return true;
+        }
+        if (observationService == null && epochObservationCoordinator == null) {
+            return false;
+        }
+        AppChainEngine.L1Ref reference = stableL1Ref();
+        return !mandatoryObservationFacts(reference != null ? reference.slot() : 0, false).isEmpty();
+    }
+
 
     /**
      * The node's newest applied L1 block, read from chain state and unfenced: the sequencer's slot clock, anchor TTL
@@ -1135,9 +1229,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 epochObservers = L1EpochObservationCoordinator.observersFromConfig(
                 config.pluginSettings(), pluginProviders);
         if (!epochObservers.isEmpty()) {
-            if (config.retentionEnabled()) {
+            // From-genesis replay reads the retained observation bodies (ADR app-layer/028 §5.7.3).
+            if (!"archive".equals(config.pluginSettings().getOrDefault("storage.tier", "archive").trim())) {
                 throw new IllegalArgumentException(
-                        "L1 epoch observers require retention.enabled=false");
+                        "L1 epoch observers require yano.app-chain.storage.tier=archive");
             }
             var stateSource = epochStateProvider;
             if (stateSource == null) {
@@ -1178,10 +1273,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 observations.markInFlight(block);
             }
         });
-        chainEngine.setBlockPreparedHook(block -> {
+        chainEngine.setBlockPreparedHook((block, recoveredValue) -> {
             L1ObservationService observations = observationService;
             if (observations != null) {
-                observations.markPrepared(block);
+                observations.markPrepared(block, recoveredValue);
             }
         });
         if (observationService != null || epochObservationCoordinator != null) {
@@ -1191,11 +1286,12 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
         }
         if (observationService != null || epochObservationCoordinator != null) {
             chainEngine.setMandatoryInputProvider(reference ->
-                    mandatoryObservationFacts(reference != null ? reference.slot() : 0).stream()
+                    mandatoryObservationFacts(reference != null ? reference.slot() : 0, true).stream()
                             .map(this::buildDurableObservationInput)
                             .toList());
-            chainEngine.setObservationPrefixValidator(
-                    this::verifyMandatoryObservationPrefix);
+            chainEngine.setObservationPrefixValidator((executionContext, certifiedValue) ->
+                    verifyMandatoryObservationPrefix(executionContext, certifiedValue,
+                            chainEngine.freshProposalMaxBytes(executionContext.block().height())));
             chainEngine.setUnencodableMandatoryInputHandler(message ->
                     quarantineUnencodableObservation(
                             L1Observation.decode(message.getBody())));
@@ -1249,13 +1345,24 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                         anchorSlotSupplier);
                 this.anchorService.setConfirmationListener(this::publishConfirmedAnchor);
                 this.anchorService.setCompletionGate(this::l1Reconciled);
+                this.anchorService.wireStableAnchoredHeight(this::stableAnchoredHeight);
             }
         }
+        // ADR-059 anchor profile (v2, pinned identity) and membership handoff: chain-wide
+        // settings every member reads. Invalid values and a pin on a non-script anchor fail
+        // startup instead of degrading to an unpinned or v1 anchor.
+        AnchorProfileSettings anchorProfile = AnchorProfileSettings.from(config.pluginSettings(), protocolMagic);
+        boolean membershipHandoff = MembershipHandoff.selected(config.pluginSettings());
+        if (anchorProfile.pinned() != null && config.anchor() != null && !anchorScriptMode) {
+            throw new IllegalStateException("App-chain '" + config.chainId()
+                    + "': a pinned anchor identity requires anchor.mode=script");
+        }
+        ScriptAnchorService createdScriptService = null;
         // Script anchors (008.4): EVERY ledger member runs the co-sign
         // verifier (zero follower config — sign requests are verified
         // against this node's own ledger + L1 view); the node with
         // anchor.enabled + anchor.mode=script leads bootstrap/advances.
-        if (txSubmitter != null && utxoStateSupplier != null) {
+        if (scriptCoSigning()) {
             boolean scriptLeader = config.anchoringEnabled() && anchorScriptMode;
             try {
                 var scriptConfig = config.anchor() != null && config.anchor().script() != null
@@ -1273,7 +1380,7 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                         utxoStateSupplier,
                         h -> ledgerStore.block(h).orElse(null),
                         ledgerStore::tipHeight,
-                        new AnchorScriptArtifacts(scriptConfig),
+                        new AnchorScriptArtifacts(scriptConfig, anchorProfile),
                         signer,
                         group::members,
                         group::threshold,
@@ -1300,12 +1407,186 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
                 });
                 scriptService.setConfirmationListener(this::publishConfirmedAnchor);
                 scriptService.setCompletionGate(this::l1Reconciled);
-                this.scriptAnchorService = scriptService;
+                scriptService.wireStableAnchoredHeight(this::stableAnchoredHeight);
+                scriptService.wireAnchorProfile(anchorProfile);
+                scriptService.wireMembershipHandoff(membershipHandoff, this::pendingMembershipHandoff);
+                scriptService.wireAnchorTargetHint(this::anchorTargetHint);
+                createdScriptService = scriptService;
             } catch (Exception e) {
                 log.warn("Script-anchor service unavailable (errorType={})",
                         e.getClass().getName());
             }
         }
+        if (createdScriptService != null) {
+            // An anchor-profile.version (or validator) switch on an existing thread fails
+            // startup with its cause instead of refusing every advance (review P3).
+            createdScriptService.verifyPersistedScriptHash();
+            // Fails startup closed on any pinned-identity mismatch (ADR-059 D8b).
+            createdScriptService.installPinnedIdentity();
+            // Co-signing resolves every body input locally: a filtered UTxO store must admit
+            // the anchor thread and the leader's wallet (review P2-1).
+            createdScriptService.checkUtxoViewFilter(utxoViewFilter);
+            wirePublication(createdScriptService, ledgerStore);
+            createdScriptService.useBootstrapCheck(() -> anchorBootstrapCheck);
+            this.scriptAnchorService = createdScriptService;
+        } else if (anchorProfile.pinned() != null && txSubmitter != null && utxoStateSupplier != null) {
+            throw new IllegalStateException("App-chain '" + config.chainId()
+                    + "': the pinned script anchor could not be started");
+        }
+        if (membershipHandoff && createdScriptService == null) {
+            throw new IllegalStateException("App-chain '" + config.chainId() + "': "
+                    + MembershipHandoff.SETTING + "=true requires a running script anchor, which "
+                    + "could not be started");
+        }
+    }
+
+    /**
+     * ADR-059 §7 framework addition 14: with {@code anchor.publication.enabled=true}, the co-sign verifier (and the
+     * leader) run the publish-before-anchoring gate over this node's own stores. Every refusal names the setting to
+     * change.
+     */
+    private void wirePublication(ScriptAnchorService service, AppLedgerStore ledgerStore) {
+        AnchorPublicationSettings settings = anchorPublication().orElseThrow();
+        if (!settings.enabled()) {
+            return;
+        }
+        String enabled = AnchorPublicationSettings.property(AnchorPublicationSettings.ENABLED);
+        if (settings.stores().isEmpty()) {
+            throw new IllegalStateException("App-chain '" + config.chainId() + "': " + enabled + "=true needs"
+                    + " stores: name them in " + AnchorPublicationSettings.property(AnchorPublicationSettings.STORES));
+        }
+        StateExporter exporter;
+        try {
+            exporter = ledgerStore.stateExporter();
+        } catch (UnsupportedOperationException notMpf) {
+            throw new IllegalStateException("App-chain '" + config.chainId() + "': " + enabled + "=true needs the"
+                    + " mpf-blake2b256-v1 state commitment profile; set " + enabled + "=false");
+        }
+        var identity = ledgerStore.stateCommitmentIdentity();
+        PublicationIdentity publicationIdentity = new PublicationIdentity(config.chainId(), identity.genesisId(),
+                config.stateMachineId(), identity.profile().id(), identity.profile().formatFingerprint());
+        PublicationStores stores = PublicationStores.open(config.chainId(), settings, config.pluginSettings(),
+                pluginProviders, log);
+        String name = config.chainId();
+        // Every job runs on its own virtual thread, so one stuck store call never blocks the next job; each is
+        // bounded by publish-timeout-ms / verify-timeout-ms and cancelled by interrupt.
+        ExecutorService changeSets = Executors.newThreadPerTaskExecutor(Thread.ofVirtual()
+                .name("appchain-publication-" + name + "-", 0).factory());
+        ExecutorService checkpoints = Executors.newThreadPerTaskExecutor(Thread.ofVirtual()
+                .name("appchain-checkpoint-" + name + "-", 0).factory());
+        ExecutorService storeIo = Executors.newThreadPerTaskExecutor(Thread.ofVirtual()
+                .name("appchain-store-io-" + name + "-", 0).factory());
+        try {
+            StatePublicationWorker worker = new StatePublicationWorker(name, publicationIdentity,
+                    DisclosureRules.of(publicationDisclosureRules()),
+                    publicationCheckpointIntervalBlocks().orElse(0L), exporter, stores,
+                    protocolMagic == MAINNET_PROTOCOL_MAGIC, settings.minRetrievable(),
+                    Path.of(ledgerDirectory() + "-publication"), checkpoints, storeIo, System::currentTimeMillis,
+                    settings.publishTimeoutMs(), log);
+            AnchorPublicationGate gate = new AnchorPublicationGate(name, worker, settings, changeSets,
+                    System::currentTimeMillis, height -> ledgerStore.block(height).map(AppBlock::stateRoot)
+                    .orElse(null), new AnchorPublicationGate.Meta() {
+                        @Override
+                        public long getLong(String key, long fallback) {
+                            return ledgerStore.metaLong(key, fallback);
+                        }
+
+                        @Override
+                        public byte[] getBytes(String key) {
+                            return ledgerStore.metaBytes(key);
+                        }
+
+                        @Override
+                        public void put(Map<String, Long> longs, Map<String, byte[]> bytes) {
+                            ledgerStore.metaPutAll(longs, bytes);
+                        }
+                    }, log);
+            worker.role(config.anchoringEnabled() && config.anchor() != null && config.anchor().scriptMode(),
+                    settings.mirror());
+            service.wirePublication(gate, this::stableAnchoredHeight, this::anchorTargetHint);
+            log.info("App-chain '{}': state publication on ({} stores, min-retrievable {})", name,
+                    stores.targets().size(), settings.minRetrievable());
+        } catch (RuntimeException failure) {
+            changeSets.shutdownNow();
+            checkpoints.shutdownNow();
+            storeIo.shutdownNow();
+            stores.close();
+            throw failure;
+        }
+    }
+
+    private static final long MAINNET_PROTOCOL_MAGIC = 764_824_073L;
+
+    @Override
+    protected Optional<AnchorPublicationStatus> anchorPublicationStatusWithinGeneration() {
+        ScriptAnchorService current = scriptAnchorService;
+        AnchorPublicationGate gate = current == null ? null : current.publication();
+        return gate == null ? Optional.empty() : Optional.of(gate.status());
+    }
+
+    @Override
+    protected void setPublicationOverrideWithinGeneration(long untilMs, String reason) {
+        requirePublicationGate().setOverride(untilMs, reason);
+    }
+
+    @Override
+    protected boolean clearPublicationOverrideWithinGeneration() {
+        return requirePublicationGate().clearOverride();
+    }
+
+    private AnchorPublicationGate requirePublicationGate() {
+        ScriptAnchorService current = scriptAnchorService;
+        AnchorPublicationGate gate = current == null ? null : current.publication();
+        if (gate == null) {
+            throw new UnsupportedOperationException("App-chain '" + config.chainId() + "' runs no state-publication"
+                    + " check (" + AnchorPublicationSettings.property(AnchorPublicationSettings.ENABLED) + ")");
+        }
+        return gate;
+    }
+
+    /**
+     * {@code membership.anchor-handoff} needs a script anchor to carry the pending set: an
+     * explicit non-script anchor mode or a node without L1 transaction access cannot.
+     */
+    @Override
+    protected String membershipHandoffUnsupportedReason() {
+        if (config.anchor() != null && !config.anchor().scriptMode()) {
+            return "requires anchor.mode=script (this chain anchors in metadata mode)";
+        }
+        if (txSubmitter == null || utxoStateSupplier == null) {
+            return "requires L1 access for the script anchor, and this node has none";
+        }
+        return null;
+    }
+
+    /**
+     * The anchored heights of this node's confirmation journal (ADR-071 D9, I14): every anchor confirmed on L1, stable
+     * or not; an L1 rollback rewinds the journal, so a rolled-back anchor is not among them. Also the target of an
+     * anchor in flight on this node (being submitted or co-signed, pending, or observed and not yet journaled), so its
+     * version survives until it confirms, and the anchored heights recorded when they left the bounded journal.
+     * Proof pruning keeps the versions of those from the latest L1-stable anchor on. A journal that cannot be read, or
+     * that no longer holds {@code stableAnchorHeight}, throws, which defers the pass. A prune pass reads this under
+     * the state backend's write lock: it reads memory, ledger meta and the L1 chain store, never the state backend.
+     */
+    @Override
+    protected long[] anchoredHeights(long stableAnchorHeight) {
+        java.util.stream.LongStream heights = java.util.stream.LongStream.empty();
+        AnchorService metadataAnchor = anchorService;
+        if (metadataAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(metadataAnchor.inFlightTargetHeights()));
+        }
+        ScriptAnchorService scriptAnchor = scriptAnchorService;
+        if (scriptAnchor != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(scriptAnchor.inFlightTargetHeights(stableAnchorHeight)));
+        }
+        AppLedgerStore currentLedger = ledger;
+        if (currentLedger != null) {
+            heights = java.util.stream.LongStream.concat(heights,
+                    Arrays.stream(AnchorService.recordedAnchoredHeights(currentLedger, stableAnchorHeight)));
+        }
+        return heights.toArray();
     }
 
     @Override
@@ -1350,20 +1631,24 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     protected void appendIntegrationStatus(Map<String, Object> status) {
         AnchorService currentAnchor = anchorService;
         ScriptAnchorService currentScriptAnchor = scriptAnchorService;
+        Map<String, Object> anchorStatus = null;
         if (currentAnchor != null) {
-            Map<String, Object> anchorStatus = currentAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentAnchor.lastAnchoredHeight()));
-            anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
-            status.put("anchor", anchorStatus);
+            anchorStatus = currentAnchor.status();
         } else if (currentScriptAnchor != null
                 && ((config.anchoringEnabled() && config.anchor() != null && config.anchor().scriptMode())
                         || currentScriptAnchor.bootstrapped())) {
             // Script mode (008.4): leader always; followers once they adopt
             // the anchor identity from a verified sign request
-            Map<String, Object> anchorStatus = currentScriptAnchor.status();
-            anchorStatus.put("lagBlocks",
-                    Math.max(0, tipHeight() - currentScriptAnchor.lastAnchoredHeight()));
+            anchorStatus = currentScriptAnchor.status();
+        }
+        if (anchorStatus != null) {
+            // lastAnchoredHeight is the newest anchor seen; canonicalAnchoredHeight the newest confirmation still on
+            // L1's canonical chain, which an anchor rolled back on L1 never counts toward. The lag follows the latter.
+            AppLedgerStore currentLedger = ledger;
+            long canonical = currentLedger == null ? 0L : AnchorConfirmations.newestConfirmedHeight(
+                    currentLedger.metaBytes(AnchorConfirmations.META_KEY));
+            anchorStatus.put("canonicalAnchoredHeight", canonical);
+            anchorStatus.put("lagBlocks", Math.max(0, tipHeight() - canonical));
             anchorStatus.put("stableAnchoredHeight", stableAnchoredHeight());
             status.put("anchor", anchorStatus);
         }
@@ -1437,6 +1722,10 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
 
     @Override
     protected void clearIntegrationReferences() {
+        ScriptAnchorService retiring = scriptAnchorService;
+        if (retiring != null) {
+            retiring.close();
+        }
         anchorService = null;
         scriptAnchorService = null;
         observationService = null;
@@ -1491,5 +1780,15 @@ public final class AppChainSubsystem extends AppLedgerRuntime {
     protected String integrationReadinessProblem() {
         L1DeliveryLoop delivery = l1Delivery;
         return delivery != null ? l1DeliveryReadinessProblem(delivery) : null;
+    }
+
+    /** Tests only (ADR-070): inbound consensus messages on {@code topics} no longer reach the engine. */
+    void withholdInboundConsensusForTesting(Set<String> topics) {
+        withholdConsensusForTesting(topics);
+    }
+
+    /** Tests only (ADR-070): inbound ordinary messages {@code which} selects never reach this node's pool. */
+    void dropInboundMessagesForTesting(java.util.function.Predicate<AppMessage> which) {
+        dropInboundForTesting(which);
     }
 }

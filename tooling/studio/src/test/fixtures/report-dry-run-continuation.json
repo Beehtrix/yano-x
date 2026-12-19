@@ -1,0 +1,489 @@
+{
+  "schema" : "yano-x-binding-report-v1",
+  "operation" : "dry-run",
+  "operationOutcome" : "completed",
+  "assurance" : "Unauthenticated local tool output. Matching digests show that the same inputs were used; they do not identify the producer, prove finality or approve a deployment.",
+  "producer" : {
+    "tool" : "yano-x-devtools",
+    "version" : "0.1.0-pre6",
+    "jarSha256" : "8d2330b99818556e71322164c2a12c3d1fb31e3c0785b463425761381703bff0",
+    "linkedCompositeJarSha256" : "1d8d695bb32fac88a7eb26ab19ce4c9a9415b778afff44fdebcc7af639cbfa4a"
+  },
+  "host" : {
+    "version" : "0.1.0-pre23-a865ade-SNAPSHOT",
+    "coreApiJarSha256" : "5bb1d20d8474a4408c29d647a4536f60713276694168666950aa2aab9d6d92f1",
+    "runtimeJarSha256" : "af66d85f3554f07a5d4aae416b01bc63fe2fa56672f115eabdefec9647604b54"
+  },
+  "authoringEnvironment" : "yano-x-binding-authoring-environment-v1",
+  "catalog" : {
+    "fingerprint" : "sha256:f7f7a26a1f01e426bf7f431bef649974cf2157f4d458a9d92dcda00783edcfaa",
+    "pluginApi" : {
+      "major" : 3,
+      "level" : 14
+    },
+    "bundles" : [ {
+      "id" : "org.yanoproject.x.composite",
+      "version" : "0.1.0-pre6",
+      "digest" : "sha256:2f508b6e6c42b4ca0f27c26734c8a2a0d60b5d0aa102250235719f8b1ac2db4d",
+      "digestMode" : "ARTIFACT_CLOSURE",
+      "selected" : true
+    }, {
+      "id" : "org.yanoproject.x.role-workflow",
+      "version" : "0.1.0-pre6",
+      "digest" : "sha256:582ef88c4f0edffe18cb46e70d5f7fda9c92fea3935938d2abcd0921e72f3b0c",
+      "digestMode" : "ARTIFACT_CLOSURE",
+      "selected" : true
+    }, {
+      "id" : "org.yanoproject.x.stdlib",
+      "version" : "0.1.0-pre6",
+      "digest" : "sha256:d0f41490be8919178bda716e8c8801ccb2601f253845bb8f00249b7d2a4299c8",
+      "digestMode" : "ARTIFACT_CLOSURE",
+      "selected" : true
+    } ]
+  },
+  "inputs" : [ {
+    "role" : "document",
+    "state" : "read",
+    "bytes" : "460",
+    "sha256" : "335e0c3b0b0adffe025b2ac00bdd186b6132accd7b97fd08a771d54a0ce98d7b"
+  }, {
+    "role" : "context",
+    "state" : "read",
+    "bytes" : "1053",
+    "sha256" : "0f178f019cd924ed11aac64d48f078ae43fb7eca4e5147deaffb53d66e00cf26"
+  }, {
+    "role" : "fixture",
+    "state" : "read",
+    "bytes" : "866",
+    "sha256" : "37d27a48631111231e1c42dfbe0f6a4da3b9b910156c4291b35f1457082b6230"
+  }, {
+    "role" : "priorResult",
+    "state" : "read",
+    "bytes" : "6351",
+    "sha256" : "fa5a3e83f51189127bb82d91b8e66f069c475a476fdbda024b3ab3bb8a1ae962"
+  } ],
+  "documentFormat" : "yaml",
+  "result" : {
+    "irHex" : "8801781b79616e6f2d782d62696e64696e672d66756e6374696f6e732d76316d79616e6f2d782d63656c2d7631018288677265636f7264736b6b762d7265676973747279727265636f7264732e636f6d6d616e642e7631a16c76616c75652d666f726d617463726177000180808865617564697469646f632d747261696c7061756469742e636f6d6d616e642e7631a0000180808081856c61756469742d7265636f7264677265636f72647378186b762d72656769737472792e656e7472792d7075742e76318182028301038302626c74828301006b76616c75654c656e67746882001864840065617564697466617070656e6484018268656e74697479496483026368657881830000636b65798269656e747279486173688300006976616c75654861736882697265666572656e63658201697075626c69736865648e0818201910001a0001000002081a000100001880101a000100001a001000001a02000000041820",
+    "irSha256" : "61bab4a2e74b5882516c29a9c170bc3ef7271473cbd345630482babab71cd57b",
+    "profile" : {
+      "digestHex" : "8f88b2dc6c5e3c2d6d6ac9c8ab66e6c137ed40e1551dcc9d85cbc1670103ea8d",
+      "schemaVersion" : 2,
+      "executionVersion" : "1.3.0"
+    },
+    "counts" : {
+      "components" : 2,
+      "bindings" : 1
+    },
+    "rehearsal" : {
+      "continuationOnly" : false,
+      "fromPriorResult" : true,
+      "priorPostStateSha256" : "fdc7445e91ff4e750090261275e403c8c022271480edfdf6193989d41dc693ff",
+      "assumptions" : {
+        "height" : "2",
+        "timestamp" : "456",
+        "stateRootHex" : "0000000000000000000000000000000000000000000000000000000000000000",
+        "pendingEffects" : "0"
+      },
+      "executionIdentity" : "e566a726eebcbe2879a99295dd1efb7daf1f39a4f5e555bc26cb572b3581ee53",
+      "assurance" : "execution-only; fixture inputs are not authenticated; no post-state root or finality claim",
+      "postStateSha256" : "c44d534608d57217254a971093bd12803e1badfe7499aa36d2afcebcf4d5eeb2",
+      "stateChangeCount" : 4,
+      "messages" : [ {
+        "messageIndex" : 0,
+        "messageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+        "topic" : "records.command.v1",
+        "disposition" : "executed",
+        "receiptHex" : "87015820333333333333333333333333333333333333333333333333333333333333333302684143434550544544f660828b0000f6677265636f726473582033333333333333333333333333333333333333333333333333333333333333338278186b762d72656769737472792e656e7472792d7075742e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e763181826c61756469742d7265636f7264208200f667504c414e4e454460f48b01016c61756469742d7265636f726465617564697458200469d8361aef120984488d77e4c884df082ab71fa04db6f75d64e8f439feb20082781b646f632d747261696c2e656e7472792d617070656e6465642e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e7631808200f667504c414e4e454460f4",
+        "receipt" : {
+          "version" : 1,
+          "sourceMessageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+          "height" : "2",
+          "status" : "ACCEPTED",
+          "failedStepOrdinal" : null,
+          "code" : "",
+          "steps" : [ {
+            "ordinal" : 0,
+            "depth" : 0,
+            "bindingId" : null,
+            "targetComponentId" : "records",
+            "messageIdHex" : "3333333333333333333333333333333333333333333333333333333333333333",
+            "eventsProduced" : [ "kv-registry.entry-put.v1", "composite.command-accepted.v1" ],
+            "conditions" : [ {
+              "bindingId" : "audit-record",
+              "failedClause" : -1
+            } ],
+            "rules" : {
+              "heldCount" : 0,
+              "failure" : null
+            },
+            "status" : "PLANNED",
+            "code" : "",
+            "rawBody" : false
+          }, {
+            "ordinal" : 1,
+            "depth" : 1,
+            "bindingId" : "audit-record",
+            "targetComponentId" : "audit",
+            "messageIdHex" : "0469d8361aef120984488d77e4c884df082ab71fa04db6f75d64e8f439feb200",
+            "eventsProduced" : [ "doc-trail.entry-appended.v1", "composite.command-accepted.v1" ],
+            "conditions" : [ ],
+            "rules" : {
+              "heldCount" : 0,
+              "failure" : null
+            },
+            "status" : "PLANNED",
+            "code" : "",
+            "rawBody" : false
+          } ]
+        }
+      }, {
+        "messageIndex" : 1,
+        "messageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
+        "topic" : "records.command.v1",
+        "disposition" : "executed",
+        "receiptHex" : "87015820343434343434343434343434343434343434343434343434343434343434343402684143434550544544f660828b0000f6677265636f726473582034343434343434343434343434343434343434343434343434343434343434348278186b762d72656769737472792e656e7472792d7075742e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e763181826c61756469742d7265636f7264208200f667504c414e4e454460f48b01016c61756469742d7265636f72646561756469745820efa1833b23e997fdcfe40f75d2a92753536c6fe4a3b7489bab4d45abc8709fb882781b646f632d747261696c2e656e7472792d617070656e6465642e7631781d636f6d706f736974652e636f6d6d616e642d61636365707465642e7631808200f667504c414e4e454460f4",
+        "receipt" : {
+          "version" : 1,
+          "sourceMessageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
+          "height" : "2",
+          "status" : "ACCEPTED",
+          "failedStepOrdinal" : null,
+          "code" : "",
+          "steps" : [ {
+            "ordinal" : 0,
+            "depth" : 0,
+            "bindingId" : null,
+            "targetComponentId" : "records",
+            "messageIdHex" : "3434343434343434343434343434343434343434343434343434343434343434",
+            "eventsProduced" : [ "kv-registry.entry-put.v1", "composite.command-accepted.v1" ],
+            "conditions" : [ {
+              "bindingId" : "audit-record",
+              "failedClause" : -1
+            } ],
+            "rules" : {
+              "heldCount" : 0,
+              "failure" : null
+            },
+            "status" : "PLANNED",
+            "code" : "",
+            "rawBody" : false
+          }, {
+            "ordinal" : 1,
+            "depth" : 1,
+            "bindingId" : "audit-record",
+            "targetComponentId" : "audit",
+            "messageIdHex" : "efa1833b23e997fdcfe40f75d2a92753536c6fe4a3b7489bab4d45abc8709fb8",
+            "eventsProduced" : [ "doc-trail.entry-appended.v1", "composite.command-accepted.v1" ],
+            "conditions" : [ ],
+            "rules" : {
+              "heldCount" : 0,
+              "failure" : null
+            },
+            "status" : "PLANNED",
+            "code" : "",
+            "rawBody" : false
+          } ]
+        }
+      } ],
+      "afterCommitReceipts" : [ ],
+      "effects" : [ ]
+    }
+  },
+  "diagnostics" : [ ],
+  "receiptCodes" : [ {
+    "code" : "ADMISSION",
+    "category" : "target-rejection",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "MALFORMED_SOURCE_COMMAND",
+    "category" : "target-rejection",
+    "origin" : "either",
+    "levels" : [ "source" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "MALFORMED_DERIVED_COMMAND",
+    "category" : "target-rejection",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "CAPACITY_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "source", "condition" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "COMMAND_PAYLOAD_TOO_LARGE",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "COMMAND_WORK_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "CRYPTO_WORK_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EVENT_PAYLOAD_TOO_LARGE",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EXPRESSION_CAPACITY_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "source", "step", "condition", "mapping", "effect" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "LIMIT_DEPTH",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "LIMIT_FANOUT",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "condition" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "RECEIPT_CAPACITY_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "source" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EFFECT_CAPACITY_EXCEEDED",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "effect" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EFFECT_PAYLOAD_LIMIT",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "effect" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EFFECT_EXPIRY_LIMIT",
+    "category" : "resource-exhaustion",
+    "origin" : "either",
+    "levels" : [ "effect" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EVENT_TYPE_ERROR",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "step", "condition" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "EVENT_MISSING_FIELD",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "EXPRESSION_DIVISION_BY_ZERO",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "EXPRESSION_MISSING_FIELD",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "EXPRESSION_OVERFLOW",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "EXPRESSION_TYPE_ERROR",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "EXPRESSION_VALUE_LIMIT",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "FUNCTION_INPUT_LIMIT",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "FUNCTION_INVALID_CBOR",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "FUNCTION_MISSING_FIELD",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "FUNCTION_OUTPUT_LIMIT",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "INVALID_UNICODE",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "LOOKUP_KEY_INVALID",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition" ],
+    "locatesLastCondition" : "always"
+  }, {
+    "code" : "LOOKUP_KEY_LIMIT",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition" ],
+    "locatesLastCondition" : "always"
+  }, {
+    "code" : "LOOKUP_KEY_TYPE",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition" ],
+    "locatesLastCondition" : "always"
+  }, {
+    "code" : "MAPPING_MISSING_FIELD",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "condition", "mapping" ],
+    "locatesLastCondition" : "ambiguous"
+  }, {
+    "code" : "MAPPING_TYPE_ERROR",
+    "category" : "evaluation-error",
+    "origin" : "either",
+    "levels" : [ "mapping" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "CONSUMPTION_CONFLICT",
+    "category" : "conflict",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RESERVED_ACCOUNTING_KEY",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RESERVED_AFTER_QUEUE_KEY",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RESERVED_EVENT_ID",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "STATE_KEY_LIMIT",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "UNDECLARED_WORK_REFERENCE",
+    "category" : "contract-violation",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "ADMISSION_RULE_DENIED",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "ADMISSION_RULE_ERROR",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "ADMISSION_RULE_INPUT",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RULE_FIELD_UNAVAILABLE",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RULE_PAYLOAD_SCHEMA_MISMATCH",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "RULE_TOPIC_POLICY_CROSSING",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "TOPIC_RETIRED",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "TOPIC_UNREGISTERED",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "TOPIC_SCHEMA_INCOMPATIBLE",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "TOPIC_PAYLOAD_TOO_LARGE",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  }, {
+    "code" : "TOPIC_SCHEMA_REJECTED",
+    "category" : "admission-rule",
+    "origin" : "either",
+    "levels" : [ "step" ],
+    "locatesLastCondition" : "never"
+  } ]
+}

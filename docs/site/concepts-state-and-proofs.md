@@ -62,26 +62,27 @@ evaluates only the claims it declares.
 
 ```bash
 curl -s -X POST \
-  "http://127.0.0.1:7070/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-message-v1/proof" \
+  "http://127.0.0.1:7070/api/v1/app-chain/chains/orders-chain/proof-subjects/finalized-block-messages-v1/proof" \
   -H 'Content-Type: application/json' \
   -d '{
-        "coordinates": {"message-id": "<id>"},
+        "coordinates": {"height": "<height>"},
         "view": "latest",
-        "claim": {"claimId": "recorded", "operands": {}},
+        "claim": {"claimId": "messages-root-equals", "operands": {"expected": "<messages root>"}},
         "includeEvidence": false
       }' | jq
 ```
 
-You supply coordinates in your own vocabulary: a message id, an account, a
+You supply coordinates in your own vocabulary: a block height, an account, a
 registry key, a document id. The response includes a `trust` field with the
 result's trust level; see [How much does a proof prove?](#how-much-does-a-proof-prove).
 
-`finalized-message-v1` is built into `ordered-log`, which `orders-chain` uses.
-Other state machines provide it only when the chain is created with
-`machines.finalized-message-index.enabled=true`.
+`finalized-block-messages-v1` is on every chain: each block writes one entry
+that commits its messages root and count. A message is proven by its path to
+that root (`messages/{id}/proof`) plus this subject at its block's height;
+`messages/{id}/proof-package` returns both. No chain keeps a state record per
+message.
 
-Stock v1 subjects cover finalized block messages, finalized message records,
-balances, registry entries, document heads, basic approval outcomes,
+Stock v1 subjects cover finalized block messages, balances, registry entries, document heads, basic approval outcomes,
 authenticated-map entries, actor roles, role approval outcomes, and composite
 profile markers. Composite subjects are rebound to their component namespace
 automatically and get component-qualified ids.
@@ -95,7 +96,7 @@ them separate:
 |---|---|
 | Message inclusion | The message id is a leaf under one app block's `messagesRoot`. |
 | Finality certificate | A membership threshold the caller pinned signed the block. |
-| Authenticated block record | Final state contains `[height, messagesRoot, messageCount]`. |
+| Authenticated block entry | Final state holds the block's entry, at a key derived from its height: `[1, messagesRoot, messageCount, outcomesRoot, outcomeCount, timestampMs, parentStateRoot]`. |
 | State recording | The application wrote a typed fact under its canonical state key. |
 | Anchor binding | A trusted Cardano output commits the selected application identity or root. |
 | Claim satisfied | The value carried by the proof satisfies the selected bounded predicate. |
@@ -170,22 +171,24 @@ commitment.
 
 ## Reference
 
-### The finalized block-message index
+### The per-block entry
 
-New chains enable `state-index:finalized-block-messages-v1` by default. Its
-enabled flag and configuration digest are part of the chain's state identity,
-so an existing database with a different configuration fails to start instead
-of drifting silently. Disable it only in a new genesis profile.
+Every chain writes one permanent entry per block
+(`state-index:finalized-block-messages-v1`), at
+`"~yano/finalized-block-messages/v1/block/" || uint64-be(height)`. It holds the
+block's message root and count, its outcome root and count, its timestamp, and
+the state root of the block before it. There is no setting; its format is part
+of the chain's state identity, so a database written with another format fails
+to start instead of drifting silently.
 
-Rough raw growth for that index, before MPF or JMT node and RocksDB
-amplification, is one 32-byte key plus a canonical CBOR value of about 38–47
-bytes per block:
+Rough raw growth, before MPF or JMT node and RocksDB amplification, is one
+48-byte key plus a canonical CBOR value of 115–121 bytes per block:
 
-| Block interval | Records per day | Raw logical growth per day |
+| Block interval | Entries per day | Raw logical growth per day |
 |---|---:|---:|
-| 1 second | 86,400 | 5.8–6.5 MiB |
-| 5 seconds | 17,280 | 1.15–1.30 MiB |
-| 20 seconds | 4,320 | 0.29–0.33 MiB |
+| 1 second | 86,400 | 14 MiB |
+| 5 seconds | 17,280 | 2.8 MiB |
+| 20 seconds | 4,320 | 0.7 MiB |
 
 Capacity planning must measure backend amplification, compaction, snapshots,
 and retained proof history on the intended workload.

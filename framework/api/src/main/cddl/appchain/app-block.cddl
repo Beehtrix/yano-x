@@ -7,6 +7,14 @@
 ; system topic "~consensus/propose") and stored in the app ledger. Prepare and
 ; commit votes sign domain-separated digests over the block hash.
 ;
+; A value's block bytes (header, messages, proposer, justification) are fixed
+; by the view of its first proposal, its origin view (ADR-068 D2). A value
+; recovered in a later view is re-proposed with exactly those bytes on
+; "~consensus/repropose", so view, proposer and justification mean origin
+; view, origin proposer and origin evidence; the view the commit quorum voted
+; in is recorded by the finality certificate (scheme 1). Execution never sees
+; the certificate.
+;
 ; block-hash = blake2b-256( cbor(app-block-header) )
 ;   The header binds the ordered message ids via messages-root and the committed
 ;   history via prev-hash. It does not bind every app-message envelope field or
@@ -23,7 +31,8 @@
 ;
 ; Consensus messages ride the ordinary authenticated app-message envelope
 ; (see app-message-envelope.cddl) on reserved system topics:
-;   "~consensus/propose" body = app-block (cert empty)
+;   "~consensus/propose" body = app-block (cert empty), a fresh value only
+;   "~consensus/repropose" body = repropose (ADR-068 D3)
 ;   "~consensus/prepare" body = certified-vote
 ;   "~consensus/prepared" body = quorum-certificate
 ;   "~consensus/commit" body = certified-vote
@@ -56,14 +65,47 @@ app-block-header = [
     timestamp, messages-root, state-root, proposer, justification-digest
 ]
 
-finality-cert = [
-    scheme     : uint,                ; 0 = Ed25519 signatures over commit digest
+; A finality certificate's signatures sign the commit digest at its certifying
+; view (ADR-068 D5, D6):
+;   commit-digest = blake2b-256( "yano-appchain-commit-v2" || 0x00
+;                                || u64be(height) || u64be(certifying-view)
+;                                || consensus-context-digest || block-hash || value-hash )
+; Scheme 0 certifies the header view. Scheme 1 carries the certifying view, for
+; a block whose header view is below the view its commit quorum voted in. Scheme 1 is
+; canonical only when view > header view; with an equal view it is rejected,
+; so every certificate has exactly one encoding. Different members may hold
+; different certificates (signer subsets, schemes) for the same block; nothing
+; may depend on certificate bytes. Verifiers that predate scheme 1 reject it.
+finality-cert = finality-cert-header-view / finality-cert-certified-view
+
+finality-cert-header-view = [
+    scheme     : 0,                   ; Ed25519 signatures, certifying view = header view
     signatures : [ *32 cert-signature ] ; empty only while proposed; finalized >= 1
+]
+
+finality-cert-certified-view = [
+    scheme     : 1,                   ; Ed25519 signatures, certifying view = view
+    view       : 1..9223372036854775807, ; > header view
+    ; signatures in ascending unsigned signer-byte order (scheme 0 keeps collection order)
+    signatures : [ *32 cert-signature ] ; finalized >= 1
 ]
 
 cert-signature = [
     signer    : bstr .size 32,        ; member Ed25519 public key
     signature : bstr .size 64
+]
+
+; The leader of target-view re-proposes the exact origin bytes of the prepared
+; value its NewView requires. The body is at most P + 64 bytes (P = block
+; max-bytes minus the certificate headroom), because fresh proposals stay
+; within P - R(n), R(n) = n * (9216 + 48) + 64 (ADR-068 D11). At the one legacy
+; height a stop-all cutover leaves (T + 1, a value the previous release
+; prepared with blocks up to P), the bound is P + R(n) + 64 until that height
+; finalizes (ADR-068 D7).
+repropose = [
+    target-view   : uint,             ; >= 1, the view the round votes in
+    justification : bstr,             ; canonical new-view certificate for target-view
+    block         : app-block         ; origin bytes, certificate empty
 ]
 
 cert-notice = [

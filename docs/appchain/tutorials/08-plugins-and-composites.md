@@ -169,7 +169,10 @@ explains them all:
 - `validate` is a filter at ingress, not a security boundary. `apply` must
   still treat every message as hostile and bound its work.
 - A rejection reason is a public code: at most 32 uppercase letters or
-  underscores.
+  underscores. Admission reasons are client-visible: the symbolic code reaches
+  the submitting client and every node's log, and any other text in a reason
+  is written to the node's debug log. Never put a secret, a credential id or
+  other private data in a reason.
 
 Read [Determinism rules](https://yano-x.io/concepts/determinism-rules/) before you
 add more logic. To act on an external system, emit an effect from `apply` and

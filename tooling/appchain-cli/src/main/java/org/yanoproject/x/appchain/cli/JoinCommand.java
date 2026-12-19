@@ -127,6 +127,7 @@ final class JoinCommand {
         if (!genesis.yanoXVersion().equals(distribution.yanoXVersion())) {
             terminal.warn("Sealed with Yano X " + genesis.yanoXVersion() + "; this is " + distribution.yanoXVersion());
         }
+        requireDerived(node, genesis, identity.name().equals(genesis.lead()));
 
         Map<String, String> overrides = new TreeMap<>(local == null ? Map.of() : local.peerOverrides());
         for (String peer : args.values("peer")) {
@@ -173,6 +174,128 @@ final class JoinCommand {
                 later ? "then the existing operators run  yano.sh appchain approve " + identity.name() + ".member"
                         : "then  yano.sh appchain status " + genesis.name() + node.flag());
         return 0;
+    }
+
+    /**
+     * ADR-072 D4: every planned chain's derived settings are re-derived offline from its sealed plan with this
+     * distribution's bundles and must equal the sealed ones exactly, and its configured genesis id is recomputed over
+     * the settings without the derived namespaces; a plan and the derived namespaces are consensus, never node-local;
+     * on the lead, the sealed seed transaction must be the one its prepare record holds.
+     */
+    void requireDerived(NodeDir node, SealedApp.Genesis genesis, boolean lead) {
+        for (SealedApp.ChainGenesis chain : genesis.chains()) {
+            requireNoNodeLocalPlan(chain);
+            org.yanoproject.x.devtools.AppChainGenesisDerivations.Expansion expansion;
+            try {
+                expansion = org.yanoproject.x.devtools.AppChainGenesisDerivations.requireSealed(distribution.plugins(),
+                        chain.id(), genesis.network(), networkMagic(genesis), chain.settings());
+            } catch (IllegalArgumentException | IllegalStateException | java.io.IOException refused) {
+                throw CliException.failure("Not joined: " + refused.getMessage());
+            }
+            if (expansion == null) continue;
+            requireNoNodeLocalDerived(chain, expansion);
+            requireSealedPins(chain, expansion);
+            requireConfiguredGenesis(genesis, chain, expansion);
+            expansion.summaries().forEach((name, summary) -> {
+                terminal.say("  " + chain.id() + " gateway (derived here, compare with the others):");
+                summary.forEach(line -> terminal.say("    " + line));
+            });
+            String seed = chain.settings().get(SEED_TX);
+            if (lead && seed != null) requirePrepared(node, genesis.name(), chain.id(), seed);
+        }
+    }
+
+    static final String SEED_TX = "gateway.seed-tx";
+
+    /** A plan is consensus: a chain's node-local settings never carry one. */
+    static void requireNoNodeLocalPlan(SealedApp.ChainGenesis chain) {
+        if (org.yanoproject.x.devtools.AppChainGenesisDerivations.planned(chain.nodeSettings())) {
+            throw CliException.failure("Not joined: chain " + chain.id() + " carries a gateway plan in its node-local"
+                    + " settings; a plan is sealed with the chain's consensus settings");
+        }
+    }
+
+    /** The L1 network magic a planned chain is re-derived with: a public network's, or this DevKit's (D7). */
+    static java.util.OptionalLong networkMagic(SealedApp.Genesis genesis) {
+        if (!DevKit.is(genesis.network())) {
+            return org.yanoproject.x.devtools.AppChainGenesisDerivations.networkMagic(genesis.network());
+        }
+        byte[] shelley = DevKit.genesis("shelley");
+        String sealed = DevKit.sealedGenesisId(genesis);
+        if (sealed != null && !sealed.equals(DevKit.sha256(shelley))) {
+            throw CliException.failure("Not joined: the DevKit at " + DevKit.adminUrl() + " is not the one "
+                    + genesis.name() + " was sealed on (Shelley genesis " + DevKit.sha256(shelley) + ", sealed "
+                    + sealed + ")");
+        }
+        return java.util.OptionalLong.of(DevKit.magic(shelley));
+    }
+
+    /**
+     * ADR-072 A1 (r5): seal writes the derivation's node-local values (the executor's non-secret pins) into the chain's
+     * node settings, and join refuses unless they are the values this distribution derives.
+     */
+    static void requireSealedPins(SealedApp.ChainGenesis chain,
+                                  org.yanoproject.x.devtools.AppChainGenesisDerivations.Expansion expansion) {
+        List<String> differences = expansion.nodeLocalDifferences(chain.nodeSettings());
+        if (!differences.isEmpty()) {
+            throw CliException.failure("Not joined: chain " + chain.id() + "'s sealed node settings differ from the"
+                    + " executor pins derived here (ADR-072 A1): " + String.join("; ", differences));
+        }
+    }
+
+    /** A planned chain's node-local settings set no key in a derived namespace. */
+    static void requireNoNodeLocalDerived(SealedApp.ChainGenesis chain,
+                                          org.yanoproject.x.devtools.AppChainGenesisDerivations.Expansion expansion) {
+        List<String> nodeLocal = expansion.derivedKeys(chain.nodeSettings());
+        if (!nodeLocal.isEmpty()) {
+            throw CliException.failure("Not joined: chain " + chain.id() + " sets " + String.join(", ", nodeLocal)
+                    + " in its node-local settings; the gateway derives them as consensus settings");
+        }
+    }
+
+    /**
+     * ADR-072 D1 (I66, I77): a planned chain's sealed genesis id is the configured genesis id of its settings without
+     * the derived namespaces, so the plan, and its seed transaction, are bound to the genesis id.
+     */
+    static void requireConfiguredGenesis(SealedApp.Genesis genesis, SealedApp.ChainGenesis chain,
+                                         org.yanoproject.x.devtools.AppChainGenesisDerivations.Expansion expansion) {
+        Map<String, String> covered = expansion.withoutDerived(chain.settings());
+        covered.remove(GENESIS_ID);
+        String recomputed = SealCommand.chainGenesisId(genesis.invite(), chain.id(), covered, null);
+        if (!recomputed.equals(chain.genesisId())) {
+            throw CliException.failure("Not joined: chain " + chain.id() + " was sealed with genesis id "
+                    + chain.genesisId() + ", but its settings without the derived namespaces give " + recomputed
+                    + " (ADR-072 I66)");
+        }
+    }
+
+    static final String GENESIS_ID = "state.genesis-id";
+
+    /** The prepare record {@code gateway prepare} keeps in the lead's node directory (ADR-072 D2). */
+    static Path prepareRecord(NodeDir node, String application, String chainId) {
+        return node.path("gateway", application, chainId + ".prepare.json");
+    }
+
+    /** The lead's join refuses a sealed {@code seed-tx} that is not its prepare record's seed transaction. */
+    static void requirePrepared(NodeDir node, String application, String chainId, String sealedSeed) {
+        Path record = prepareRecord(node, application, chainId);
+        if (!Files.isRegularFile(record)) {
+            throw CliException.failure("Not joined: chain " + chainId + " carries a gateway plan, and this lead node"
+                    + " has no prepare record " + record + "; the seed transaction is prepared on the lead");
+        }
+        String prepared;
+        try {
+            prepared = new com.fasterxml.jackson.databind.ObjectMapper().readTree(NodeDir.read(record))
+                    .path("seedTx").asText("");
+        } catch (java.io.IOException unreadable) {
+            throw CliException.failure("Not joined: the prepare record " + record + " cannot be read: "
+                    + unreadable.getMessage());
+        }
+        if (!prepared.equals(sealedSeed)) {
+            throw CliException.failure("Not joined: chain " + chainId + " was sealed with seed transaction "
+                    + sealedSeed + ", but this lead prepared " + (prepared.isEmpty() ? "none" : prepared)
+                    + "; ask the coordinator to seal the draft with this node's seed-tx");
+        }
     }
 
     static Path requestRecord(NodeDir node, SealedApp.Genesis genesis) {

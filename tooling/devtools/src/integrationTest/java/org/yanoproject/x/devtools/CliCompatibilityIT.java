@@ -24,7 +24,18 @@ import static org.assertj.core.api.Assertions.assertThat;
  * ({@link #main}). The current packaged launcher must reproduce every standard output, standard error and exit
  * status byte for byte when {@code --report} is not used. Relative paths keep outputs location-independent.
  * ADR-038 r6 updates only the three dry-run execution-identity hashes for the host's added committed
- * clock-skew field; receipt, command and state-change bytes remain historical.
+ * clock-skew field; receipt, command and state-change bytes remain historical. ADR-066 D8 updates the binding IR
+ * bytes (owned topics per component, the fourteenth limit), the execution version 1.3.0 and the digests and
+ * execution identities derived from them in compile, compile-ir, validate and the three dry-runs. ADR-071 M3a
+ * updates only the three dry-run execution identities again, for the committed max-ttl-seconds (the input
+ * contexts carry {@code maxTtlSeconds}). ADR-071 M4b makes binding receipts outcome records: {@code receipt-key}
+ * is renamed {@code outcome-route} (its usage line and its two matrix rows follow) and prints the outcome source,
+ * lookup key and proof route instead of a state key. The three dry-runs drop exactly the workflow claim and
+ * workflow-state receipt entries from their state changes and post-state; receipt bytes, command bytes and
+ * execution identities are unchanged. ADR-073 adds {@code sequencerMode} and {@code fixedProposer} to the
+ * consensus profile the hashed context carries, so the three dry-run execution identities move once more;
+ * nothing else changes. Composite quota clean-up deletes only counters that exist, so dry-run and
+ * dry-run-continued no longer list deletions of the three absent quota counters among their state changes.
  *
  * <p>The single intentional difference is the usage text, which gained lines for {@code catalog} and
  * {@code --report}. The gate requires the current usage to contain every historical usage line in order, then
