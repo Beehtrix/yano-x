@@ -149,18 +149,19 @@ final class TryCommand {
                     .map(message -> message.path("height").asLong()).orElse(0L);
         }
         if (height == 0) throw CliException.notReady("The message was not finalized within a minute");
-        long finalHeight = height;
         for (String operator : OPERATORS) {
             NodeClient view = NodeClient.local(new NodeDir(root.resolve(operator).resolve("yano-node")));
             // A member that did not collect the commits itself applies the block a moment later, from the
             // certificate notice or catch-up.
-            Optional<JsonNode> applied = Optional.empty();
-            for (int attempt = 0; attempt < 30 && applied.isEmpty(); attempt++) {
-                applied = view.get("/api/v1/app-chain/chains/" + chainId + "/blocks/" + height);
-                if (applied.isEmpty()) Devnet.sleep(1000);
+            String blockPath = "/api/v1/app-chain/chains/" + chainId + "/blocks/" + height;
+            JsonNode block = null;
+            for (int attempt = 0; attempt < 60 && block == null; attempt++) {
+                if (attempt > 0) Devnet.sleep(1000);
+                block = view.get(blockPath).orElse(null);
             }
-            JsonNode block = applied.orElseThrow(() -> CliException.notReady(
-                    operator + " did not finalize height " + finalHeight + " within 30 seconds"));
+            if (block == null) {
+                throw CliException.notReady("The " + operator + " node has not stored block " + height + " yet");
+            }
             terminal.say(String.format(java.util.Locale.ROOT, "  %-6s height %d  root %s…", operator, height,
                     block.path("stateRoot").asText().substring(0, 16)));
         }
